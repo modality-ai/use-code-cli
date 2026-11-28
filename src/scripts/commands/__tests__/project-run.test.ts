@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PtyProc } from "../../../lib/pty";
 import { setPtyJobPersistenceEnabled } from "../../../lib/pty";
-import { ProjectRunArgsSchema, type ProjectRunArgs } from "../../../lib/project-run";
+import { ProjectRunArgsSchema, type ProjectRunArgs, type ProjectRunDeps } from "../../../lib/project-run";
 import { projectRunCommand } from "../project-run";
 
 const sharedHome = mkdtempSync(join(tmpdir(), "use-code-cli-inproc-"));
@@ -60,8 +60,17 @@ function setup() {
   const home = join(sharedHome, "case");
   mkdirSync(home, { recursive: true });
 
+  const deps: ProjectRunDeps = {
+    spawnDetachedHost: async ({ logPath, cwd, command }) => {
+      const text = command.startsWith("echo ") ? `${command.slice(5)}\n` : "";
+      writeFileSync(logPath, `Command: ${command}\nCwd: ${cwd}\n---\n${text}`);
+      const pid = ++fakePid;
+      return { jobId: `pty-test-${pid}`, pid };
+    },
+  };
+
   async function run(input: Partial<ProjectRunArgs>) {
-    return projectRunCommand.execute(args(input));
+    return projectRunCommand.create(deps)(args(input));
   }
 
   return { home, run };
@@ -176,5 +185,15 @@ describe("project run (in-process command)", () => {
     const res = await h.run({ detach: true, cmd: "echo detach-sep" });
     expect(res.success).toBe(true);
     expect(res.message).toContain("Started in background");
+  });
+
+  it("reports a detached host that fails to start", async () => {
+    const h = setup();
+    const res = await projectRunCommand.create!({
+      spawnDetachedHost: async () => { throw new Error("detached PTY host did not start"); },
+    })(args({ project: h.home, detach: true, cmd: "echo never-starts" }));
+    expect(res.success).toBe(false);
+    expect(res.message).toBe("Failed to start detached PTY: Error: detached PTY host did not start");
+    expect(res.data?.statusCode).toBe(500);
   });
 });

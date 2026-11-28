@@ -3,7 +3,6 @@ import type { AITool } from "modality-mcp-kit";
 import {
   createFlatCommandSchema,
   resolveAiToolCommand,
-  setNoColor,
 } from "modality-cli-kit";
 import { z } from "zod";
 import { registry } from "./registry";
@@ -23,24 +22,16 @@ export const aiTool: AITool = {
   inputSchema: SkillSchema,
 
   async execute(props: SkillProps) {
-    // Strip the bundle selector; the rest of the flattened props are the
-    // chosen command's args. The registry resolves the name (or alias) and
-    // dispatches to that command's own execute. `command` is typed `unknown`
-    // (the schema is built dynamically, so key types are erased) but is always
-    // a string value at runtime — validated by SkillSchema's `command` enum.
-    const { command, ...args } = resolveAiToolCommand(props);
+    const { cli } = await import("../lib/cli-core");
+    const { command, ...args } = resolveAiToolCommand(props, {
+      defaultCommands: cli.defaultCommandNames,
+    });
 
     if (!command) {
-      // No command selected (e.g. empty invocation) → return the runner's help,
-      // so it matches `--help` (global options, footer, default commands).
-      // Imported lazily: cli-core imports this file, so a static import would
-      // create a cycle.
-      const { cli } = await import("../lib/cli-core");
-      return cli.getHelp();
-    } else if (command === "skill") {
-      setNoColor(true);
+      console.log(cli.getHelp());
+      return;
+    } else {
+      return registry.execute(String(command), args);
     }
-
-    return registry.execute(String(command), args);
   },
 };

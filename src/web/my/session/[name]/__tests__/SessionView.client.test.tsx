@@ -110,6 +110,70 @@ describe("SessionView optimistic updates", () => {
     expect(container.textContent).toContain("hello");
   });
 
+  it("keeps reconnecting visible when an SSE snapshot arrives mid-send", async () => {
+    let resolveTalk: (value: any) => void = () => {};
+    let sse: any;
+    globalThis.EventSource = class {
+      onmessage: any = null;
+      onerror: any = null;
+      readyState = 1;
+      constructor() { sse = this; }
+      close() {}
+      addEventListener() {}
+    } as any;
+    globalThis.fetch = mock(async (url: string) => {
+      if (String(url).includes("/my/api/talk")) {
+        return new Promise((resolve) => { resolveTalk = resolve; }) as any;
+      }
+      return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
+    });
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    await act();
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "hello";
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    await act(() => { btn.click(); }, 10);
+    const state = () => container.querySelector("#session-state")?.textContent ?? "";
+    expect(state()).toContain("reconnecting");
+
+    // appendPrompt writes to the transcript, so SSE pushes an unchanged snapshot.
+    await act(() => {
+      sse.onmessage({ data: JSON.stringify({ success: true, data: { entries: [], online: true, status: "idle" } }) });
+    }, 10);
+    expect(state()).toContain("reconnecting");
+
+    await act(() => {
+      resolveTalk({ json: async () => ({ success: true, data: { success: true } }) });
+    }, 50);
+    expect(state()).not.toContain("reconnecting");
+    expect(state()).toContain("idle");
+  });
+
+  it("clears reconnecting on a meta refresh when SSE never reconnects", async () => {
+    let sse: any;
+    globalThis.EventSource = class {
+      onmessage: any = null;
+      onerror: any = null;
+      readyState = 1;
+      constructor() { sse = this; }
+      close() {}
+      addEventListener() {}
+    } as any;
+    (globalThis as any).fetch = mock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    await act();
+    const state = () => container.querySelector("#session-state")?.textContent ?? "";
+    await act(() => { sse.onerror(); }, 10);
+    expect(state()).toContain("reconnecting");
+
+    // Toggle auto-scroll off/on to trigger catchUp; SSE sends no snapshot.
+    const autoscroll = container.querySelector("#autoscroll") as HTMLInputElement;
+    await act(() => { autoscroll.click(); }, 10);
+    await act(() => { autoscroll.click(); }, 50);
+    expect(state()).not.toContain("reconnecting");
+    expect(state()).toContain("idle");
+  });
+
   it("POST success keeps optimistic until server batch contains the content", async () => {
     const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
     await act();
@@ -149,6 +213,47 @@ describe("SessionView optimistic updates", () => {
     expect(container.querySelector("[data-optimistic]")).toBeNull();
   });
 
+  it("keeps an optimistic message when an older identical user entry arrives", async () => {
+    const existing = { role: "user", text: "hello" };
+    let sse: any;
+    globalThis.EventSource = class {
+      onmessage: any = null;
+      onerror: any = null;
+      readyState = 1;
+      constructor() { sse = this; }
+      close() {}
+      addEventListener() {}
+    } as any;
+    globalThis.fetch = mock(async (url: string) => {
+      if (String(url).includes("/my/api/session")) {
+        return { json: async () => ({ success: true, data: { name: "alpha", entries: [existing], online: true, status: "idle" } }) } as any;
+      }
+      if (String(url).includes("/my/api/talk")) {
+        return { json: async () => ({ success: true, data: { success: true } }) } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+
+    const initial = { success: true, data: { name: "alpha", entries: [existing], online: true, status: "idle" } };
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "hello";
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    await act(() => { btn.click(); }, 50);
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+
+    const push = (entries: any[]) => {
+      sse.onmessage({ data: JSON.stringify({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } }) });
+    };
+    // The pre-existing "hello" sits before the optimistic send's baseCount.
+    await act(() => { push([existing]); }, 10);
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+
+    await act(() => { push([existing, { role: "user", text: "hello" }]); }, 10);
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+  });
+
   it("POST failure shows failed status and retry button", async () => {
     // @ts-ignore
     globalThis.fetch = mock(async (url: string) => {
@@ -171,6 +276,45 @@ describe("SessionView optimistic updates", () => {
     expect(opt).toBeTruthy();
     expect(opt?.textContent).toContain("failed");
     expect(container.querySelector("[data-optimistic] button")).toBeTruthy();
+  });
+
+  it("passes the uploaded image with the message and clears it only on success", async () => {
+    const sentBodies: any[] = [];
+    let talkOk = false;
+    globalThis.fetch = mock(async (url: string, init?: any) => {
+      if (String(url).includes("/my/api/upload")) {
+        return { ok: true, json: async () => ({ success: true, path: "/tmp/uploads/a.png" }) } as any;
+      }
+      if (String(url).includes("/my/api/talk")) {
+        sentBodies.push(JSON.parse(init.body));
+        return { json: async () => talkOk
+          ? { success: true, data: { success: true } }
+          : { success: false, data: { success: false, message: "boom" } } } as any;
+      }
+      return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
+    });
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    await act();
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["x"], "a.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    const ChangeEvent = (fileInput.ownerDocument.defaultView as any).Event;
+    await act(() => { fileInput.dispatchEvent(new ChangeEvent("change", { bubbles: true })); }, 20);
+    expect(container.querySelector('img[alt="Uploaded image preview"]')).toBeTruthy();
+
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    input.value = "hello";
+    await act(() => { btn.click(); }, 50);
+    expect(sentBodies[0].message).toBe("hello");
+    expect(sentBodies[0].image).toBe("/tmp/uploads/a.png");
+    // Failed send keeps the image so the user can retry without re-uploading.
+    expect(container.querySelector('img[alt="Uploaded image preview"]')).toBeTruthy();
+
+    talkOk = true;
+    input.value = "hello again";
+    await act(() => { btn.click(); }, 50);
+    expect(container.querySelector('img[alt="Uploaded image preview"]')).toBeNull();
   });
 
   it("busy send does not regress", async () => {

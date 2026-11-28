@@ -91,6 +91,82 @@ function trimResult(text: string): string {
         `\n… truncated for display (${(text.length - MAX_RESULT_CHARS).toLocaleString()} more chars in the raw transcript)`;
 }
 
+const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const MARKDOWN_INFO_RE = /^(md|markdown)$/i;
+
+interface FenceFrame {
+  char: string;
+  len: number;
+  info: string;
+  start: number;
+  close: number;
+}
+
+/**
+ * Unwrap markdown wrappers around nested fences; lengthen other fences only
+ * when their content contains a same-char fence that would end them early.
+ */
+function normalizeNestedFences(text: string): string {
+  const lines = text.split("\n");
+  const frames: FenceFrame[] = [];
+  const outer: FenceFrame[] = [];
+  let lastNestedClose = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = FENCE_RE.exec(lines[i]!);
+    if (!m) continue;
+    const char = m[2]![0]!;
+    const len = m[2]!.length;
+    const info = m[3]!.trim();
+
+    if (!frames.length) {
+      const frame: FenceFrame = { char, len, info, start: i, close: -1 };
+      frames.push(frame);
+      outer.push(frame);
+      continue;
+    }
+    const top = frames[frames.length - 1]!;
+    if (char === top.char && len >= top.len && !info) {
+      frames.pop();
+      if (!frames.length) top.close = i;
+      else lastNestedClose = i;
+    } else if (info) {
+      frames.push({ char, len, info, start: i, close: -1 });
+    }
+  }
+
+  // An unclosed nested fence can consume the outer closer; if no later closer
+  // exists, that line closes the outer frame too.
+  if (frames.length === 1 && frames[0]!.close === -1 && lastNestedClose > frames[0]!.start) {
+    frames[0]!.close = lastNestedClose;
+  }
+
+  const out = lines.slice();
+  for (const frame of outer) {
+    if (frame.close === -1) continue;
+    let longest = 0;
+    let hasNested = false;
+    for (let i = frame.start + 1; i < frame.close; i++) {
+      const m = FENCE_RE.exec(lines[i]!);
+      if (!m) continue;
+      hasNested = true;
+      if (m[2]![0] === frame.char) longest = Math.max(longest, m[2]!.length);
+    }
+    if (MARKDOWN_INFO_RE.test(frame.info) && hasNested) {
+      out[frame.start] = "";
+      out[frame.close] = "";
+      continue;
+    }
+    if (longest < frame.len) continue;
+    const marker = frame.char.repeat(longest + 1);
+    for (const line of [frame.start, frame.close]) {
+      const m = FENCE_RE.exec(lines[line]!)!;
+      out[line] = m[1] + marker + m[3];
+    }
+  }
+  return out.join("\n");
+}
+
 /**
  * Render text as markdown HTML safely: markdown handles escaping per context
  * (code spans must show "<" as-is), then the output is sanitized so raw inline
@@ -98,7 +174,7 @@ function trimResult(text: string): string {
  * innerHTMLs the payload.
  */
 function mdHtml(text: string): string {
-  return sanitizeHtml(Bun.markdown.html(text));
+  return sanitizeHtml(Bun.markdown.html(normalizeNestedFences(text)));
 }
 
 /** Remove inline reasoning tags, keeping the visible text around them. */

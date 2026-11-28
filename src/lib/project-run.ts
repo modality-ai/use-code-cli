@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -47,6 +47,70 @@ export const ProjectRunArgsSchema = z.object({
 
 export type ProjectRunArgs = z.infer<typeof ProjectRunArgsSchema>;
 
+interface DetachedHostInput {
+  logPath: string;
+  cwd: string;
+  command: string;
+  resultPath: string;
+}
+
+export interface ProjectRunDeps {
+  spawnDetachedHost?: (input: DetachedHostInput) => Promise<{ jobId: string; pid: number }>;
+}
+
+function ptyHostEntry(): string {
+  const base = join(import.meta.dir, "../scripts/pty-host");
+  return existsSync(`${base}.ts`) ? `${base}.ts` : `${base}.js`;
+}
+
+async function waitForDetachedHost(resultPath: string): Promise<{ jobId: string; pid: number } | null> {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const started = JSON.parse(readFileSync(resultPath, "utf8"));
+      if (typeof started?.jobId === "string" && typeof started?.pid === "number") return started;
+    } catch { /* not ready yet */ }
+    await Bun.sleep(20);
+  }
+  return null;
+}
+
+async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: string; pid: number }> {
+  // A result left by an earlier run would be read as this run's startup signal.
+  try { unlinkSync(input.resultPath); } catch { /* no stale result */ }
+  const proc = Bun.spawn(
+    [process.execPath, ptyHostEntry(), input.logPath, input.cwd, input.command, input.resultPath],
+    {
+      cwd: input.cwd,
+      env: cleanEnv(),
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+      detached: true,
+    },
+  );
+  let stderr = "";
+  const reader = proc.stderr.getReader();
+  const capture = (async () => {
+    const decoder = new TextDecoder();
+    try {
+      while (stderr.length < 8192) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        stderr += decoder.decode(value);
+      }
+    } catch { /* host exited */ }
+  })();
+  try { proc.unref(); } catch { /* ignore */ }
+  const started = await waitForDetachedHost(input.resultPath);
+  try { await reader.cancel(); } catch { /* already closed */ }
+  await capture;
+  if (!started) {
+    const detail = stderr.trim();
+    throw new Error(`detached PTY host did not start${detail ? `: ${detail}` : ""}`);
+  }
+  return started;
+}
+
 function detachedResult(cwd: string, jobId: string, pid: number, log: string) {
   return {
     success: true as const,
@@ -56,7 +120,7 @@ function detachedResult(cwd: string, jobId: string, pid: number, log: string) {
   };
 }
 
-export async function runProjectCommand(args: ProjectRunArgs) {
+export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunDeps) {
   const targetRaw = args.project ?? args.target;
   const resolved = await resolveProject(targetRaw);
   if (!resolved.ok) {
@@ -130,26 +194,22 @@ export async function runProjectCommand(args: ProjectRunArgs) {
       return detachedResult(proj.cwd, jobId, proc.pid, logPath);
     }
 
-    const header =
-      `Command: ${command}\n` +
-      `Cwd: ${proj.cwd}\n` +
-      `StartedAt: ${new Date(startedAt).toISOString()}\n` +
-      `---\n`;
-    writeFileSync(logPath, header);
-
-    const proc = Bun.spawn(["script", "-q", "-a", logPath, "bash", "-lic", command], {
-      cwd: proj.cwd,
-      env: cleanEnv(),
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    try { proc.unref(); } catch { /* ignore */ }
-
-    const jobId = await registerJob(proc, logPath, { cwd: proj.cwd, command, background: true });
-    try { appendFileSync(logPath, `JobId: ${jobId}\n`); } catch { /* log write failure is non-fatal */ }
-
-    return detachedResult(proj.cwd, jobId, proc.pid, logPath);
+    const resultPath = `${logPath}.result.json`;
+    try {
+      const started = await (deps?.spawnDetachedHost ?? spawnDetachedHost)({
+        logPath,
+        cwd: proj.cwd,
+        command,
+        resultPath,
+      });
+      return detachedResult(proj.cwd, started.jobId, started.pid, logPath);
+    } catch (e) {
+      return {
+        success: false,
+        message: `Failed to start detached PTY: ${String(e)}`,
+        data: { statusCode: 500 },
+      };
+    }
   }
 
   const chunks: Uint8Array[] = [];

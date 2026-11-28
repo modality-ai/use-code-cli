@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "../../../../lib/web/react-data";
+import MdContent from "../../../components/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
-import ChatInput from "./ChatInput";
+import ChatInput from "./ChatInput.client";
 import { prettyJson, tryPrettyJson } from "../../../../lib/output/json";
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
@@ -40,7 +41,9 @@ interface OptimisticEntry {
 }
 
 function normalizeText(v: unknown): string {
-  return String(v ?? "").trim().replace(/\s+/g, " ");
+  return String(v ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
 }
 
 interface BootProps {
@@ -61,7 +64,9 @@ export function label(e: Entry): string {
 export function decodeHtmlText(html: string): string {
   return html
     .replace(/<[^>]*>/g, " ")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
+    .replace(/&#(\d+);/g, (_, code: string) =>
+      String.fromCharCode(Number(code))
+    )
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -77,13 +82,20 @@ export function teaserOf(e: Entry): string {
 
 /** Shared lazy-fetch state for a fold: mounts its body on first open and
  *  fetches on demand when the payload wasn't shipped initially. */
-function useLazyFold(initialFetched: boolean, canFetch: boolean, doFetch: () => Promise<void>) {
+function useLazyFold(
+  initialFetched: boolean,
+  canFetch: boolean,
+  doFetch: () => Promise<void>
+) {
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fetched, setFetched] = useState(initialFetched);
   const fetchingRef = useRef(false);
   const run = useCallback(async () => {
-    if (!canFetch) { setFetched(true); return; }
+    if (!canFetch) {
+      setFetched(true);
+      return;
+    }
     if (fetchingRef.current) return;
     fetchingRef.current = true;
     setLoading(true);
@@ -96,14 +108,20 @@ function useLazyFold(initialFetched: boolean, canFetch: boolean, doFetch: () => 
       fetchingRef.current = false;
     }
   }, [canFetch, doFetch]);
-  const onToggle = useCallback(async (ev: any) => {
-    if (!ev.currentTarget.open) return;
-    setLoaded(true);
-    if (fetched) return;
-    if (!canFetch) { setFetched(true); return; }
-    await run();
-    setFetched(true);
-  }, [fetched, canFetch, run]);
+  const onToggle = useCallback(
+    async (ev: any) => {
+      if (!ev.currentTarget.open) return;
+      setLoaded(true);
+      if (fetched) return;
+      if (!canFetch) {
+        setFetched(true);
+        return;
+      }
+      await run();
+      setFetched(true);
+    },
+    [fetched, canFetch, run]
+  );
   const refetch = useCallback(async () => {
     if (loading || !canFetch) return;
     await run();
@@ -116,11 +134,15 @@ function useLazyFold(initialFetched: boolean, canFetch: boolean, doFetch: () => 
 function ToolFold({ tool, sessionName }: { tool: any; sessionName?: string }) {
   const [input, setInput] = useState<any>(tool.input);
   const [result, setResult] = useState<string | undefined>(tool.result);
-  const [resultHtml, setResultHtml] = useState<string | undefined>(tool.resultHtml);
+  const [resultHtml, setResultHtml] = useState<string | undefined>(
+    tool.resultHtml
+  );
   const canFetch = !!(tool.id && sessionName);
   const fetchResult = useCallback(async () => {
     if (!tool.id || !sessionName) return;
-    const r = await fetch(`/my/api/session/tool-result?name=${encodeURIComponent(sessionName)}&toolId=${encodeURIComponent(tool.id)}`);
+    const r = await fetch(
+      `/my/api/session/tool-result?name=${encodeURIComponent(sessionName)}&toolId=${encodeURIComponent(tool.id)}`
+    );
     const d = await r.json();
     if (d?.success) {
       setInput(d.input);
@@ -128,17 +150,18 @@ function ToolFold({ tool, sessionName }: { tool: any; sessionName?: string }) {
       setResultHtml(d.resultHtml);
     }
   }, [tool.id, sessionName]);
-  const { loaded, loading, fetched, setFetched, onToggle, refetch } = useLazyFold(
-    !!(tool.input || tool.result || tool.resultHtml),
-    canFetch,
-    fetchResult,
-  );
+  const { loaded, loading, fetched, setFetched, onToggle, refetch } =
+    useLazyFold(
+      !!(tool.input || tool.result || tool.resultHtml),
+      canFetch,
+      fetchResult
+    );
   useEffect(() => {
     if (tool.input || tool.result || tool.resultHtml) setFetched(true);
   }, [tool.input, tool.result, tool.resultHtml]);
   return (
     <details
-      className="pl-4 mt-1 border border-border rounded-sm p-2"
+      className="border-border mt-1 rounded-sm border p-2 pl-4"
       onToggle={onToggle}
     >
       <summary>CLICK TO SEE {tool.name || "tool"}</summary>
@@ -149,43 +172,63 @@ function ToolFold({ tool, sessionName }: { tool: any; sessionName?: string }) {
               type="button"
               onClick={refetch}
               disabled={loading}
-              className="text-xs text-text-muted border border-border rounded-sm px-2 py-0.5 mt-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="text-text-muted border-border mt-1 cursor-pointer rounded-sm border px-2 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? "Updating…" : "Update"}
             </button>
           )}
           {(() => {
             const tname = String(tool?.name || "").toLowerCase();
-            const isDiffTool = tname === "write" || tname === "edit" || tname === "read";
+            const isDiffTool =
+              tname === "write" || tname === "edit" || tname === "read";
             if (isDiffTool) {
               return (
                 <>
-                  {loading && <div className="text-text-muted text-xs mt-1">Loading…</div>}
-                  {!loading && (resultHtml ? (
-                    // resultHtml is trusted server-generated content (tool output
-                    // rendered as HTML by the server-side transcript parser), not
-                    // user input — no sanitization needed.
-                    <div className="lazy-body max-h-96 overflow-y-auto" dangerouslySetInnerHTML={{ __html: resultHtml }} />
-                  ) : null)}
+                  {loading && (
+                    <div className="text-text-muted mt-1 text-xs">Loading…</div>
+                  )}
+                  {!loading &&
+                    (resultHtml ? (
+                      // resultHtml is trusted server-generated content (tool output
+                      // rendered as HTML by the server-side transcript parser), not
+                      // user input — no sanitization needed.
+                      <div
+                        className="lazy-body max-h-96 overflow-y-auto"
+                        dangerouslySetInnerHTML={{ __html: resultHtml }}
+                      />
+                    ) : null)}
                 </>
               );
             }
             return (
               <>
-                <pre className="whitespace-pre-wrap text-xs mt-1">
+                <pre className="mt-1 text-xs whitespace-pre-wrap">
                   {input != null ? prettyJson(input) : ""}
                 </pre>
-                {loading && <div className="text-text-muted text-xs mt-1">Loading…</div>}
-                {!loading && (resultHtml ? (
-                  <div className="lazy-body max-h-96 overflow-y-auto" dangerouslySetInnerHTML={{ __html: resultHtml }} />
-                ) : result ? (() => {
-                  const pretty = tryPrettyJson(result);
-                  return (
-                    <pre className={(pretty ? "json " : "") + "whitespace-pre-wrap text-xs mt-1"}>
-                      {pretty ?? String(result)}
-                    </pre>
-                  );
-                })() : null)}
+                {loading && (
+                  <div className="text-text-muted mt-1 text-xs">Loading…</div>
+                )}
+                {!loading &&
+                  (resultHtml ? (
+                    <div
+                      className="lazy-body max-h-96 overflow-y-auto"
+                      dangerouslySetInnerHTML={{ __html: resultHtml }}
+                    />
+                  ) : result ? (
+                    (() => {
+                      const pretty = tryPrettyJson(result);
+                      return (
+                        <pre
+                          className={
+                            (pretty ? "json " : "") +
+                            "mt-1 text-xs whitespace-pre-wrap"
+                          }
+                        >
+                          {pretty ?? String(result)}
+                        </pre>
+                      );
+                    })()
+                  ) : null)}
               </>
             );
           })()}
@@ -212,16 +255,13 @@ function ThinkingFold({
   const fetchThinking = useCallback(async () => {
     if (entryId === undefined || !sessionName) return;
     const r = await fetch(
-      `/my/api/session/thinking?name=${encodeURIComponent(sessionName)}&index=${entryId}`,
+      `/my/api/session/thinking?name=${encodeURIComponent(sessionName)}&index=${entryId}`
     );
     const d = await r.json();
     if (d?.success) setContent(d.thinking);
   }, [entryId, sessionName]);
-  const { loaded, loading, fetched, setFetched, onToggle, refetch } = useLazyFold(
-    thinking !== undefined,
-    canFetch,
-    fetchThinking,
-  );
+  const { loaded, loading, fetched, setFetched, onToggle, refetch } =
+    useLazyFold(thinking !== undefined, canFetch, fetchThinking);
   // Keep content in sync if the thinking prop arrives/changes after mount.
   useEffect(() => {
     if (thinking !== undefined) {
@@ -231,7 +271,7 @@ function ThinkingFold({
   }, [thinking]);
   return (
     <details
-      className="pl-4 mt-1 border border-border rounded-sm p-2"
+      className="border-border mt-1 rounded-sm border p-2 pl-4"
       data-entry-id={entryId}
       onToggle={onToggle}
     >
@@ -243,14 +283,16 @@ function ThinkingFold({
               type="button"
               onClick={refetch}
               disabled={loading}
-              className="text-xs text-text-muted border border-border rounded-sm px-2 py-0.5 mt-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="text-text-muted border-border mt-1 cursor-pointer rounded-sm border px-2 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? "Updating…" : "Update"}
             </button>
           )}
-          {loading && <div className="text-text-muted text-xs mt-1">Loading…</div>}
+          {loading && (
+            <div className="text-text-muted mt-1 text-xs">Loading…</div>
+          )}
           {!loading && content !== undefined && (
-            <pre className="whitespace-pre-wrap text-xs mt-1">{content}</pre>
+            <pre className="mt-1 text-xs whitespace-pre-wrap">{content}</pre>
           )}
         </>
       )}
@@ -260,12 +302,20 @@ function ThinkingFold({
 
 /** Entry payload: body + tool folds, shared by the transcript and the
     context chip's expand panel (must never change outer layout). */
-function EntryBody({ e, sessionName, entryId }: { e: Entry; sessionName?: string; entryId?: number }) {
+function EntryBody({
+  e,
+  sessionName,
+  entryId,
+}: {
+  e: Entry;
+  sessionName?: string;
+  entryId?: number;
+}) {
   const showThinking = e.hasThinking === true || e.thinking !== undefined;
   return (
     <>
       {e.html ? (
-        <div className="entry-body pl-4 md-content max-w-none" dangerouslySetInnerHTML={{ __html: e.html }} />
+        <MdContent html={e.html} className="entry-body md-content max-w-none pl-4" />
       ) : e.text ? (
         <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
       ) : null}
@@ -278,7 +328,10 @@ function EntryBody({ e, sessionName, entryId }: { e: Entry; sessionName?: string
         />
       )}
 
-      {Array.isArray(e.tools) && e.tools.map((t, i) => <ToolFold key={i} tool={t} sessionName={sessionName} />)}
+      {Array.isArray(e.tools) &&
+        e.tools.map((t, i) => (
+          <ToolFold key={i} tool={t} sessionName={sessionName} />
+        ))}
     </>
   );
 }
@@ -288,10 +341,27 @@ function EntryBody({ e, sessionName, entryId }: { e: Entry; sessionName?: string
  * heights, no sticky, no collapse) — the pinned context indicator lives in
  * the container's sticky bar below.
  */
-function Entry({ e, sessionName, entryId }: { e: Entry; sessionName?: string; entryId?: number }) {
+function Entry({
+  e,
+  sessionName,
+  entryId,
+}: {
+  e: Entry;
+  sessionName?: string;
+  entryId?: number;
+}) {
   return (
     <div className="mb-sm entry" data-role={e.role || ""}>
-      <div className={"relative font-semibold " + (e.role === "user" ? " text-accent-collaboration" : e.role === "system" ? " text-text-muted italic" : " text-text-primary")}>
+      <div
+        className={
+          "relative font-semibold " +
+          (e.role === "user"
+            ? " text-accent-collaboration"
+            : e.role === "system"
+              ? " text-text-muted italic"
+              : " text-text-primary")
+        }
+      >
         {label(e)}
       </div>
       <EntryBody e={e} sessionName={sessionName} entryId={entryId} />
@@ -306,13 +376,29 @@ function Entry({ e, sessionName, entryId }: { e: Entry; sessionName?: string; en
  */
 export const BAR_BAND = 34; // px — reserved layout space, matches the bar's height
 
-export function updateBar(root: HTMLElement | null, entries: Entry[], last: BarState): BarState {
+export function updateBar(
+  root: HTMLElement | null,
+  entries: Entry[],
+  last: BarState
+): BarState {
   if (!root) return null;
   // Throttle guard: skip DOM reads entirely when scroll position is unchanged
   // since the last pass (common during momentum/programmatic no-ops).
   const scrollY = typeof window !== "undefined" ? window.scrollY : 0;
-  const cache = (root as any).__barCache || ((root as any).__barCache = { scrollY: -1, els: null as NodeList | null, len: -1, entries: null as Entry[] | null });
-  if (cache.scrollY === scrollY && cache.len === entries.length && cache.entries === entries) return last;
+  const cache =
+    (root as any).__barCache ||
+    ((root as any).__barCache = {
+      scrollY: -1,
+      els: null as NodeList | null,
+      len: -1,
+      entries: null as Entry[] | null,
+    });
+  if (
+    cache.scrollY === scrollY &&
+    cache.len === entries.length &&
+    cache.entries === entries
+  )
+    return last;
   cache.scrollY = scrollY;
   // The page (viewport) is the scroll container, so an entry is "fully
   // scrolled past" once its bottom is at/above the viewport top.
@@ -331,9 +417,16 @@ export function updateBar(root: HTMLElement | null, entries: Entry[], last: BarS
     // offsetTop/offsetHeight avoid forced layout (getBoundingClientRect).
     if (el.offsetTop + el.offsetHeight <= scrollY + edge) candidate = i;
   }
-  const picked: Entry | undefined = candidate >= 0 ? entries[candidate] : undefined;
-  const next: BarState = picked ? { index: candidate, teaser: teaserOf(picked) } : null;
-  if ((next?.index ?? -1) === (last?.index ?? -1) && (next?.teaser ?? "") === (last?.teaser ?? "")) return last;
+  const picked: Entry | undefined =
+    candidate >= 0 ? entries[candidate] : undefined;
+  const next: BarState = picked
+    ? { index: candidate, teaser: teaserOf(picked) }
+    : null;
+  if (
+    (next?.index ?? -1) === (last?.index ?? -1) &&
+    (next?.teaser ?? "") === (last?.teaser ?? "")
+  )
+    return last;
   return next;
 }
 
@@ -341,7 +434,10 @@ export function updateBar(root: HTMLElement | null, entries: Entry[], last: BarS
 // the consolidated window.__REACT_DATA__ object; the server render reads the
 // same values via props.
 function readBoot(props: BootProps): BootProps {
-  const injected = typeof window !== "undefined" ? window.__REACT_DATA__?.sessionView : undefined;
+  const injected =
+    typeof window !== "undefined"
+      ? window.__REACT_DATA__?.sessionView
+      : undefined;
   return injected ?? props;
 }
 
@@ -351,17 +447,31 @@ export default function SessionView(props: BootProps) {
   const initial = boot.current.initial ?? null;
 
   const [entries, setEntries] = useState<Entry[]>(() =>
-    initial?.success && Array.isArray(initial.data?.entries) ? initial.data.entries : [],
+    initial?.success && Array.isArray(initial.data?.entries)
+      ? initial.data.entries
+      : []
   );
-  const [meta, setMeta] = useState<{ success: boolean; online: boolean; status: string | null; waitingFor?: string | null }>(() =>
+  const [meta, setMeta] = useState<{
+    success: boolean;
+    online: boolean;
+    status: string | null;
+    waitingFor?: string | null;
+  }>(() =>
     initial?.success
-      ? { success: true, online: initial.data?.online !== false, status: (initial.data?.status as string | null) || "idle", waitingFor: (initial.data?.waitingFor as string | null) || null }
-      : { success: false, online: false, status: "idle", waitingFor: null },
+      ? {
+          success: true,
+          online: initial.data?.online !== false,
+          status: (initial.data?.status as string | null) || "idle",
+          waitingFor: (initial.data?.waitingFor as string | null) || null,
+        }
+      : { success: false, online: false, status: "idle", waitingFor: null }
   );
   const [chatStatus, setChatStatus] = useState("");
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
-  const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
   // Clear any pending optimistic fallback timers on unmount to avoid state
   // updates after the component is gone.
   useEffect(() => {
@@ -376,8 +486,14 @@ export default function SessionView(props: BootProps) {
   const [resuming, setResuming] = useState(false);
   // A SIGSTOP'd session is reported as idle by the server; seed the paused
   // flag from that so the resume control survives a page reload.
-  const [paused, setPaused] = useState(() => !!initial?.success && initial.data?.stopped === true);
+  const [paused, setPaused] = useState(
+    () => !!initial?.success && initial.data?.stopped === true
+  );
   const [reconnecting, setReconnecting] = useState(false);
+  // A submitted message writes to the transcript via appendPrompt, which makes
+  // SSE push an unchanged snapshot. Track the send so that push cannot clear
+  // the optimistic "reconnecting" state before the POST itself finishes.
+  const pendingSendRef = useRef(false);
 
   const contentRef = useRef<HTMLDivElement>(null);
   const bottomBarRef = useRef<HTMLDivElement>(null);
@@ -399,30 +515,46 @@ export default function SessionView(props: BootProps) {
   const liveRef = useRef(true);
 
   const applyMeta = (d: any) => {
-    setReconnecting(false);
     // Only the session API carries `stopped`; SSE pushes omit it, so leave the
     // paused flag alone when the field is absent.
     if (typeof d.data?.stopped === "boolean") setPaused(d.data.stopped);
-    setMeta(d.success ? { success: true, online: d.data?.online !== false, status: (d.data?.status as string | null) || "idle", waitingFor: (d.data?.waitingFor as string | null) || null } : { success: false, online: false, status: "idle", waitingFor: null });
+    setMeta(
+      d.success
+        ? {
+            success: true,
+            online: d.data?.online !== false,
+            status: (d.data?.status as string | null) || "idle",
+            waitingFor: (d.data?.waitingFor as string | null) || null,
+          }
+        : { success: false, online: false, status: "idle", waitingFor: null }
+    );
+    // A successful meta refresh proves connectivity even if SSE never recovers.
+    if (!pendingSendRef.current) setReconnecting(false);
   };
 
   const reconcileOptimistic = (next: Entry[]) => {
-    setOptimistic((prev) => prev.filter((o) => {
-      // Only treat a server entry as the authoritative counterpart if it
-      // appears at/after the position the transcript had when we sent (sentAt
-      // ordering guard): otherwise a pre-existing identical user message would
-      // incorrectly evict an optimistic item that has not yet been persisted.
-      const matched = next.some((e: Entry, idx: number) => {
-        if (e?.role !== "user") return false;
-        if (normalizeText(e.text ?? e.html) !== normalizeText(o.text)) return false;
-        return idx >= (o.baseCount ?? 0);
-      });
-      if (matched) {
-        const t = optimisticTimers.current.get(o.localId);
-        if (t) { clearTimeout(t); optimisticTimers.current.delete(o.localId); }
-      }
-      return !matched;
-    }));
+    setOptimistic((prev) =>
+      prev.filter((o) => {
+        // Only treat a server entry as the authoritative counterpart if it
+        // appears at/after the position the transcript had when we sent (sentAt
+        // ordering guard): otherwise a pre-existing identical user message would
+        // incorrectly evict an optimistic item that has not yet been persisted.
+        const matched = next.some((e: Entry, idx: number) => {
+          if (e?.role !== "user") return false;
+          if (normalizeText(e.text ?? e.html) !== normalizeText(o.text))
+            return false;
+          return idx >= (o.baseCount ?? 0);
+        });
+        if (matched) {
+          const t = optimisticTimers.current.get(o.localId);
+          if (t) {
+            clearTimeout(t);
+            optimisticTimers.current.delete(o.localId);
+          }
+        }
+        return !matched;
+      })
+    );
   };
 
   const applyEntries = (d: any) => {
@@ -451,7 +583,9 @@ export default function SessionView(props: BootProps) {
     let retry: ReturnType<typeof setTimeout> | null = null;
     let retryDelay = 1000;
     const connect = () => {
-      es = new EventSource("/my/api/session/events?name=" + encodeURIComponent(name));
+      es = new EventSource(
+        "/my/api/session/events?name=" + encodeURIComponent(name)
+      );
       es.onmessage = (ev: MessageEvent) => {
         if (!liveRef.current) return;
         retryDelay = 1000;
@@ -467,7 +601,7 @@ export default function SessionView(props: BootProps) {
               reconcileOptimistic(next);
             }
             applyMeta(d);
-            setReconnecting(false);
+            if (!pendingSendRef.current) setReconnecting(false);
           }
         } catch {}
       };
@@ -477,7 +611,8 @@ export default function SessionView(props: BootProps) {
         if (es && es.readyState === EventSource.CLOSED) {
           es.close();
           if (retry) clearTimeout(retry);
-          const delay = Math.min(retryDelay, 30000) + Math.floor(Math.random() * 250);
+          const delay =
+            Math.min(retryDelay, 30000) + Math.floor(Math.random() * 250);
           retry = setTimeout(connect, delay);
           retryDelay = Math.min(retryDelay * 2, 30000);
         }
@@ -510,7 +645,8 @@ export default function SessionView(props: BootProps) {
       raf = scheduleFrame(run);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    if (liveRef.current) setBar((b) => updateBar(contentRef.current, entries, b));
+    if (liveRef.current)
+      setBar((b) => updateBar(contentRef.current, entries, b));
     return () => {
       window.removeEventListener("scroll", onScroll);
       if (raf) cancelFrame(raf);
@@ -586,8 +722,8 @@ export default function SessionView(props: BootProps) {
   const stateText = reconnecting
     ? "🔄 reconnecting…"
     : !meta.success
-    ? "⚠️ unavailable"
-    : `${statusEmoji(meta.status || "idle")} ${meta.status || "idle"}${meta.status === "waiting" && meta.waitingFor ? " — " + meta.waitingFor : ""} · ${onlineEmoji(meta.online)} ${meta.online ? "active" : "offline"}`;
+      ? "⚠️ unavailable"
+      : `${statusEmoji(meta.status || "idle")} ${meta.status || "idle"}${meta.status === "waiting" && meta.waitingFor ? " — " + meta.waitingFor : ""} · ${onlineEmoji(meta.online)} ${meta.online ? "active" : "offline"}`;
   const chatOpen = meta.success && meta.online;
 
   // A session that becomes busy/waiting again is no longer in the paused state.
@@ -598,16 +734,28 @@ export default function SessionView(props: BootProps) {
   const sendMessage = async (rawText: string) => {
     const text = String(rawText || "").trim();
     if (!text || sending) return;
-    const localId = "optimistic-" + (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+    const localId =
+      "optimistic-" +
+      (typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + Math.random());
     const baseCount = entriesRef.current.length;
-    setOptimistic((prev) => [...prev, { localId, text, baseCount, status: "sending" }]);
-    // Optimistically flag reconnecting until the next SSE server update arrives.
-    // Keep the mobile perf guard: don't flip state while the view is frozen.
-    if (liveRef.current) setReconnecting(true);
+    setOptimistic((prev) => [
+      ...prev,
+      { localId, text, baseCount, status: "sending" },
+    ]);
+    // Optimistically flag reconnecting until the send finishes. Keep the mobile
+    // perf guard: don't flip state while the view is frozen.
+    if (liveRef.current) {
+      pendingSendRef.current = true;
+      setReconnecting(true);
+    }
     const input = chatRef.current;
     if (input) input.value = "";
     setSendCount((n) => n + 1);
-    try { window.scrollTo({ top: document.documentElement.scrollHeight }); } catch {}
+    try {
+      window.scrollTo({ top: document.documentElement.scrollHeight });
+    } catch {}
     setSending(true);
     try {
       // A paused (SIGSTOP'd) session cannot accept input until it is
@@ -621,28 +769,48 @@ export default function SessionView(props: BootProps) {
       const r = await fetch("/my/api/talk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, message: text, image: uploadedImage || undefined }),
+        body: JSON.stringify({
+          name,
+          message: text,
+          image: uploadedImage || undefined,
+        }),
       });
       const d = await r.json();
       const inner = d?.data;
       if (d.success && inner?.success !== false) {
         setChatStatus("sent");
         setUploadedImage(null);
-        setOptimistic((prev) => prev.map((o) => (o.localId === localId ? { ...o, status: "sent" } : o)));
+        setOptimistic((prev) =>
+          prev.map((o) =>
+            o.localId === localId ? { ...o, status: "sent" } : o
+          )
+        );
         // Fallback: clear a sent optimistic item after 30s if server batch never matches.
         const timer = setTimeout(() => {
-          setOptimistic((prev) => prev.filter((o) => !(o.localId === localId && o.status === "sent")));
+          setOptimistic((prev) =>
+            prev.filter((o) => !(o.localId === localId && o.status === "sent"))
+          );
           optimisticTimers.current.delete(localId);
         }, 30000);
         optimisticTimers.current.set(localId, timer);
       } else {
         setChatStatus("error: " + (inner?.message || d.error || "failed"));
-        setOptimistic((prev) => prev.map((o) => (o.localId === localId ? { ...o, status: "failed" } : o)));
+        setOptimistic((prev) =>
+          prev.map((o) =>
+            o.localId === localId ? { ...o, status: "failed" } : o
+          )
+        );
       }
     } catch (e) {
       setChatStatus("error: " + String(e));
-      setOptimistic((prev) => prev.map((o) => (o.localId === localId ? { ...o, status: "failed" } : o)));
+      setOptimistic((prev) =>
+        prev.map((o) =>
+          o.localId === localId ? { ...o, status: "failed" } : o
+        )
+      );
     } finally {
+      pendingSendRef.current = false;
+      setReconnecting(false);
       setSending(false);
     }
   };
@@ -657,7 +825,10 @@ export default function SessionView(props: BootProps) {
     const item = optimistic.find((o) => o.localId === localId);
     if (!item) return;
     const t = optimisticTimers.current.get(localId);
-    if (t) { clearTimeout(t); optimisticTimers.current.delete(localId); }
+    if (t) {
+      clearTimeout(t);
+      optimisticTimers.current.delete(localId);
+    }
     setOptimistic((prev) => prev.filter((o) => o.localId !== localId));
     await sendMessage(item.text);
   };
@@ -677,10 +848,17 @@ export default function SessionView(props: BootProps) {
         setPaused(true);
         setChatStatus("paused (frozen)");
         try {
-          const metaRes = await fetch("/my/api/session?statusOnly=1&name=" + encodeURIComponent(name));
+          const metaRes = await fetch(
+            "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
+          );
           const metaJson = await metaRes.json();
           if (metaJson?.success) {
-            setMeta({ success: true, online: metaJson.data?.online !== false, status: (metaJson.data?.status as string | null) || "idle", waitingFor: (metaJson.data?.waitingFor as string | null) || null });
+            setMeta({
+              success: true,
+              online: metaJson.data?.online !== false,
+              status: (metaJson.data?.status as string | null) || "idle",
+              waitingFor: (metaJson.data?.waitingFor as string | null) || null,
+            });
             setPaused(metaJson.data?.stopped === true);
           }
         } catch {}
@@ -718,13 +896,21 @@ export default function SessionView(props: BootProps) {
     }
   };
 
-  const barEntry: Entry | undefined = bar && barOpen === bar.index ? entries[bar.index] : undefined;
+  const barEntry: Entry | undefined =
+    bar && barOpen === bar.index ? entries[bar.index] : undefined;
 
   return (
     <div ref={contentRef} className="p-3">
-      <div className="flex items-center gap-3 mb-md">
-        <a href="/my/sessions" className="text-xs text-accent-collaboration hover:underline">← Back to sessions</a>
-        <h1 className="text-2xl font-semibold font-display">{(initial?.data?.name as string | undefined) || name || "Session"}</h1>
+      <div className="mb-md flex items-center gap-3">
+        <a
+          href="/my/sessions"
+          className="text-accent-collaboration text-xs hover:underline"
+        >
+          ← Back to sessions
+        </a>
+        <h1 className="font-display text-2xl font-semibold">
+          {(initial?.data?.name as string | undefined) || name || "Session"}
+        </h1>
       </div>
       <div
         id="context-bar"
@@ -732,26 +918,42 @@ export default function SessionView(props: BootProps) {
         tabIndex={bar ? 0 : -1}
         aria-expanded={barOpen === bar?.index}
         aria-label={bar ? `Pinned message: ${bar.teaser}` : "Pinned message"}
-        className="sticky top-0 z-10 flex items-baseline gap-2 h-8 bg-surface text-sm cursor-pointer shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+        className="bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
         style={{ visibility: bar ? "visible" : "hidden" }}
-        onClick={() => setBarOpen((i) => (bar && i === bar.index ? null : bar?.index ?? null))}
+        onClick={() =>
+          setBarOpen((i) =>
+            bar && i === bar.index ? null : (bar?.index ?? null)
+          )
+        }
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            setBarOpen((i) => (bar && i === bar.index ? null : bar?.index ?? null));
+            setBarOpen((i) =>
+              bar && i === bar.index ? null : (bar?.index ?? null)
+            );
           }
         }}
       >
-        <span className="shrink-0 font-semibold text-accent-collaboration">❯ You</span>
-        <span className="flex-1 min-w-0 truncate font-normal text-text-muted">{bar ? bar.teaser : " "}</span>
+        <span className="text-accent-collaboration shrink-0 font-semibold">
+          ❯ You
+        </span>
+        <span className="text-text-muted min-w-0 flex-1 truncate font-normal">
+          {bar ? bar.teaser : " "}
+        </span>
         {barEntry && (
           <div
-            className="absolute left-0 right-0 top-full z-30 mt-1 overflow-auto border border-border rounded-sm bg-surface p-3 shadow-md"
+            className="border-border bg-surface absolute top-full right-0 left-0 z-30 mt-1 overflow-auto rounded-sm border p-3 shadow-md"
             style={{ maxHeight: "50vh" }}
             onClick={(ev) => ev.stopPropagation()}
           >
-            <div className="mb-1 text-xs text-text-muted uppercase tracking-wide">pinned message</div>
-            <EntryBody e={barEntry} sessionName={name} entryId={barEntry?.id ?? bar?.index} />
+            <div className="text-text-muted mb-1 text-xs tracking-wide uppercase">
+              pinned message
+            </div>
+            <EntryBody
+              e={barEntry}
+              sessionName={name}
+              entryId={barEntry?.id ?? bar?.index}
+            />
           </div>
         )}
       </div>
@@ -759,15 +961,38 @@ export default function SessionView(props: BootProps) {
         <p className="text-text-muted">Loading session transcript...</p>
       ) : (
         <>
-          {entries.map((e, i) => <Entry key={i} e={e} sessionName={name} entryId={e.id ?? i} />)}
+          {entries.map((e, i) => (
+            <Entry key={i} e={e} sessionName={name} entryId={e.id ?? i} />
+          ))}
           {optimistic.map((o) => (
-            <div key={o.localId} className={"mb-sm entry " + (o.status === "failed" ? "opacity-100" : "opacity-60")} data-role="user" data-optimistic={o.localId}>
-              <div className="relative font-semibold text-accent-collaboration">
-                ❯ You <span className="text-xs text-text-muted ml-2">{o.status === "sending" ? "sending…" : o.status === "sent" ? "sent" : "failed"}</span>
+            <div
+              key={o.localId}
+              className={
+                "mb-sm entry " +
+                (o.status === "failed" ? "opacity-100" : "opacity-60")
+              }
+              data-role="user"
+              data-optimistic={o.localId}
+            >
+              <div className="text-accent-collaboration relative font-semibold">
+                ❯ You{" "}
+                <span className="text-text-muted ml-2 text-xs">
+                  {o.status === "sending"
+                    ? "sending…"
+                    : o.status === "sent"
+                      ? "sent"
+                      : "failed"}
+                </span>
               </div>
-              <div className="entry-body pl-4 whitespace-pre-wrap">{o.text}</div>
+              <div className="entry-body pl-4 whitespace-pre-wrap">
+                {o.text}
+              </div>
               {o.status === "failed" && (
-                <button type="button" className="ml-4 mt-1 text-xs text-accent-collaboration border border-border rounded-sm px-2 py-0.5 cursor-pointer" onClick={() => retryOptimistic(o.localId)}>
+                <button
+                  type="button"
+                  className="text-accent-collaboration border-border mt-1 ml-4 cursor-pointer rounded-sm border px-2 py-0.5 text-xs"
+                  onClick={() => retryOptimistic(o.localId)}
+                >
                   retry
                 </button>
               )}
@@ -777,59 +1002,74 @@ export default function SessionView(props: BootProps) {
       )}
       <div
         ref={bottomBarRef}
-        className="flex flex-col gap-2 fixed bottom-0 left-0 right-0 z-20 bg-surface p-2"
-        style={{ paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))" }}
+        className="bg-surface fixed right-0 bottom-0 left-0 z-20 flex flex-col gap-2 p-2"
+        style={{
+          paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))",
+        }}
         role="region"
         aria-label="Session controls"
       >
-        <div className="flex items-center gap-1" role="toolbar" aria-label="Session scroll controls">
-        <label className="flex items-center gap-1.5 min-h-11 px-1 text-xs text-text-muted cursor-pointer rounded-lg focus-within:ring-2 focus-within:ring-accent-collaboration/25">
-          <input
-            id="autoscroll"
-            ref={autoscrollRef}
-            type="checkbox"
-            defaultChecked
-            onChange={() => {
-              const sc = autoscrollRef.current;
-              liveRef.current = !sc || sc.checked;
-              if (liveRef.current) catchUp();
-            }}
-          />
-          Auto-scroll to bottom
-        </label>
-        <button
-          type="button"
-          id="scroll-top"
-          aria-label="Scroll to top"
-          className="min-h-11 px-3 text-xs text-text-muted border border-border rounded-lg cursor-pointer hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-          onClick={() => window.scrollTo({ top: 0 })}
+        <div
+          className="flex items-center gap-1"
+          role="toolbar"
+          aria-label="Session scroll controls"
         >
-          ↑ Top
-        </button>
-        <button
-          type="button"
-          id="scroll-bottom"
-          aria-label="Scroll to bottom"
-          className="min-h-11 px-3 text-xs text-text-muted border border-border rounded-lg cursor-pointer hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-          onClick={() => window.scrollTo({ top: document.documentElement.scrollHeight })}
-        >
-          ↓ Bottom
-        </button>
-        <span id="session-state" role="status" aria-live="polite" className="text-xs text-text-muted ml-auto whitespace-nowrap">{stateText}</span>
+          <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-xs focus-within:ring-2">
+            <input
+              id="autoscroll"
+              ref={autoscrollRef}
+              type="checkbox"
+              defaultChecked
+              onChange={() => {
+                const sc = autoscrollRef.current;
+                liveRef.current = !sc || sc.checked;
+                if (liveRef.current) catchUp();
+              }}
+            />
+            Auto-scroll to bottom
+          </label>
+          <button
+            type="button"
+            id="scroll-top"
+            aria-label="Scroll to top"
+            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration min-h-11 cursor-pointer rounded-lg border px-3 text-xs focus-visible:ring-2 focus-visible:outline-none"
+            onClick={() => window.scrollTo({ top: 0 })}
+          >
+            ↑ Top
+          </button>
+          <button
+            type="button"
+            id="scroll-bottom"
+            aria-label="Scroll to bottom"
+            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration min-h-11 cursor-pointer rounded-lg border px-3 text-xs focus-visible:ring-2 focus-visible:outline-none"
+            onClick={() =>
+              window.scrollTo({ top: document.documentElement.scrollHeight })
+            }
+          >
+            ↓ Bottom
+          </button>
+          <span
+            id="session-state"
+            role="status"
+            aria-live="polite"
+            className="text-text-muted ml-auto text-xs whitespace-nowrap"
+          >
+            {stateText}
+          </span>
         </div>
-      <ChatInput
-        chatOpen={chatOpen}
-        chatRef={chatRef}
-        chatStatus={chatStatus}
-        sending={sending}
-        busy={meta.status === "busy"}
-        uploadedImage={uploadedImage}
-        onImageChange={setUploadedImage}
-        onSend={send}
-        onPause={pause}
-        resetSignal={sendCount}
-      />
-    </div>
+        <ChatInput
+          chatOpen={chatOpen}
+          chatRef={chatRef}
+          chatStatus={chatStatus}
+          sending={sending}
+          busy={meta.status === "busy"}
+          uploadedImage={uploadedImage}
+          onImageChange={setUploadedImage}
+          onSend={send}
+          onPause={pause}
+          resetSignal={sendCount}
+        />
+      </div>
     </div>
   );
 }

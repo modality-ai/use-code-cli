@@ -1,6 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { sessionsCommand } from "../sessions";
 import { sessionCommand } from "../session";
+import { formatTime } from "../../../lib/output/format";
 import type { SessionsArgs } from "../sessions";
 
 describe("sessions", () => {
@@ -156,5 +157,48 @@ describe("sessions", () => {
     expect(table).toContain("approvable");
     expect(table).toContain("pty-1-42007");
     expect(table).toContain("use-code-cli approve pty-1-42007");
+  });
+
+  it("shows each searched session's update time in machine-local time under the table", async () => {
+    const updatedAt = Date.parse("2026-11-28T08:14:40.729Z");
+    const sess = { pid: 42009, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: updatedAt - 60000, updatedAt, online: true, status: "idle" } as any;
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    try {
+      await sessionsCommand.create({
+        readSessions: async () => [sess],
+        readTranscriptMeta: async () => ({}),
+        searchTranscript: async () => ({ matches: 1, line: 7, snippet: "test" }),
+        listJobs: async () => [] as any,
+      })({ search: "test", human: true } as SessionsArgs);
+    } finally {
+      console.log = originalLog;
+    }
+    const output = lines.join("\n");
+    expect(output).toContain(`  updated: ${formatTime(updatedAt)}`);
+    expect(output).toMatch(/  updated: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+  });
+
+  it("shows an em dash when a searched session's update time is invalid", async () => {
+    const sess = { pid: 42010, sessionId: "s2", name: "beta", cwd: "/w/beta", startedAt: Date.now(), updatedAt: "2026-11-28T08:14:40.729Z", online: true, status: "idle" } as any;
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    const parseSpy = spyOn(Date, "parse").mockReturnValue(NaN);
+    try {
+      await sessionsCommand.create({
+        readSessions: async () => [sess],
+        readTranscriptMeta: async () => ({}),
+        searchTranscript: async () => ({ matches: 1, line: 7, snippet: "test" }),
+        listJobs: async () => [] as any,
+      })({ search: "test", human: true } as SessionsArgs);
+    } finally {
+      parseSpy.mockRestore();
+      console.log = originalLog;
+    }
+    const output = lines.join("\n");
+    expect(output).toContain("  updated: —");
+    expect(output).not.toContain("Invalid Date");
   });
 });

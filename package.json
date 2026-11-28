@@ -19,8 +19,9 @@
     "@simplewebauthn/browser": "^14.0.0",
     "@simplewebauthn/server": "^14.1.0",
     "@tailwindcss/typography": "^0.5.20",
+    "@xterm/headless": "^6.0.0",
     "diff": "^9.0.0",
-    "modality-cli-kit": "^0.19.3",
+    "modality-cli-kit": "^0.20.2",
     "modality-mcp-kit": "^2.1.0",
     "reshow-flux-base": "^1.1.13",
     "reshow-unit": "^0.19.7",
@@ -28,7 +29,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@modality-counter/core": "^2.10.8",
+    "@modality-counter/core": "^2.10.10",
     "@tailwindcss/cli": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

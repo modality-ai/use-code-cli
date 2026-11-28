@@ -202,6 +202,21 @@ use-code-cli memory [search] [--files] [--limit <n>]
 
 Run `bun start` then open http://127.0.0.1:3000/sessions for a JSON list of sessions.
 
+## PTY screen and input
+
+Print the current terminal screen of a registered PTY job:
+
+```bash
+use-code-cli pty-screen <jobId>
+use-code-cli pty-input <jobId> 'y\r'
+```
+
+This is the **last rendered frame only**: `scrollback` is disabled, ANSI colors/styles are stripped, and a missing or exited job returns a 404-style failure. Screen reads and keystrokes go through the job's per-job control socket, so they work across CLI processes; jobs without a live control socket (for example a plain foreground command from an already-exited CLI) are still unavailable.
+
+`use-code-cli project-run --detach <command>` starts a detached PTY host process that owns the terminal and its control socket. Interactive programs such as `top` keep running and can be inspected with `pty-screen` and driven with `pty-input`; the host exits when the command exits.
+
+List jobs with `use-code-cli project-ps`. Stop one by its exact job id with `use-code-cli project-ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). The nested form `project ps --stop` is not a command; use `project-ps`.
+
 ## PTY benchmark
 
 `tools/pty-bench.ts` is a standalone micro-benchmark (not part of `bun test`):
@@ -212,7 +227,7 @@ bun tools/pty-bench.ts [--jobs 100] [--mb 10] [--spawns 20] [--baseline]
 
 It measures register/exit latency for N PTY jobs, shell vs. fast spawn latency, and 10 MB of PTY output throughput with and without callback batching. `--baseline` skips the variants that need the spawn options. It uses a temporary `HOME`, so it never touches your live `~/.use-code-cli/pty-jobs.json`.
 
-`spawnPty(command, cwd, onData?, opts?)` keeps `bash -lic` as its default. Pass `opts.fast` with `opts.argv` (and optional `opts.env`) to spawn directly, `opts.batchOutput: false` to opt out of coalesced data callbacks, and `spawnMode` in `registerJob` metadata to record which path launched a job.
+`spawnPty(command, cwd, onData?, opts?)` keeps `bash -lic` as its default. Pass `opts.fast` with `opts.argv` (and optional `opts.env`) to spawn directly, `opts.batchOutput: false` to opt out of coalesced data callbacks, and `opts.cols` / `opts.rows` (default 120×40) to size both the PTY and its `pty-screen` buffer. Pass `spawnMode` in `registerJob` metadata to record which path launched a job.
 
 ## Repository
 

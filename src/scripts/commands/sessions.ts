@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "modality-cli-kit";
-import { oneLine } from "../../lib/output/format";
+import { formatTime, oneLine } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { listJobs } from "../../lib/pty";
 import { isPermissionPromptWaiting } from "../../lib/permission-prompt";
@@ -259,6 +259,8 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
         largeLines.push(`  match: ${r.matches} hit${r.matches === 1 ? "" : "s"} · line ${r.line} · "${r.snippet}"`);
         largeLines.push(`  id:   ${r.sessionId}`);
         largeLines.push(`  cwd:  ${r.cwd}`);
+        const updatedAt = Date.parse(r.updatedAt);
+        largeLines.push(`  updated: ${Number.isFinite(updatedAt) ? formatTime(updatedAt) : "—"}`);
         largeLines.push("");
       }
     } else {

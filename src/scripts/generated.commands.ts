@@ -15,6 +15,7 @@ import { projectCommand } from "./commands/project";
 import { projectsCommand } from "./commands/projects";
 import { promptsCommand } from "./commands/prompts";
 import { ptyInputCommand } from "./commands/pty-input";
+import { ptyScreenCommand } from "./commands/pty-screen";
 import { pushWebCommand } from "./commands/push-web";
 import { schedulerCommand } from "./commands/scheduler";
 import { sessionCreateCommand } from "./commands/session-create";
@@ -26,4 +27,4 @@ import { talkPermitCommand } from "./commands/talk-permit";
 import { talkToAllCommand } from "./commands/talk-to-all";
 import { talkCommand } from "./commands/talk";
 
-export const commands: CLICommand[] = [approveCommand, compactCommand, logCommand, memoryCommand, monitorsCommand, projectDeleteCommand, projectPsCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, ptyInputCommand, pushWebCommand, schedulerCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand];
+export const commands: CLICommand[] = [approveCommand, compactCommand, logCommand, memoryCommand, monitorsCommand, projectDeleteCommand, projectPsCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand];

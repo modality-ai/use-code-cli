@@ -60,22 +60,6 @@ details {
 
 @source "../**/*.{ts,tsx,html}";
 
-/* Rendered markdown (transcript entries, tool results) */
-.md-content table {
-  border-collapse: collapse;
-  margin-top: 8px;
-  margin-bottom: 8px;
-}
-.md-content th,
-.md-content td {
-  border: 1px solid var(--color-border);
-  padding: 4px 10px;
-  text-align: left;
-}
-.md-content th {
-  font-weight: 600;
-}
-
 /* Long unbreakable tokens (paths, hashes, URLs) must never stretch the
    column: anywhere-breaking wraps them inside the entry box, so pinned one-
    line bands, open bodies, and opened tool-fold pre bodies all stay within
@@ -96,8 +80,6 @@ details {
 /* Transcript code blocks: browser-default white-space:pre forbids soft
    wraps, so overflow-wrap can never act and long one-liners overflow the
    transcript column. pre-wrap lets them wrap like the rest of the entry. */
-.md-content pre,
-.md-content pre code,
 .entry-body pre,
 .entry-body pre code {
   white-space: pre-wrap;

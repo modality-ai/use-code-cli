@@ -85,7 +85,9 @@ script -q /dev/null env \
 
 Run only **one** resume process. Duplicate launches create multiple sessions fighting over the same name and transcript.
 
-## 4. Verify with a tool-requiring test
+> **Note:** After the fix (compact + restart), **do NOT run verification by default**. The tool-requiring test in section 4 must be skipped unless the user explicitly requests it. By default, stop after the restart and report the session as online.
+
+## 4. Verify with a tool-requiring test — DO NOT run by default (optional, skip unless explicitly requested)
 
 ```bash
 use-code-cli session <target>

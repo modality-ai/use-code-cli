@@ -292,6 +292,73 @@ describe("parseTranscript think-tag handling", () => {
   });
 });
 
+describe("parseTranscript markdown fence handling", () => {
+  const render = (text: string) =>
+    parseTranscript([
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }),
+    ])[0]!.html!;
+
+  it("renders a nested html fence as its own code block inside a markdown wrapper", () => {
+    const html = render(
+      "```markdown\n" +
+        "The pair that keeps getting flagged is:\n\n" +
+        "```html\n" +
+        'class="disabled:opacity-50 peer-placeholder-shown:opacity-50"\n' +
+        "```\n" +
+        "Tailwind accepts both.\n" +
+        "```",
+    );
+    expect(html).toContain(
+      '<pre><code class="language-html">class=&quot;disabled:opacity-50 peer-placeholder-shown:opacity-50&quot;\n</code></pre>',
+    );
+    expect(html).toContain("<p>The pair that keeps getting flagged is:</p>");
+    expect(html).toContain("<p>Tailwind accepts both.</p>");
+    expect(html).not.toContain("language-markdown");
+    expect(html.match(/<pre>/g)).toHaveLength(1);
+  });
+
+  it("renders a simple fenced block with quoted attributes unchanged", () => {
+    const html = render('```html\nclass="disabled:opacity-50 peer-placeholder-shown:opacity-50"\n```');
+    expect(html).toBe(
+      '<pre><code class="language-html">class=&quot;disabled:opacity-50 peer-placeholder-shown:opacity-50&quot;\n</code></pre>\n',
+    );
+  });
+
+  it("unwraps an md alias too", () => {
+    const html = render('```md\n```html\nclass="x"\n```\nkept\n```');
+    expect(html).toContain('<pre><code class="language-html">class=&quot;x&quot;');
+    expect(html).toContain("<p>kept</p>");
+  });
+
+  it("promotes a non-markdown fence past a longer nested fence", () => {
+    const html = render('```text\n````html\nclass="x"\n````\nkept\n```');
+    expect(html).toBe(
+      '<pre><code class="language-text">````html\nclass=&quot;x&quot;\n````\nkept\n</code></pre>\n',
+    );
+  });
+
+  it("does not touch a non-markdown tilde fence containing backtick fences", () => {
+    const html = render('~~~text\n```html\nclass="x"\n```\nkept\n~~~');
+    expect(html).toBe(
+      '<pre><code class="language-text">```html\nclass=&quot;x&quot;\n```\nkept\n</code></pre>\n',
+    );
+  });
+
+  it("unwraps a markdown wrapper whose nested fence has no closer", () => {
+    const html = render('```markdown\n```html\nclass="x"\n```');
+    expect(html).toContain('<pre><code class="language-html">class=&quot;x&quot;');
+    expect(html).not.toContain("language-markdown");
+    expect(html.match(/<pre>/g)).toHaveLength(1);
+  });
+
+  it("unwraps a markdown wrapper around a bare nested fence", () => {
+    const html = render('```markdown\n~~~\nclass="x"\n~~~\nkept\n```');
+    expect(html).toContain("<pre><code>class=&quot;x&quot;");
+    expect(html).toContain("<p>kept</p>");
+    expect(html).not.toContain("language-markdown");
+  });
+});
+
 describe("parseTranscript tool result handling", () => {
   it("truncates tool results larger than the display cap", () => {
     const big = "x".repeat(25_000);

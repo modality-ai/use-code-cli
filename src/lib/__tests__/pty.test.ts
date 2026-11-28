@@ -1,6 +1,19 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { Terminal } from "@xterm/headless";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { cleanEnv, spawnPty } from "../pty";
+import { join } from "node:path";
+import { cleanEnv, getScreen, listJobs, readJobScreen, registerJob, sendJobInput, spawnPty } from "../pty";
+
+const testHome = mkdtempSync(join(tmpdir(), "pty-screen-"));
+const originalHome = process.env.HOME;
+process.env.HOME = testHome;
+
+afterAll(() => {
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  rmSync(testHome, { recursive: true, force: true });
+});
 
 describe("cleanEnv", () => {
   const saved: Record<string, string | undefined> = {};
@@ -93,5 +106,114 @@ describe("spawnPty", () => {
     });
     await proc.exited;
     expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
+  });
+});
+
+describe("getScreen", () => {
+  async function waitForScreen(jobId: string, text: string): Promise<string> {
+    for (let i = 0; i < 100; i++) {
+      const screen = getScreen(jobId);
+      if (screen?.includes(text)) return screen;
+      await Bun.sleep(10);
+    }
+    throw new Error(`screen did not contain ${text}`);
+  }
+
+  it("returns null for an unknown job", () => {
+    expect(getScreen("pty-missing")).toBeNull();
+  });
+
+  it("returns the last rendered screen", async () => {
+    const proc = spawnPty("unused", tmpdir(), undefined, {
+      fast: true,
+      argv: ["sh", "-c", "printf 'ready\\r\\nsecond\\r\\n'; sleep 1"],
+    });
+    const jobId = await registerJob(proc);
+    try {
+      const screen = await waitForScreen(jobId, "second");
+      expect(screen).toContain("ready");
+      expect(screen.endsWith("second")).toBe(true);
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  });
+
+  it("respects cols and rows", async () => {
+    const proc = spawnPty("unused", tmpdir(), undefined, {
+      fast: true,
+      argv: ["sh", "-c", "printf '12345678901234567890'; sleep 1"],
+      cols: 10,
+      rows: 3,
+    });
+    const jobId = await registerJob(proc);
+    try {
+      const screen = await waitForScreen(jobId, "1234567890");
+      for (const line of screen.split("\n")) expect(line.length).toBeLessThanOrEqual(10);
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  });
+
+  it("disposes the terminal on exit", async () => {
+    const originalDispose = Terminal.prototype.dispose;
+    let disposed = 0;
+    Terminal.prototype.dispose = function () {
+      disposed += 1;
+      return originalDispose.call(this);
+    };
+    try {
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["true"] });
+      const jobId = await registerJob(proc);
+      getScreen(jobId); // materialize the lazy terminal before exit
+      await proc.exited;
+      await Bun.sleep(20);
+      expect(disposed).toBeGreaterThan(0);
+    } finally {
+      Terminal.prototype.dispose = originalDispose;
+    }
+  });
+});
+
+describe("control socket IPC", () => {
+  it("serves the screen and accepts keystrokes from another caller", async () => {
+    const proc = spawnPty("unused", tmpdir(), undefined, {
+      fast: true,
+      argv: ["sh", "-c", "printf 'ipc-ready\\r\\n'; sleep 1"],
+    });
+    try {
+      const jobId = await registerJob(proc);
+      const controlPath = (await listJobs()).find((job) => job.jobId === jobId)?.controlPath;
+      expect(controlPath).toBeTruthy();
+
+      let screen: string | null = null;
+      for (let i = 0; i < 100; i++) {
+        screen = await readJobScreen(controlPath!);
+        if (screen?.includes("ipc-ready")) break;
+        await Bun.sleep(10);
+      }
+      expect(screen).toContain("ipc-ready");
+      expect(await sendJobInput(controlPath!, "x")).toBe(true);
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  });
+
+  it("rejects oversized keystrokes at the control socket", async () => {
+    const proc = spawnPty("unused", tmpdir(), undefined, {
+      fast: true,
+      argv: ["sh", "-c", "sleep 2"],
+    });
+    try {
+      const jobId = await registerJob(proc);
+      const controlPath = (await listJobs()).find((job) => job.jobId === jobId)?.controlPath;
+      expect(controlPath).toBeTruthy();
+      expect(await sendJobInput(controlPath!, "x".repeat(65_537))).toBe(false);
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
   });
 });

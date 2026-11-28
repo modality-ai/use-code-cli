@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   listJobs,
   registerJob,
@@ -56,5 +59,38 @@ describe("pty in-memory persistence (test-only bypass)", () => {
 
     const job = (await listJobs()).find((item) => item.jobId === jobId);
     expect(job?.spawnMode).toBe("fast");
+  });
+});
+
+describe("background job persistence", () => {
+  const testHome = mkdtempSync(join(tmpdir(), "pty-persist-"));
+  const originalHome = process.env.HOME;
+  let previous = true;
+
+  beforeAll(() => {
+    previous = setPtyJobPersistenceEnabled(true);
+    process.env.HOME = testHome;
+  });
+
+  afterAll(() => {
+    setPtyJobPersistenceEnabled(previous);
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    rmSync(testHome, { recursive: true, force: true });
+  });
+
+  it("persists the job before registerJob resolves", async () => {
+    let resolveExited!: (code: number) => void;
+    const proc = fakeProc(999996, (resolve) => { resolveExited = resolve; });
+    const jobId = await registerJob(proc, "/tmp/background.log", {
+      cwd: "/tmp",
+      command: "top",
+      background: true,
+    });
+
+    const raw = readFileSync(join(testHome, ".use-code-cli", "pty-jobs.json"), "utf8");
+    const records = JSON.parse(raw) as Array<{ jobId: string }>;
+    expect(records.map((record) => record.jobId)).toContain(jobId);
+    resolveExited(0);
   });
 });
