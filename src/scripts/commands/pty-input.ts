@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
-import { ControlTransportError, getJob, listJobs, sendJobInput } from "../../lib/pty";
+import { ControlTransportError, getControlTarget, getJob, listJobs, sendJobInput } from "../../lib/pty";
 
 const PtyInputArgsSchema = z.object({
   jobId: z.string().min(1).describe("PTY job id"),
@@ -41,14 +41,13 @@ async function ptyInput(args: PtyInputArgs, deps?: PtyInputDeps) {
   }
 
   // The owning process may be a detached host or the web server.
-  const jobs = await (deps?.listJobs ?? listJobs)();
-  const controlPath = jobs.find((job) => job.jobId === jobId)?.controlPath;
-  if (!controlPath) {
+  const target = await getControlTarget(jobId, deps?.listJobs);
+  if (!target) {
     return { success: false, message: "job not found or already exited", data: { statusCode: 404 } };
   }
   let sent: boolean;
   try {
-    sent = await (deps?.sendInput ?? sendJobInput)(controlPath, data);
+    sent = await (deps?.sendInput ?? sendJobInput)(target.controlPath, data);
   } catch (e) {
     const statusCode = e instanceof ControlTransportError ? e.statusCode : 500;
     return { success: false, message: "PTY control request failed", data: { statusCode } };

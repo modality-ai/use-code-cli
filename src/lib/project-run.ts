@@ -56,6 +56,8 @@ interface DetachedHostInput {
 
 export interface ProjectRunDeps {
   spawnDetachedHost?: (input: DetachedHostInput) => Promise<{ jobId: string; pid: number }>;
+  spawnPtyImpl?: typeof spawnPty;
+  registerJobImpl?: typeof registerJob;
 }
 
 function ptyHostEntry(): string {
@@ -136,7 +138,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
   if (!command) {
     return {
       success: false,
-      message: "Command required. Usage: use-code-cli project-run [project] -- <command>",
+      message: "Command required. Usage: use-code-cli project-run [project] --- <command>",
       data: { statusCode: 400 },
     };
   }
@@ -163,7 +165,9 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
       const queue: Uint8Array[] = [];
       let headerDone = false;
 
-      const proc = spawnPty(command, proj.cwd, (data) => {
+      const spawn = deps?.spawnPtyImpl ?? spawnPty;
+      const register = deps?.registerJobImpl ?? registerJob;
+      const proc = spawn(command, proj.cwd, (data) => {
         if (headerDone) {
           try { appendFileSync(logPath, Buffer.from(data)); } catch { /* ignore */ }
         } else {
@@ -171,7 +175,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         }
       });
 
-      const jobId = await registerJob(proc, logPath, { cwd: proj.cwd, command, background: true });
+      const jobId = await register(proc, logPath, { cwd: proj.cwd, command, background: true });
 
       const header =
         `Command: ${command}\n` +
@@ -212,13 +216,15 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
     }
   }
 
+  const spawn = deps?.spawnPtyImpl ?? spawnPty;
+  const register = deps?.registerJobImpl ?? registerJob;
   const chunks: Uint8Array[] = [];
-  const proc = spawnPty(command, proj.cwd, (data) => {
+  const proc = spawn(command, proj.cwd, (data) => {
     chunks.push(data);
   });
-  const jobId = await registerJob(proc, undefined, { cwd: proj.cwd, command, background: false });
+  const jobId = await register(proc, undefined, { cwd: proj.cwd, command, background: false });
   const code = await proc.exited;
-  const text = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString();
+  const text = Buffer.concat(chunks).toString();
 
   const message = `${text}\n[exit code: ${code ?? 0}]\n`;
 

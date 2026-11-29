@@ -2,6 +2,7 @@ import { createCliRunner } from "modality-cli-kit";
 import { aiTool } from "../scripts";
 import { cliConfig } from "../config/cliConfig";
 import { normalizeCliArgv } from "./cli-argv";
+import { setProjectRunStreamMode } from "./project-run-stream-mode";
 
 /**
  * The use-code-cli CLI. All the generic machinery (help, alias resolution, arg
@@ -18,7 +19,7 @@ export const cli = createCliRunner({ ...cliConfig, aiTool });
  *
  * `talk` supports a `---` separator whose tail must survive the kit's flag
  * parser, so argv is rewritten here — before `cli.run` validates it.
- * `project-run` supports a `--` separator the same way.
+ * `project-run` supports a `---` separator the same way.
  */
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<number> {
   const { argv: normalized, error } = await normalizeCliArgv(argv);
@@ -26,5 +27,20 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     console.error(error);
     return 1;
   }
-  return cli.run(normalized);
+  const isStreamCmd = normalized[0] === "project-run-stream";
+  const isJson = normalized.some((t) => t === "--json");
+  const isJsonl = normalized.some((t) => t === "--jsonl");
+  const mode = isStreamCmd
+    ? isJson
+      ? "none"
+      : isJsonl
+        ? "jsonl"
+        : "raw"
+    : "none";
+  if (isStreamCmd) setProjectRunStreamMode(mode);
+  try {
+    return await cli.run(normalized);
+  } finally {
+    if (isStreamCmd) setProjectRunStreamMode("none");
+  }
 }

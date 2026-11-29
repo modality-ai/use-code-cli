@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { projectRunErrorStatus, resolveProject } from "../project-run";
+import { projectRunErrorStatus, resolveProject, runProjectCommand } from "../project-run";
 import type { ProjectInfo } from "../projects";
 
 const projectStore: { projects: ProjectInfo[] } = { projects: [] };
@@ -57,3 +57,38 @@ describe("projectRunErrorStatus", () => {
 function tmpHome2() {
   return mkdtempSync(join(tmpdir(), "pr-"));
 }
+
+describe("runProjectCommand foreground", () => {
+  it("concatenates multi-chunk output in order", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pr-run-"));
+    try {
+      let registeredMeta: Record<string, unknown> | undefined;
+      const result = await runProjectCommand(
+        { target: dir, cmd: "printf 'ab'; printf 'cd'" },
+        {
+          spawnPtyImpl: (_cmd, _cwd, onData) => {
+            onData?.(Buffer.from("ab"));
+            onData?.(Buffer.from("cd"));
+            return {
+              pid: 4242,
+              exited: Promise.resolve(0),
+              terminal: { unref() {} },
+              unref() {},
+            } as any;
+          },
+          registerJobImpl: async (_proc, _log, meta) => {
+            registeredMeta = meta as Record<string, unknown> | undefined;
+            return "job-test-1";
+          },
+        },
+      );
+      expect(result.success).toBe(true);
+      expect(result.message).toContain("abcd");
+      expect(result.message).toContain("[exit code: 0]");
+      expect(result.data).toEqual({ cwd: dir, jobId: "job-test-1", exitCode: 0 });
+      expect(registeredMeta?.background).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

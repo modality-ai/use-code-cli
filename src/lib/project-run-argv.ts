@@ -1,10 +1,10 @@
-const NAMES = new Set(["project-run", "project-exec", "run-project"]);
+const NAMES = new Set(["project-run", "project-exec", "run-project", "project-run-stream"]);
 
 export function preprocessProjectRunArgv(argv: string[]): { argv: string[] } {
   const commandName = argv[0];
   if (!commandName || !NAMES.has(commandName)) return { argv };
 
-  const dashIdx = argv.findIndex((t) => t === "--" || t === "---");
+  const dashIdx = argv.findIndex((t) => t === "---");
   if (dashIdx !== -1) {
     const before = argv.slice(0, dashIdx);
     const cmdTokens = argv.slice(dashIdx + 1);
@@ -20,7 +20,7 @@ export function preprocessProjectRunArgv(argv: string[]): { argv: string[] } {
     const t = tokens[i]!;
     if (t.startsWith("-")) {
       flagTokens.push(t);
-      if (!t.includes("=") && (t === "--project" || t === "--target")) {
+      if (!t.includes("=") && (t === "--project" || t === "--target" || t === "--cmd")) {
         if (i + 1 < tokens.length) {
           flagTokens.push(tokens[++i]!);
         }

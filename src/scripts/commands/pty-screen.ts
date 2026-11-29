@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isJsonMode, type CLICommand } from "modality-cli-kit";
-import { getScreen, listJobs, readJobScreen } from "../../lib/pty";
+import { getControlTarget, getScreen, listJobs, readJobScreen } from "../../lib/pty";
 
 const PtyScreenArgsSchema = z.object({
   jobId: z.string().min(1).describe("PTY job id"),
@@ -24,9 +24,8 @@ async function ptyScreen(args: PtyScreenArgs, deps?: PtyScreenDeps) {
   const local = (deps?.getScreen ?? getScreen)(jobId);
   let screen = local;
   if (screen === null) {
-    const jobs = await (deps?.listJobs ?? listJobs)();
-    const controlPath = jobs.find((job) => job.jobId === jobId)?.controlPath;
-    if (controlPath) screen = await (deps?.readScreen ?? readJobScreen)(controlPath);
+    const target = await getControlTarget(jobId, deps?.listJobs);
+    if (target) screen = await (deps?.readScreen ?? readJobScreen)(target.controlPath);
   }
   if (screen === null) {
     return {

@@ -93,7 +93,7 @@ describe("project run CLI wiring (in-process)", () => {
   });
 
   it("runs a command via nested syntax with --", async () => {
-    const res = await invoke("project", "run", "--", "echo", "hello");
+    const res = await invoke("project", "run", "---", "echo", "hello");
     expect(res.code).toBe(0);
     expect(res.out).toContain("hello");
   });
@@ -112,7 +112,7 @@ describe("project run CLI wiring (in-process)", () => {
   it("honors --project through the real parser", async () => {
     const dir = join(home, "cli-project");
     mkdirSync(dir, { recursive: true });
-    const res = await invoke("project-run", "--project", dir, "--", "echo", "from-project");
+    const res = await invoke("project-run", "--project", dir, "---", "echo", "from-project");
     expect(res.code).toBe(0);
     expect(res.out).toContain("from-project");
   });

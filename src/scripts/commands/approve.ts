@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
-import { listJobs, writeJobApproval } from "../../lib/pty";
+import { getControlTarget, listJobs, writeJobApproval } from "../../lib/pty";
 import {
   BLIND_CONSENT_REQUIRED,
   isPermissionPromptWaiting,
@@ -42,20 +42,18 @@ async function approve(args: ApproveArgs, deps?: ApproveDeps) {
     return { success: false, message: BLIND_CONSENT_REQUIRED, data: { statusCode: 400 } };
   }
 
-  // The owning process may be a different CLI process or the web server, so
-  // approval goes through the job's control socket, not the local job registry.
-  const jobs = await (deps?.listJobs ?? listJobs)();
-  const job = jobs.find((j) => j.jobId === jobId && j.approvable);
-  if (!job?.controlPath) return refuse(404);
-  const controlPath = job.controlPath;
+  // Target discovery can use the owning process's registry; approval itself
+  // still goes through the job's control socket.
+  const target = await getControlTarget(jobId, deps?.listJobs);
+  if (!target?.approvable) return refuse(404);
 
   const sessions = await (deps?.readSessions ?? readSessions)(false);
   const waiting = sessions.some(
-    (s) => s.pid === job.pid && s.online !== false && isPermissionPromptWaiting(s),
+    (s) => s.pid === target.pid && s.online !== false && isPermissionPromptWaiting(s),
   );
   if (!waiting) return refuse(404);
 
-  const sent = await (deps?.writeApproval ?? writeJobApproval)(controlPath);
+  const sent = await (deps?.writeApproval ?? writeJobApproval)(target.controlPath);
   if (!sent) return refuse(404);
   return { success: true, message: "ok", data: { statusCode: 200, jobId } };
 }

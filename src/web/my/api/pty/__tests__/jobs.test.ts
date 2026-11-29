@@ -133,7 +133,7 @@ describe("exit persistence resilience", () => {
     const errors: unknown[] = [];
     const handler = (reason: unknown) => errors.push(reason);
     process.on("unhandledRejection", handler);
-    const jobsFile = join(testHome, ".use-code-cli", "pty-jobs.json");
+    const journalFile = join(testHome, ".use-code-cli", "pty-jobs.journal.ndjson");
     setPtyJobPersistenceEnabled(true);
     try {
       const { proc, resolveExit } = mockProc(9001);
@@ -141,7 +141,7 @@ describe("exit persistence resilience", () => {
       rmSync(testHome, { recursive: true, force: true });
       resolveExit(0);
       await proc.exited;
-      await waitFor(() => existsSync(jobsFile));
+      await waitFor(() => existsSync(journalFile));
       await flush();
       expect(errors).toHaveLength(0);
     } finally {

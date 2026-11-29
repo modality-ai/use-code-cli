@@ -8,12 +8,30 @@ if (!logPath || !cwd || !command || !resultPath) {
 }
 
 const queued: Uint8Array[] = [];
+const pending: Uint8Array[] = [];
 let headerDone = false;
+let flushScheduled = false;
 const startedAt = Date.now();
+
+function flushPending(): void {
+  if (pending.length === 0) return;
+  const chunks = pending.splice(0, pending.length);
+  try { appendFileSync(logPath!, Buffer.concat(chunks)); } catch { /* ignore */ }
+}
+
+function scheduleFlush(): void {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(() => {
+    flushScheduled = false;
+    flushPending();
+  });
+}
 
 const proc = spawnPty(command, cwd, (data) => {
   if (headerDone) {
-    try { appendFileSync(logPath, Buffer.from(data)); } catch { /* ignore */ }
+    pending.push(data);
+    scheduleFlush();
   } else {
     queued.push(data);
   }
@@ -34,7 +52,7 @@ writeFileSync(logPath,
   `---\n`,
 );
 for (const chunk of queued) {
-  try { appendFileSync(logPath, Buffer.from(chunk)); } catch { /* ignore */ }
+  try { appendFileSync(logPath, chunk); } catch { /* ignore */ }
 }
 headerDone = true;
 writeFileSync(resultPath, JSON.stringify({ jobId, pid: proc.pid }));
@@ -42,3 +60,4 @@ writeFileSync(resultPath, JSON.stringify({ jobId, pid: proc.pid }));
 // Holding this promise keeps the host (and its control socket) alive until the
 // detached PTY exits. The parent CLI has already unref'd the host process.
 await proc.exited;
+flushPending();
