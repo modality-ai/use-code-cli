@@ -120,23 +120,21 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
         // processes cannot act on stale in-memory snapshots.
         lastStatuses = loadPersisted();
         console.log(
-          `session-status: ${current.size} session(s) tracked${lastStatuses ? "" : " (baseline)"}`
+          `[${new Date().toISOString()}] session-status: ${current.size} session(s) tracked${lastStatuses ? "" : " (baseline)"}`
         );
         if (lastStatuses) {
           for (const [id, status] of current) {
             const prev = lastStatuses.get(id);
             if (prev !== undefined && prev !== status) {
               console.log(
-                `session-status: ${id} ${prev} -> ${status} @ ${new Date().toISOString()}`
+                `[${new Date().toISOString()}] session-status: ${id} ${prev} -> ${status}`
               );
             }
-            // Trigger only on busy -> idle transition.
             if (prev === "busy" && status === "idle") {
               try {
                 const session = rowById.get(id)!;
                 const agentName = session.name || id;
                 const projectName = basenameOf(session.cwd);
-                // Fetch the session's whole content via aiTool execute and dispatch that.
                 let agentOutput = "";
                 try {
                   const r: any = await aiToolFn.execute({
@@ -177,14 +175,10 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
                     if (sender) {
                       try {
                         await deliverFn(sender, senderMessage);
-                      } catch {
-                        // best-effort
-                      }
+                      } catch {}
                       try {
                         await removeReplyFn(rec.inReplyTo, id);
-                      } catch {
-                        // best-effort
-                      }
+                      } catch {}
                     } else {
                       fallThrough = true;
                     }
@@ -208,7 +202,7 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
           }
           for (const id of lastStatuses.keys()) {
             if (!current.has(id)) {
-              console.log(`session-status: ${id} removed`);
+              console.log(`[${new Date().toISOString()}] session-status: ${id} removed`);
             }
           }
         }
@@ -266,13 +260,9 @@ async function alertPo(
       ].join("\n");
       try {
         await deliverFn(poSession, poMessage);
-      } catch {
-        // best-effort
-      }
+      } catch {}
     }
-  } catch {
-    // best-effort
-  }
+  } catch {}
 }
 
 export default { schedule, timeZone, run, resetSessionStatusState };

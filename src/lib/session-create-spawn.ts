@@ -6,6 +6,7 @@ interface BuildSpawnCommandInput {
   name: string;
   id: string;
   claudeBin: string;
+  resume?: boolean;
 }
 
 interface ProjectRunResponse {
@@ -19,6 +20,7 @@ export interface SpawnSessionInput {
   projectTarget: string;
   name: string;
   id: string;
+  resume?: boolean;
   which?: (bin: string) => string | null;
   projectRun?: (args: ProjectRunArgs) => Promise<ProjectRunResponse>;
 }
@@ -32,10 +34,17 @@ export interface SpawnSessionResult {
   message?: string;
 }
 
+const SAFE_COMMAND_WORD_RE = /^[A-Za-z0-9_./][A-Za-z0-9_@%+=:,./-]*$/;
+
 export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
   const quote = (value: string): string =>
     "'" + String(value).replace(/'/g, "'\\''") + "'";
-  return `${quote(input.claudeBin)} --bg --name ${quote(input.name)} --session-id ${quote(input.id)}`;
+  const bin = String(input.claudeBin);
+  // Bash skips alias/function expansion for a quoted command word; keep safe command words bare.
+  const commandWord = SAFE_COMMAND_WORD_RE.test(bin) ? bin : quote(input.claudeBin);
+  const sessionIdFlag = input.resume ? "" : ` --session-id ${quote(input.id)}`;
+  const resumeFlag = input.resume ? ` --resume ${quote(input.id)}` : "";
+  return `${commandWord} --bg --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}`;
 }
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {
@@ -45,7 +54,12 @@ export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessi
     return { success: false, message: "claude binary not found on PATH" };
   }
 
-  const command = buildSpawnCommand({ name: input.name, id: input.id, claudeBin });
+  const command = buildSpawnCommand({
+    name: input.name,
+    id: input.id,
+    claudeBin,
+    resume: input.resume,
+  });
 
   const runner = input.projectRun ?? runProjectCommand;
 

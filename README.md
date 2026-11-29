@@ -123,17 +123,18 @@ use-code-cli session <target>
 
 ## `session-create`
 
-Create or reuse a Claude Code session for a project (idempotent).
+Create, resume, or reuse a Claude Code session for a project (idempotent per project and name).
 
 ```
-use-code-cli session-create [project] --name <name> [--id <string>] [--timeout <ms>]
+use-code-cli session-create [project] --name <name> [--id <uuid>] [--timeout <ms>]
 ```
 
 - `--name` is required.
-- `--id` is optional; when provided and a matching session exists it is reused.
+- `--id` is optional; when provided it must be a valid UUID, and a matching session is reused.
 - When `--id` is supplied but no session has that id, an existing same-name session under a different id returns a 409 conflict instead of being reused.
 - `--timeout` defaults to 15000ms and controls spawn verification.
-- If a matching session already exists, returns `created:false` and reuses it.
+- If a matching session is online, returns `created:false`, `resumed:false` and reuses it.
+- If the matching session is offline, it is relaunched with its stored name via `claude --bg --name <stored-name> --resume <session-id>` and the result includes `resumed:true`; failure to become live returns status 500.
 - Otherwise spawns `claude --bg --name <name> --session-id <id>` via the project-run detach path and verifies the session appears.
 - Uses the resolved project cwd/directory name for matching; offline sessions count as existing.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { findExistingSession } from "../session-create";
+import { findExistingSession } from "../session-create-verify";
 import { makeSession, PROJECT_CWD, PROJECT_DIR } from "./session-fixture";
 
 describe("findExistingSession", () => {
@@ -15,6 +15,23 @@ describe("findExistingSession", () => {
     expect(res.found).toBe(true);
     expect(res.reason).toBe("id-found");
     expect(res.session?.sessionId).toBe("abc");
+  });
+
+  it("id match wins over an exact name match", async () => {
+    const sessions = [
+      makeSession({ sessionId: "target", name: "other", updatedAt: 1 }),
+      makeSession({ sessionId: "other", name: "demo", updatedAt: 100 }),
+    ];
+    const res = await findExistingSession({
+      projectCwd: PROJECT_CWD,
+      projectDir: PROJECT_DIR,
+      name: "demo",
+      id: "target",
+      sessions,
+    });
+    expect(res.found).toBe(true);
+    expect(res.reason).toBe("id-found");
+    expect(res.session?.sessionId).toBe("target");
   });
 
   it("name match", async () => {
@@ -55,6 +72,21 @@ describe("findExistingSession", () => {
     });
     expect(res.found).toBe(true);
     expect(res.session?.sessionId).toBe("new");
+  });
+
+  it("online session wins over newer offline duplicate", async () => {
+    const sessions = [
+      makeSession({ sessionId: "live", name: "demo", updatedAt: 5, online: true }),
+      makeSession({ sessionId: "stale", name: "demo", updatedAt: 10, online: false }),
+    ];
+    const res = await findExistingSession({
+      projectCwd: PROJECT_CWD,
+      projectDir: PROJECT_DIR,
+      name: "demo",
+      sessions,
+    });
+    expect(res.found).toBe(true);
+    expect(res.session?.sessionId).toBe("live");
   });
 
   it("tie-break by sessionId", async () => {

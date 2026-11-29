@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { withLock } from "../../lib/file-lock";
 import type { ProjectInfo } from "../../lib/projects";
 import { resolveProject } from "../../lib/project-run";
-import { findExistingSession } from "../../lib/session-create";
+import { findExistingSession } from "../../lib/session-create-verify";
 import { spawnSession, type SpawnSessionInput, type SpawnSessionResult } from "../../lib/session-create-spawn";
 import {
   waitForSpawnedSession,
@@ -32,7 +32,7 @@ const SessionCreateArgsSchema = z.object({
   id: z
     .string()
     .optional()
-    .describe("Optional session id to reuse"),
+    .describe("Optional session id to reuse (must be a valid UUID)"),
   timeout: z
     .union([z.number(), z.string()])
     .optional()
@@ -56,6 +56,7 @@ export interface SessionCreateDeps {
 export interface SessionCreateData {
   statusCode?: number;
   created?: boolean;
+  resumed?: boolean;
   sessionId?: string;
   name?: string;
   pid?: number;
@@ -70,6 +71,8 @@ export interface SessionCreateResult {
   message: string;
   data: SessionCreateData;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function errorResult(message: string): SessionCreateResult {
   return { success: false, message, data: { statusCode: 400 } };
@@ -87,6 +90,9 @@ async function sessionCreate(
   const id = args.id !== undefined ? args.id.trim() : undefined;
   if (args.id !== undefined && id === "") {
     return errorResult("--id must not be blank");
+  }
+  if (id !== undefined && !UUID_RE.test(id)) {
+    return errorResult("--id must be a valid UUID");
   }
 
   let timeout = 15000;
@@ -115,6 +121,74 @@ async function sessionCreate(
       const readForFind = deps.readSessions;
       const sessions = readForFind ? await readForFind(true) : undefined;
       const finder = deps.findExistingSession ?? findExistingSession;
+      const spawner = deps.spawnSession ?? spawnSession;
+      const verifier = deps.waitForSpawnedSession ?? waitForSpawnedSession;
+
+      const resumeAndVerify = async (
+        resumeName: string,
+        sessionId: string,
+      ): Promise<SessionCreateResult> => {
+        const spawnRes = await spawner({
+          projectTarget: proj.cwd,
+          name: resumeName,
+          id: sessionId,
+          resume: true,
+        });
+
+        if (!spawnRes?.success) {
+          return {
+            success: false,
+            message: spawnRes?.message ?? "Failed to resume session",
+            data: { statusCode: 500, logPath: spawnRes?.logPath },
+          };
+        }
+
+        const resumeLogPath = spawnRes.logPath;
+        const verified = await verifier({
+          expectedId: sessionId,
+          expectedName: resumeName,
+          projectCwd: proj.cwd,
+          projectDir: proj.dir,
+          timeoutMs: timeout,
+          logPath: resumeLogPath,
+          readSessions: deps.readSessions,
+        });
+
+        if (!verified?.success) {
+          return {
+            success: false,
+            message: verified?.message ?? "Failed to verify resumed session",
+            data: { statusCode: 500, logPath: verified?.logPath ?? resumeLogPath },
+          };
+        }
+
+        const resumedSession = verified.session;
+        if (!resumedSession || resumedSession.online !== true) {
+          return {
+            success: false,
+            message: `Resumed session ${resumedSession?.sessionId ?? sessionId} did not become live`,
+            data: { statusCode: 500, logPath: verified.logPath ?? resumeLogPath },
+          };
+        }
+
+        const resolvedName = resumedSession.name ?? resumeName;
+        return {
+          success: true,
+          message: `Resumed session ${resumedSession.sessionId ?? sessionId} (${resolvedName})`,
+          data: {
+            created: false,
+            resumed: true,
+            sessionId: resumedSession.sessionId ?? sessionId,
+            name: resolvedName,
+            pid: resumedSession.pid,
+            cwd: resumedSession.cwd,
+            online: resumedSession.online,
+            status: resumedSession.status,
+            logPath: verified.logPath ?? resumeLogPath,
+          },
+        };
+      };
+
       const found = await finder({
         projectCwd: proj.cwd,
         projectDir: proj.dir,
@@ -125,20 +199,24 @@ async function sessionCreate(
 
       if (found.found) {
         const s = found.session!;
-        const data = {
-          created: false,
-          sessionId: s.sessionId,
-          name: s.name ?? name,
-          pid: s.pid,
-          cwd: s.cwd,
-          online: s.online,
-          status: s.status,
-        };
-        return {
-          success: true,
-          message: `Found existing session ${s.sessionId} (${s.name ?? name})`,
-          data,
-        };
+        const existingName = s.name ?? name;
+        if (s.online === true) {
+          return {
+            success: true,
+            message: `Found existing session ${s.sessionId} (${existingName})`,
+            data: {
+              created: false,
+              resumed: false,
+              sessionId: s.sessionId,
+              name: existingName,
+              pid: s.pid,
+              cwd: s.cwd,
+              online: s.online,
+              status: s.status,
+            },
+          };
+        }
+        return resumeAndVerify(existingName, s.sessionId);
       }
 
       if (found.reason === "id-conflict") {
@@ -150,7 +228,6 @@ async function sessionCreate(
       }
 
       const newId = id ?? (deps.uuid ? deps.uuid() : crypto.randomUUID());
-      const spawner = deps.spawnSession ?? spawnSession;
       const spawnRes = await spawner({
         projectTarget: proj.cwd,
         name,
@@ -166,9 +243,9 @@ async function sessionCreate(
       }
 
       const logPath = spawnRes.logPath;
-      const verifier = deps.waitForSpawnedSession ?? waitForSpawnedSession;
       const verified = await verifier({
         expectedId: newId,
+        expectedName: name,
         projectCwd: proj.cwd,
         projectDir: proj.dir,
         timeoutMs: timeout,
@@ -184,21 +261,37 @@ async function sessionCreate(
         };
       }
 
-      const s = verified.session!;
-      const data = {
-        created: true,
-        sessionId: s.sessionId,
-        name: s.name ?? name,
-        pid: s.pid,
-        cwd: s.cwd,
-        online: s.online,
-        status: s.status,
-        logPath,
-      };
+      const createdSession = verified.session;
+      if (!createdSession) {
+        return {
+          success: false,
+          message: verified.message ?? "Failed to verify spawned session",
+          data: { statusCode: 500, logPath: verified.logPath ?? logPath },
+        };
+      }
+      if (createdSession.online !== true) {
+        return {
+          success: false,
+          message: `Created session ${createdSession.sessionId} did not become live`,
+          data: { statusCode: 500, logPath: verified.logPath ?? logPath },
+        };
+      }
+
+      const createdName = createdSession.name ?? name;
       return {
         success: true,
-        message: `Created session ${s.sessionId} (${s.name ?? name})`,
-        data,
+        message: `Created session ${createdSession.sessionId} (${createdName})`,
+        data: {
+          created: true,
+          resumed: false,
+          sessionId: createdSession.sessionId,
+          name: createdName,
+          pid: createdSession.pid,
+          cwd: createdSession.cwd,
+          online: createdSession.online,
+          status: createdSession.status,
+          logPath: verified.logPath ?? logPath,
+        },
       };
     });
   } catch (cause) {
@@ -212,7 +305,7 @@ async function sessionCreate(
 
 export const sessionCreateCommand: CLICommand<SessionCreateDeps, SessionCreateArgs, SessionCreateResult> = {
   name: "session-create",
-  description: "Create or reuse a session for a project",
+  description: "Create, reuse, or resume a session for a project",
   inputSchema: SessionCreateArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => sessionCreate(args as SessionCreateArgs),

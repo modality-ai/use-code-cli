@@ -9,7 +9,7 @@ const PROJECT_DIR = encodeProjectDir(PROJECT_CWD);
 
 describe("waitForSpawnedSession", () => {
   it("poll success", async () => {
-    const s = { sessionId: UUID, cwd: PROJECT_CWD, updatedAt: 1 } as SessionInfo;
+    const s = { sessionId: UUID, cwd: PROJECT_CWD, updatedAt: 1, online: true } as SessionInfo;
     let calls = 0;
     const res = await waitForSpawnedSession({
       expectedId: UUID,
@@ -30,6 +30,22 @@ describe("waitForSpawnedSession", () => {
     expect(res.session?.sessionId).toBe(UUID);
   });
 
+  it("accepts an agent-chosen id when the spawned name matches", async () => {
+    const s = { sessionId: "agent-chosen-id", name: "demo", cwd: PROJECT_CWD, updatedAt: 1, online: true } as SessionInfo;
+    const res = await waitForSpawnedSession({
+      expectedId: UUID,
+      expectedName: "demo",
+      projectCwd: PROJECT_CWD,
+      projectDir: PROJECT_DIR,
+      readSessions: async () => [s],
+      sleep: async () => {},
+      now: () => 100000,
+      timeoutMs: 10,
+    });
+    expect(res.success).toBe(true);
+    expect(res.session?.sessionId).toBe("agent-chosen-id");
+  });
+
   it("timeout failure includes logPath", async () => {
     const res = await waitForSpawnedSession({
       expectedId: UUID,
@@ -47,7 +63,21 @@ describe("waitForSpawnedSession", () => {
   });
 
   it("project mismatch ignored", async () => {
-    const s = { sessionId: UUID, cwd: "/other/proj", updatedAt: 1 } as SessionInfo;
+    const s = { sessionId: UUID, cwd: "/other/proj", updatedAt: 1, online: true } as SessionInfo;
+    const res = await waitForSpawnedSession({
+      expectedId: UUID,
+      projectCwd: PROJECT_CWD,
+      projectDir: PROJECT_DIR,
+      readSessions: async () => [s],
+      sleep: async () => {},
+      now: () => 100000,
+      timeoutMs: 10,
+    });
+    expect(res.success).toBe(false);
+  });
+
+  it("offline session is not live", async () => {
+    const s = { sessionId: UUID, cwd: PROJECT_CWD, updatedAt: 1, online: false } as SessionInfo;
     const res = await waitForSpawnedSession({
       expectedId: UUID,
       projectCwd: PROJECT_CWD,

@@ -11,8 +11,8 @@ export function makeSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
     cwd: PROJECT_CWD,
     startedAt: 1,
     updatedAt: 10,
-    online: false,
-    status: "offline",
+    online: true,
+    status: "idle",
     name: "demo",
     ...overrides,
   };

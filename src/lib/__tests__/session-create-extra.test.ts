@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { findExistingSession, sameProject } from "../../lib/session-create";
+import { findExistingSession } from "../../lib/session-create-verify";
+import { sameProject } from "../../lib/session-create";
 import { makeSession, PROJECT_CWD, PROJECT_DIR } from "./session-fixture";
 
 describe("sameProject", () => {
