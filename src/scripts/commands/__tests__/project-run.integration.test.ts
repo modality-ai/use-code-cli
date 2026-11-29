@@ -125,9 +125,9 @@ describe("project run CLI wiring (in-process)", () => {
   it("preserves project command behavior", async () => {
     const dir = join(PROJECTS_DIR, "w-proj");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "a.jsonl"), JSON.stringify({ cwd: "/w/proj", type: "summary" }) + "\n");
-    const res = await invoke("project", "/w/proj");
+    writeFileSync(join(dir, "a.jsonl"), JSON.stringify({ cwd: "/tmp", type: "summary" }) + "\n");
+    const res = await invoke("project", "/tmp");
     expect(res.code).toBe(0);
-    expect(res.out).toContain("/w/proj");
+    expect(res.out).toContain("/tmp");
   });
 });

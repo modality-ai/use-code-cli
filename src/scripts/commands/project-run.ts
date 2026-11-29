@@ -10,8 +10,8 @@ export const projectRunCommand: CLICommand<ProjectRunDeps, ProjectRunArgs, any> 
   execute: (args) => runProjectCommand(args),
   create: (deps) => (args) => runProjectCommand(args, deps),
   examples: [
-    "use-code-cli project-run /w/proj --- ls -la",
-    "use-code-cli project-run --project /w/proj --- echo hello",
-    "use-code-cli project-run /w/proj \"echo hello\"",
+    "use-code-cli project-run /tmp --- ls -la",
+    "use-code-cli project-run --project /tmp --- echo hello",
+    "use-code-cli project-run /tmp \"echo hello\"",
   ],
 };

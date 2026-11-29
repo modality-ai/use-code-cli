@@ -14,22 +14,22 @@ describe("preprocessProjectRunArgv", () => {
   });
 
   it("splits two positionals into target + --cmd", () => {
-    expect(preprocessProjectRunArgv(["project-run", "/w/proj", "echo", "hi"])).toEqual({
-      argv: ["project-run", "/w/proj", "--cmd=echo hi"],
+    expect(preprocessProjectRunArgv(["project-run", "/tmp", "echo", "hi"])).toEqual({
+      argv: ["project-run", "/tmp", "--cmd=echo hi"],
     });
   });
 
   it("moves target into --project flag value when --project is already present", () => {
     expect(
-      preprocessProjectRunArgv(["project-run", "--project", "/w/proj", "/w/proj", "echo", "hi"]),
+      preprocessProjectRunArgv(["project-run", "--project", "/tmp", "/tmp", "echo", "hi"]),
     ).toEqual({
-      argv: ["project-run", "--project", "/w/proj", "--cmd=echo hi"],
+      argv: ["project-run", "--project", "/tmp", "--cmd=echo hi"],
     });
   });
 
   it("converts --- separator into --cmd=", () => {
-    expect(preprocessProjectRunArgv(["project-run", "--project", "/w/proj", "---", "echo", "hello", "world"])).toEqual({
-      argv: ["project-run", "--project", "/w/proj", "--cmd=echo hello world"],
+    expect(preprocessProjectRunArgv(["project-run", "--project", "/tmp", "---", "echo", "hello", "world"])).toEqual({
+      argv: ["project-run", "--project", "/tmp", "--cmd=echo hello world"],
     });
   });
 
@@ -40,8 +40,8 @@ describe("preprocessProjectRunArgv", () => {
   });
 
   it("drops the command when --- separator has no tail", () => {
-    expect(preprocessProjectRunArgv(["project-run", "--project", "/w/proj", "---"])).toEqual({
-      argv: ["project-run", "--project", "/w/proj"],
+    expect(preprocessProjectRunArgv(["project-run", "--project", "/tmp", "---"])).toEqual({
+      argv: ["project-run", "--project", "/tmp"],
     });
   });
 
@@ -61,8 +61,8 @@ describe("preprocessProjectRunArgv", () => {
     });
 
     it("splits two positionals into target + --cmd", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "/w/proj", "echo", "hi"])).toEqual({
-        argv: ["project-run-stream", "/w/proj", "--cmd=echo hi"],
+      expect(preprocessProjectRunArgv(["project-run-stream", "/tmp", "echo", "hi"])).toEqual({
+        argv: ["project-run-stream", "/tmp", "--cmd=echo hi"],
       });
     });
 
@@ -79,8 +79,8 @@ describe("preprocessProjectRunArgv", () => {
     });
 
     it("drops the command when --- separator has no tail", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "--project", "/w/proj", "---"])).toEqual({
-        argv: ["project-run-stream", "--project", "/w/proj"],
+      expect(preprocessProjectRunArgv(["project-run-stream", "--project", "/tmp", "---"])).toEqual({
+        argv: ["project-run-stream", "--project", "/tmp"],
       });
     });
   });

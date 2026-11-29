@@ -91,12 +91,12 @@ function setup() {
 describe("project", () => {
   it("shows details for a known project", async () => {
     const h = setup();
-    h.addProject("/w/proj", ["a", "b"]);
+    h.addProject("/tmp", ["a", "b"]);
 
-    const res = await h.run("project", "/w/proj");
+    const res = await h.run("project", "/tmp");
 
     expect(res.code).toBe(0);
-    expect(res.out).toContain("/w/proj");
+    expect(res.out).toContain("/tmp");
     expect(res.out).toContain("dirName");
     expect(res.out).toContain("sessions");
     expect(res.out).toContain("2 sessions");
@@ -104,14 +104,14 @@ describe("project", () => {
 
   it("uses a stored agent binary override", async () => {
     const h = setup();
-    const { dir } = h.addProject("/w/proj", ["a"]);
+    const { dir } = h.addProject("/tmp", ["a"]);
     mkdirSync(join(h.home, ".use-code-cli"), { recursive: true });
     writeFileSync(
       join(h.home, ".use-code-cli", "projects.json"),
       JSON.stringify({ [dir]: { agentBin: "/custom/claude" } }),
     );
 
-    const res = await h.run("project", "/w/proj", "--json");
+    const res = await h.run("project", "/tmp", "--json");
 
     expect(res.code).toBe(0);
     expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
@@ -119,7 +119,7 @@ describe("project", () => {
 
   it("reports an ambiguous target", async () => {
     const h = setup();
-    h.addProject("/w/proj", ["a"]);
+    h.addProject("/tmp", ["a"]);
     h.addProject("/x/proj", ["b"]);
 
     const res = await h.run("project", "proj");

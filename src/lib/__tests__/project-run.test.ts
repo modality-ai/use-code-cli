@@ -11,15 +11,15 @@ const fakeReadProjects = async () => projectStore.projects;
 
 describe("resolveProject", () => {
   it("resolves a known project by name", async () => {
-    projectStore.projects = [{ dir: "proj", cwd: "/w/proj", sessions: 1, updatedAt: 1 }];
+    projectStore.projects = [{ dir: "proj", cwd: "/tmp", sessions: 1, updatedAt: 1 }];
     const res = await resolveProject("proj", { readProjects: fakeReadProjects });
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.proj.cwd).toBe("/w/proj");
+    if (res.ok) expect(res.proj.cwd).toBe("/tmp");
   });
 
   it("reports ambiguity when multiple projects match", async () => {
     projectStore.projects = [
-      { dir: "a", cwd: "/w/proj", sessions: 1, updatedAt: 1 },
+      { dir: "a", cwd: "/tmp", sessions: 1, updatedAt: 1 },
       { dir: "b", cwd: "/x/proj", sessions: 1, updatedAt: 1 },
     ];
     const res = await resolveProject("proj", { readProjects: fakeReadProjects });

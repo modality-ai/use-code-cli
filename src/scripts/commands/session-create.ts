@@ -219,6 +219,6 @@ export const sessionCreateCommand: CLICommand<SessionCreateDeps, SessionCreateAr
   create: (deps) => (args) => sessionCreate(args as SessionCreateArgs, deps),
   examples: [
     "use-code-cli session-create --name my-session",
-    "use-code-cli session-create /w/proj --name my-session --id 123e4567-e89b-42d3-a456-426614174000",
+    "use-code-cli session-create /tmp --name my-session --id 123e4567-e89b-42d3-a456-426614174000",
   ],
 };
