@@ -119,7 +119,7 @@ describe("project", () => {
 
   it("reports an ambiguous target", async () => {
     const h = setup();
-    h.addProject("/tmp", ["a"]);
+    h.addProject("/a/proj", ["a"]);
     h.addProject("/x/proj", ["b"]);
 
     const res = await h.run("project", "proj");

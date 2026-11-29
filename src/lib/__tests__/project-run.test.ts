@@ -19,7 +19,7 @@ describe("resolveProject", () => {
 
   it("reports ambiguity when multiple projects match", async () => {
     projectStore.projects = [
-      { dir: "a", cwd: "/tmp", sessions: 1, updatedAt: 1 },
+      { dir: "a", cwd: "/a/proj", sessions: 1, updatedAt: 1 },
       { dir: "b", cwd: "/x/proj", sessions: 1, updatedAt: 1 },
     ];
     const res = await resolveProject("proj", { readProjects: fakeReadProjects });

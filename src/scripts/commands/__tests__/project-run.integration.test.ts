@@ -88,7 +88,7 @@ afterAll(() => {
 
 describe("project run CLI wiring (in-process)", () => {
   it("entrypoint delegates to runCli", () => {
-    const source = readFileSync(join(originalCwd, "src/runner/cli.ts"), "utf8");
+    const source = readFileSync(join(import.meta.dir, "../../../runner/cli.ts"), "utf8");
     expect(source).toContain("process.exit(await runCli())");
   });
 
