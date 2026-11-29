@@ -1,12 +1,12 @@
 import { readSessions, encodeProjectDir, type SessionInfo } from "./sessions";
 
-export type FindExistingSessionReason =
+type FindExistingSessionReason =
   | "id-found"
   | "name-found"
   | "not-found"
   | "id-conflict";
 
-export interface FindExistingSessionInput {
+interface FindExistingSessionInput {
   projectCwd: string;
   projectDir: string;
   name: string;
@@ -14,7 +14,7 @@ export interface FindExistingSessionInput {
   sessions?: SessionInfo[];
 }
 
-export interface FindExistingSessionResult {
+interface FindExistingSessionResult {
   found: boolean;
   session?: SessionInfo;
   reason?: FindExistingSessionReason;

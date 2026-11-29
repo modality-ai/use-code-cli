@@ -1,18 +1,12 @@
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 
-export interface BuildSpawnCommandInput {
+interface BuildSpawnCommandInput {
   name: string;
   id: string;
   claudeBin: string;
 }
 
-export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
-  const quote = (value: string): string =>
-    "'" + String(value).replace(/'/g, "'\\''") + "'";
-  return `${quote(input.claudeBin)} --bg --name ${quote(input.name)} --session-id ${quote(input.id)}`;
-}
-
-export interface ProjectRunResponse {
+interface ProjectRunResponse {
   success?: boolean;
   message?: string;
   data?: { log?: string; logPath?: string; jobId?: string; pid?: number };
@@ -35,6 +29,12 @@ export interface SpawnSessionResult {
   jobId?: string;
   pid?: number;
   message?: string;
+}
+
+export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
+  const quote = (value: string): string =>
+    "'" + String(value).replace(/'/g, "'\\''") + "'";
+  return `${quote(input.claudeBin)} --bg --name ${quote(input.name)} --session-id ${quote(input.id)}`;
 }
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {

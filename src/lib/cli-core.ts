@@ -1,4 +1,4 @@
-import { createCliRunner } from "modality-cli-kit";
+import { createCliRunner, loadProjectEnv } from "modality-cli-kit";
 import { aiTool } from "../scripts";
 import { cliConfig } from "../config/cliConfig";
 import { normalizeCliArgv } from "./cli-argv";
@@ -22,6 +22,7 @@ export const cli = createCliRunner({ ...cliConfig, aiTool });
  * `project-run` supports a `---` separator the same way.
  */
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<number> {
+  loadProjectEnv();
   const { argv: normalized, error } = await normalizeCliArgv(argv);
   if (error) {
     console.error(error);

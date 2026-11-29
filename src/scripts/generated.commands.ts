@@ -4,6 +4,7 @@
 import type { CLICommand } from "modality-cli-kit";
 import { approveCommand } from "./commands/approve";
 import { compactCommand } from "./commands/compact";
+import { debugCommand } from "./commands/debug";
 import { logCommand } from "./commands/log";
 import { memoryCommand } from "./commands/memory";
 import { monitorsCommand } from "./commands/monitors";
@@ -27,4 +28,4 @@ import { talkPermitCommand } from "./commands/talk-permit";
 import { talkToAllCommand } from "./commands/talk-to-all";
 import { talkCommand } from "./commands/talk";
 
-export const commands: CLICommand[] = [approveCommand, compactCommand, logCommand, memoryCommand, monitorsCommand, projectDeleteCommand, projectPsCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand];
+export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, logCommand, memoryCommand, monitorsCommand, projectDeleteCommand, projectPsCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand];

@@ -11,4 +11,4 @@ dist
 public/dist
 
 # Runtime artifacts
-tunnel.url
+.env
