@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,6 +47,7 @@ async function invoke(...args: string[]) {
 }
 
 const originalHome = process.env.HOME;
+const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
 const originalCwd = process.cwd();
 
 beforeAll(() => {
@@ -62,6 +63,11 @@ afterAll(() => {
   resetProjects();
   resetSessions();
   resetOs();
+});
+
+afterEach(() => {
+  if (originalGlobalAgentBin === undefined) delete process.env.GLOBAL_AGENT_BIN;
+  else process.env.GLOBAL_AGENT_BIN = originalGlobalAgentBin;
 });
 
 function setup() {
@@ -86,6 +92,14 @@ function setup() {
   }
 
   return { home, projectsDir, addProject, run };
+}
+
+function writeAgentBinConfig(dir: string, agentBin: string) {
+  mkdirSync(join(home, ".use-code-cli"), { recursive: true });
+  writeFileSync(
+    join(home, ".use-code-cli", "projects.json"),
+    JSON.stringify({ [dir]: { agentBin } }),
+  );
 }
 
 describe("project", () => {
@@ -115,6 +129,42 @@ describe("project", () => {
 
     expect(res.code).toBe(0);
     expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
+  });
+
+  it("prefers stored agentBin over GLOBAL_AGENT_BIN", async () => {
+    const h = setup();
+    const { dir } = h.addProject("/tmp", ["a"]);
+    process.env.GLOBAL_AGENT_BIN = "/tmp/global-agent";
+    writeAgentBinConfig(dir, "/custom/claude");
+
+    const res = await h.run("project", "/tmp", "--json");
+
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
+  });
+
+  it("uses GLOBAL_AGENT_BIN when stored agentBin is blank", async () => {
+    const h = setup();
+    const { dir } = h.addProject("/tmp", ["a"]);
+    process.env.GLOBAL_AGENT_BIN = "/tmp/global-agent";
+    writeAgentBinConfig(dir, "   ");
+
+    const res = await h.run("project", "/tmp", "--json");
+
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.out).data.agentBin).toBe("/tmp/global-agent");
+  });
+
+  it("falls back to Bun.which when neither stored nor global agentBin is usable", async () => {
+    const h = setup();
+    const { dir } = h.addProject("/tmp", ["a"]);
+    process.env.GLOBAL_AGENT_BIN = "";
+    writeAgentBinConfig(dir, "   ");
+
+    const res = await h.run("project", "/tmp", "--json");
+
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.out).data.agentBin).toBe(Bun.which("claude") ?? "");
   });
 
   it("reports an ambiguous target", async () => {

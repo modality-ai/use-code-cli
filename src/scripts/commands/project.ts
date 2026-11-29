@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
 import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
-import { getProjectConfig, getProjectPo, setProjectPoAsync } from "../../lib/project-store";
+import { getProjectPo, setProjectPoAsync } from "../../lib/project-store";
+import { resolveProjectAgentBin } from "../../lib/agent-bin";
 import { encodeProjectDir, PROJECTS_DIR, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
 
@@ -121,8 +122,7 @@ async function project(args: ProjectArgs) {
   const path = join(PROJECTS_DIR, proj.dir);
   const live = await readSessions(false);
   const active = live.filter((s) => s.cwd === proj!.cwd).length;
-  const storedAgentBin = getProjectConfig(proj.dir).agentBin;
-  const agentBin = storedAgentBin?.trim() ? storedAgentBin : (Bun.which("claude") ?? "");
+  const agentBin = resolveProjectAgentBin(proj.dir);
 
   const lines = [
     proj.cwd,

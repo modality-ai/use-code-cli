@@ -1,4 +1,6 @@
+import { resolveProjectAgentBin } from "./agent-bin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
+import { encodeProjectDir } from "./sessions";
 
 interface BuildSpawnCommandInput {
   name: string;
@@ -17,7 +19,6 @@ export interface SpawnSessionInput {
   projectTarget: string;
   name: string;
   id: string;
-  claudeBin?: string;
   which?: (bin: string) => string | null;
   projectRun?: (args: ProjectRunArgs) => Promise<ProjectRunResponse>;
 }
@@ -39,7 +40,7 @@ export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {
   const which = input.which ?? ((bin: string) => Bun.which(bin) ?? null);
-  const claudeBin = input.claudeBin ?? which("claude");
+  const claudeBin = resolveProjectAgentBin(encodeProjectDir(input.projectTarget), which);
   if (!claudeBin) {
     return { success: false, message: "claude binary not found on PATH" };
   }
