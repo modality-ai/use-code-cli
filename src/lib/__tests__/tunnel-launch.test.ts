@@ -1,9 +1,11 @@
 import { describe, expect, it, beforeAll, afterAll } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   startTunnel,
+  launchTunnel,
+  extractTunnelUrl,
   getTunnelStatus,
   readPersistedState,
   writePersistedState,
@@ -215,6 +217,110 @@ describe("launchTunnel (detached)", () => {
     expect(logNow.length).toBeLessThan(2_000_000);
     expect(logNow).not.toContain("stale-");
     await stopTunnel(deps);
+  }, 10000);
+
+  it("truncates an oversized tunnel.log on startTunnel adoption and still reuses the live URL", async () => {
+    const stateDir = join(tmpHome, ".use-code-cli");
+    mkdirSync(stateDir, { recursive: true });
+    const logFile = join(stateDir, "tunnel.log");
+    const persistedUrl = `https://reused-${Date.now()}.trycloudflare.com`;
+    const staleUrl = `https://stale-${Date.now()}.trycloudflare.com`;
+    writeFileSync(logFile, ("# padding\n").repeat(200_000) + `your url is ${staleUrl}\n`);
+    writePersistedState({
+      url: persistedUrl,
+      active: true,
+      stale: false,
+      lastAliveAt: new Date().toISOString(),
+    });
+
+    const { deps, spawnCalls } = makeDeps(undefined, async () => ({ status: 200 }));
+    const res = await startTunnel(deps);
+    expect(res?.reused).toBe(true);
+    expect(res?.url).toBe(persistedUrl);
+    expect(spawnCalls).toHaveLength(0);
+
+    const logNow = readFileSync(logFile, "utf8");
+    expect(logNow.length).toBeLessThan(2_000_000);
+    expect(logNow).not.toContain("stale-");
+    expect(extractTunnelUrl(logNow)).toBeNull();
+    expect(readPersistedState()?.url).toBe(persistedUrl);
+    await stopTunnel(deps);
+  }, 10000);
+
+  it("truncates an oversized tunnel.log before launchTunnel adopts a swept URL", async () => {
+    const stateDir = join(tmpHome, ".use-code-cli");
+    mkdirSync(stateDir, { recursive: true });
+    const logFile = join(stateDir, "tunnel.log");
+    const adoptedUrl = `https://swept-${Date.now()}.trycloudflare.com`;
+    const staleUrl = `https://stale-${Date.now()}.trycloudflare.com`;
+    writePersistedState({
+      url: adoptedUrl,
+      active: true,
+      stale: false,
+      lastAliveAt: new Date().toISOString(),
+    });
+    writeFileSync(join(stateDir, "cloudflared.pid"), "4242");
+
+    const { deps, spawnCalls } = makeDeps(undefined, async () => ({ status: 200 }));
+    // The previous test's stopTunnel sets manualStop; startTunnel clears it.
+    // Its adoption also leaves the persisted state and pid file ready for the
+    // direct launchTunnel call below, without spawning a second tunnel.
+    const primed = await startTunnel(deps);
+    expect(primed?.reused).toBe(true);
+    writeFileSync(logFile, ("# padding\n").repeat(200_000) + `your url is ${staleUrl}\n`);
+
+    const directDeps: any = {
+      ...deps,
+      execFileSync: (cmd: string) => {
+        if (cmd === "pgrep") return "4242\n";
+        if (cmd === "ps") return "1 cloudflared tunnel --url http://127.0.0.1:59998\n";
+        return "";
+      },
+      readFileSync: (p: any) => String(p).endsWith("cloudflared.pid") ? "4242" : readFileSync(p, "utf8"),
+    };
+    const res = await launchTunnel(directDeps);
+    expect(res?.reused).toBe(true);
+    expect(res?.url).toBe(adoptedUrl);
+    expect(spawnCalls).toHaveLength(0);
+
+    const logNow = readFileSync(logFile, "utf8");
+    expect(logNow.length).toBeLessThan(2_000_000);
+    expect(logNow).not.toContain("stale-");
+    expect(extractTunnelUrl(logNow)).toBeNull();
+    await stopTunnel(directDeps);
+  }, 10000);
+
+  it("enforces the size cap during tailing without extracting a stale pre-truncation URL", async () => {
+    const stateDir = join(tmpHome, ".use-code-cli");
+    mkdirSync(stateDir, { recursive: true });
+    const logFile = join(stateDir, "tunnel.log");
+    writeFileSync(logFile, "");
+    const { deps } = makeDeps();
+    let tick: (() => void) | null = null;
+    const tailDeps: any = {
+      ...deps,
+      setInterval: (fn: any) => { tick = fn; return { unref() {} }; },
+    };
+    const first = await startTunnel(tailDeps);
+    expect(first?.reused).toBe(false);
+    tick?.();
+    await new Promise((r) => setTimeout(r, 20));
+    const freshUrl = getTunnelStatus().tunnelUrl;
+    expect(freshUrl).toMatch(/trycloudflare\.com$/);
+
+    const staleUrl = `https://stale-${Date.now()}.trycloudflare.com`;
+    appendFileSync(logFile, ("# growth\n").repeat(250_000) + `your url is ${staleUrl}\n`);
+    expect(statSync(logFile).size).toBeGreaterThan(2_000_000);
+
+    tick?.();
+    await new Promise((r) => setTimeout(r, 20));
+    const logNow = readFileSync(logFile, "utf8");
+    expect(logNow.length).toBeLessThan(2_000_000);
+    expect(logNow).not.toContain("stale-");
+    expect(extractTunnelUrl(logNow)).toBeNull();
+    expect(getTunnelStatus().tunnelUrl).not.toBe(staleUrl);
+    expect(readPersistedState()?.url).not.toBe(staleUrl);
+    await stopTunnel(tailDeps);
   }, 10000);
 
   it("forwards cloudflared to the registered local server address", async () => {

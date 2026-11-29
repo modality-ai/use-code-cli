@@ -94,10 +94,24 @@ function hasForeignOwner(state: PersistedTunnelState | null, deps?: TunnelDeps):
   return isPidAlive(owner.pid);
 }
 
-// The log is append-only across launches (see launchTunnel), so it needs a
-// cap: a new launch over a log larger than this starts fresh instead of
-// growing without bound.
+// The log is append-only across launches and tail reads, so it needs a cap:
+// any path that adopts or tails a tunnel starts fresh over an oversized log
+// instead of growing it without bound.
 const LOG_MAX_BYTES = 2_000_000;
+/** Single authoritative size-cap enforcement for tunnel.log. Truncates the
+ * whole file to empty and leaves a redacted diagnostic; tunnelEvent redacts any
+ * URL it quotes, so the diagnostic cannot resurrect a stale tunnel URL. */
+function enforceTunnelLogSizeCap(logFile: string = tunnelLogFile()): boolean {
+  try {
+    const size = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0;
+    if (size <= LOG_MAX_BYTES) return false;
+    closeSync(openSync(logFile, "w"));
+    tunnelEvent("tunnel.log exceeded the size cap — truncated at this launch", logFile);
+    return true;
+  } catch {
+    return false;
+  }
+}
 /** The detached cloudflared's pid, so a new server instance can stop an
  * adopted orphan it never spawned (see stopTunnel). */
 function cloudflaredPidFile(): string {
@@ -759,6 +773,9 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   }
   const sweep = await killStaleCloudflared(keepPids, deps);
   if (sweep.adoptedUrl) {
+    // Adoption returns before the launch-time log setup below, so enforce the
+    // cap here too: a reused tunnel must not keep an oversized log forever.
+    enforceTunnelLogSizeCap();
     const session = makeAdoptedSession(sweep.adoptedUrl);
     return { id: session.id, session, reused: true, url: sweep.adoptedUrl };
   }
@@ -789,13 +806,9 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
     // straight to the pre-launch size instead of offset 0. A log grown past
     // the cap (many launches, many diagnostics) starts fresh.
     const logFile = tunnelLogFile();
+    const truncated = enforceTunnelLogSizeCap(logFile);
     const size = statSync(logFile, { throwIfNoEntry: false })?.size ?? 0;
-    if (size > LOG_MAX_BYTES) {
-      closeSync(openSync(logFile, "w"));
-      tunnelEvent("tunnel.log exceeded the size cap — truncated at this launch");
-    } else {
-      preLaunchSize = size;
-    }
+    if (!truncated) preLaunchSize = size;
     logFd = openSync(logFile, "a");
   } catch (e) {
     tunnelEvent(`launch aborted: cannot open ${tunnelLogFile()} (${String(e)})`);
@@ -839,11 +852,21 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
     tailChain = tailChain
       .catch(() => {})
       .then(async () => {
-        const size = (await stat(tunnelLogFile())).size;
+        const logFile = tunnelLogFile();
+        let size = (await stat(logFile)).size;
+        // A long-lived cloudflared keeps appending after launch, so the cap
+        // must be enforced while tailing too. On truncation, start over from
+        // byte 0 and drop the old window: otherwise its pre-cap URL could pair
+        // with the post-cap diagnostic and be persisted as a live tunnel.
+        if (enforceTunnelLogSizeCap(logFile)) {
+          tailPos = 0;
+          extractWindow = "";
+          size = (await stat(logFile)).size;
+        }
         if (size === tailPos) return;
         const start = size < tailPos ? 0 : tailPos; // truncated → re-read from the top
         tailPos = size;
-        const fh = await open(tunnelLogFile(), "r");
+        const fh = await open(logFile, "r");
         try {
           const buf = Buffer.alloc(size - start);
           await fh.read(buf, 0, buf.length, start);
@@ -975,6 +998,9 @@ export async function recoverPersistedUrl(deps?: TunnelDeps) {
 }
 
 export async function startTunnel(deps?: TunnelDeps, options: { forceNew?: boolean } = {}): Promise<TunnelStartResult | null> {
+  // A restart that adopts a persisted URL returns before launchTunnel, so the
+  // cap must be enforced before recovery/adoption, not only on fresh launches.
+  enforceTunnelLogSizeCap();
   tunnelEvent(`startTunnel: manual start requested (forceNew ${options.forceNew === true})`);
   const launchDeps: TunnelDeps = { ...deps, forceNew: options.forceNew === true || deps?.forceNew === true };
   manualStop = false;
