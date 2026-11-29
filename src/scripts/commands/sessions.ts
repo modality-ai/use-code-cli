@@ -310,7 +310,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
 export const sessionsCommand: CLICommand<SessionsDeps, SessionsArgs, any> = {
   name: "sessions",
   aliases: ["ls"],
-  description: "List Claude Code CLI sessions (active by default)",
+  description: "List Claude Code CLI sessions (active by default). To message a peer by hero name, use talk-hero directly — no need to list sessions first.",
   inputSchema: SessionsArgsSchema,
   positionalKeys: [],
   execute: (args) => sessions(args as SessionsArgs),

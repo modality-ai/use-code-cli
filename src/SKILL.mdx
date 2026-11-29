@@ -68,7 +68,7 @@ usage_modes:
       - "Classify: new/changed files since last tick → leave alone. Zero changes → nudge once."
       - "Idle with no new files: increment idle counter; apply escalation ladder (1st: nudge with deliverable, 2nd: ask blocker + supply input, 3rd: report to owner)."
       - "Nudge: `use-code-cli talk <session> --- <message>` (default mode for reply). --one-way only when no reply wanted. Retrieve reply or fall back to transcript."
-      - "Target by hero: `use-code-cli talk-hero <hero> --- <message>` (first matching active session). Messaging, not deploying."
+      - "Preferred peer message: `use-code-cli talk-hero <hero> \"<message>\"` — the first active session in this project whose deployed hero matches the keyword. No need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name. Example: `use-code-cli talk-hero JAMES \"do the task\"`. Put `---` before literal text when shell expansion is a concern. Messaging, not deploying."
       - "Escalate to owner after 3 consecutive idle ticks; never reassign. Stop monitor when work finishes (TaskStop or timeout)."
     fallback:
       - "If talk fails to deliver, report the exact error and keep the previous idle count."
@@ -91,7 +91,7 @@ tactical_notes:
       - "Never end a turn with a question when an existing rule already covers the case."
   mission_critical:
     - "Monitor Discipline: Always arm exactly one Monitor before any supervision work. Check `monitor` field first; stop any active one before arming a new. Never a second, and never run multiple monitors for the same purpose."
-    - "Peer messaging: use `use-code-cli talk` (or `talk-hero`) — never MCP `SendMessage`. 'counter deploy' only changes THIS session's persona; it never reaches a peer. A session's `hero` field is historical, not a live deploy. Default mode (no --one-way) so peers reply; use transcript as fallback. --one-way is fire-and-forget only."
+    - "Peer messaging: prefer `use-code-cli talk-hero <hero> \"<message>\"` — the first active session in this project whose deployed hero matches the keyword; no need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name. Never MCP `SendMessage`. 'counter deploy' only changes THIS session's persona; it never reaches a peer. A session's `hero` field is historical, not a live deploy. Default mode (no --one-way) so peers reply; use transcript as fallback. --one-way is fire-and-forget only."
     - "A tick that changes nothing should say so in one line; long status prose burns the owner's attention."
     - "Nudge only on a real condition; repeating the same message because the state did not change is noise."
     - "Before calling an agent idle, search transcripts for API/auth errors (`sessions --all --search \"API Error\"`); silence is not always laziness. Read prompts with `use-code-cli prompts <name> --limit 5`."

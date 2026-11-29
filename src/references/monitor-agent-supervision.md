@@ -28,11 +28,11 @@ description: How to run a Monitor that supervises other Claude Code sessions wit
 | `use-code-cli session <target> --json` | one session: workspace, hero, transcript path |
 | `use-code-cli prompts [target] [search] [--limit N]` | what each session was asked, in order |
 | `use-code-cli talk [target] --- <message> [--one-way] [--in-reply-to <msg_id>]` | deliver a message; `---` or stdin keeps the text literal |
-| `use-code-cli talk-hero <hero> "message" [--one-way] [--in-reply-to <msg_id>]` | deliver a message to the first active session in this project whose deployed hero matches the keyword |
+| `use-code-cli talk-hero <hero> "message" [--one-way] [--in-reply-to <msg_id>]` | preferred way to message a peer by hero name: the first active session in this project whose deployed hero matches the keyword; no need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name. Example: `use-code-cli talk-hero JAMES "do the task"`. Put `---` before literal text when shell expansion is a concern. |
 | `use-code-cli talk-to-all <message> [--filter-name a,b] [--filter-status busy,waiting,idle] [--self]` | one message to many sessions |
 | `use-code-cli talk-permit [accept\|hold\|refuse\|unset]` | cross-session inbound policy |
 
-`talk <session> "<text>"` (quoted, no `---`) appends a reply instruction, so the agent may answer back. Use `---` or `--one-way` when the text must arrive exactly as written.
+`talk <session> "<text>"` (quoted, no `---`) appends a reply instruction, so the agent may answer back. Use `---` or `--one-way` when the text must arrive exactly as written. For peer messaging by hero name, go straight to `talk-hero`: no `sessions` or `session` discovery needed first; reserve `talk` for an exact session id or name.
 
 Sessions JSON: `{ success, data: [{ name, hero, status, cwd, sessionId, lastPrompt, ... }] }`.
 

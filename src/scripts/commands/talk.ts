@@ -168,7 +168,7 @@ async function talk(args: TalkArgs, deps?: TalkDeps) {
 
 export const talkCommand: CLICommand<TalkDeps, TalkArgs, any> = {
   name: "talk",
-  description: "Talk to an active Claude Code session (auto-picks the only one)",
+  description: "Talk to an active Claude Code session you already have an exact session id or name for (auto-picks the only one); to message a peer by hero name, use talk-hero — no session discovery needed.",
   inputSchema: TalkArgsSchema,
   usage: [
     'use-code-cli talk [target] "message" [--one-way] [--in-reply-to <msg_id>]',

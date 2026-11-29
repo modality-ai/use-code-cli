@@ -21,7 +21,7 @@ const TalkHeroArgsSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "Message to deliver to the matching session's agent. For literal text use '--- <message>' or stdin: the shell still expands $VAR, backticks and ! in unquoted words.",
+      "Message to deliver to the matching session's agent. Put --- before literal text when shell expansion is a concern, or pipe stdin: the shell still expands $VAR, backticks and ! in unquoted words.",
     ),
   "one-way": z
     .boolean()
@@ -117,7 +117,7 @@ async function talkHero(args: TalkHeroArgs, deps?: TalkHeroDeps) {
 export const talkHeroCommand: CLICommand<TalkHeroDeps, TalkHeroArgs, any> = {
   name: "talk-hero",
   positionalKeys: ["hero", "message"],
-  description: "Talk to the first active session in this project whose deployed hero matches a keyword",
+  description: "Talk to the first active session in this project whose deployed hero matches a keyword — the preferred way to message a peer by hero name, with no need to run sessions or session discovery first. Use talk only when you already have an exact session id or name. Example: use-code-cli talk-hero JAMES \"do the task\". Put --- before literal text when shell expansion is a concern.",
   inputSchema: TalkHeroArgsSchema,
   execute: (args) => talkHero(args as TalkHeroArgs),
   create: (deps) => (args) => talkHero(args as TalkHeroArgs, deps),

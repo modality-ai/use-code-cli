@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { talkHeroCommand } from "../talk-hero";
 import type { TalkHeroArgs, TalkHeroDeps } from "../talk-hero";
+import { sessionCommand } from "../session";
+import { sessionsCommand } from "../sessions";
+import { talkCommand } from "../talk";
 
 const cleanups: (() => void)[] = [];
 
@@ -139,5 +142,40 @@ describe("talk-hero", () => {
     expect(res.success).toBe(false);
     expect(res.message).toContain("Message required");
     expect(h.received()).toBe("");
+  });
+});
+
+describe("talk-hero help and documentation guidance", () => {
+  it("makes talk-hero the direct peer-messaging path in its help description", () => {
+    const description = String(talkHeroCommand.description);
+    expect(description).toContain("preferred way to message a peer by hero name");
+    expect(description).toContain("no need to run sessions or session discovery first");
+    expect(description).toContain("Use talk only when you already have an exact session id or name");
+    expect(description).toContain('use-code-cli talk-hero JAMES "do the task"');
+    expect(description).toContain("Put --- before literal text when shell expansion is a concern");
+  });
+
+  it("redirects session, sessions and talk help descriptions to talk-hero", () => {
+    for (const command of [sessionCommand, sessionsCommand, talkCommand]) {
+      const description = String(command.description);
+      expect(description).toContain("talk-hero");
+      expect(description).toMatch(/session discovery|session lookup|list sessions first/);
+    }
+  });
+
+  it("keeps the skill and supervision reference aligned with the help wording", () => {
+    const skill = readFileSync(new URL("../../../SKILL.mdx", import.meta.url), "utf8");
+    const reference = readFileSync(
+      new URL("../../../references/monitor-agent-supervision.md", import.meta.url),
+      "utf8",
+    );
+    for (const raw of [skill, reference]) {
+      // SKILL.mdx stores its strings inside YAML double quotes, so quotes are escaped there.
+      const text = raw.replaceAll('\\"', '"');
+      expect(text).toContain("no need to run sessions or session discovery first");
+      expect(text).toContain("Use `use-code-cli talk <session>` only when you already have an exact session id or name");
+      expect(text).toContain('use-code-cli talk-hero JAMES "do the task"');
+      expect(text).toContain("shell expansion is a concern");
+    }
   });
 });
