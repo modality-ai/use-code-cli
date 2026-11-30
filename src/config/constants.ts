@@ -20,7 +20,7 @@ export const APP_NAME = "use-code-cli";
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /** How often the session SSE stream polls for live status changes. */
-export const SESSION_EVENTS_POLL_INTERVAL_MS = 3000;
+export const SESSION_EVENTS_POLL_INTERVAL_MS = 1500;
 
 /** Route-to-route redirects served by the runner. */
 export const REDIRECTS: Record<string, string> = {

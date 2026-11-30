@@ -772,7 +772,6 @@ export default function SessionView(props: BootProps) {
       if (paused) {
         setChatStatus("resuming...");
         await resume();
-        setPaused(false);
       }
       setChatStatus("sending...");
       const r = await fetch("/my/api/talk", {
@@ -868,7 +867,8 @@ export default function SessionView(props: BootProps) {
               status: (metaJson.data?.status as string | null) || "idle",
               waitingFor: (metaJson.data?.waitingFor as string | null) || null,
             });
-            setPaused(metaJson.data?.stopped === true);
+            if (typeof metaJson.data?.stopped === "boolean")
+              setPaused(metaJson.data.stopped);
           }
         } catch {}
       } else {
@@ -1076,6 +1076,9 @@ export default function SessionView(props: BootProps) {
           onImageChange={setUploadedImage}
           onSend={send}
           onPause={pause}
+          paused={paused}
+          onResume={resume}
+          pausePending={pausing || resuming}
           resetSignal={sendCount}
         />
       </div>

@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from "react";
 
 const MAX_INPUT_HEIGHT = 160;
 
-export interface ChatInputProps {
+interface ChatInputProps {
   chatOpen: boolean;
   chatRef: React.RefObject<HTMLTextAreaElement | null>;
   chatStatus: string;
@@ -12,11 +12,14 @@ export interface ChatInputProps {
   onImageChange: (path: string | null) => void;
   onSend: () => void;
   onPause: () => void;
+  paused: boolean;
+  onResume: () => void;
+  pausePending?: boolean;
   /** Bump after the parent clears the textarea so its height resets too. */
   resetSignal?: number;
 }
 
-function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, resetSignal = 0 }: ChatInputProps) {
+function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, paused, onResume, pausePending = false, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
@@ -129,15 +132,15 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
         className={(chatOpen ? "flex" : "hidden") + " text-xs text-text-muted mt-1 items-center gap-2 min-h-4"}
       >
         <span>{chatStatus}</span>
-        {busy && (
+        {(busy || paused || pausePending) && (
           <button
             id="chat-pause"
             type="button"
             className="shrink-0 min-h-10 px-3 rounded-lg border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-            onClick={onPause}
-            disabled={sending}
-            aria-label="Pause the session (freeze its process)"
-          >⏸️ Pause</button>
+            onClick={paused ? onResume : onPause}
+            disabled={sending || pausePending}
+            aria-label={paused ? "Resume the session" : "Pause the session (freeze its process)"}
+          >{paused ? "▶️ Resume" : "⏸️ Pause"}</button>
         )}
       </div>
     </>

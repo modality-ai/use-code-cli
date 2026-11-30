@@ -1,6 +1,12 @@
 import { afterAll, describe, expect, it, mock } from "bun:test";
 import { SESSION_EVENTS_POLL_INTERVAL_MS } from "../../../../../../config/constants";
-import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,8 +20,12 @@ interface CapturedSseOptions {
 
 const dir = mkdtempSync(join(tmpdir(), "session-events-route-"));
 const transcriptPath = join(dir, "transcript.jsonl");
-const line = (text: string) => JSON.stringify({ type: "user", message: { content: text } });
-writeFileSync(transcriptPath, '{"type":"user","message":{"content":"hello"}}\n');
+const line = (text: string) =>
+  JSON.stringify({ type: "user", message: { content: text } });
+writeFileSync(
+  transcriptPath,
+  '{"type":"user","message":{"content":"hello"}}\n'
+);
 
 let captured: CapturedSseOptions | null = null;
 let resolveTargetCalls = 0;
@@ -27,50 +37,64 @@ let liveStatusCalls = 0;
 let liveStatusStage = 1;
 let throwLiveStatus = false;
 
-mock.module(new URL("../../../../../../lib/sse", import.meta.url).pathname, () => ({
-  sseResponse: (_request: Request, options: CapturedSseOptions) => {
-    captured = options;
-    return new Response(null, { status: 200 });
-  },
-}));
-mock.module(new URL("../../../../../../scripts/index", import.meta.url).pathname, () => ({
-  aiTool: {
-    execute: async () => {
-      aiToolCalls++;
-      return { success: true, data: { transcriptPath, name: "demo" } };
+mock.module(
+  new URL("../../../../../../lib/sse", import.meta.url).pathname,
+  () => ({
+    sseResponse: (_request: Request, options: CapturedSseOptions) => {
+      captured = options;
+      return new Response(null, { status: 200 });
     },
-  },
-}));
-mock.module(new URL("../../../../session/[name]/session-data", import.meta.url).pathname, () => ({
-  fetchSessionData: async () => {
-    statusCalls++;
-    if (throwStatus) throw new Error("status read failed");
-    return {
-      success: true,
-      data: { name: `resolved-${statusStage}`, online: true, status: `status-${statusStage}`, waitingFor: null },
-    };
-  },
-  fetchSessionStatus: async () => {
-    liveStatusCalls++;
-    if (throwLiveStatus) throw new Error("status refresh failed");
-    return {
-      success: true,
-      data: {
-        name: `live-${liveStatusStage}`,
-        online: true,
-        status: `live-status-${liveStatusStage}`,
-        waitingFor: `wait-${liveStatusStage}`,
-        stopped: liveStatusStage > 1,
+  })
+);
+mock.module(
+  new URL("../../../../../../scripts/index", import.meta.url).pathname,
+  () => ({
+    aiTool: {
+      execute: async () => {
+        aiToolCalls++;
+        return { success: true, data: { transcriptPath, name: "demo" } };
       },
-    };
-  },
-  resolveSessionTarget: async (name: string) => {
-    resolveTargetCalls++;
-    return name;
-  },
-  stripToolResults: () => {},
-  stripThinking: () => {},
-}));
+    },
+  })
+);
+mock.module(
+  new URL("../../../../session/[name]/session-data", import.meta.url).pathname,
+  () => ({
+    fetchSessionData: async () => {
+      statusCalls++;
+      if (throwStatus) throw new Error("status read failed");
+      return {
+        success: true,
+        data: {
+          name: `resolved-${statusStage}`,
+          online: true,
+          status: `status-${statusStage}`,
+          waitingFor: null,
+        },
+      };
+    },
+    fetchSessionStatus: async () => {
+      liveStatusCalls++;
+      if (throwLiveStatus) throw new Error("status refresh failed");
+      return {
+        success: true,
+        data: {
+          name: `live-${liveStatusStage}`,
+          online: true,
+          status: `live-status-${liveStatusStage}`,
+          waitingFor: `wait-${liveStatusStage}`,
+          stopped: liveStatusStage > 1,
+        },
+      };
+    },
+    resolveSessionTarget: async (name: string) => {
+      resolveTargetCalls++;
+      return name;
+    },
+    stripToolResults: () => {},
+    stripThinking: () => {},
+  })
+);
 
 const { GET } = await import("../route");
 await GET(new Request("http://localhost/api/session/events?name=demo"));
@@ -86,7 +110,6 @@ describe("session events route SSE options", () => {
     expect(captured!.minIntervalMs).toBe(200);
     expect(captured!.debounceMs).toBe(80);
     expect(captured!.pollIntervalMs).toBe(SESSION_EVENTS_POLL_INTERVAL_MS);
-    expect(SESSION_EVENTS_POLL_INTERVAL_MS).toBe(3000);
   });
 
   it("skips identical events but rebuilds after a size or mtime change", async () => {
@@ -104,12 +127,19 @@ describe("session events route SSE options", () => {
     await options.payload();
     expect(options.unchanged!()).toBe(true);
 
-    appendFileSync(transcriptPath, '{"type":"assistant","message":{"content":"next"}}\n');
+    appendFileSync(
+      transcriptPath,
+      '{"type":"assistant","message":{"content":"next"}}\n'
+    );
     expect(options.unchanged!()).toBe(false);
   });
 
   it("resolves connect status once per connection and refreshes later pushes", async () => {
-    const before = { target: resolveTargetCalls, tool: aiToolCalls, status: statusCalls };
+    const before = {
+      target: resolveTargetCalls,
+      tool: aiToolCalls,
+      status: statusCalls,
+    };
     const options = captured!;
 
     statusStage = 2; // status changed after the first stream connected
@@ -137,7 +167,9 @@ describe("session events route SSE options", () => {
     const before = statusCalls;
     throwStatus = true;
     try {
-      const response = await GET(new Request("http://localhost/api/session/events?name=demo"));
+      const response = await GET(
+        new Request("http://localhost/api/session/events?name=demo")
+      );
       expect(response).toBeInstanceOf(Response);
       expect(response.status).toBe(200);
       expect(statusCalls).toBe(before + 1);
@@ -161,7 +193,10 @@ describe("session events route SSE options", () => {
     const snapshot = (await captured!.payload()) as any;
     expect(snapshot.append).toBe(false);
     expect(snapshot.appended).toEqual([]);
-    expect(snapshot.data.entries.map((e: any) => e.text)).toEqual(["alpha", "beta"]);
+    expect(snapshot.data.entries.map((e: any) => e.text)).toEqual([
+      "alpha",
+      "beta",
+    ]);
   });
 
   it("emits appended-only entries without the full array on later pushes", async () => {
@@ -185,7 +220,9 @@ describe("session events route SSE options", () => {
 
     const toolLine = JSON.stringify({
       type: "assistant",
-      message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] },
+      message: {
+        content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }],
+      },
     });
     appendFileSync(transcriptPath, `${toolLine}\n`);
     const second = (await options.payload()) as any;
