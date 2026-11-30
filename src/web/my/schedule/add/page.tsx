@@ -8,14 +8,7 @@ export interface ScheduleAddRouteProps {
 }
 
 export default function ScheduleAddRoute({ date, project }: ScheduleAddRouteProps) {
-  const json = JSON.stringify({ date, project }).replace(/</g, "\\u003c");
-  const payloadHtml = `window.__REACT_DATA__ = { scheduleAdd: ${json} };`;
-  return (
-    <>
-      <script dangerouslySetInnerHTML={{ __html: payloadHtml }} />
-      <ScheduleAddPage date={date} project={project} />
-    </>
-  );
+  return <ScheduleAddPage date={date} project={project} />;
 }
 
 export async function loadData(props?: { request?: Request }): Promise<ScheduleAddRouteProps> {

@@ -1,0 +1,396 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { bunMockModule, clearAllMocks } from "modality-bun-kit";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  buildClientGraph,
+  buildManifest,
+  buildRootEntry,
+  derivePageBoundaries,
+  hasUseClient,
+  HYDRATE_CLIENT_REL,
+  HYDRATE_CLIENT_SOURCE,
+  planClientBuild,
+  readWebSources,
+  resolveHydrateClientSource,
+  type SourceFiles,
+} from "../build-client";
+
+const hydrateRoot = mock((_root: unknown, _element: unknown) => {});
+const resolvedReactDomClient = Bun.resolveSync("react-dom/client", process.cwd() + "/");
+let resetHydrateModule: (() => void) | undefined;
+let resetHydrateModuleAbs: (() => void) | undefined;
+
+beforeEach(async () => {
+  resetHydrateModule = await bunMockModule("react-dom/client", () => ({ hydrateRoot }), import.meta.dir);
+  resetHydrateModuleAbs = await bunMockModule(resolvedReactDomClient, () => ({ hydrateRoot }), import.meta.dir);
+});
+
+afterEach(() => {
+  resetHydrateModuleAbs?.();
+  resetHydrateModule?.();
+  resetHydrateModuleAbs = undefined;
+  resetHydrateModule = undefined;
+});
+
+const hydrateTestDir = mkdtempSync(join(process.cwd(), ".tmp-hydrate-test-"));
+const hydrateTestPath = join(hydrateTestDir, "hydrate.ts");
+writeFileSync(hydrateTestPath, resolveHydrateClientSource(process.cwd()));
+const { hydrateClient } = await import(hydrateTestPath);
+
+afterAll(() => {
+  clearAllMocks();
+  rmSync(hydrateTestDir, { recursive: true, force: true });
+});
+
+const sources = readWebSources();
+
+function clientModule(name: string): string {
+  return `"use client";\n` +
+    `import { useState } from "react";\n` +
+    `export default function ${name}() {\n` +
+    `  const [value] = useState(0);\n` +
+    `  return <div>{value}</div>;\n` +
+    `}\n`;
+}
+
+const twoBoundaryPage = "src/web/my/two/page.tsx";
+const boundaryA = "src/web/my/two/A.client.tsx";
+const boundaryB = "src/web/my/two/B.client.tsx";
+const twoBoundarySources: SourceFiles = {
+  [twoBoundaryPage]:
+    `import React from "react";\n` +
+    `import A from "./A.client";\n` +
+    `import B from "./B.client";\n` +
+    `export const clientEntry = ["./A.client", "./B.client"];\n` +
+    `export default function Page() { return <><A /><B /></>; }\n`,
+  [boundaryA]: clientModule("A"),
+  [boundaryB]: clientModule("B"),
+};
+
+describe("hasUseClient", () => {
+  test("accepts a directive after line and block comments", () => {
+    expect(hasUseClient('// header\n/* block\ncomment */\n"use client";\nimport "x";\n')).toBe(true);
+  });
+
+  test("accepts both quote styles, with or without a semicolon", () => {
+    expect(hasUseClient('"use client"\n')).toBe(true);
+    expect(hasUseClient("'use client';\r\n")).toBe(true);
+    expect(hasUseClient('#!/usr/bin/env bun\n"use client";\n')).toBe(true);
+  });
+
+  test("rejects a directive after an import or inside a string", () => {
+    expect(hasUseClient('import React from "react";\n"use client";\n')).toBe(false);
+    expect(hasUseClient('const label = "use client";\n')).toBe(false);
+  });
+});
+
+describe("derivePageBoundaries", () => {
+  test("resolves one direct client import and ignores type imports", () => {
+    const session = derivePageBoundaries("src/web/my/session/[name]/page.tsx", sources);
+    expect(session).toEqual({
+      boundaries: ["src/web/my/session/[name]/SessionView.client.tsx"],
+      entrySource: "derived",
+      serverOnly: false,
+    });
+
+    const projects = derivePageBoundaries("src/web/my/projects/page.tsx", sources);
+    expect(projects.boundaries).toEqual(["src/web/my/projects/ProjectsApp.client.tsx"]);
+  });
+
+  test("returns no boundaries for a server-only page", () => {
+    expect(derivePageBoundaries("src/web/help/page.tsx", sources)).toEqual({
+      boundaries: [],
+      entrySource: "derived",
+      serverOnly: true,
+    });
+  });
+
+  test("errors on zero matches without a declaration when the route has client files", () => {
+    const stray: SourceFiles = {
+      "src/web/stray/page.tsx": `import React from "react";\nexport default function Page() { return null; }\n`,
+      "src/web/stray/Stray.client.tsx": clientModule("Stray"),
+    };
+    expect(derivePageBoundaries("src/web/stray/page.tsx", stray).serverOnly).toBe(true);
+    expect(() => derivePageBoundaries("src/web/stray/page.tsx", stray, { requireBoundary: true }))
+      .toThrow(/no client boundary on src\/web\/stray\/page\.tsx/);
+    expect(() => buildClientGraph(stray)).toThrow(/src\/web\/stray\/page\.tsx/);
+    expect(() => derivePageBoundaries("src/web/help/page.tsx", sources, { requireBoundary: true }))
+      .toThrow(/help\/page\.tsx/);
+  });
+
+  test("uses a declared path when there is no direct client import", () => {
+    const declaredSources: SourceFiles = {
+      "src/web/one/page.tsx":
+        `export const clientEntry = "./One.client";\nexport default function Page() { return null; }\n`,
+      "src/web/one/One.client.tsx": clientModule("One"),
+    };
+    expect(derivePageBoundaries("src/web/one/page.tsx", declaredSources)).toEqual({
+      boundaries: ["src/web/one/One.client.tsx"],
+      entrySource: "declared",
+      serverOnly: false,
+    });
+  });
+
+  test("requires an ordered clientEntry array for multiple matches", () => {
+    const withoutDeclaration: SourceFiles = { ...twoBoundarySources };
+    delete withoutDeclaration[twoBoundaryPage];
+    withoutDeclaration[twoBoundaryPage] =
+      `import A from "./A.client";\nimport B from "./B.client";\nexport default function Page() { return null; }\n`;
+    expect(() => derivePageBoundaries(twoBoundaryPage, withoutDeclaration)).toThrow(/A\.client.*B\.client/);
+    expect(() => buildClientGraph(withoutDeclaration)).toThrow(/A\.client.*B\.client/);
+    expect(derivePageBoundaries(twoBoundaryPage, twoBoundarySources).boundaries).toEqual([boundaryA, boundaryB]);
+  });
+
+  test("rejects invalid declared entries", () => {
+    const page = (entry: string) => ({
+      "src/web/one/page.tsx": `export const clientEntry = ${entry};\n`,
+      "src/web/one/One.client.tsx": clientModule("One"),
+      "src/web/one/NoDirective.tsx": `export default function NoDirective() { return null; }\n`,
+      "src/web/one/NoDefault.client.tsx": `"use client";\nexport const helper = 1;\n`,
+    });
+    expect(() => derivePageBoundaries("src/web/one/page.tsx", page('"./Missing.client"'))).toThrow(/does not resolve/);
+    expect(() => derivePageBoundaries("src/web/one/page.tsx", page('"./NoDirective"'))).toThrow(/lacks "use client"/);
+    expect(() => derivePageBoundaries("src/web/one/page.tsx", page('"./NoDefault.client"'))).toThrow(/default export/);
+  });
+});
+
+describe("buildClientGraph", () => {
+  test("snapshots the 12 client routes and server-only pages", () => {
+    const graph = buildClientGraph(sources);
+    expect(graph.routes.map((route) => [route.routeDir, route.rootEntry])).toEqual([
+      ["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"],
+      ["my/notifications", "src/web/my/notifications/NotificationsApp.client.tsx"],
+      ["my/project/[name]/config", "src/web/my/project/[name]/config/ProjectConfig.client.tsx"],
+      ["my/project/[name]", "src/web/my/project/[name]/ProjectExec.client.tsx"],
+      ["my/projects", "src/web/my/projects/ProjectsApp.client.tsx"],
+      ["my/schedule/add", "src/web/my/schedule/add/ScheduleAddPage.client.tsx"],
+      ["my/schedule", "src/web/my/schedule/ScheduleApp.client.tsx"],
+      ["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"],
+      ["my/sessions", "src/web/my/sessions/SessionsApp.client.tsx"],
+      ["my/tunnel", "src/web/my/tunnel/TunnelApp.client.tsx"],
+      ["my/uploads", "src/web/my/uploads/UploadsApp.client.tsx"],
+      ["passkey", "src/web/passkey/PasskeyApp.client.tsx"],
+    ]);
+    expect(new Set(graph.routes.map((route) => route.routeDir)).size).toBe(graph.routes.length);
+    expect(graph.serverOnlyPages).toEqual(["src/web/design/page.tsx", "src/web/help/page.tsx"]);
+    expect(graph.orphanClientFiles).toEqual([]);
+    expect(graph.hooksOutsideGraph).toEqual([]);
+  });
+
+  test("keeps hook-using ChatInput as a leaf inside SessionView's closure", () => {
+    const session = buildClientGraph(sources).routes.find((route) => route.routeDir === "my/session/[name]")!;
+    expect(session.boundaries).toEqual(["src/web/my/session/[name]/SessionView.client.tsx"]);
+    expect(session.clientClosure).toContain("src/web/my/session/[name]/ChatInput.client.tsx");
+    expect(session.directiveLeaves).toEqual([]);
+
+    const withDirective: SourceFiles = {
+      ...sources,
+      "src/web/my/session/[name]/ChatInput.client.tsx":
+        `"use client";\n${sources["src/web/my/session/[name]/ChatInput.client.tsx"]}`,
+    };
+    const before = buildClientGraph(sources);
+    const after = buildClientGraph(withDirective);
+    expect(after.routes.find((route) => route.routeDir === "my/session/[name]")!.directiveLeaves).toEqual([
+      "src/web/my/session/[name]/ChatInput.client.tsx",
+    ]);
+    expect(after.routes.map((route) => route.rootEntry)).toEqual(before.routes.map((route) => route.rootEntry));
+    expect(buildManifest(after.routes)).toEqual(buildManifest(before.routes));
+  });
+
+  test("builds a generated root and one manifest URL for two boundaries", () => {
+    const graph = buildClientGraph(twoBoundarySources);
+    expect(graph.routes).toHaveLength(1);
+    const route = graph.routes[0]!;
+    expect(route.entrySource).toBe("generated");
+    expect(route.rootEntry).toBe("src/web/my/two/__ClientRoot.tsx");
+    expect(route.boundaries).toEqual([boundaryA, boundaryB]);
+
+    const root = buildRootEntry("my/two", route.boundaries);
+    expect(root.generatedSource).toContain('import Boundary0 from "./A.client";');
+    expect(root.generatedSource).toContain('import Boundary1 from "./B.client";');
+    expect(root.generatedSource).toContain("<Boundary0 {...(props.boundaries?.[0] ?? {})} />");
+    expect(root.generatedSource!.indexOf("Boundary0")).toBeLessThan(root.generatedSource!.indexOf("Boundary1"));
+    expect(root.generatedSource!.indexOf('"./A.client"')).toBeLessThan(root.generatedSource!.indexOf('"./B.client"'));
+    expect(buildManifest(graph.routes)).toEqual({ "my/two": ["/dist/my/two/__ClientRoot.js"] });
+  });
+
+  test("declared array order controls generated root SSR order", () => {
+    const reversed: SourceFiles = {
+      ...twoBoundarySources,
+      [twoBoundaryPage]:
+        `import B from "./B.client";\nimport A from "./A.client";\n` +
+        `export const clientEntry = ["./B.client", "./A.client"];\n` +
+        `export default function Page() { return <><B /><A /></>; }\n`,
+    };
+    const info = derivePageBoundaries(twoBoundaryPage, reversed);
+    const root = buildRootEntry("my/two", info.boundaries);
+    expect(root.generatedSource!.indexOf('"./B.client"')).toBeLessThan(root.generatedSource!.indexOf('"./A.client"'));
+  });
+
+  test("flags orphan client files and hooks outside the graph only", () => {
+    const fixture: SourceFiles = {
+      ...twoBoundarySources,
+      "src/web/my/two/Orphan.client.tsx": `"use client";\nexport default function Orphan() { return null; }\n`,
+      "src/web/outside/hooks.ts": `import { useState } from "react";\nexport function useThing() { const [x] = useState(1); return x; }\n`,
+    };
+    const graph = buildClientGraph(fixture);
+    expect(graph.orphanClientFiles).toEqual(["src/web/my/two/Orphan.client.tsx"]);
+    expect(graph.hooksOutsideGraph).toEqual(["src/web/outside/hooks.ts"]);
+  });
+});
+
+describe("live build path", () => {
+  test("no glob fallback remains and Bun.build entrypoints come only from graph routes", () => {
+    const code = readFileSync(join(import.meta.dir, "..", "build-client.ts"), "utf8");
+    expect(code).not.toContain("Bun.Glob");
+    expect(code).not.toContain("entries.length");
+    expect(code).toContain("buildClientGraph(sources)");
+    expect(code).toContain("planClientBuild(graph");
+
+    const graph = buildClientGraph(sources);
+    const plan = planClientBuild(graph, "/tmp/staging");
+    expect(plan.map((item) => item.wrapperRel).sort()).toEqual(
+      graph.routes.map((route) => route.rootEntry.replace("src/web/", "")).sort(),
+    );
+    expect(plan.some((item) => item.wrapperRel.includes("ChatInput"))).toBe(false);
+    expect(plan.some((item) => item.wrapperRel.includes("Orphan"))).toBe(false);
+    expect(plan.every((item) => item.wrapperSource.includes("hydrateClient"))).toBe(true);
+
+    const wrapper = plan[0]!.wrapperSource;
+    expect(wrapper).toContain(
+      `import RootEntry from ${JSON.stringify(resolve(process.cwd(), graph.routes[0]!.rootEntry))};`,
+    );
+    expect(wrapper).toContain(`import { hydrateClient } from "/tmp/staging/${HYDRATE_CLIENT_REL}";`);
+    expect(wrapper).toContain('document.getElementById("__CLIENT_PROPS__")');
+    expect(wrapper).toContain("JSON.parse");
+    expect(wrapper).toContain("hydrateClient(RootEntry, __client_props__)");
+    expect(wrapper).toContain("autoHydrate !== false");
+  });
+
+  test("wrapper falls back safely on missing or invalid props and keeps the autoHydrate gate", () => {
+    const graph = buildClientGraph(twoBoundarySources);
+    const wrapper = planClientBuild(graph, "/tmp/staging")[0]!.wrapperSource;
+    expect(wrapper).toContain('__client_props_el__.textContent || "{}"');
+    expect(wrapper).toContain("catch {");
+    expect(wrapper).toContain("__client_props__ = {};");
+    expect(wrapper).toContain("__client_mod__.autoHydrate !== false");
+    expect(wrapper).not.toContain("hydrateClient(__client_default__)");
+    expect(wrapper).not.toContain("boundaries:");
+
+    const generated = buildRootEntry("my/two", graph.routes[0]!.boundaries).generatedSource!;
+    expect(generated).toContain("props.boundaries?.[0]");
+    expect(generated).toContain("props.boundaries?.[1]");
+  });
+
+  test("multi-boundary plan stages one generated root importing original boundaries", () => {
+    const graph = buildClientGraph(twoBoundarySources);
+    const plan = planClientBuild(graph, "/tmp/staging");
+    expect(plan).toHaveLength(1);
+    expect(plan[0]!.wrapperRel).toBe("my/two/__ClientRoot.tsx");
+    expect(plan[0]!.generated!.rel).toBe("my/two/__ClientRoot.tsx");
+    expect(plan[0]!.generated!.source).toContain(
+      `import Boundary0 from ${JSON.stringify(resolve(process.cwd(), boundaryA))};`,
+    );
+    expect(plan[0]!.generated!.source).toContain(
+      `import Boundary1 from ${JSON.stringify(resolve(process.cwd(), boundaryB))};`,
+    );
+    expect(Object.values(buildManifest(graph.routes))[0]).toHaveLength(1);
+  });
+});
+
+describe("hydrateClient (generated)", () => {
+  const originalDocument = globalThis.document;
+
+  beforeEach(() => {
+    hydrateRoot.mockClear();
+  });
+
+  afterEach(() => {
+    (globalThis as any).document = originalDocument;
+  });
+
+  function setDocument(root: unknown): void {
+    (globalThis as any).document = {
+      getElementById: (id: string) => (id === "root" ? root : null),
+    };
+  }
+
+  test("is an exported function", () => {
+    expect(typeof hydrateClient).toBe("function");
+  });
+
+  test("forwards props into the element passed to hydrateRoot", () => {
+    const root = { id: "root" };
+    setDocument(root);
+    const Component = () => null;
+    const props = { name: "demo", boundaries: [{ compact: true }] };
+
+    hydrateClient(Component, props);
+
+    expect(hydrateRoot).toHaveBeenCalledTimes(1);
+    const [gotRoot, element] = hydrateRoot.mock.calls[0]! as [unknown, any];
+    expect(gotRoot).toBe(root);
+    expect(element.type).toBe(Component);
+    expect(element.props).toEqual(props);
+  });
+
+  test("keeps prop-less calls working", () => {
+    const root = { id: "root" };
+    setDocument(root);
+
+    hydrateClient(() => null);
+
+    expect(hydrateRoot).toHaveBeenCalledTimes(1);
+    expect(hydrateRoot.mock.calls[0]![1].props).toEqual({});
+  });
+
+  test("does nothing (no throw) when document is undefined", () => {
+    (globalThis as any).document = undefined;
+    expect(() => hydrateClient(() => null as any)).not.toThrow();
+    expect(hydrateRoot).not.toHaveBeenCalled();
+  });
+
+  test("does nothing (no throw) when there is no #root element", () => {
+    setDocument(null);
+    expect(() => hydrateClient(() => null as any)).not.toThrow();
+    expect(hydrateRoot).not.toHaveBeenCalled();
+  });
+
+  test("does not hydrate the same root twice", () => {
+    const root = { id: "root" };
+    setDocument(root);
+    const Component = () => null;
+
+    hydrateClient(Component, { name: "first" });
+    hydrateClient(Component, { name: "second" });
+
+    expect(hydrateRoot).toHaveBeenCalledTimes(1);
+    expect(hydrateRoot.mock.calls[0]![1].props).toEqual({ name: "first" });
+  });
+
+  test("hydrates a replacement root element", () => {
+    setDocument({ id: "old-root" });
+    hydrateClient(() => null);
+    setDocument({ id: "new-root" });
+    hydrateClient(() => null);
+
+    expect(hydrateRoot).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("buildManifest", () => {
+  test("emits one URL per route dir, preserving bracketed directories", () => {
+    const manifest = buildManifest(buildClientGraph(sources).routes);
+    expect(Object.keys(manifest)).toHaveLength(12);
+    expect(Object.values(manifest).every((urls) => urls.length === 1)).toBe(true);
+    expect(manifest["my/session/[name]"]).toEqual(["/dist/my/session/[name]/SessionView.client.js"]);
+    expect(manifest["my/tunnel"]).toEqual(["/dist/my/tunnel/TunnelApp.client.js"]);
+    expect(Object.values(manifest).flat().some((url) => url.endsWith("/index.js"))).toBe(false);
+  });
+
+  test("rejects duplicate route dirs", () => {
+    const route = { routeDir: "my/tunnel", rootEntry: "src/web/my/tunnel/TunnelApp.client.tsx" };
+    expect(() => buildManifest([route, route])).toThrow(/duplicate client route dir/);
+  });
+});

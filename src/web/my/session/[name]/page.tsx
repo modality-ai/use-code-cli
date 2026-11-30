@@ -4,28 +4,20 @@ import { fetchSessionData, SessionData } from "./session-data";
 
 export interface SessionPageProps {
   name?: string;
-  data?: SessionData | null;
+  initial?: SessionData | null;
 }
 
-// Next.js style: the page renders only the hydrated component (its markup is
-// the data channel); the server snapshot arrives via the payload + props.
+// Next.js style: the page renders only the hydrated component; the server
+// snapshot arrives as props from the generated wrapper.
 export default function SessionPage(props: SessionPageProps) {
   const name = props?.name || "";
-  const data = props?.data ?? null;
-  // Single data channel (Phase B): the consolidated __REACT_DATA__ slice only.
-  const json = JSON.stringify({ name, initial: data }).replace(/</g, "\\u003c");
-  const payloadHtml = `window.__REACT_DATA__ = { sessionView: ${json} };`;
-  return (
-    <>
-      <script dangerouslySetInnerHTML={{ __html: payloadHtml }} />
-      <SessionView name={name} initial={data} />
-    </>
-  );
+  const initial = props?.initial ?? null;
+  return <SessionView name={name} initial={initial} />;
 }
 
 export async function loadData(props?: { params?: Record<string, string>; name?: string }): Promise<SessionPageProps> {
   const name = props?.name || props?.params?.name || "";
-  const data = name ? await fetchSessionData(name, { includeEntries: false }) : { success: false, error: "missing name" };
-  return { name, data };
+  const initial = name ? await fetchSessionData(name, { includeEntries: false }) : { success: false, error: "missing name" };
+  return { name, initial };
 }
 

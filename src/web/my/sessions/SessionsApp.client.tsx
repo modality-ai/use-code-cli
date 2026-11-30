@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import "../../../lib/web/react-data";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
@@ -26,14 +25,10 @@ function cleanPrompt(text: string): string {
     .trim();
 }
 
-// Hydration data channel: page.tsx dehydrates the server-rendered sessions here.
-// On SSR (no window) falls back to the injected initial prop.
 export default function SessionsApp({ initial }: { initial?: Session[] }) {
-  const [sessions, setSessions] = useState<Session[]>(() => {
-    const dehydrated = typeof window !== "undefined" ? window.__REACT_DATA__?.sessions : undefined;
-    if (Array.isArray(dehydrated)) return dehydrated;
-    return Array.isArray(initial) ? initial : [];
-  });
+  const [sessions, setSessions] = useState<Session[]>(() =>
+    Array.isArray(initial) ? initial : [],
+  );
   const [error, setError] = useState<string | null>(null);
   // 0 until the first live tick: keeps markup deterministic across SSR and hydration.
   const [lastUpdated, setLastUpdated] = useState(0);

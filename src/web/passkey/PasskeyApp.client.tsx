@@ -1,20 +1,14 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import "../../lib/web/react-data";
 
 export interface PasskeyAppProps {
   initial?: boolean;
 }
 
 export default function PasskeyApp({ initial }: PasskeyAppProps = {}) {
-  const dehydrated =
-    typeof window !== "undefined" ? window.__REACT_DATA__?.passkey : undefined;
   const [status, setStatus] = useState<string>("");
-  const [hasCredentials, setHasCredentials] = useState<boolean>(() => {
-    if (typeof dehydrated?.hasCredentials === "boolean") return dehydrated.hasCredentials;
-    return !!initial;
-  });
+  const [hasCredentials, setHasCredentials] = useState<boolean>(() => !!initial);
   const [loggedIn, setLoggedIn] = useState<boolean>(false);
   const redirectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 

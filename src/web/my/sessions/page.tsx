@@ -3,22 +3,12 @@ import { aiTool } from "../../../scripts/index";
 import SessionsApp, { Session } from "./SessionsApp.client";
 
 export interface SessionsPageProps {
-  sessions: Session[];
+  initial: Session[];
 }
 
 export default function SessionsPage(props: SessionsPageProps) {
-  const sessions = Array.isArray(props?.sessions) ? props.sessions : [];
-  // Dehydrate the server-rendered sessions so the client component hydrates
-  // with identical data (props do not cross the bundle boundary on their own).
-  // Single data channel (Phase B): the consolidated __REACT_DATA__ slice only.
-  const json = JSON.stringify(sessions).replace(/</g, "\\u003c");
-  const payloadHtml = `window.__REACT_DATA__ = { sessions: ${json} };`;
-  return (
-    <>
-      <script dangerouslySetInnerHTML={{ __html: payloadHtml }} />
-      <SessionsApp initial={sessions} />
-    </>
-  );
+  const initial = Array.isArray(props?.initial) ? props.initial : [];
+  return <SessionsApp initial={initial} />;
 }
 
 export async function loadData(): Promise<SessionsPageProps> {
@@ -37,5 +27,5 @@ export async function loadData(): Promise<SessionsPageProps> {
         return s;
       })
     : [];
-  return { sessions };
+  return { initial: sessions };
 }

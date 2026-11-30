@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import "../../../lib/web/react-data";
 
 export interface Project {
   dir?: string;
@@ -18,18 +17,8 @@ export interface ProjectsAppProps {
 
 const projectPath = (project: Project) => project.dir || project.cwd || "";
 
-// Hydration data channel: page.tsx dehydrates the server-rendered projects into
-// window.__REACT_DATA__ (see src/lib/web/react-data.ts). This component reads
-// that global directly during hydration — no <script> tag is rendered here, so
-// there is no hydration mismatch on the script's dangerouslySetInnerHTML.
-export default function ProjectsApp({ initial, fromScheduleAdd: fromScheduleAddProp = false }: ProjectsAppProps) {
-  const fromScheduleAdd =
-    (typeof window !== "undefined" ? window.__REACT_DATA__?.projectsFromScheduleAdd : undefined) ?? fromScheduleAddProp;
-  const projects: Project[] = (() => {
-    const dehydrated = typeof window !== "undefined" ? window.__REACT_DATA__?.projects : undefined;
-    if (Array.isArray(dehydrated)) return dehydrated;
-    return Array.isArray(initial) ? initial : [];
-  })();
+export default function ProjectsApp({ initial, fromScheduleAdd = false }: ProjectsAppProps) {
+  const projects: Project[] = Array.isArray(initial) ? initial : [];
   const [filter, setFilter] = useState("");
 
   const term = filter.trim().toLowerCase();

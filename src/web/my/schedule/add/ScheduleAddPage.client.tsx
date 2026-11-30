@@ -12,11 +12,7 @@ export interface ScheduleAddPageProps {
 
 const PICKER_HREF = "/my/projects?from=schedule-add";
 
-export default function ScheduleAddPage({ date: dateProp, project: projectProp, navigate }: ScheduleAddPageProps) {
-  const dehydrated =
-    typeof window !== "undefined" ? window.__REACT_DATA__?.scheduleAdd : undefined;
-  const date = dehydrated?.date ?? dateProp ?? "";
-  const project = dehydrated?.project ?? projectProp;
+export default function ScheduleAddPage({ date = "", project, navigate }: ScheduleAddPageProps) {
   const [error, setError] = useState<string | null>(null);
   const navigateTo = useCallback((href: string) => {
     if (navigate) navigate(href);

@@ -2,16 +2,12 @@
 
 import { useState } from "react";
 import { stripAnsi } from "modality-cli-kit/strip-ansi";
-import "../../../../lib/web/react-data";
 
 export interface ProjectExecProps {
   name?: string;
 }
 
-export default function ProjectExec({ name: initialName }: ProjectExecProps) {
-  // Read from window during render (not in initializer) to ensure hydration match
-  const dehydrated = typeof window !== "undefined" ? window.__REACT_DATA__?.projectExec?.name : undefined;
-  const name = typeof dehydrated === "string" ? dehydrated : (initialName ?? "");
+export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
   const [command, setCommand] = useState("");
   const [output, setOutput] = useState<string | null>(null);

@@ -4,7 +4,6 @@ import { cleanup } from "@testing-library/react";
 import { act, render } from "reshow-unit";
 import ProjectsApp from "../ProjectsApp.client";
 
-const originalReactData = window.__REACT_DATA__;
 const projects = [
   { dir: "alpha/repo", cwd: "/w/alpha/repo", sessions: 2, active: 1 },
   { dir: "beta/repo", cwd: "/w/beta/repo", sessions: 1, active: 0 },
@@ -12,14 +11,10 @@ const projects = [
 
 const query = (container: HTMLElement, selector: string) => container.querySelector(selector) as HTMLElement | null;
 
-afterEach(() => {
-  cleanup();
-  (window as any).__REACT_DATA__ = originalReactData;
-});
+afterEach(() => cleanup());
 
 describe("ProjectsApp schedule picker", () => {
   it("shows a picker heading, back link, filter, and per-card add links", () => {
-    (window as any).__REACT_DATA__ = undefined;
     const result = render(<ProjectsApp initial={projects} fromScheduleAdd />);
     const container = result.container as HTMLElement;
     expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
@@ -33,7 +28,6 @@ describe("ProjectsApp schedule picker", () => {
   });
 
   it("filters the long project list by path", async () => {
-    (window as any).__REACT_DATA__ = undefined;
     const result = render(<ProjectsApp initial={projects} fromScheduleAdd />);
     const container = result.container as HTMLElement;
     const filter = query(container, "#project-filter") as HTMLInputElement;
@@ -48,7 +42,6 @@ describe("ProjectsApp schedule picker", () => {
   });
 
   it("keeps the ordinary projects list unchanged", () => {
-    (window as any).__REACT_DATA__ = undefined;
     const result = render(<ProjectsApp initial={projects} />);
     const container = result.container as HTMLElement;
     expect(container.querySelector("h1")?.textContent).toBe("Projects");

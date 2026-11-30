@@ -132,23 +132,17 @@ export function createApp(): Hono {
       const mod: any = await import(filePath);
       const Page = mod.default;
       const loadData = typeof mod.loadData === "function" ? mod.loadData : async () => ({});
-      const clientScript = typeof mod.clientScript === "function" ? mod.clientScript : null;
       const params = c.req.param() as Record<string, string>;
       const data = await loadData({ params, name: params.name, request: c.req.raw });
       const pageEl = React.createElement(Page, data || {});
       const title = pageTitle(route, params);
-      const baseHtml = renderDocument({ title, children: pageEl });
-      let html = baseHtml;
-      if (clientScript) {
-        const script = clientScript(data);
-        html = baseHtml.replace("</body>", `${script}</body>`);
-      } else {
-        const relDir = relDirFromFilePath(filePath);
-        const scripts = await clientScriptsFor(relDir);
-        if (scripts.length) {
-          const tags = scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`).join("");
-          html = baseHtml.replace("</body>", tags + "</body>");
-        }
+      const relDir = relDirFromFilePath(filePath);
+      const scripts = await clientScriptsFor(relDir);
+      // Only routes with a graph entry need serialized boot props.
+      let html = renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
+      if (scripts.length) {
+        const tags = scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`).join("");
+        html = html.replace("</body>", tags + "</body>");
       }
       return c.html(html);
     });

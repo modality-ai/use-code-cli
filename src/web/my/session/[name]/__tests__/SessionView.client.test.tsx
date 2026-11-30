@@ -4,15 +4,15 @@ import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
 
+const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
+let bootInitial: any = defaultInitial;
+
 beforeEach(() => {
+  bootInitial = defaultInitial;
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
   if (!(globalThis as any).getComputedStyle) (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
-  // @ts-ignore
-  (globalThis as any).window.__REACT_DATA__ = {
-    sessionView: { name: "Debug --init", initial: { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } },
-  };
   // @ts-ignore
   globalThis.EventSource = class {
     onmessage: any = null;
@@ -25,7 +25,7 @@ beforeEach(() => {
   globalThis.fetch = mock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
       // Echo the boot payload so the mount catch-up is state-neutral in tests.
-      const boot = (window as any).__REACT_DATA__?.sessionView?.initial;
+      const boot = bootInitial;
       return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
     }
     if (String(url).includes("/my/api/talk")) {
@@ -59,7 +59,7 @@ describe("SessionView client", () => {
 
   it("shows the waiting reason in the session state line", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "alpha", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     expect(container.querySelector("#session-state")?.textContent).toContain(
@@ -69,7 +69,7 @@ describe("SessionView client", () => {
 
   it("omits the waiting reason when the status is not waiting", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy", waitingFor: "permission prompt" } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "alpha", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     const text = container.querySelector("#session-state")?.textContent ?? "";
@@ -79,7 +79,7 @@ describe("SessionView client", () => {
 
   it("omits the waiting reason when waitingFor is absent", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting" } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "alpha", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     const text = container.querySelector("#session-state")?.textContent ?? "";
@@ -89,7 +89,7 @@ describe("SessionView client", () => {
 
   it("shows the resume control for a stopped session on load", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "alpha", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     expect(container.querySelector("#chat-send")).toBeTruthy();
@@ -235,6 +235,7 @@ describe("SessionView optimistic updates", () => {
     });
 
     const initial = { success: true, data: { name: "alpha", entries: [existing], online: true, status: "idle" } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
@@ -258,7 +259,7 @@ describe("SessionView optimistic updates", () => {
     // @ts-ignore
     globalThis.fetch = mock(async (url: string) => {
       if (String(url).includes("/my/api/session")) {
-        const boot = (window as any).__REACT_DATA__?.sessionView?.initial;
+        const boot = bootInitial;
         return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
       }
       if (String(url).includes("/my/api/talk")) {
@@ -339,7 +340,7 @@ describe("SessionView tool fold refetch", () => {
         return { json: async () => ({ success: true, input: { cmd: "ls" }, result: "out", resultHtml: "<p>out</p>" }) } as any;
       }
       if (String(url).includes("/my/api/session")) {
-        const boot = (window as any).__REACT_DATA__?.sessionView?.initial;
+        const boot = bootInitial;
         return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
       }
       if (String(url).includes("/my/api/talk")) {
@@ -348,7 +349,7 @@ describe("SessionView tool fold refetch", () => {
       return { json: async () => ({}) } as any;
     });
     const initial = { success: true, data: { name: "Debug --init", entries: [{ role: "assistant", text: "hi", tools: [{ id: "t1", name: "bash" }] }], online: true, status: "idle" } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "Debug --init", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="Debug --init" initial={initial as any} />);
     await act();
     // open the tool fold (thinking fold may precede it)
@@ -371,17 +372,56 @@ describe("SessionView tool fold refetch", () => {
         return { json: async () => ({ success: true }) } as any;
       }
       if (String(url).includes("/my/api/session")) {
-        const boot = (window as any).__REACT_DATA__?.sessionView?.initial;
+        const boot = bootInitial;
         return { json: async () => boot ?? { success: true, data: { name: "x", entries: [], online: true, status: "idle" } } } as any;
       }
       return { json: async () => ({}) } as any;
     });
     const initial = { success: true, data: { name: "x", entries: [{ role: "assistant", text: "hi", tools: [{ name: "bash" }] }], online: true, status: "idle" } };
-    (window as any).__REACT_DATA__ = { sessionView: { name: "x", initial } };
+    bootInitial = initial;
     const { container } = render(<SessionView name="x" initial={initial as any} />);
     await act();
     const summary = container.querySelector("summary") as HTMLElement;
     await act(() => { summary.click(); }, 50);
     expect(toolResultCalls.length).toBe(0);
+  });
+
+  it("does not fetch the session API on mount", async () => {
+    const fetchMock = mock(async (url: string) => {
+      if (String(url).includes("/my/api/talk")) {
+        return { json: async () => ({ success: true, data: { success: true } }) } as any;
+      }
+      return { json: async () => ({ success: true, data: { name: "x", entries: [], online: true, status: "idle" } }) } as any;
+    });
+    globalThis.fetch = fetchMock as any;
+    render(<SessionView name="x" initial={{ success: true, data: { name: "x", entries: [], online: true, status: "idle" } } as any} />);
+    await act(() => {}, 30);
+    const sessionCalls = (fetchMock as any).mock.calls.filter(
+      ([url]: any[]) => String(url).includes("/my/api/session?")
+    );
+    expect(sessionCalls.length).toBe(0);
+  });
+
+  it("still runs catchUp when auto-scroll is re-enabled", async () => {
+    const fetchMock = mock(async (url: string) => {
+      if (String(url).includes("/my/api/session?")) {
+        return { json: async () => ({ success: true, data: { name: "x", entries: [{ role: "user", text: "from catchup" }], online: true, status: "idle" } }) } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    globalThis.fetch = fetchMock as any;
+    const { container } = render(<SessionView name="x" initial={{ success: true, data: { name: "x", entries: [], online: true, status: "idle" } } as any} />);
+    await act(() => {}, 10);
+    const countCalls = () => (fetchMock as any).mock.calls.filter(
+      ([url]: any[]) => String(url).includes("/my/api/session?")
+    ).length;
+    const before = countCalls();
+    expect(before).toBe(0);
+
+    const autoscroll = container.querySelector("#autoscroll") as HTMLInputElement;
+    await act(() => { autoscroll.click(); }, 10);
+    await act(() => { autoscroll.click(); }, 50);
+    expect(countCalls()).toBeGreaterThan(before);
+    expect(container.textContent).toContain("from catchup");
   });
 });

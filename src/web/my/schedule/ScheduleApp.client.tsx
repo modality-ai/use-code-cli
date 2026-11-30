@@ -140,10 +140,7 @@ function DayPill({ label, active, today }: { label: string; active: boolean; tod
 
 export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   const [schedule, setSchedule] = useState<ScheduleData>(() => {
-    const dehydrated = typeof window !== "undefined" ? window.__REACT_DATA__?.schedule : undefined;
-    const base = dehydrated && typeof dehydrated === "object"
-      ? dehydrated as ScheduleData
-      : initial ?? emptySchedule(todayKey());
+    const base = initial ?? emptySchedule(todayKey());
     return applyLocalAdds(base, readLocalAdds(base.date));
   });
   const [tab, setTab] = useState<Tab>("all");

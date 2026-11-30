@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { STALE_COMPRESSED_SUFFIXES, writeCompressedVariants } from "./compress-static";
 
 const root = join(import.meta.dir, "..");
 const src = join(root, "src", "styles", "index.css");
@@ -25,10 +26,14 @@ writeFileSync(hashed, css);
 rmSync(tmp, { force: true });
 
 for (const f of readdirSync(outDir)) {
-  if (/^style\.[0-9a-f]{8}\.css$/.test(f) && f !== hashedName) {
+  const base = STALE_COMPRESSED_SUFFIXES.find((suffix) => f.endsWith(suffix));
+  const sourceName = base ? f.slice(0, -base.length) : f;
+  if (/^style\.[0-9a-f]{8}\.css$/.test(sourceName) && sourceName !== hashedName) {
     rmSync(join(outDir, f), { force: true });
   }
 }
 
+writeCompressedVariants(hashed, css);
+rmSync(`${hashed}.br`, { force: true });
 writeFileSync(join(outDir, "manifest.json"), JSON.stringify({ style: `/dist/${hashedName}` }));
 console.log(`Built ${hashed}`);

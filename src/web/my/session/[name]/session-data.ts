@@ -97,6 +97,28 @@ export interface SessionData {
   message?: string;
 }
 
+/** Cheap live-only status refresh for SSE pushes; never reads transcripts. */
+export async function fetchSessionStatus(name: string): Promise<SessionData> {
+  if (!name) return { success: false, error: "missing name" };
+  const libs = await import("../../../../lib/sessions");
+  const all = await libs.readSessionsLive();
+  const matches = libs.findSessionsFuzzy(all, name);
+  const s = pickBestSession(matches);
+  if (!s) return { success: false, error: "session not found" };
+  return {
+    success: true,
+    data: {
+      name: s.name ?? name,
+      transcriptPath: null,
+      entries: [],
+      online: s.online ?? false,
+      status: s.status ?? null,
+      waitingFor: s.waitingFor ?? null,
+      stopped: s.stopped ?? false,
+    },
+  };
+}
+
 // Shared by the API route (/api/session) and the page's loadData (SSR initial
 // render of the transcript) so both read the session identically.
 export async function fetchSessionData(name: string, options?: { includeEntries?: boolean }): Promise<SessionData> {

@@ -244,9 +244,6 @@ describe("ScheduleApp", () => {
       status: 200,
       json: async () => ({ success: true, data: empty }),
     })) as typeof fetch;
-    const reactData = window as unknown as { __REACT_DATA__?: Record<string, unknown> };
-    const previousReactData = reactData.__REACT_DATA__;
-    reactData.__REACT_DATA__ = { schedule: empty };
     const { container } = await mount(empty);
     expect(container.textContent).toContain("0 today");
     expect(container.textContent).toContain("Disabled once");
@@ -263,7 +260,6 @@ describe("ScheduleApp", () => {
     expect(completionButtons).toHaveLength(0);
     const activeDots = [...container.querySelectorAll('[aria-label*="active routine day"]')];
     expect(activeDots).toHaveLength(0);
-    reactData.__REACT_DATA__ = previousReactData;
   });
 });
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 
 // Build the client bundle once on startup (Next.js-like: client module is compiled, not transpiled on demand)
-const build = spawn(process.execPath, ["run", "build:client"], { cwd: root, stdio: "inherit" });
+const build = spawn(process.execPath, ["run", "build:client:dev"], { cwd: root, stdio: "inherit" });
 build.on("exit", (code) => { if (code !== 0 && code !== null) console.error("build:client exited", code); });
 
 const css = spawn(process.execPath, ["tools/watch-css.ts"], { cwd: root, stdio: "inherit" });

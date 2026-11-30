@@ -11,8 +11,6 @@ beforeEach(() => {
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
-  (globalThis as any).window.__REACT_DATA__ = { sessions: [] };
-  // @ts-ignore
   globalThis.EventSource = class {
     constructor(url: string) { capturedUrl = url; }
     onmessage: any = null;
@@ -38,18 +36,16 @@ describe("SessionsApp client", () => {
   });
 
   it("shows the waiting reason next to a waiting session", () => {
-    (window as any).__REACT_DATA__ = {
-      sessions: [{ name: "alpha", sessionId: "sid-1", status: "waiting", waitingFor: "permission prompt" }],
-    };
-    const { container } = render(<SessionsApp initial={[]} />);
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "waiting", waitingFor: "permission prompt" },
+    ]} />);
     expect(container.textContent).toContain("waiting — permission prompt");
   });
 
   it("omits the waiting reason when the status is not waiting", () => {
-    (window as any).__REACT_DATA__ = {
-      sessions: [{ name: "alpha", sessionId: "sid-1", status: "busy", waitingFor: "permission prompt" }],
-    };
-    const { container } = render(<SessionsApp initial={[]} />);
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", waitingFor: "permission prompt" },
+    ]} />);
     act();
     expect(container.textContent).toContain("busy");
     expect(container.textContent).not.toContain("permission prompt");

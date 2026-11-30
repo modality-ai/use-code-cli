@@ -19,11 +19,8 @@ interface ProjectConfigProps {
   initial?: ProjectConfigInitial | null;
 }
 
-export default function ProjectConfig({ name: initialName, initial }: ProjectConfigProps) {
-  const dehydrated = typeof window !== "undefined" ? window.__REACT_DATA__?.projectConfig : undefined;
-  const name = typeof dehydrated?.name === "string" ? dehydrated.name : (initialName ?? "");
-
-  const result = dehydrated?.data ?? initial?.data ?? initial ?? null;
+export default function ProjectConfig({ name = "", initial }: ProjectConfigProps) {
+  const result = initial?.data ?? initial ?? null;
   const detail = result?.data ?? (result && !result.success ? null : result);
   const ok = Boolean(detail);
 

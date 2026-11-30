@@ -24,8 +24,9 @@ const notFoundResult = { success: false, message: "No project matches" };
 describe("ProjectConfigPage loadData", () => {
   it("calls aiTool.execute with project command and name", async () => {
     const spy = mockExecute(successResult);
-    await loadData({ name: "foo" });
+    const res = await loadData({ name: "foo" });
     expect(spy).toHaveBeenCalledWith({ command: "project", target: "foo" });
+    expect(res.initial?.data).toEqual(successResult);
   });
 
   it("uses name from props.name", async () => {
@@ -49,7 +50,7 @@ describe("ProjectConfigPage loadData", () => {
 
 describe("ProjectConfigPage rendering", () => {
   it("renders project details on success", () => {
-    const html = renderToStaticMarkup(React.createElement(ProjectConfigPage, { name: "foo", data: successResult }));
+    const html = renderToStaticMarkup(React.createElement(ProjectConfigPage, { name: "foo", initial: { name: "foo", data: successResult } }));
     expect(html).toContain("Project config: foo");
     expect(html).toContain("cwd");
     expect(html).toContain("/c");
@@ -68,7 +69,7 @@ describe("ProjectConfigPage rendering", () => {
   });
 
   it("renders not-found message and link on failure", () => {
-    const html = renderToStaticMarkup(React.createElement(ProjectConfigPage, { name: "foo", data: notFoundResult }));
+    const html = renderToStaticMarkup(React.createElement(ProjectConfigPage, { name: "foo", initial: { name: "foo", data: notFoundResult } }));
     expect(html).toContain("No project matches");
     expect(html).toContain("/my/project/foo");
   });

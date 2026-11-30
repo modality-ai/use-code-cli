@@ -4,14 +4,40 @@ import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
 
+const bootInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
+const entry = (id: number, text: string) => ({ id, role: "user", text });
+const entryTexts = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll(".entry[data-role]:not([data-optimistic])")).map(
+    (el) => el.textContent || ""
+  );
+const setup = (entries: any[]) => {
+  let sse: any;
+  globalThis.EventSource = class {
+    onmessage: any = null;
+    onerror: any = null;
+    readyState = 1;
+    constructor() { sse = this; }
+    close() {}
+    addEventListener() {}
+  } as any;
+  const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } } as any;
+  globalThis.fetch = mock(async (url: string) => {
+    if (String(url).includes("/my/api/session")) return { json: async () => initial } as any;
+    if (String(url).includes("/my/api/talk")) return { json: async () => ({ success: true, data: { success: true } }) } as any;
+    return { json: async () => ({}) } as any;
+  });
+  return { sse: () => sse, initial };
+};
+const push = (sse: any, payload: any) =>
+  act(() => { sse.onmessage({ data: JSON.stringify(payload) }); }, 10);
+
 beforeEach(() => {
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   if (!(globalThis as any).getComputedStyle) (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
-  (globalThis as any).window.__REACT_DATA__ = { sessionView: { name: "Debug --init", initial: { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } };
   globalThis.EventSource = class { onmessage: any = null; onerror: any = null; readyState = 1; close() {} addEventListener() {} } as any;
   globalThis.fetch = mock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
-      const boot = (window as any).__REACT_DATA__?.sessionView?.initial;
+      const boot = bootInitial;
       return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
     }
     if (String(url).includes("/my/api/talk")) {
@@ -24,12 +50,98 @@ afterEach(() => cleanup());
 
 describe("recon", () => {
   it("shows optimistic after submit", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={bootInitial} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
     const btn = container.querySelector("#chat-send") as HTMLButtonElement;
     await act(() => { btn.click(); });
     expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+  });
+
+  it("merges an appended-only SSE message by id and ignores the full entries field", async () => {
+    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await push(sse(), {
+      success: true,
+      append: true,
+      appended: [entry(2, "gamma")],
+      data: { name: "alpha", entries: [], online: true, status: "idle" },
+    });
+    const rows = entryTexts(container);
+    expect(rows.length).toBe(3);
+    expect(rows[2]).toContain("gamma");
+  });
+
+  it("dedupes repeated ids while preserving file order", async () => {
+    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await push(sse(), {
+      success: true,
+      append: true,
+      appended: [entry(1, "bravo"), entry(2, "gamma"), entry(2, "delta")],
+      data: { name: "alpha", entries: [], online: true, status: "idle" },
+    });
+    const rows = entryTexts(container);
+    expect(rows.length).toBe(3);
+    expect(rows[1]).toContain("bravo");
+    expect(rows[2]).toContain("delta");
+    expect(rows.some((t) => t.includes("gamma"))).toBe(false);
+  });
+
+  it("replaces entries with a full snapshot when append is false", async () => {
+    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await push(sse(), {
+      success: true,
+      append: false,
+      data: { name: "alpha", entries: [entry(7, "resync")], online: true, status: "idle" },
+    });
+    const rows = entryTexts(container);
+    expect(rows.length).toBe(1);
+    expect(rows[0]).toContain("resync");
+  });
+
+  it("treats an empty append as a no-op", async () => {
+    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await push(sse(), {
+      success: true,
+      append: true,
+      appended: [],
+      data: { name: "alpha", entries: [entry(9, "wrong")], online: true, status: "idle" },
+    });
+    const rows = entryTexts(container);
+    expect(rows.length).toBe(2);
+    expect(rows[0]).toContain("alpha");
+    expect(rows[1]).toContain("beta");
+    expect(rows.some((t) => t.includes("wrong"))).toBe(false);
+  });
+
+  it("keeps both appended entries when two messages arrive in one tick", async () => {
+    const { sse, initial } = setup([entry(0, "alpha")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    const s = sse();
+    const appendMessage = (e: any) => ({
+      data: JSON.stringify({
+        success: true,
+        append: true,
+        appended: [e],
+        data: { name: "alpha", entries: [], online: true, status: "idle" },
+      }),
+    });
+    await act(() => {
+      s.onmessage(appendMessage(entry(1, "beta")));
+      s.onmessage(appendMessage(entry(2, "gamma")));
+    }, 10);
+    const rows = entryTexts(container);
+    expect(rows.length).toBe(3);
+    expect(rows[1]).toContain("beta");
+    expect(rows[2]).toContain("gamma");
   });
 });

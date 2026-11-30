@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sseResponse } from "../sse";
 
 describe("sseResponse", () => {
@@ -33,6 +36,101 @@ describe("sseResponse", () => {
     const res = sseResponse(req, { payload: () => "hi", pollIntervalMs: 20, debounceMs: 10 });
     expect(res.status).toBe(200);
     const reader = res.body!.getReader();
+    reader.cancel();
+  });
+
+  it("passes initial and poll sources to unchanged", async () => {
+    const sources: string[] = [];
+    const ac = new AbortController();
+    const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+      payload: () => ({ ok: true }),
+      unchanged: (source) => { sources.push(source ?? "none"); return false; },
+      pollIntervalMs: 15,
+      debounceMs: 5,
+      minIntervalMs: 0,
+    });
+    const reader = res.body!.getReader();
+    await reader.read();
+    await new Promise((r) => setTimeout(r, 80));
+    ac.abort();
+    reader.cancel();
+    expect(sources[0]).toBe("initial");
+    expect(sources).toContain("poll");
+  });
+
+  it("passes the watch source to unchanged", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sse-source-"));
+    const sources: string[] = [];
+    const ac = new AbortController();
+    try {
+      const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+        payload: () => ({ ok: true }),
+        unchanged: (source) => { sources.push(source ?? "none"); return false; },
+        watchDirs: [dir],
+        debounceMs: 10,
+      });
+      const reader = res.body!.getReader();
+      await reader.read();
+      writeFileSync(join(dir, "touch"), "1");
+      const deadline = Date.now() + 2000;
+      while (!sources.includes("watch") && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      ac.abort();
+      reader.cancel();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(sources).toContain("watch");
+  });
+
+  it("cleans up an already-aborted request without pushing", async () => {
+    let payloadCalls = 0;
+    const ac = new AbortController();
+    ac.abort();
+    const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+      payload: () => { payloadCalls++; return { ok: true }; },
+      pollIntervalMs: 20,
+      debounceMs: 5,
+    });
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(true);
+    expect(payloadCalls).toBe(0);
+    reader.cancel();
+  });
+
+  it("stops poll pushes after reader.cancel()", async () => {
+    let payloadCalls = 0;
+    const res = sseResponse(new Request("http://localhost/x"), {
+      payload: () => { payloadCalls++; return { n: payloadCalls }; },
+      pollIntervalMs: 20,
+      debounceMs: 5,
+      minIntervalMs: 0,
+    });
+    const reader = res.body!.getReader();
+    await reader.read();
+    expect(payloadCalls).toBe(1);
+    await reader.cancel();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(payloadCalls).toBe(1);
+  });
+
+  it("cleans up on abort so later polls do not push", async () => {
+    let payloadCalls = 0;
+    const ac = new AbortController();
+    const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+      payload: () => { payloadCalls++; return { n: payloadCalls }; },
+      pollIntervalMs: 20,
+      debounceMs: 5,
+      minIntervalMs: 0,
+    });
+    const reader = res.body!.getReader();
+    await reader.read();
+    expect(payloadCalls).toBe(1);
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(payloadCalls).toBe(1);
     reader.cancel();
   });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
-import { act, render } from "reshow-unit";
+import { act, render, waitFor } from "reshow-unit";
 import { readLocalAdds, takeScheduleNotice } from "../../schedule-model";
 import {
   clearScheduleStorage,
@@ -31,6 +31,12 @@ const mount = async (project: string | null = "foo") => {
   await act(() => {
     result = render(<ScheduleAddPage date={date} project={project ?? undefined} navigate={(href) => { navigated = href; }} />);
   });
+  // React.lazy resolves the form chunk asynchronously; wait until Suspense settles.
+  await waitFor(() => {
+    if (project === null) return true;
+    return !result!.container.textContent?.includes("Loading form…");
+  });
+  await act(async () => {});
   return result!;
 };
 

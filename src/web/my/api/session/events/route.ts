@@ -1,14 +1,37 @@
-import { readFileSync as readFile } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { SESSION_EVENTS_POLL_INTERVAL_MS } from "../../../../../config/constants";
 import { sseResponse } from "../../../../../lib/sse";
-import { parseTranscript } from "../../../../../lib/transcript";
+import { type TranscriptEntry } from "../../../../../lib/transcript";
+import { readTranscriptTail, type TranscriptTailState } from "../../../../../lib/transcript-tail";
 import { aiTool } from "../../../../../scripts/index";
-import { fetchSessionData, resolveSessionTarget, stripToolResults, stripThinking } from "../../../session/[name]/session-data";
+import { fetchSessionData, fetchSessionStatus, resolveSessionTarget, stripToolResults, stripThinking, type SessionData } from "../../../session/[name]/session-data";
+
+const TOOL_MARKER = /"type"\s*:\s*"(?:tool_use|tool_result)"/;
+
+/** Check raw bytes appended since the last read for cross-line tool pairing markers. */
+function appendedHasToolMarkers(path: string, state: TranscriptTailState): boolean {
+  const start = state.offset + state.pending.length;
+  try {
+    const size = statSync(path).size;
+    if (size <= start) return false;
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(size - start);
+      const read = readSync(fd, buf, 0, buf.length, start);
+      return TOOL_MARKER.test(buf.toString("utf8", 0, read));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
 
 /**
- * SSE stream of live transcript entries for one session.
- * Pushes the full entries payload on connect and whenever the transcript file
- * changes on disk (debounced, rate-capped, skip-unchanged — see lib/sse).
+ * SSE stream of live transcript entries and status for one session.
+ * Full snapshot on connect/resync; later pushes carry appended entries only,
+ * while each poll refreshes status even when the transcript is unchanged.
  */
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -34,33 +57,108 @@ export async function GET(request: Request): Promise<Response> {
 
   const transcriptPath = result.data.transcriptPath;
 
+  // Resolve status once at connect; pushes reuse this snapshot. A reconnect
+  // runs GET again, so it always gets fresh session data.
+  let statusResult: SessionData;
+  try {
+    statusResult = await fetchSessionData(name, { includeEntries: false });
+  } catch (error) {
+    // A failed status read must not prevent the SSE stream from opening.
+    statusResult = {
+      success: false,
+      error: error instanceof Error ? error.message : String(error),
+      data: { name, online: false, status: null, waitingFor: null },
+    };
+  }
+  const resolvedName = statusResult.data?.name || name;
+
+  let currentStatus = statusResult;
+  let pushed = false;
+
+  let tailState: TranscriptTailState | undefined;
+  let fullEntries: TranscriptEntry[] = [];
+
+  // Fingerprint from the last completed payload build. Left unprimed until then
+  // so unchanged() cannot suppress the full snapshot pushed on connect.
+  let cachedStat: { size: number; mtimeMs: number } | null = null;
+  const transcriptStat = () => {
+    try {
+      const { size, mtimeMs } = statSync(transcriptPath);
+      return { size, mtimeMs };
+    } catch {
+      return null;
+    }
+  };
+
   return sseResponse(request, {
     watchDirs: [dirname(transcriptPath)],
     // Watch the parent directory (per-file watches are unreliable under Bun
     // on macOS) and filter events down to this transcript's basename.
     watchFilter: (filename) => !filename || filename === basename(transcriptPath),
-    minIntervalMs: 1000,
+    minIntervalMs: 200,
+    debounceMs: 80,
+    pollIntervalMs: SESSION_EVENTS_POLL_INTERVAL_MS,
+    unchanged: (source?: string) => {
+      // Poll must refresh status even when the transcript is byte-identical.
+      if (source === "poll") return false;
+      const current = transcriptStat();
+      if (!current || !cachedStat) return false;
+      return current.size === cachedStat.size && current.mtimeMs === cachedStat.mtimeMs;
+    },
     payload: async () => {
-      const statusResult = await fetchSessionData(name, { includeEntries: false });
-      let entries: any[] = [];
+      if (pushed) {
+        try {
+          const refreshed = await fetchSessionStatus(name);
+          if (refreshed.success && refreshed.data) {
+            currentStatus = {
+              ...currentStatus,
+              data: {
+                ...currentStatus.data,
+                online: refreshed.data.online,
+                status: refreshed.data.status,
+                waitingFor: refreshed.data.waitingFor,
+                stopped: refreshed.data.stopped,
+              },
+            };
+          }
+        } catch {
+          // Keep the last known status; the stream itself must survive.
+        }
+      }
+      let entries: TranscriptEntry[] = [];
+      let append = false;
+      let appended: TranscriptEntry[] = [];
       try {
-        const lines = readFile(transcriptPath, "utf-8").split(/\n/).filter(Boolean);
-        entries = parseTranscript(lines);
+        let tail = readTranscriptTail(transcriptPath, tailState);
+        if (tail.append && tailState && appendedHasToolMarkers(transcriptPath, tailState)) {
+          // parseTranscript pairs tool_use/tool_result only within one batch.
+          tail = readTranscriptTail(transcriptPath);
+        }
+        tailState = tail.state;
+        append = tail.append;
+        appended = tail.append ? tail.entries : [];
+        fullEntries = tail.append ? [...fullEntries, ...tail.entries] : tail.entries;
+        entries = fullEntries;
         // Lazy-load tool results and thinking: strip them from the pushed
         // payload so the browser only fetches when a fold is opened.
         stripToolResults(entries);
         stripThinking(entries);
+        cachedStat = transcriptStat();
       } catch {}
+      pushed = true;
       return {
-        success: statusResult.success,
-        error: statusResult.error,
+        success: currentStatus.success,
+        error: currentStatus.error,
+        append,
+        appended,
         data: {
-          name: statusResult.data?.name || name,
+          name: resolvedName,
           transcriptPath,
-          entries,
-          online: statusResult.data?.online ?? false,
-          status: statusResult.data?.status ?? null,
-          waitingFor: statusResult.data?.waitingFor ?? null,
+          // Append pushes carry only `appended`; the full array is for connect/resync.
+          ...(append ? {} : { entries }),
+          online: currentStatus.data?.online ?? false,
+          status: currentStatus.data?.status ?? null,
+          waitingFor: currentStatus.data?.waitingFor ?? null,
         },
       };
     },

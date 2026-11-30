@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import "../../../../lib/web/react-data";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import MdContent from "../../../components/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
@@ -341,7 +340,7 @@ function EntryBody({
  * heights, no sticky, no collapse) — the pinned context indicator lives in
  * the container's sticky bar below.
  */
-function Entry({
+const Entry = memo(function Entry({
   e,
   sessionName,
   entryId,
@@ -367,7 +366,7 @@ function Entry({
       <EntryBody e={e} sessionName={sessionName} entryId={entryId} />
     </div>
   );
-}
+});
 
 /**
  * Context-bar detection (was updateStuck): the most recent user entry that has
@@ -430,19 +429,18 @@ export function updateBar(
   return next;
 }
 
-// Hydration data channel (Phase B): page.tsx dehydrates { name, initial } into
-// the consolidated window.__REACT_DATA__ object; the server render reads the
-// same values via props.
-function readBoot(props: BootProps): BootProps {
-  const injected =
-    typeof window !== "undefined"
-      ? window.__REACT_DATA__?.sessionView
-      : undefined;
-  return injected ?? props;
+/** Merge appended transcript lines by stable transcript id, keeping file order. */
+function mergeAppendedEntries(current: Entry[], appended: Entry[]): Entry[] {
+  const merged = new Map<string | symbol, Entry>();
+  const keyOf = (e: Entry): string | symbol =>
+    e?.id === undefined || e?.id === null ? Symbol() : String(e.id);
+  for (const e of current) merged.set(keyOf(e), e);
+  for (const e of appended) merged.set(keyOf(e), e);
+  return Array.from(merged.values());
 }
 
 export default function SessionView(props: BootProps) {
-  const boot = useRef<BootProps>(readBoot(props));
+  const boot = useRef<BootProps>(props);
   const name = boot.current.name || "";
   const initial = boot.current.initial ?? null;
 
@@ -514,22 +512,29 @@ export default function SessionView(props: BootProps) {
   // updates, no status churn — DOM stays put while the user reads history.
   const liveRef = useRef(true);
 
+  const sameMeta = (a: typeof meta, b: typeof meta) =>
+    a.success === b.success &&
+    a.online === b.online &&
+    a.status === b.status &&
+    a.waitingFor === b.waitingFor;
+
   const applyMeta = (d: any) => {
     // Only the session API carries `stopped`; SSE pushes omit it, so leave the
     // paused flag alone when the field is absent.
     if (typeof d.data?.stopped === "boolean") setPaused(d.data.stopped);
-    setMeta(
-      d.success
-        ? {
-            success: true,
-            online: d.data?.online !== false,
-            status: (d.data?.status as string | null) || "idle",
-            waitingFor: (d.data?.waitingFor as string | null) || null,
-          }
-        : { success: false, online: false, status: "idle", waitingFor: null }
-    );
+    const next: typeof meta = d.success
+      ? {
+          success: true,
+          online: d.data?.online !== false,
+          status: (d.data?.status as string | null) || "idle",
+          waitingFor: (d.data?.waitingFor as string | null) || null,
+        }
+      : { success: false, online: false, status: "idle", waitingFor: null };
+    // Repeated identical SSE pushes must not churn meta or reconnecting state.
+    setMeta((prev) => (sameMeta(prev, next) ? prev : next));
     // A successful meta refresh proves connectivity even if SSE never recovers.
-    if (!pendingSendRef.current) setReconnecting(false);
+    if (!pendingSendRef.current)
+      setReconnecting((prev) => (prev ? false : prev));
   };
 
   const reconcileOptimistic = (next: Entry[]) => {
@@ -595,8 +600,21 @@ export default function SessionView(props: BootProps) {
             setChatStatus("Error: " + d.error);
             setReconnecting(false);
           } else {
-            if (Array.isArray(d.data?.entries)) {
+            if (d.append === true) {
+              const appended = Array.isArray(d.appended)
+                ? (d.appended as Entry[])
+                : [];
+              if (appended.length) {
+                const next = mergeAppendedEntries(entriesRef.current, appended);
+                // React batches renders: keep the cursor in sync now so a second
+                // SSE message in the same tick merges onto this snapshot.
+                entriesRef.current = next;
+                setEntries(next);
+                reconcileOptimistic(next);
+              }
+            } else if (Array.isArray(d.data?.entries)) {
               const next = d.data.entries as Entry[];
+              entriesRef.current = next;
               setEntries(next);
               reconcileOptimistic(next);
             }
@@ -685,15 +703,6 @@ export default function SessionView(props: BootProps) {
       if ((content as any)._ro) (content as any)._ro.disconnect();
       window.removeEventListener("resize", apply);
     };
-  }, []);
-
-  // First paint catch-up (SSE pushes full entries on connect too).
-  const bootedRef = useRef(false);
-  useEffect(() => {
-    if (bootedRef.current) return;
-    bootedRef.current = true;
-    catchUp();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Post-paint pass: refresh the context-bar target (guarded set in updateBar).

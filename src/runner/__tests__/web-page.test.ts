@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp } from "../server";
 import * as sessions from "../../lib/sessions";
 import * as scripts from "../../scripts/index";
 import { issueSession, SESSION_COOKIE } from "../../lib/web/auth";
+import { renderDocument } from "../../web/layout";
 
 spyOn(sessions, "readSessions").mockResolvedValue([{ name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any]);
 spyOn(scripts.aiTool, "execute").mockImplementation(async (props: any) => {
@@ -14,6 +16,12 @@ const app = createApp();
 const authToken = await issueSession("owner");
 const authCookie = `${SESSION_COOKIE}=${authToken}`;
 const getHtml = async (path: string) => await (await app.fetch(new Request(`http://localhost${path}`, { headers: { Cookie: authCookie } }))).text();
+const bootPropsOf = (html: string): Record<string, any> => {
+  const match = /<script id="__CLIENT_PROPS__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+  expect(match).not.toBeNull();
+  expect(html.indexOf("__CLIENT_PROPS__")).toBeLessThan(html.indexOf('<div id="root"'));
+  return JSON.parse(match![1]!);
+};
 
 describe("web page SSR + client bundle injection", () => {
   it("renders the RootLayout shell without React 18 UMD globals", async () => {
@@ -24,9 +32,64 @@ describe("web page SSR + client bundle injection", () => {
     expect(html).not.toContain("unpkg.com/react-dom@18");
   });
 
-  it("does not inject a client bundle for pages without client code", async () => {
-    const html = await getHtml("/help");
-    expect(html).not.toContain('<script type="module"');
+  it("does not inject a client bundle or boot props for pages without client code", async () => {
+    for (const path of ["/help", "/design"]) {
+      const html = await getHtml(path);
+      expect(html).not.toContain('<script type="module"');
+      expect(html).not.toContain("__CLIENT_PROPS__");
+      expect(html).not.toContain("__REACT_DATA__");
+    }
+  });
+
+  it("emits an escaped JSON props script in head, outside #root, only when bootProps are given", () => {
+    const withProps = renderDocument({
+      title: "test",
+      children: null,
+      bootProps: { html: "<b>&" },
+    });
+    expect(withProps).toContain('<script id="__CLIENT_PROPS__" type="application/json">{"html":"\\u003cb>&"}</script>');
+    expect(withProps.indexOf("__CLIENT_PROPS__")).toBeLessThan(withProps.indexOf('<div id="root"'));
+    expect(withProps.indexOf("__CLIENT_PROPS__")).toBeLessThan(withProps.indexOf("</head>"));
+
+    expect(renderDocument({ title: "test", children: null })).not.toContain("__CLIENT_PROPS__");
+  });
+
+  it("emits loadData as parseable boot props outside #root on a client route", async () => {
+    const html = await getHtml("/my/project/foo");
+    const match = /<script id="__CLIENT_PROPS__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+    expect(match).not.toBeNull();
+    expect(html.indexOf("__CLIENT_PROPS__")).toBeLessThan(html.indexOf('<div id="root"'));
+    expect(JSON.parse(match![1]!)).toEqual({ name: "foo" });
+  });
+
+  it("injects exactly one manifest script on every client route", async () => {
+    const clientRoutes: Array<[string, string]> = [
+      ["/claude-login", "/dist/claude-login/ClaudeLoginApp.client.js"],
+      ["/my/notifications", "/dist/my/notifications/NotificationsApp.client.js"],
+      ["/my/project/foo", "/dist/my/project/[name]/ProjectExec.client.js"],
+      ["/my/project/foo/config", "/dist/my/project/[name]/config/ProjectConfig.client.js"],
+      ["/my/projects", "/dist/my/projects/ProjectsApp.client.js"],
+      ["/my/schedule", "/dist/my/schedule/ScheduleApp.client.js"],
+      ["/my/schedule/add", "/dist/my/schedule/add/ScheduleAddPage.client.js"],
+      ["/my/session/foo", "/dist/my/session/[name]/SessionView.client.js"],
+      ["/my/sessions", "/dist/my/sessions/SessionsApp.client.js"],
+      ["/my/tunnel", "/dist/my/tunnel/TunnelApp.client.js"],
+      ["/my/uploads", "/dist/my/uploads/UploadsApp.client.js"],
+      ["/passkey", "/dist/passkey/PasskeyApp.client.js"],
+    ];
+    for (const [path, url] of clientRoutes) {
+      const html = await getHtml(path);
+      expect(html.match(/<script type="module"/g)?.length ?? 0).toBe(1);
+      expect(html).toContain(`<script type="module" src="${url}">`);
+      expect(html).not.toContain("__REACT_DATA__");
+    }
+  });
+
+  it("has no clientScript escape hatch in the server", () => {
+    const source = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/\bmod\.clientScript\b/);
+    expect(source).not.toMatch(/\bif \(clientScript\)/);
+    expect(source).toContain("clientScriptsFor(relDir)");
   });
 
   it("injects the co-located client component bundle for tunnel", async () => {
@@ -47,7 +110,7 @@ describe("web page SSR + client bundle injection", () => {
   it("injects the co-located client component bundle for schedule", async () => {
     const html = await getHtml("/my/schedule");
     expect(html).toContain('<script type="module" src="/dist/my/schedule/ScheduleApp.client.js">');
-    expect(html).toContain("<script>window.__REACT_DATA__ = { schedule:");
+    expect(bootPropsOf(html)).toHaveProperty("initial");
   });
 
   it("renders the standalone schedule add page with its own client bundle", async () => {
@@ -59,7 +122,7 @@ describe("web page SSR + client bundle injection", () => {
 
   it("server-renders initial client component markup + hydration payload for sessions", async () => {
     const html = await getHtml("/my/sessions");
-    expect(html).toContain("<script>window.__REACT_DATA__ = { sessions:");
+    expect(Array.isArray(bootPropsOf(html).initial)).toBe(true);
     expect(html).not.toContain("<div><script>window.__SESSIONS__");
     expect(html).toMatch(/active sessions\.|\/session\//);
   });
@@ -75,14 +138,24 @@ describe("web page SSR + client bundle injection", () => {
 
   it("emits the consolidated sessionView slice on the session route", async () => {
     const html = await getHtml("/my/session/use-code-cli-51");
-    expect(html).toContain('<script>window.__REACT_DATA__ = { sessionView: {"name":"use-code-cli-51"');
+    expect(bootPropsOf(html).name).toBe("use-code-cli-51");
+    expect(bootPropsOf(html).initial).toHaveProperty("data");
     expect(html).not.toContain("<div><script>window.__SESSION_VIEW__");
   });
 
   it("server-renders initial client component markup + hydration payload for projects", async () => {
     const html = await getHtml("/my/projects");
-    expect(html).toContain("<script>window.__REACT_DATA__ = { projects:");
+    expect(Array.isArray(bootPropsOf(html).initial)).toBe(true);
     expect(html).toMatch(/\/my\/project\//);
+  });
+
+  it("passes initial-shaped boot props on config and passkey routes", async () => {
+    const config = bootPropsOf(await getHtml("/my/project/foo/config"));
+    expect(config.name).toBe("foo");
+    expect(config.initial).toHaveProperty("data");
+
+    const passkey = bootPropsOf(await getHtml("/passkey"));
+    expect(typeof passkey.initial).toBe("boolean");
   });
 
   it("renders the project picker when arriving from the schedule FAB", async () => {
@@ -95,5 +168,20 @@ describe("web page SSR + client bundle injection", () => {
   it("renders the project config page shell", async () => {
     const html = await getHtml("/my/project/foo/config");
     expect(html).toContain("Project config");
+  });
+});
+
+describe("no global response compression", () => {
+  it("leaves SSR HTML uncompressed even when the client accepts gzip", async () => {
+    const res = await app.fetch(new Request("http://localhost/help", { headers: { "accept-encoding": "gzip" } }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-encoding")).toBeNull();
+  });
+
+  it("leaves tunnel stream responses uncompressed", async () => {
+    const res = await app.fetch(new Request("http://localhost/my/api/tunnel?stream=missing", {
+      headers: { Cookie: authCookie, "accept-encoding": "gzip" },
+    }));
+    expect(res.headers.get("content-encoding")).toBeNull();
   });
 });

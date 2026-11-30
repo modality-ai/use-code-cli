@@ -1,21 +1,18 @@
 import React from "react";
-import { fetchSchedule, type ScheduleData } from "../../../lib/schedule";
 import ScheduleApp from "./ScheduleApp.client";
+import { emptySchedule } from "./schedule-model";
+import { todayKey } from "../../../lib/schedule-date";
+import type { ScheduleData } from "../../../lib/schedule";
 
 export interface SchedulePageProps {
-  schedule: ScheduleData;
+  initial?: ScheduleData;
 }
 
-export default function SchedulePage({ schedule }: SchedulePageProps) {
-  const json = JSON.stringify(schedule).replace(/</g, "\\u003c");
-  return (
-    <>
-      <script dangerouslySetInnerHTML={{ __html: `window.__REACT_DATA__ = { schedule: ${json} };` }} />
-      <ScheduleApp initial={schedule} />
-    </>
-  );
+export default function SchedulePage({ initial }: SchedulePageProps) {
+  return <ScheduleApp initial={initial} />;
 }
 
+// Render the shell immediately with an empty schedule; real data is fetched lazily on the client via /my/api/schedule.
 export async function loadData(): Promise<SchedulePageProps> {
-  return { schedule: await fetchSchedule() };
+  return { initial: emptySchedule(todayKey()) };
 }
