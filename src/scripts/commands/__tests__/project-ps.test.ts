@@ -1,8 +1,149 @@
 import { describe, expect, it } from "bun:test";
+import { normalizeCliArgv } from "../../../lib/cli-argv";
+import { PTY_STREAM_RESET_FRAME } from "../../../lib/pty";
 import { projectPsCommand } from "../project-ps";
 
 function fakeJob(jobId: string, live: boolean) {
   return { jobId, pid: 4242, live, status: live ? "running" : "exited" } as any;
+}
+
+function emitter() {
+  const listeners = new Map<string, Set<(...args: any[]) => void>>();
+  return {
+    on(event: string, listener: (...args: any[]) => void) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+    },
+    off(event: string, listener: (...args: any[]) => void) {
+      listeners.get(event)?.delete(listener);
+    },
+    emit(event: string, ...args: any[]) {
+      for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
+    },
+    count(event: string) {
+      return listeners.get(event)?.size ?? 0;
+    },
+  };
+}
+
+function fakeStdin(tty = true) {
+  const bus = emitter();
+  const modes: boolean[] = [];
+  return {
+    isTTY: tty,
+    modes,
+    setRawMode: (enabled: boolean) => { modes.push(enabled); },
+    resume() {},
+    pause() {},
+    on: bus.on,
+    off: bus.off,
+    emit: bus.emit,
+    count: bus.count,
+  };
+}
+
+function attachDeps(overrides: Record<string, any> = {}) {
+  const stdin = fakeStdin(overrides.tty !== false);
+  const signals = emitter();
+  const screens: string[] = [];
+  const inputs: string[] = [];
+  let pollFn: (() => void) | undefined;
+  let intervalCalls = 0;
+  let cleared = 0;
+  const deps: Record<string, any> = {
+    stdin,
+    signals,
+    getControlTarget: async () => ({
+      pid: 4242,
+      controlPath: "/tmp/pty.sock",
+      approvable: true,
+    }),
+    // Phase 1 cases intentionally exercise the snapshot fallback path.
+    readStream: async () => ({ kind: "unsupported" }),
+    readScreen: async () => "screen-1",
+    sendInput: async (_controlPath: string, data: string) => {
+      inputs.push(data);
+      return true;
+    },
+    render: (screen: string) => { screens.push(screen); },
+    setInterval: (fn: () => void) => { intervalCalls++; pollFn = fn; return "timer"; },
+    clearInterval: () => { cleared++; },
+    ...overrides,
+  };
+  return {
+    deps,
+    stdin,
+    signals,
+    screens,
+    inputs,
+    poll: () => pollFn?.(),
+    pollStarts: () => intervalCalls,
+    cleared: () => cleared,
+    detach: () => {
+      stdin.emit("data", Buffer.from([0x1d]));
+      stdin.emit("data", Buffer.from([0x1d]));
+    },
+  };
+}
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function streamFrame(cursor: number, text: string, reset = false) {
+  return { kind: "frame" as const, cursor, data: new TextEncoder().encode(text), reset };
+}
+
+function rawAttachDeps(frames: Array<ReturnType<typeof streamFrame>>, overrides: Record<string, any> = {}) {
+  let index = 0;
+  let emitEvent: ((event: any) => void) | undefined;
+  let subscribedCursor: number | undefined;
+  let closes = 0;
+  const cursors: number[] = [];
+  const output: Array<string | Uint8Array> = [];
+  const resizeCalls: Array<{ cols: number; rows: number }> = [];
+  const events: string[] = [];
+  let size = { cols: 100, rows: 30 };
+  const t = attachDeps({
+    readStream: async (_path: string, cursor: number) => {
+      cursors.push(cursor);
+      return frames[Math.min(index++, frames.length - 1)]!;
+    },
+    subscribeStream: (_path: string, cursor: number, onEvent: (event: any) => void) => {
+      subscribedCursor = cursor;
+      emitEvent = onEvent;
+      return { close: () => { closes++; } };
+    },
+    resizeTerminal: async (_path: string, cols: number, rows: number) => {
+      resizeCalls.push({ cols, rows });
+      events.push(`resize ${cols}x${rows}`);
+      return { ok: true, statusCode: 200 };
+    },
+    writeOutput: (data: string | Uint8Array) => {
+      output.push(data);
+      events.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+    },
+    getSize: () => size,
+    ...overrides,
+  });
+  return {
+    ...t,
+    cursors,
+    output,
+    resizeCalls,
+    events,
+    outputText: () => output.map((part) =>
+      typeof part === "string" ? part : Buffer.from(part).toString("utf8")).join(""),
+    setSize: (cols: number, rows: number) => { size = { cols, rows }; },
+    subscribedCursor: () => subscribedCursor,
+    closes: () => closes,
+    pushFrame: (cursor: number, text: string, reset = false) => emitEvent?.({
+      kind: "frame",
+      frame: { cursor, data: new TextEncoder().encode(text), reset },
+    }),
+    pushUnsupported: () => emitEvent?.({ kind: "unsupported" }),
+    pushError: (message: string, statusCode = 500) => emitEvent?.({ kind: "error", message, statusCode }),
+    pushClose: () => emitEvent?.({ kind: "close" }),
+  };
 }
 
 describe("project-ps", () => {
@@ -64,5 +205,470 @@ describe("project-ps", () => {
     })({ target: "pty-1-4242", stop: true } as any);
     expect(exited.success).toBe(false);
     expect(exited.data?.statusCode).toBe(409);
+  });
+
+  describe("--attach", () => {
+    it("renders the current screen, forwards keystrokes, and detaches without stopping the job", async () => {
+      const killCalls: string[] = [];
+      const t = attachDeps({
+        kill: (_pid: number, signal: string) => { killCalls.push(signal); },
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.screens).toEqual(["screen-1"]);
+      expect(t.stdin.modes).toEqual([true]);
+
+      t.stdin.emit("data", Buffer.from("q\r"));
+      await settle();
+      expect(t.inputs).toEqual(["q\r"]);
+      expect(t.screens).toEqual(["screen-1", "screen-1"]);
+
+      t.detach();
+      const result = await pending;
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Detached from job pty-1-4242.");
+      expect(result.data?.statusCode).toBe(200);
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.inputs.filter((value) => value === "\u001d")).toHaveLength(1);
+      expect(killCalls).toEqual([]);
+      expect(t.stdin.count("data")).toBe(0);
+      expect(t.cleared()).toBe(1);
+    });
+
+    it("refreshes the screen on the poll interval", async () => {
+      let n = 0;
+      const t = attachDeps({ readScreen: async () => `screen-${++n}` });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.screens).toEqual(["screen-1"]);
+
+      t.poll();
+      await settle();
+      expect(t.screens).toEqual(["screen-1", "screen-2"]);
+
+      t.detach();
+      await pending;
+    });
+
+    it("exits cleanly and restores the terminal when the job exits", async () => {
+      let reads = 0;
+      let checks = 0;
+      const t = attachDeps({
+        readScreen: async () => (++reads === 1 ? "screen-1" : null),
+        getControlTarget: async () => ({
+          pid: 4242,
+          controlPath: "/tmp/pty.sock",
+          approvable: ++checks === 1,
+        }),
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.screens).toEqual(["screen-1"]);
+
+      t.poll();
+      const result = await pending;
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Job pty-1-4242 has exited.");
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.cleared()).toBe(1);
+      expect(t.signals.count("SIGINT")).toBe(0);
+    });
+
+    it("fails on a transient screen read error while the job is still live", async () => {
+      let reads = 0;
+      const t = attachDeps({
+        readScreen: async () => (++reads === 1 ? "screen-1" : null),
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+
+      t.poll();
+      const result = await pending;
+      expect(result.success).toBe(false);
+      expect(result.message).toBe("PTY screen unavailable");
+      expect(result.data?.statusCode).toBe(504);
+      expect(t.stdin.modes).toEqual([true, false]);
+    });
+
+    it("restores the terminal on SIGINT and SIGTERM", async () => {
+      for (const signal of ["SIGINT", "SIGTERM"]) {
+        const t = attachDeps();
+        const pending = projectPsCommand.create(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+
+        t.signals.emit(signal);
+        const result = await pending;
+        expect(result.success).toBe(true);
+        expect(result.message).toBe(`Detached on ${signal}.`);
+        expect(t.stdin.modes).toEqual([true, false]);
+        expect(t.signals.count(signal)).toBe(0);
+        expect(t.cleared()).toBe(1);
+      }
+    });
+
+    it("rejects non-TTY stdin, missing jobId, missing jobs, and exited jobs", async () => {
+      const noTty = attachDeps({ tty: false });
+      const noTtyResult = await projectPsCommand.create(noTty.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(noTtyResult.success).toBe(false);
+      expect(noTtyResult.message).toBe("--attach requires an interactive TTY on stdin");
+      expect(noTtyResult.data?.statusCode).toBe(400);
+      expect(noTty.stdin.modes).toEqual([]);
+
+      const noId = attachDeps();
+      const noIdResult = await projectPsCommand.create(noId.deps)({ attach: true } as any);
+      expect(noIdResult.success).toBe(false);
+      expect(noIdResult.message).toBe("jobId required for --attach");
+      expect(noIdResult.data?.statusCode).toBe(400);
+
+      const missing = attachDeps({ getControlTarget: async () => undefined });
+      const missingResult = await projectPsCommand.create(missing.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(missingResult.success).toBe(false);
+      expect(missingResult.data?.statusCode).toBe(404);
+
+      const exited = attachDeps({
+        getControlTarget: async () => ({
+          pid: 4242,
+          controlPath: "/tmp/pty.sock",
+          approvable: false,
+        }),
+      });
+      const exitedResult = await projectPsCommand.create(exited.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(exitedResult.success).toBe(false);
+      expect(exitedResult.message).toBe("Job pty-1-4242 is already exited.");
+      expect(exitedResult.data?.statusCode).toBe(409);
+    });
+
+    it("rejects attach combined with stop and keeps nested project ps normalization", async () => {
+      const conflict = await projectPsCommand.create({})({
+        target: "pty-1-4242",
+        attach: true,
+        stop: true,
+      } as any);
+      expect(conflict.success).toBe(false);
+      expect(conflict.message).toBe("--attach and --stop cannot be combined");
+      expect(conflict.data?.statusCode).toBe(400);
+
+      const { argv } = await normalizeCliArgv([
+        "project",
+        "ps",
+        "pty-1-4242",
+        "--attach",
+      ]);
+      expect(argv).toEqual(["project-ps", "pty-1-4242", "--attach"]);
+    });
+
+    it("streams ANSI bytes with cursor deltas and reset-on-stale", async () => {
+      const t = rawAttachDeps([streamFrame(7, "init\x1b[31m")]);
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.resizeCalls).toEqual([{ cols: 100, rows: 30 }]);
+      expect(t.events[0]).toBe("resize 100x30");
+      expect(t.outputText()).toBe("init\x1b[31m");
+      expect(t.cursors).toEqual([0]);
+      expect(t.subscribedCursor()).toBe(7);
+      expect(t.pollStarts()).toBe(0);
+
+      t.pushFrame(12, "red\x1b[0m");
+      await settle();
+      expect(t.outputText()).toBe("init\x1b[31mred\x1b[0m");
+
+      t.pushFrame(20, "resync", true);
+      await settle();
+      expect(t.outputText()).toBe(
+        `init\x1b[31mred\x1b[0m${PTY_STREAM_RESET_FRAME}resync`,
+      );
+      expect(t.pollStarts()).toBe(0);
+      expect(t.signals.count("SIGWINCH")).toBe(1);
+
+      t.detach();
+      await pending;
+      expect(t.signals.count("SIGWINCH")).toBe(0);
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.closes()).toBe(1);
+    });
+
+    it("forwards SIGWINCH size changes and removes the listener", async () => {
+      const t = rawAttachDeps([streamFrame(1, "x")]);
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+
+      t.setSize(120, 40);
+      t.signals.emit("SIGWINCH");
+      await settle();
+      expect(t.resizeCalls).toEqual([
+        { cols: 100, rows: 30 },
+        { cols: 120, rows: 40 },
+      ]);
+
+      t.detach();
+      await pending;
+      expect(t.signals.count("SIGWINCH")).toBe(0);
+      expect(t.closes()).toBe(1);
+    });
+
+    it("forwards a single Ctrl-] and detaches only on a double tap", async () => {
+      let time = 1000;
+      const t = attachDeps({ now: () => time });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+
+      t.stdin.emit("data", Buffer.from([0x1d]));
+      await settle();
+      time = 1500;
+      t.stdin.emit("data", Buffer.from([0x1d]));
+      await settle();
+      expect(t.inputs.filter((value) => value === "\u001d")).toHaveLength(2);
+
+      time = 1600;
+      t.stdin.emit("data", Buffer.from([0x1d]));
+      const result = await pending;
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Detached from job pty-1-4242.");
+      expect(t.inputs.filter((value) => value === "\u001d")).toHaveLength(2);
+    });
+
+    it("reports stream and resize failures before entering raw mode", async () => {
+      const streamError = attachDeps({
+        readStream: async () => ({
+          kind: "error",
+          message: "PTY control socket error",
+          statusCode: 504,
+        }),
+      });
+      const streamResult = await projectPsCommand.create(streamError.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(streamResult.success).toBe(false);
+      expect(streamResult.message).toBe("PTY control socket error");
+      expect(streamResult.data?.statusCode).toBe(504);
+      expect(streamError.stdin.modes).toEqual([]);
+
+      const resizeError = rawAttachDeps([streamFrame(1, "x")], {
+        resizeTerminal: async () => ({
+          ok: false,
+          statusCode: 501,
+          message: "runtime cannot resize this PTY",
+        }),
+      });
+      const resizeResult = await projectPsCommand.create(resizeError.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(resizeResult.success).toBe(false);
+      expect(resizeResult.message).toBe("runtime cannot resize this PTY");
+      expect(resizeResult.data?.statusCode).toBe(501);
+      expect(resizeError.stdin.modes).toEqual([]);
+    });
+
+    it("exits cleanly when a subscribe error finds an exited job", async () => {
+      let checks = 0;
+      const t = rawAttachDeps([streamFrame(2, "x")], {
+        getControlTarget: async () => ({
+          pid: 4242,
+          controlPath: "/tmp/pty.sock",
+          approvable: ++checks === 1,
+        }),
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.outputText()).toBe("x");
+
+      t.pushError("PTY control socket error", 500);
+      const result = await pending;
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Job pty-1-4242 has exited.");
+      expect(result.data?.statusCode).toBe(200);
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.pollStarts()).toBe(0);
+      expect(t.cleared()).toBe(0);
+      expect(t.closes()).toBe(1);
+      expect(t.stdin.count("data")).toBe(0);
+      expect(t.signals.count("SIGWINCH")).toBe(0);
+    });
+
+    it("preserves the subscribe error when the job is still live", async () => {
+      const t = rawAttachDeps([streamFrame(2, "x")]);
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.outputText()).toBe("x");
+
+      t.pushError("PTY control socket error", 500);
+      const result = await pending;
+      expect(result.success).toBe(false);
+      expect(result.message).toBe("PTY control socket error");
+      expect(result.data?.statusCode).toBe(500);
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.pollStarts()).toBe(0);
+      expect(t.closes()).toBe(1);
+      expect(t.signals.count("SIGWINCH")).toBe(0);
+    });
+
+    it("reports a subscription close on a live job as an error", async () => {
+      const t = rawAttachDeps([streamFrame(1, "x")]);
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+
+      t.pushClose();
+      const result = await pending;
+      expect(result.success).toBe(false);
+      expect(result.message).toBe("PTY stream subscription closed");
+      expect(result.data?.statusCode).toBe(500);
+      expect(t.closes()).toBe(1);
+      expect(t.pollStarts()).toBe(0);
+    });
+
+    it("exits cleanly when resize finds an exited job", async () => {
+      let checks = 0;
+      const t = rawAttachDeps([streamFrame(1, "x")], {
+        resizeTerminal: async () => ({
+          ok: false,
+          statusCode: 500,
+          message: "PTY control socket error",
+        }),
+        getControlTarget: async () => ({
+          pid: 4242,
+          controlPath: "/tmp/pty.sock",
+          approvable: ++checks === 1,
+        }),
+      });
+      const result = await projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Job pty-1-4242 has exited.");
+      expect(t.stdin.modes).toEqual([]);
+      expect(t.cursors).toEqual([0]);
+    });
+
+    it("closes a subscription that reports unsupported synchronously", async () => {
+      let closes = 0;
+      let unsupported = false;
+      const t = rawAttachDeps([streamFrame(3, "raw")], {
+        subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
+          unsupported = true;
+          onEvent({ kind: "unsupported" });
+          return { close: () => { closes++; } };
+        },
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(unsupported).toBe(true);
+      expect(t.outputText()).toBe("raw");
+      expect(t.screens).toEqual(["screen-1"]);
+      expect(t.pollStarts()).toBe(1);
+      expect(closes).toBe(1);
+
+      t.detach();
+      await pending;
+      expect(t.signals.count("SIGWINCH")).toBe(0);
+    });
+
+    it("exits cleanly before raw mode when the probe error finds an exited job", async () => {
+      let checks = 0;
+      const t = attachDeps({
+        readStream: async () => ({
+          kind: "error",
+          message: "PTY control socket error",
+          statusCode: 500,
+        }),
+        getControlTarget: async () => ({
+          pid: 4242,
+          controlPath: "/tmp/pty.sock",
+          approvable: ++checks === 1,
+        }),
+      });
+      const result = await projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      expect(result.success).toBe(true);
+      expect(result.message).toBe("Job pty-1-4242 has exited.");
+      expect(result.data?.statusCode).toBe(200);
+      expect(t.stdin.modes).toEqual([]);
+      expect(t.stdin.count("data")).toBe(0);
+      expect(t.cleared()).toBe(0);
+    });
+
+    it("falls back to snapshot polling if subscribe is unsupported mid-session", async () => {
+      let handleClosed = false;
+      let closes = 0;
+      const t = rawAttachDeps([streamFrame(3, "raw")], {
+        subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
+          queueMicrotask(() => onEvent({ kind: "unsupported" }));
+          return {
+            close: () => {
+              if (handleClosed) return;
+              handleClosed = true;
+              closes++;
+            },
+          };
+        },
+      });
+      const pending = projectPsCommand.create(t.deps)({
+        target: "pty-1-4242",
+        attach: true,
+      } as any);
+      await settle();
+      expect(t.outputText()).toBe("raw");
+      expect(t.screens).toEqual(["screen-1"]);
+      expect(t.pollStarts()).toBe(1);
+
+      t.poll();
+      await settle();
+      expect(t.screens).toHaveLength(2);
+
+      t.detach();
+      await pending;
+      expect(t.stdin.modes).toEqual([true, false]);
+      expect(t.cleared()).toBe(1);
+      expect(closes).toBe(1);
+    });
   });
 });

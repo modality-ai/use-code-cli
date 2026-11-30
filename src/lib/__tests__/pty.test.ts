@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,18 +10,26 @@ import {
   getPtyPerfStats,
   getScreen,
   getScreenReplayBytesForTests,
+  getSharedFrameStatsForTests,
+  getStreamSubscriberCountForTests,
   listJobs,
   readJobScreen,
+  readJobStream,
   registerJob,
   resetPtyPerfStats,
+  resetSharedFrameStatsForTests,
+  resizeJobTerminal,
   sendJobInput,
   setBunSpawnForTests,
+  setMaxRawStreamBytesForTests,
   setMaxScreenReplayBytesForTests,
+  setMaxSubscriberQueueBytesForTests,
   setPtyJobPersistenceEnabled,
   setPtyPerfStatsEnabled,
   setScreenIdleTtlMs,
   setTerminalConstructorForTests,
   spawnPty,
+  subscribeJobStream,
   writeJobApproval,
 } from "../pty";
 
@@ -48,7 +56,12 @@ type FakeProc = {
   pid: number;
   exitCode: number | null;
   exited: Promise<number>;
-  terminal?: { write: (data: string) => void; unref?: () => void };
+  terminal?: {
+    write: (data: string) => void;
+    unref?: () => void;
+    resize?: (cols: number, rows: number) => void;
+    _resizeCalls?: Array<{ cols: number; rows: number }>;
+  };
   kill: () => void;
   unref: () => void;
   _resolveExit: (code: number) => void;
@@ -70,7 +83,13 @@ function makeFakeProc(opts?: { withTerminal?: boolean; exitCode?: number | null 
     _emit(data: Uint8Array) { onData?.(proc.terminal, data); },
   };
   if (opts?.withTerminal !== false) {
-    proc.terminal = { write(_d: string) {}, unref() {} };
+    const resizeCalls: Array<{ cols: number; rows: number }> = [];
+    proc.terminal = {
+      write(_d: string) {},
+      unref() {},
+      resize(cols: number, rows: number) { resizeCalls.push({ cols, rows }); },
+      _resizeCalls: resizeCalls,
+    };
   }
   // Stash hook so fake Bun.spawn can wire onData
   (proc as any)._setOnData = (fn: (t: unknown, d: Uint8Array) => void) => { onData = fn; };
@@ -788,5 +807,369 @@ describe("PTY perf stats", () => {
       setPtyPerfStatsEnabled(previous);
       resetPtyPerfStats();
     }
+  });
+});
+
+describe("raw stream and resize control", () => {
+  async function withRawJob(
+    run: (ctx: {
+      proc: FakeProc;
+      jobId: string;
+      path: string;
+      emit: (text: string) => void;
+      exit: () => void;
+    }) => Promise<void>,
+  ) {
+    installFakeTerminal();
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    let path = getJob(jobId)?.control?.path ?? "";
+    for (let i = 0; i < 50 && !path; i++) {
+      await Bun.sleep(2);
+      path = getJob(jobId)?.control?.path ?? "";
+    }
+    if (!path) throw new Error("raw stream control socket not ready");
+    let exited = false;
+    const exit = () => {
+      if (exited) return;
+      exited = true;
+      procs[0]._resolveExit(0);
+    };
+    try {
+      await run({
+        proc,
+        jobId,
+        path,
+        exit,
+        emit: (text: string) => procs[0]._emit(new TextEncoder().encode(text)),
+      });
+    } finally {
+      exit();
+      await proc.exited;
+    }
+  }
+
+  function collectSubscription(path: string, cursor = 0) {
+    const frames: Array<{ cursor: number; text: string; reset: boolean }> = [];
+    const events: string[] = [];
+    const handle = subscribeJobStream(path, cursor, (event) => {
+      if (event.kind === "frame") {
+        frames.push({
+          cursor: event.frame.cursor,
+          text: Buffer.from(event.frame.data).toString("utf8"),
+          reset: event.frame.reset,
+        });
+      } else events.push(event.kind);
+    });
+    return { frames, events, handle };
+  }
+
+  async function waitFrames(frames: unknown[], count: number) {
+    for (let i = 0; i < 100 && frames.length < count; i++) await Bun.sleep(5);
+  }
+
+  async function waitSubscribers(jobId: string, count: number) {
+    for (let i = 0; i < 100 && getStreamSubscriberCountForTests(jobId) !== count; i++) {
+      await Bun.sleep(2);
+    }
+  }
+
+  it("returns raw bytes as base64 with a moving cursor", async () => {
+    await withRawJob(async ({ path, emit }) => {
+      emit("abc");
+      const first = await readJobStream(path, 0);
+      expect(first.kind).toBe("frame");
+      if (first.kind === "frame") {
+        expect(Buffer.from(first.data).toString("utf8")).toBe("abc");
+        expect(first.cursor).toBe(3);
+        expect(first.reset).toBe(false);
+      }
+
+      emit("def");
+      const delta = await readJobStream(path, 3);
+      expect(delta.kind).toBe("frame");
+      if (delta.kind === "frame") {
+        expect(Buffer.from(delta.data).toString("utf8")).toBe("def");
+        expect(delta.cursor).toBe(6);
+      }
+
+      const empty = await readJobStream(path, 6);
+      expect(empty.kind).toBe("frame");
+      if (empty.kind === "frame") {
+        expect(empty.data.length).toBe(0);
+        expect(empty.cursor).toBe(6);
+      }
+    });
+  });
+
+  it("returns a reset frame with the retained tail for a stale cursor", async () => {
+    const previous = setMaxRawStreamBytesForTests(4);
+    try {
+      await withRawJob(async ({ path, emit }) => {
+        emit("aaaa");
+        emit("bbbb");
+        const stale = await readJobStream(path, 0);
+        expect(stale.kind).toBe("frame");
+        if (stale.kind === "frame") {
+          expect(stale.reset).toBe(true);
+          expect(Buffer.from(stale.data).toString("utf8")).toBe("bbbb");
+          expect(stale.cursor).toBe(8);
+        }
+        const exact = await readJobStream(path, 4);
+        expect(exact.kind).toBe("frame");
+        if (exact.kind === "frame") {
+          expect(exact.reset).toBe(false);
+          expect(Buffer.from(exact.data).toString("utf8")).toBe("bbbb");
+        }
+      });
+    } finally {
+      setMaxRawStreamBytesForTests(previous);
+    }
+  });
+
+  it("marks a reset frame when a single chunk exceeds the replay window", async () => {
+    const previous = setMaxRawStreamBytesForTests(4);
+    try {
+      await withRawJob(async ({ path, emit }) => {
+        emit("abcdefgh");
+        const probe = await readJobStream(path, 0);
+        expect(probe.kind).toBe("frame");
+        if (probe.kind === "frame") {
+          expect(probe.reset).toBe(true);
+          expect(Buffer.from(probe.data).toString("utf8")).toBe("efgh");
+          expect(probe.cursor).toBe(8);
+        }
+
+        const client = collectSubscription(path, 0);
+        await waitFrames(client.frames, 1);
+        expect(client.frames[0]).toEqual({ cursor: 8, text: "efgh", reset: true });
+        client.handle.close();
+      });
+    } finally {
+      setMaxRawStreamBytesForTests(previous);
+    }
+  });
+
+  it("survives a throwing stream consumer by closing its socket", async () => {
+    await withRawJob(async ({ path, emit }) => {
+      let thrown = false;
+      const handle = subscribeJobStream(path, 0, () => {
+        thrown = true;
+        throw new Error("consumer failed");
+      });
+      emit("data");
+      for (let i = 0; i < 100 && !thrown; i++) await Bun.sleep(2);
+      expect(thrown).toBe(true);
+      handle.close();
+    });
+  });
+
+  it("resizes the PTY through the control socket and validates bounds", async () => {
+    await withRawJob(async ({ proc, path }) => {
+      const resized = await resizeJobTerminal(path, 80, 24);
+      expect(resized).toEqual({ ok: true, statusCode: 200 });
+      expect(proc.terminal?._resizeCalls).toEqual([{ cols: 80, rows: 24 }]);
+
+      const invalid = await resizeJobTerminal(path, 0, 0);
+      expect(invalid.ok).toBe(false);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.message).toBe("invalid terminal size");
+      expect(proc.terminal?._resizeCalls).toHaveLength(1);
+
+      delete proc.terminal!.resize;
+      const unsupported = await resizeJobTerminal(path, 80, 24);
+      expect(unsupported.ok).toBe(false);
+      expect(unsupported.statusCode).toBe(501);
+      expect(unsupported.message).toBe("runtime cannot resize this PTY");
+    });
+  });
+
+  it("pushes an initial frame and deltas as bytes arrive", async () => {
+    await withRawJob(async ({ jobId, path, emit }) => {
+      const client = collectSubscription(path);
+      await waitFrames(client.frames, 1);
+      expect(client.frames[0]).toEqual({ cursor: 0, text: "", reset: false });
+      expect(getStreamSubscriberCountForTests(jobId)).toBe(1);
+
+      emit("hello");
+      await waitFrames(client.frames, 2);
+      expect(client.frames[1]).toEqual({ cursor: 5, text: "hello", reset: false });
+
+      emit(" world");
+      await waitFrames(client.frames, 3);
+      expect(client.frames[2]).toEqual({ cursor: 11, text: " world", reset: false });
+
+      client.handle.close();
+      await waitSubscribers(jobId, 0);
+      expect(getStreamSubscriberCountForTests(jobId)).toBe(0);
+      expect(client.events).toEqual([]);
+    });
+  });
+
+  it("publishes to multiple subscribers independently", async () => {
+    await withRawJob(async ({ jobId, path, emit }) => {
+      const a = collectSubscription(path);
+      const b = collectSubscription(path);
+      await waitFrames(a.frames, 1);
+      await waitFrames(b.frames, 1);
+      expect(getStreamSubscriberCountForTests(jobId)).toBe(2);
+
+      emit("shared");
+      await waitFrames(a.frames, 2);
+      await waitFrames(b.frames, 2);
+      expect(a.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
+      expect(b.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
+
+      a.handle.close();
+      await waitSubscribers(jobId, 1);
+      emit("after");
+      await waitFrames(b.frames, 3);
+      expect(b.frames[2]).toEqual({ cursor: 11, text: "after", reset: false });
+      expect(a.frames).toHaveLength(2);
+      b.handle.close();
+    });
+  });
+
+  it("shares one encoded frame across in-sync subscribers and falls back for stale cursors", async () => {
+    const previous = setMaxRawStreamBytesForTests(8);
+    try {
+      await withRawJob(async ({ jobId, path, emit }) => {
+        emit("ab");
+        const a = collectSubscription(path, 0);
+        const b = collectSubscription(path, 0);
+        await waitFrames(a.frames, 1);
+        await waitFrames(b.frames, 1);
+
+        resetSharedFrameStatsForTests();
+        emit("cd");
+        await waitFrames(a.frames, 2);
+        await waitFrames(b.frames, 2);
+        expect(a.frames[1]).toEqual({ cursor: 4, text: "cd", reset: false });
+        expect(b.frames[1]).toEqual({ cursor: 4, text: "cd", reset: false });
+        expect(getSharedFrameStatsForTests()).toEqual({
+          sharedFrameEncodes: 1,
+          sharedFrameUses: 2,
+          fallbackFrameUses: 0,
+        });
+
+        emit("ef");
+        await waitFrames(a.frames, 3);
+        await waitFrames(b.frames, 3);
+        expect(getSharedFrameStatsForTests()).toEqual({
+          sharedFrameEncodes: 2,
+          sharedFrameUses: 4,
+          fallbackFrameUses: 0,
+        });
+        a.handle.close();
+        b.handle.close();
+        await waitSubscribers(jobId, 0);
+
+        resetSharedFrameStatsForTests();
+        emit("ghij");
+        const stale = collectSubscription(path, 0);
+        await waitFrames(stale.frames, 1);
+        expect(stale.frames[0]).toEqual({ cursor: 10, text: "cdefghij", reset: true });
+        expect(getSharedFrameStatsForTests()).toEqual({
+          sharedFrameEncodes: 0,
+          sharedFrameUses: 0,
+          fallbackFrameUses: 1,
+        });
+        stale.handle.close();
+      });
+    } finally {
+      setMaxRawStreamBytesForTests(previous);
+    }
+  });
+
+  it("keeps independent cursors and identical bytes for subscribers in sync", async () => {
+    await withRawJob(async ({ path, emit }) => {
+      emit("abc");
+      const a = collectSubscription(path, 0);
+      await waitFrames(a.frames, 1);
+      expect(a.frames[0]).toEqual({ cursor: 3, text: "abc", reset: false });
+
+      const b = collectSubscription(path, 1);
+      await waitFrames(b.frames, 1);
+      expect(b.frames[0]).toEqual({ cursor: 3, text: "bc", reset: false });
+
+      emit("def");
+      await waitFrames(a.frames, 2);
+      await waitFrames(b.frames, 2);
+      expect(a.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
+      expect(b.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
+
+      a.handle.close();
+      b.handle.close();
+    });
+  });
+
+  it("resets a stale subscriber with the oldest retained bytes", async () => {
+    const previous = setMaxRawStreamBytesForTests(8);
+    try {
+      await withRawJob(async ({ path, emit }) => {
+        emit("ab");
+        emit("cdefghij");
+        const client = collectSubscription(path, 0);
+        await waitFrames(client.frames, 1);
+        expect(client.frames[0]).toEqual({ cursor: 10, text: "cdefghij", reset: true });
+
+        emit("kl");
+        await waitFrames(client.frames, 2);
+        expect(client.frames[1]).toEqual({ cursor: 12, text: "kl", reset: false });
+        client.handle.close();
+      });
+    } finally {
+      setMaxRawStreamBytesForTests(previous);
+    }
+  });
+
+  it("resets a slow subscriber without blocking other subscribers", async () => {
+    const previous = setMaxSubscriberQueueBytesForTests(64);
+    try {
+      await withRawJob(async ({ path, emit }) => {
+        const fast = collectSubscription(path);
+        await waitFrames(fast.frames, 1);
+
+        const slow = createConnection(path);
+        await new Promise<void>((resolve) => slow.once("connect", resolve));
+        slow.write(`${JSON.stringify({ type: "subscribe", cursor: 0 })}\n`);
+        slow.pause();
+
+        const chunk = "0123456789".repeat(100);
+        emit(chunk);
+        await waitFrames(fast.frames, 2);
+        for (let i = 0; i < 199; i++) emit(chunk);
+        await waitFrames(fast.frames, 3);
+        expect(fast.frames.length).toBeGreaterThan(2);
+
+        const chunks: string[] = [];
+        slow.on("data", (chunk) => chunks.push(chunk.toString("utf8")));
+        slow.resume();
+        await Bun.sleep(50);
+        const frames = chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+        expect(frames.some((frame) => frame.reset === true)).toBe(true);
+        expect(frames.at(-1)!.cursor).toBe(200_000);
+        slow.destroy();
+        fast.handle.close();
+      });
+    } finally {
+      setMaxSubscriberQueueBytesForTests(previous);
+    }
+  });
+
+  it("removes subscribers when the job exits", async () => {
+    await withRawJob(async ({ jobId, path, exit }) => {
+      const client = collectSubscription(path);
+      await waitFrames(client.frames, 1);
+      expect(getStreamSubscriberCountForTests(jobId)).toBe(1);
+
+      exit();
+      for (let i = 0; i < 100 && !client.events.includes("close"); i++) await Bun.sleep(2);
+      expect(client.events).toContain("close");
+      await waitSubscribers(jobId, 0);
+      expect(getStreamSubscriberCountForTests(jobId)).toBe(0);
+      client.handle.close();
+    });
   });
 });

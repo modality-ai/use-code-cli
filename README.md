@@ -212,21 +212,40 @@ use-code-cli pty-screen <jobId>
 use-code-cli pty-input <jobId> 'y\r'
 ```
 
-This is the **last rendered frame only**: `scrollback` is disabled, ANSI colors/styles are stripped, and a missing or exited job returns a 404-style failure. Screen reads and keystrokes go through the job's per-job control socket, so they work across CLI processes; jobs without a live control socket (for example a plain foreground command from an already-exited CLI) are still unavailable.
+Attach to a detached PTY job and drive it from the current terminal:
+
+```bash
+use-code-cli project-ps <jobId> --attach
+use-code-cli project ps <jobId> --attach   # same command via argv normalization
+```
+
+Attach is an **ANSI-preserving, push-based raw stream**: escape sequences, colors, cursor movement, and full-screen redraws are written verbatim to stdout, so full-screen TUIs such as Vim work. A long-lived `subscribe` request on the existing per-job control socket delivers newline-delimited JSON byte frames as soon as PTY data arrives, so the raw path has no 500 ms poll timer. The one-shot `stream` request remains the capability probe and compatibility path. The local stdout size is sent to the job before streaming and again on every `SIGWINCH`, using Bun's `proc.terminal.resize(cols, rows)`. Press **double Ctrl-]** (two `0x1d` taps within 400 ms) to detach locally; a single Ctrl-] is forwarded to the job, so Vim tag jumps still work. The job keeps running after detach. When the job exits, the attach loop ends with a short message. `--attach` requires an interactive TTY on stdin and cannot be combined with `--stop`. If the runtime cannot resize the PTY, attach fails with a clear error instead of streaming at the wrong size.
+
+`pty-screen` remains the separate snapshot command: it prints the **last rendered frame only**, with `scrollback` disabled and ANSI colors/styles stripped. Missing or exited jobs return a 404-style failure for both paths. Screen reads, keystrokes, raw stream reads, subscriptions, and resizes go through the job's per-job control socket, so they work across CLI processes; jobs without a live control socket (for example a plain foreground command from an already-exited CLI) are still unavailable. If an older job does not support the raw stream or subscribe request, attach falls back to the Phase 1 snapshot renderer and its 500 ms poll.
+
+The raw replay window is bounded to 2 MB per live job. If the client cursor falls outside that window, attach writes a deterministic clear-screen/home reset frame and replays the oldest retained bytes. Multiple attach clients may subscribe to the same job; each has its own cursor and bounded queue, and a client that falls behind receives a single reset frame with the oldest retained bytes instead of blocking the host or other subscribers. Attach is a forward-only byte stream: it provides no GNU screen/tmux-style session multiplexing, no scrollback, and no diff protocol.
 
 `use-code-cli project-run --detach <command>` starts a detached PTY host process that owns the terminal and its control socket. Interactive programs such as `top` keep running and can be inspected with `pty-screen` and driven with `pty-input`; the host exits when the command exits.
 
-List jobs with `use-code-cli project-ps`. Stop one by its exact job id with `use-code-cli project-ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). The nested form `project ps --stop` is not a command; use `project-ps`.
+List jobs with `use-code-cli project-ps`. Stop one by its exact job id with `use-code-cli project-ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). There is no top-level `ps` command; nested `project ps ...` forms are rewritten to `project-ps ...` by argv normalization.
 
 ## PTY benchmark
 
 `tools/pty-bench.ts` is a standalone micro-benchmark (not part of `bun test`):
 
 ```bash
-bun tools/pty-bench.ts [--jobs 100] [--mb 10] [--spawns 20] [--baseline]
+bun tools/pty-bench.ts [--jobs 100] [--mb 10] [--spawns 20] [--baseline] [--subscribers 1]
 ```
 
 It measures register/exit latency for N PTY jobs, shell vs. fast spawn latency, and 10 MB of PTY output throughput with and without callback batching. `--baseline` skips the variants that need the spawn options. It uses a temporary `HOME`, so it never touches your live `~/.use-code-cli/pty-jobs.json`.
+
+`--subscribers <n>` must be a positive integer. The default `1` preserves the original output exactly. With `n > 1`, the benchmark adds a fan-out run that opens N `subscribeJobStream` clients on the job's existing control socket before output starts:
+
+```bash
+bun tools/pty-bench.ts --jobs 4 --mb 2 --spawns 10 --subscribers 4
+```
+
+That run reports aggregate MB/s (decoded bytes delivered across all subscribers divided by elapsed time), per-subscriber MB/s, elapsed ms, frame count, decoded bytes, reset count, event count, p95 non-empty frame latency, and exit code.
 
 `spawnPty(command, cwd, onData?, opts?)` keeps `bash -lic` as its default. Pass `opts.fast` with `opts.argv` (and optional `opts.env`) to spawn directly, `opts.batchOutput: false` to opt out of coalesced data callbacks, and `opts.cols` / `opts.rows` (default 120×40) to size both the PTY and its `pty-screen` buffer. Pass `spawnMode` in `registerJob` metadata to record which path launched a job.
 

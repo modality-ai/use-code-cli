@@ -1,7 +1,7 @@
 import type { ITerminalInitOnlyOptions, ITerminalOptions, Terminal } from "@xterm/headless";
 import { createRequire } from "node:module";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "./file-lock";
@@ -15,6 +15,7 @@ export type PtyProc = Bun.Subprocess & { terminal: NonNullable<Bun.Subprocess["t
 interface ControlSocket {
   server: Server;
   path: string;
+  hub?: StreamHub;
 }
 
 // The xterm frame is only needed by pty-screen. Keeping a lazy handle avoids
@@ -25,6 +26,36 @@ interface ScreenBuffer {
   replayBytes(): number;
   renderCount: number;
   dispose(): void;
+}
+
+interface RawStreamBuffer {
+  append(data: Uint8Array): Uint8Array;
+  read(cursor: number): { cursor: number; data: Uint8Array; reset: boolean };
+  snapshot(): { cursor: number; data: Uint8Array };
+  end(): number;
+}
+
+interface StreamFrame {
+  cursor: number;
+  data: Uint8Array;
+  reset: boolean;
+  payload?: string;
+}
+
+interface StreamSubscriber {
+  socket: Socket;
+  cursor: number;
+  queue: StreamFrame[];
+  queuedBytes: number;
+  writing: boolean;
+  closed: boolean;
+}
+
+interface StreamHub {
+  publish(data: Uint8Array): void;
+  subscribe(socket: Socket, cursor: number): () => void;
+  closeAll(): void;
+  count(): number;
 }
 
 interface PtyJob {
@@ -50,6 +81,8 @@ interface PtyJobRecord {
 
 const jobs = new Map<string, PtyJob>();
 const terminals = new WeakMap<object, ScreenBuffer>();
+const rawStreams = new WeakMap<object, RawStreamBuffer>();
+const streamHubs = new WeakMap<object, StreamHub>();
 
 type TerminalConstructor = new (options: ITerminalOptions & ITerminalInitOnlyOptions) => Terminal;
 
@@ -95,6 +128,216 @@ export function setMaxScreenReplayBytesForTests(bytes: number): number {
   const previous = maxScreenReplayBytes;
   maxScreenReplayBytes = bytes;
   return previous;
+}
+
+// Attach consumes a bounded raw byte stream so ANSI redraws survive; a stale
+// cursor gets a reset frame instead of a silently corrupted terminal.
+export const PTY_STREAM_RESET_FRAME = "\x1b[2J\x1b[H";
+const DEFAULT_MAX_RAW_STREAM_BYTES = 2 * 1024 * 1024;
+let maxRawStreamBytes = DEFAULT_MAX_RAW_STREAM_BYTES;
+
+export function setMaxRawStreamBytesForTests(bytes: number): number {
+  const previous = maxRawStreamBytes;
+  maxRawStreamBytes = bytes;
+  return previous;
+}
+
+function createRawStream(): RawStreamBuffer {
+  let chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let base = 0;
+  return {
+    append(data: Uint8Array) {
+      if (data.length === 0) return new Uint8Array(0);
+      const source = data.length > maxRawStreamBytes
+        ? data.subarray(data.length - maxRawStreamBytes)
+        : data;
+      // Dropped prefix bytes were never stored; include them in base so every
+      // earlier cursor is detected as stale instead of silently seeing a tail.
+      base += data.length - source.length;
+      const copy = new Uint8Array(source);
+      chunks.push(copy);
+      bytes += copy.length;
+      while (bytes > maxRawStreamBytes && chunks.length > 1) {
+        const head = chunks.shift()!;
+        bytes -= head.length;
+        base += head.length;
+      }
+      return copy;
+    },
+    read(cursor: number) {
+      const end = base + bytes;
+      if (cursor !== end && (cursor < base || cursor > end)) {
+        const all = chunks.map((chunk) => Buffer.from(chunk));
+        return { cursor: end, data: Buffer.concat(all), reset: true };
+      }
+      let offset = cursor - base;
+      const parts: Buffer[] = [];
+      for (const chunk of chunks) {
+        if (offset >= chunk.length) {
+          offset -= chunk.length;
+          continue;
+        }
+        parts.push(Buffer.from(chunk.subarray(offset)));
+        offset = 0;
+      }
+      return { cursor: end, data: Buffer.concat(parts), reset: false };
+    },
+    snapshot() {
+      return { cursor: base + bytes, data: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))) };
+    },
+    end() {
+      return base + bytes;
+    },
+  };
+}
+
+// Test-only: lower the subscriber queue cap so slow-client resets are observable.
+export function setMaxSubscriberQueueBytesForTests(bytes: number): number {
+  const previous = maxSubscriberQueueBytes;
+  maxSubscriberQueueBytes = bytes;
+  return previous;
+}
+
+export function getStreamSubscriberCountForTests(jobId: string): number {
+  const proc = jobs.get(jobId)?.proc;
+  return proc ? streamHubs.get(proc)?.count() ?? 0 : 0;
+}
+
+const DEFAULT_MAX_SUBSCRIBER_QUEUE_BYTES = 512 * 1024;
+let maxSubscriberQueueBytes = DEFAULT_MAX_SUBSCRIBER_QUEUE_BYTES;
+
+let sharedFrameEncodes = 0;
+let sharedFrameUses = 0;
+let fallbackFrameUses = 0;
+
+export function getSharedFrameStatsForTests() {
+  return {
+    sharedFrameEncodes,
+    sharedFrameUses,
+    fallbackFrameUses,
+  };
+}
+
+export function resetSharedFrameStatsForTests() {
+  sharedFrameEncodes = 0;
+  sharedFrameUses = 0;
+  fallbackFrameUses = 0;
+}
+
+function encodeFrame(frame: StreamFrame): string {
+  return `${JSON.stringify({
+    ok: true,
+    cursor: frame.cursor,
+    data: Buffer.from(frame.data).toString("base64"),
+    reset: frame.reset,
+  })}\n`;
+}
+
+function createStreamHub(raw: RawStreamBuffer): StreamHub {
+  const subscribers = new Set<StreamSubscriber>();
+
+  function remove(sub: StreamSubscriber) {
+    sub.closed = true;
+    subscribers.delete(sub);
+    sub.queue.length = 0;
+    sub.queuedBytes = 0;
+  }
+
+  function send(sub: StreamSubscriber) {
+    if (sub.closed || sub.writing || sub.queue.length === 0) return;
+    sub.writing = true;
+    while (!sub.closed && sub.queue.length > 0) {
+      const frame = sub.queue.shift()!;
+      sub.queuedBytes -= frame.data.length;
+      const payload = frame.payload ?? encodeFrame(frame);
+      try {
+        if (!sub.socket.write(payload)) {
+          sub.socket.once("drain", () => {
+            sub.writing = false;
+            send(sub);
+          });
+          return;
+        }
+      } catch {
+        remove(sub);
+        return;
+      }
+    }
+    sub.writing = false;
+  }
+
+  function enqueue(sub: StreamSubscriber, frame: StreamFrame): boolean {
+    if (sub.closed) return false;
+    const slow = frame.reset
+      || sub.queuedBytes + frame.data.length > maxSubscriberQueueBytes
+      || sub.socket.writableLength > maxSubscriberQueueBytes;
+    let used = false;
+    if (slow) {
+      sub.queue.length = 0;
+      sub.queuedBytes = 0;
+      const snapshot = raw.snapshot();
+      sub.cursor = snapshot.cursor;
+      sub.queue.push({ cursor: snapshot.cursor, data: snapshot.data, reset: true });
+      sub.queuedBytes = snapshot.data.length;
+    } else {
+      sub.cursor = frame.cursor;
+      sub.queue.push(frame);
+      sub.queuedBytes += frame.data.length;
+      used = true;
+    }
+    send(sub);
+    return used;
+  }
+
+  return {
+    publish(data) {
+      if (data.length === 0) return;
+      const end = raw.end();
+      const previousEnd = end - data.length;
+      let shared: StreamFrame | undefined;
+      for (const sub of subscribers) {
+        if (sub.cursor === previousEnd) {
+          if (!shared) {
+            sharedFrameEncodes++;
+            shared = {
+              cursor: end,
+              data,
+              reset: false,
+              payload: encodeFrame({ cursor: end, data, reset: false }),
+            };
+          }
+          if (enqueue(sub, shared)) sharedFrameUses++;
+          continue;
+        }
+        fallbackFrameUses++;
+        enqueue(sub, raw.read(sub.cursor));
+      }
+    },
+    subscribe(socket, cursor) {
+      const sub: StreamSubscriber = {
+        socket,
+        cursor,
+        queue: [],
+        queuedBytes: 0,
+        writing: false,
+        closed: false,
+      };
+      subscribers.add(sub);
+      fallbackFrameUses++;
+      enqueue(sub, raw.read(cursor));
+      return () => { if (!sub.closed) remove(sub); };
+    },
+    closeAll() {
+      for (const sub of subscribers) {
+        remove(sub);
+        try { sub.socket.end(); } catch {}
+      }
+    },
+    count() {
+      return subscribers.size;
+    },
+  };
 }
 
 // Test-only: reset terminal load counter so module-load counting can be asserted.
@@ -615,6 +858,8 @@ export function spawnPty(command: string, cwd: string, onData?: (data: Uint8Arra
   };
   let pending: Uint8Array[] = [];
   let batchScheduled = false;
+  const raw = createRawStream();
+  const hub = createStreamHub(raw);
 
   function flushOutput(): void {
     batchScheduled = false;
@@ -641,6 +886,7 @@ export function spawnPty(command: string, cwd: string, onData?: (data: Uint8Arra
           perfStats.dataChunks++;
           perfStats.dataBytes += data.length;
         }
+        hub.publish(raw.append(data));
         if (term) {
           pendingWrites++;
           term.write(data, () => {
@@ -677,12 +923,15 @@ export function spawnPty(command: string, cwd: string, onData?: (data: Uint8Arra
   };
   const proc = (bunSpawnForTests ?? ((a: string[], o: any) => Bun.spawn(a, o)))(argv, spawnOpts) as PtyProc;
   terminals.set(proc, screen);
+  rawStreams.set(proc, raw);
+  streamHubs.set(proc, hub);
   if (batchOutput) void proc.exited.then(flushOutput, flushOutput);
   return proc;
 }
 
 function closeControlSocket(control: ControlSocket | undefined): void {
   if (!control) return;
+  control.hub?.closeAll();
   try { control.server.close(); } catch {}
   try { unlinkSync(control.path); } catch {}
 }
@@ -693,13 +942,18 @@ function closeControlSocket(control: ControlSocket | undefined): void {
 type ControlRequest =
   | { type: "approve" }
   | { type: "screen" }
-  | { type: "input"; data: string };
+  | { type: "input"; data: string }
+  | { type: "stream"; cursor: number }
+  | { type: "subscribe"; cursor: number }
+  | { type: "resize"; cols: number; rows: number };
 
+const MIN_TERMINAL_DIM = 1;
+const MAX_TERMINAL_DIM = 1000;
 const CONTROL_TIMEOUT_MS = 2000;
 const MAX_CONTROL_INPUT = 131_072;
 const MAX_CONTROL_REPLY_BYTES = 8 * 1024 * 1024;
 
-function reply(socket: import("node:net").Socket, payload: unknown): void {
+function reply(socket: Socket, payload: unknown): void {
   socket.end(`${JSON.stringify(payload)}\n`);
 }
 
@@ -751,11 +1005,54 @@ async function startControlSocket(jobId: string, proc: PtyProc | Bun.Subprocess)
             proc.terminal.write(data);
             return reply(socket, { ok: true });
           }
+          if (request.type === "stream") {
+            const cursor = request.cursor;
+            if (!Number.isSafeInteger(cursor) || cursor < 0) {
+              return reply(socket, { ok: false, reason: "invalid-cursor" });
+            }
+            const raw = rawStreams.get(proc);
+            if (!raw) return reply(socket, { ok: false, reason: "unsupported" });
+            const frame = raw.read(cursor);
+            return reply(socket, {
+              ok: true,
+              cursor: frame.cursor,
+              data: Buffer.from(frame.data).toString("base64"),
+              reset: frame.reset,
+            });
+          }
+          if (request.type === "subscribe") {
+            const cursor = request.cursor;
+            if (!Number.isSafeInteger(cursor) || cursor < 0) {
+              return reply(socket, { ok: false, reason: "invalid-cursor" });
+            }
+            const hub = streamHubs.get(proc);
+            if (!hub) return reply(socket, { ok: false, reason: "unsupported" });
+            const unsubscribe = hub.subscribe(socket, cursor);
+            socket.on("close", unsubscribe);
+            return;
+          }
+          if (request.type === "resize") {
+            const { cols, rows } = request;
+            const valid = Number.isInteger(cols) && Number.isInteger(rows)
+              && cols >= MIN_TERMINAL_DIM && cols <= MAX_TERMINAL_DIM
+              && rows >= MIN_TERMINAL_DIM && rows <= MAX_TERMINAL_DIM;
+            if (!valid) return reply(socket, { ok: false, reason: "invalid-size" });
+            const terminal = proc.terminal as { resize?: (c: number, r: number) => void } | undefined;
+            if (typeof terminal?.resize !== "function") {
+              return reply(socket, { ok: false, reason: "unsupported" });
+            }
+            try {
+              terminal.resize(cols, rows);
+              return reply(socket, { ok: true });
+            } catch {
+              return reply(socket, { ok: false, reason: "resize-failed" });
+            }
+          }
           if (request.type === "approve") {
             proc.terminal.write("y\r");
             return reply(socket, { ok: true });
           }
-          reply(socket, { ok: false });
+          reply(socket, { ok: false, reason: "unsupported" });
         } catch {
           reply(socket, { ok: false });
         }
@@ -796,7 +1093,7 @@ async function startControlSocket(jobId: string, proc: PtyProc | Bun.Subprocess)
     });
     try { chmodSync(path, 0o600); } catch {}
     server.unref();
-    return { server, path };
+    return { server, path, hub: streamHubs.get(proc) };
   } catch {
     return undefined;
   }
@@ -809,7 +1106,7 @@ export class ControlTransportError extends Error {
   }
 }
 
-function requestControl<T extends { ok: boolean }>(controlPath: string, request: ControlRequest): Promise<T | null> {
+function requestControlRaw<T extends { ok: boolean }>(controlPath: string, request: ControlRequest): Promise<T | null> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(controlPath);
     let settled = false;
@@ -834,13 +1131,18 @@ function requestControl<T extends { ok: boolean }>(controlPath: string, request:
     socket.on("end", () => {
       try {
         const parsed = JSON.parse(replyText) as T;
-        finish(parsed?.ok ? parsed : null);
+        finish(parsed && typeof parsed === "object" && typeof parsed.ok === "boolean" ? parsed : null);
       } catch {
         finish(null, new ControlTransportError(500, "invalid PTY control reply"));
       }
     });
     socket.on("error", () => finish(null, new ControlTransportError(500, "PTY control socket error")));
   });
+}
+
+async function requestControl<T extends { ok: boolean }>(controlPath: string, request: ControlRequest): Promise<T | null> {
+  const reply = await requestControlRaw<T>(controlPath, request);
+  return reply?.ok ? reply : null;
 }
 
 export async function writeJobApproval(controlPath: string): Promise<boolean> {
@@ -864,6 +1166,181 @@ export async function readJobScreen(controlPath: string): Promise<string | null>
 export async function sendJobInput(controlPath: string, data: string): Promise<boolean> {
   const result = await requestControl<{ ok: boolean }>(controlPath, { type: "input", data });
   return result !== null;
+}
+
+export type JobStreamResult =
+  | { kind: "frame"; cursor: number; data: Uint8Array; reset: boolean }
+  | { kind: "unsupported" }
+  | { kind: "error"; message: string; statusCode: number };
+
+export async function readJobStream(controlPath: string, cursor: number): Promise<JobStreamResult> {
+  try {
+    const reply = await requestControlRaw<{
+      ok: boolean;
+      reason?: string;
+      cursor?: number;
+      data?: string;
+      reset?: boolean;
+    }>(controlPath, { type: "stream", cursor });
+    if (!reply || (!reply.ok && (!reply.reason || reply.reason === "unsupported"))) {
+      return { kind: "unsupported" };
+    }
+    if (!reply.ok) {
+      if (reply.reason === "invalid-cursor") {
+        return { kind: "error", message: "invalid PTY stream cursor", statusCode: 400 };
+      }
+      return { kind: "error", message: "PTY stream request failed", statusCode: 500 };
+    }
+    if (!Number.isSafeInteger(reply.cursor) || typeof reply.data !== "string") {
+      return { kind: "error", message: "invalid PTY stream reply", statusCode: 500 };
+    }
+    return {
+      kind: "frame",
+      cursor: reply.cursor!,
+      data: Buffer.from(reply.data, "base64"),
+      reset: reply.reset === true,
+    };
+  } catch (e) {
+    return {
+      kind: "error",
+      message: e instanceof ControlTransportError ? e.message : String(e),
+      statusCode: e instanceof ControlTransportError ? e.statusCode : 500,
+    };
+  }
+}
+
+export interface JobStreamFrame {
+  cursor: number;
+  data: Uint8Array;
+  reset: boolean;
+}
+
+export type JobStreamEvent =
+  | { kind: "frame"; frame: JobStreamFrame }
+  | { kind: "unsupported" }
+  | { kind: "error"; message: string; statusCode: number }
+  | { kind: "close" };
+
+export interface JobStreamSubscription {
+  close(): void;
+}
+
+export function subscribeJobStream(
+  controlPath: string,
+  cursor: number,
+  onEvent: (event: JobStreamEvent) => void,
+): JobStreamSubscription {
+  const socket = createConnection(controlPath);
+  let closed = false;
+  let finished = false;
+  let buffer = "";
+  const emit = (event: JobStreamEvent) => {
+    if (closed) return;
+    // A throwing consumer must not escape into a socket event handler and kill the CLI.
+    try { onEvent(event); } catch {
+      finished = true;
+      try { socket.destroy(); } catch {}
+    }
+  };
+  const fail = (message: string, statusCode: number) => {
+    if (finished) return;
+    finished = true;
+    emit({ kind: "error", message, statusCode });
+    try { socket.destroy(); } catch {}
+  };
+
+  const timer = setTimeout(() => fail("PTY stream subscription timed out", 504), CONTROL_TIMEOUT_MS);
+  socket.setEncoding("utf8");
+  socket.on("connect", () => {
+    clearTimeout(timer);
+    socket.write(`${JSON.stringify({ type: "subscribe", cursor })}\n`);
+  });
+  socket.on("data", (chunk) => {
+    buffer += chunk as string;
+    if (buffer.length > MAX_CONTROL_REPLY_BYTES) {
+      fail("PTY stream frame too large", 500);
+      return;
+    }
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line) {
+        let parsed: any;
+        try { parsed = JSON.parse(line); } catch {
+          fail("invalid PTY stream frame", 500);
+          return;
+        }
+        if (parsed?.ok === false) {
+          finished = true;
+          if (!parsed.reason || parsed.reason === "unsupported") emit({ kind: "unsupported" });
+          else if (parsed.reason === "invalid-cursor") {
+            emit({ kind: "error", message: "invalid PTY stream cursor", statusCode: 400 });
+          } else emit({ kind: "error", message: "PTY stream subscription failed", statusCode: 500 });
+          try { socket.destroy(); } catch {}
+          return;
+        }
+        if (parsed?.ok !== true || !Number.isSafeInteger(parsed.cursor) || parsed.cursor < 0
+          || typeof parsed.data !== "string" || typeof parsed.reset !== "boolean") {
+          fail("invalid PTY stream frame", 500);
+          return;
+        }
+        emit({
+          kind: "frame",
+          frame: {
+            cursor: parsed.cursor,
+            data: Buffer.from(parsed.data, "base64"),
+            reset: parsed.reset,
+          },
+        });
+      }
+      newline = buffer.indexOf("\n");
+    }
+  });
+  socket.on("error", () => fail("PTY control socket error", 500));
+  socket.on("close", () => {
+    clearTimeout(timer);
+    if (!closed && !finished) emit({ kind: "close" });
+  });
+
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+    },
+  };
+}
+
+export interface JobResizeResult {
+  ok: boolean;
+  statusCode: number;
+  message?: string;
+}
+
+export async function resizeJobTerminal(controlPath: string, cols: number, rows: number): Promise<JobResizeResult> {
+  const valid = Number.isInteger(cols) && Number.isInteger(rows)
+    && cols >= MIN_TERMINAL_DIM && cols <= MAX_TERMINAL_DIM
+    && rows >= MIN_TERMINAL_DIM && rows <= MAX_TERMINAL_DIM;
+  if (!valid) return { ok: false, statusCode: 400, message: "invalid terminal size" };
+  try {
+    const reply = await requestControlRaw<{ ok: boolean; reason?: string }>(
+      controlPath,
+      { type: "resize", cols, rows },
+    );
+    if (reply?.ok) return { ok: true, statusCode: 200 };
+    if (reply?.reason === "unsupported") {
+      return { ok: false, statusCode: 501, message: "runtime cannot resize this PTY" };
+    }
+    return { ok: false, statusCode: 500, message: "PTY resize failed" };
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof ControlTransportError ? e.message : String(e),
+      statusCode: e instanceof ControlTransportError ? e.statusCode : 500,
+    };
+  }
 }
 
 export async function registerJob(
