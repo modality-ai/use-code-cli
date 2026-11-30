@@ -1,0 +1,604 @@
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { cleanup } from "@testing-library/react";
+import React from "react";
+import { act, render } from "reshow-unit";
+import SessionView from "../../../../web/my/session/[name]/SessionView.client";
+import { blockLabel } from "../BlockFold";
+
+const defaultInitial = {
+  success: true,
+  data: { name: "x", entries: [], online: true, status: "idle" },
+} as any;
+let bootInitial: any = defaultInitial;
+
+beforeEach(() => {
+  bootInitial = defaultInitial;
+  // @ts-ignore
+  if (!(globalThis as any).window) (globalThis as any).window = {} as any;
+  // @ts-ignore
+  if (!(globalThis as any).getComputedStyle)
+    (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
+  // @ts-ignore
+  globalThis.EventSource = class {
+    onmessage: any = null;
+    onerror: any = null;
+    readyState = 1;
+    close() {}
+    addEventListener() {}
+  } as any;
+  // @ts-ignore
+  globalThis.fetch = mock(async (url: string) => {
+    if (String(url).includes("/my/api/session")) {
+      return { json: async () => bootInitial } as any;
+    }
+    return { json: async () => ({}) } as any;
+  });
+});
+
+afterEach(() => cleanup());
+
+const summaryFor = (container: HTMLElement, label: string): HTMLElement =>
+  Array.from(container.querySelectorAll("summary")).find(
+    (s) => s.textContent === label
+  ) as HTMLElement;
+
+const open = async (summary: HTMLElement) => {
+  expect(summary).toBeTruthy();
+  await act(() => {
+    summary.click();
+  }, 50);
+  return summary.parentElement as HTMLElement;
+};
+
+describe("blockLabel", () => {
+  it("composes a present dynLabel", () => {
+    expect(blockLabel("Click to view bash", "ls -la")).toBe(
+      "Click to view bash (ls -la)"
+    );
+  });
+
+  it("normalizes whitespace in a present dynLabel", () => {
+    expect(blockLabel("Click to view bash", "  ls   -la  ")).toBe(
+      "Click to view bash (ls -la)"
+    );
+  });
+
+  it("omits whitespace-only dynLabel", () => {
+    expect(blockLabel("Click to view bash", "   ")).toBe("Click to view bash");
+    expect(blockLabel("Click to view bash", "")).toBe("Click to view bash");
+  });
+
+  it("omits absent dynLabel", () => {
+    expect(blockLabel("Click to view bash")).toBe("Click to view bash");
+    expect(blockLabel("Click to view bash", null)).toBe("Click to view bash");
+  });
+});
+
+describe("SessionView blocks", () => {
+  it("renders a distinct human-case label per block and routes tool names case-insensitively", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            hasThinking: true,
+            tools: [
+              { id: "1", name: "bash" },
+              { id: "2", name: " BASH " },
+              { id: "3", name: "edit" },
+              { id: "4", name: "read" },
+              { id: "5", name: "write" },
+              { id: "6", name: "customTool" },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    const labels = Array.from(container.querySelectorAll("summary")).map(
+      (s) => s.textContent
+    );
+    expect(labels).toEqual([
+      "Click to view thinking",
+      "Click to view bash",
+      "Click to view bash",
+      "Click to view edit",
+      "Click to view read",
+      "Click to view write",
+      "Click to view customTool",
+    ]);
+  });
+
+  it("renders diff output for edit/read/write and generic payloads for bash/unknown tools", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              {
+                id: "e",
+                name: "edit",
+                resultHtml: "<p>diff-html</p>",
+              },
+              {
+                id: "w",
+                name: "write",
+                resultHtml: "<p>write-html</p>",
+              },
+              {
+                id: "r",
+                name: "read",
+                resultHtml: "<p>read-html</p>",
+              },
+              {
+                id: "b",
+                name: "bash",
+                input: { cmd: "ls" },
+                result: '{"ok":true}',
+              },
+              { id: "u", name: "customTool", input: { key: "value" } },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    const details = await open(summaryFor(container, "Click to view edit"));
+    expect(details.className).toBe("border-border mt-1 rounded-sm border p-2 pl-4");
+    expect(details.querySelector(".lazy-body")?.innerHTML).toBe("<p>diff-html</p>");
+    expect(details.querySelector("pre")).toBeNull();
+
+    const write = await open(summaryFor(container, "Click to view write"));
+    expect(write.querySelector(".lazy-body")?.innerHTML).toBe("<p>write-html</p>");
+    const read = await open(summaryFor(container, "Click to view read"));
+    expect(read.querySelector(".lazy-body")?.innerHTML).toBe("<p>read-html</p>");
+
+    const bash = await open(summaryFor(container, "Click to view bash"));
+    expect(bash.querySelector("pre")?.textContent).toContain('"cmd": "ls"');
+    expect(bash.textContent).toContain('"ok": true');
+
+    const generic = await open(summaryFor(container, "Click to view customTool"));
+    expect(generic.querySelector("pre")?.textContent).toContain('"key": "value"');
+  });
+
+  it("mounts a block body only on first open and refetches thinking with Update", async () => {
+    const thinkingCalls: string[] = [];
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/thinking")) {
+        thinkingCalls.push(u);
+        return { json: async () => ({ success: true, thinking: "secret thoughts" }) } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [{ id: 7, role: "assistant", text: "hi", hasThinking: true }],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("details pre")).toBeNull();
+    expect(thinkingCalls.length).toBe(0);
+
+    const details = await open(summaryFor(container, "Click to view thinking"));
+    expect(details.getAttribute("data-entry-id")).toBe("7");
+    expect(thinkingCalls.length).toBe(1);
+    expect(thinkingCalls[0]).toContain(
+      "/my/api/session/thinking?name=x&index=7"
+    );
+    expect(details.querySelector("pre")?.textContent).toBe("secret thoughts");
+
+    const update = Array.from(details.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Update"
+    ) as HTMLButtonElement;
+    expect(update).toBeTruthy();
+    await act(() => {
+      update.click();
+    }, 50);
+    expect(thinkingCalls.length).toBe(2);
+  });
+
+  it("shows a normalized, escaped Bash description in the label and falls back when absent", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              {
+                id: "d",
+                name: "bash",
+                input: {
+                  cmd: "ls",
+                  description: "  Run   the\tfull\nBun <test> suite  ",
+                },
+              },
+              { id: "n", name: "bash", input: { cmd: "pwd", description: "   " } },
+              { id: "m", name: "bash", input: { cmd: "echo", description: 42 } },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    const labels = Array.from(container.querySelectorAll("summary")).map(
+      (s) => s.textContent
+    );
+    expect(labels).toEqual([
+      "Click to view bash (Run the full Bun <test> suite)",
+      "Click to view bash",
+      "Click to view bash",
+    ]);
+    const summary = summaryFor(
+      container,
+      "Click to view bash (Run the full Bun <test> suite)"
+    );
+    expect(summary.querySelector("test")).toBeNull();
+    expect(summary.textContent).toContain("<test>");
+  });
+
+  it("updates the Bash label when a description arrives with the on-demand result", async () => {
+    let toolResultCalls = 0;
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/tool-result")) {
+        toolResultCalls += 1;
+        return {
+          json: async () => ({
+            success: true,
+            input: { cmd: "ls", description: "Check working tree" },
+            result: "ok",
+          }),
+        } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          { role: "assistant", text: "hi", tools: [{ id: "b", name: "bash" }] },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(summaryFor(container, "Click to view bash")).toBeTruthy();
+    expect(
+      summaryFor(container, "Click to view bash (Check working tree)")
+    ).toBeFalsy();
+    expect(toolResultCalls).toBe(0);
+
+    await open(summaryFor(container, "Click to view bash"));
+    expect(toolResultCalls).toBe(1);
+    expect(
+      summaryFor(container, "Click to view bash (Check working tree)")
+    ).toBeTruthy();
+    expect(summaryFor(container, "Click to view bash")).toBeFalsy();
+  });
+
+  it("fetches a Bash fold with description-only input once when opened, then renders the full payload", async () => {
+    let toolResultCalls = 0;
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/tool-result")) {
+        toolResultCalls += 1;
+        return {
+          json: async () => ({
+            success: true,
+            input: { cmd: "ls", description: "Run the full Bun test suite" },
+            result: '{"ok":true}',
+          }),
+        } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              {
+                id: "d",
+                name: "bash",
+                input: { description: "  Run   the\tfull\nBun test suite  " },
+              },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(
+      summaryFor(container, "Click to view bash (Run the full Bun test suite)")
+    ).toBeTruthy();
+    expect(toolResultCalls).toBe(0);
+    expect(container.querySelector("details pre")).toBeNull();
+
+    const details = await open(
+      summaryFor(container, "Click to view bash (Run the full Bun test suite)")
+    );
+    expect(toolResultCalls).toBe(1);
+    expect(details.querySelector("pre")?.textContent).toContain('"cmd": "ls"');
+    expect(details.textContent).toContain('"ok": true');
+    expect(
+      summaryFor(container, "Click to view bash (Run the full Bun test suite)")
+    ).toBeTruthy();
+  });
+
+  it("does not fetch a Bash tool with a complete local input when opened", async () => {
+    let toolResultCalls = 0;
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/tool-result")) {
+        toolResultCalls += 1;
+        return { json: async () => ({ success: true }) } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              { id: "c", name: "bash", input: { cmd: "pwd" }, result: "out" },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    const details = await open(summaryFor(container, "Click to view bash"));
+    expect(toolResultCalls).toBe(0);
+    expect(details.querySelector("pre")?.textContent).toContain('"cmd": "pwd"');
+    expect(details.textContent).toContain("out");
+  });
+
+  it("labels read/edit/write from initial nested path metadata without fetching", async () => {
+    let toolResultCalls = 0;
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/tool-result")) {
+        toolResultCalls += 1;
+        return { json: async () => ({ success: true }) } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              { id: "r", name: "read", input: { file_path: "  /tmp/read.txt  " } },
+              { id: "e", name: "edit", input: { file_path: "/tmp/edit.txt" } },
+              { id: "w", name: "write", input: { path: "/tmp/write.txt" } },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(
+      Array.from(container.querySelectorAll("summary")).map((s) => s.textContent)
+    ).toEqual([
+      "Click to view read (/tmp/read.txt)",
+      "Click to view edit (/tmp/edit.txt)",
+      "Click to view write (/tmp/write.txt)",
+    ]);
+    expect(toolResultCalls).toBe(0);
+  });
+
+  it("fetches a path-only read/edit/write fold once when opened, then renders the diff", async () => {
+    for (const name of ["read", "edit", "write"]) {
+      let toolResultCalls = 0;
+      // @ts-ignore
+      globalThis.fetch = mock(async (url: string) => {
+        const u = String(url);
+        if (u.includes("/my/api/session/tool-result")) {
+          toolResultCalls += 1;
+          return {
+            json: async () => ({
+              success: true,
+              input: { file_path: "/tmp/f.txt", content: "full" },
+              resultHtml: `<p>${name}-diff</p>`,
+            }),
+          } as any;
+        }
+        if (u.includes("/my/api/session")) {
+          return { json: async () => bootInitial } as any;
+        }
+        return { json: async () => ({}) } as any;
+      });
+      const initial = {
+        success: true,
+        data: {
+          name: "x",
+          entries: [
+            {
+              role: "assistant",
+              text: "hi",
+              tools: [
+                { id: `t-${name}`, name, input: { file_path: "  /tmp/f.txt  " } },
+              ],
+            },
+          ],
+          online: true,
+          status: "idle",
+        },
+      };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="x" initial={initial as any} />);
+      await act();
+      const label = `Click to view ${name} (/tmp/f.txt)`;
+      expect(summaryFor(container, label)).toBeTruthy();
+      expect(toolResultCalls).toBe(0);
+
+      const details = await open(summaryFor(container, label));
+      expect(toolResultCalls).toBe(1);
+      expect(details.querySelector(".lazy-body")?.innerHTML).toBe(
+        `<p>${name}-diff</p>`
+      );
+      expect(summaryFor(container, label)).toBeTruthy();
+    }
+  });
+
+  it("does not fetch read/edit/write folds with a complete local input", async () => {
+    for (const name of ["read", "edit", "write"]) {
+      let toolResultCalls = 0;
+      // @ts-ignore
+      globalThis.fetch = mock(async (url: string) => {
+        const u = String(url);
+        if (u.includes("/my/api/session/tool-result")) {
+          toolResultCalls += 1;
+          return { json: async () => ({ success: true }) } as any;
+        }
+        if (u.includes("/my/api/session")) {
+          return { json: async () => bootInitial } as any;
+        }
+        return { json: async () => ({}) } as any;
+      });
+      const initial = {
+        success: true,
+        data: {
+          name: "x",
+          entries: [
+            {
+              role: "assistant",
+              text: "hi",
+              tools: [
+                {
+                  id: `c-${name}`,
+                  name,
+                  input: { file_path: "/tmp/c.txt", content: "full" },
+                  resultHtml: "<p>cached</p>",
+                },
+              ],
+            },
+          ],
+          online: true,
+          status: "idle",
+        },
+      };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="x" initial={initial as any} />);
+      await act();
+      const details = await open(
+        summaryFor(container, `Click to view ${name} (/tmp/c.txt)`)
+      );
+      expect(toolResultCalls).toBe(0);
+      expect(details.querySelector(".lazy-body")?.innerHTML).toBe("<p>cached</p>");
+    }
+  });
+
+  it("composes dynLabel into the fold summary only when present", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              {
+                id: "b",
+                name: "bash",
+                input: { cmd: "ls", description: "  ls   -la  " },
+              },
+              { id: "r", name: "read", input: { file_path: "/tmp/a.txt" } },
+              { id: "g", name: "customTool", input: { key: "value" } },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(
+      Array.from(container.querySelectorAll("summary")).map((s) => s.textContent)
+    ).toEqual([
+      "Click to view bash (ls -la)",
+      "Click to view read (/tmp/a.txt)",
+      "Click to view customTool",
+    ]);
+  });
+});

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { normalizeText } from "../../../../lib/output/format";
 import { sessionStatusRank } from "../../../../lib/status";
 import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
 import { parseTranscript } from "../../../../lib/transcript";
@@ -23,14 +24,27 @@ export function pickBestSession<T extends { online?: boolean; status?: string; u
   return sorted[0] ?? null;
 }
 
-/** Strip input/result/resultHtml from every tool in every entry (mutates in place). */
+/** Strip tool payloads but keep only label metadata inside input so folds can
+ *  be labeled before their full payload is fetched. */
 export function stripToolResults(entries: any[]): void {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
     for (const t of e.tools) {
-      delete (t as any).input;
-      delete (t as any).result;
-      delete (t as any).resultHtml;
+      const tool = t as any;
+      const name = String(tool?.name ?? "").trim().toLowerCase();
+      if (name === "read" || name === "edit" || name === "write") {
+        const filePath =
+          normalizeText(tool?.input?.file_path) ||
+          normalizeText(tool?.input?.path);
+        if (filePath) tool.input = { file_path: filePath };
+        else delete tool.input;
+      } else {
+        const description = normalizeText(tool?.input?.description);
+        if (description) tool.input = { description };
+        else delete tool.input;
+      }
+      delete tool.result;
+      delete tool.resultHtml;
     }
   }
 }
@@ -93,12 +107,34 @@ export interface SessionData {
     status?: string | null;
     waitingFor?: string | null;
     stopped?: boolean;
+    hero?: string | null;
   };
   message?: string;
 }
 
-/** Cheap live-only status refresh for SSE pushes; never reads transcripts. */
-export async function fetchSessionStatus(name: string): Promise<SessionData> {
+/** Hero from transcript metadata is authoritative; session-list data is a fallback. */
+async function sessionHero(
+  s: { cwd?: string; sessionId?: string; hero?: string | null } | null | undefined,
+  readMeta: (s: { cwd: string; sessionId: string }) => Promise<{ hero?: string | null }>,
+): Promise<string | null> {
+  const fallback = s?.hero ?? null;
+  if (!s?.cwd || !s?.sessionId) return fallback;
+  try {
+    const meta = await readMeta({ cwd: s.cwd, sessionId: s.sessionId });
+    return typeof meta?.hero === "string" && meta.hero.trim()
+      ? meta.hero
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Live-only status refresh for SSE pushes; reads transcript hero metadata
+ *  unless the caller knows the transcript has not changed. */
+export async function fetchSessionStatus(
+  name: string,
+  options?: { includeHero?: boolean }
+): Promise<SessionData> {
   if (!name) return { success: false, error: "missing name" };
   const libs = await import("../../../../lib/sessions");
   const all = await libs.readSessionsLive();
@@ -115,6 +151,10 @@ export async function fetchSessionStatus(name: string): Promise<SessionData> {
       status: s.status ?? null,
       waitingFor: s.waitingFor ?? null,
       stopped: s.stopped ?? false,
+      hero:
+        options?.includeHero === false
+          ? undefined
+          : await sessionHero(s, libs.readTranscriptMeta),
     },
   };
 }
@@ -146,6 +186,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
             status: "offline",
             waitingFor: null,
             stopped: false,
+            hero: null,
           },
         };
       }
@@ -164,6 +205,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         status: s.status ?? null,
         waitingFor: s.waitingFor ?? null,
         stopped: s.stopped ?? false,
+        hero: await sessionHero(s, libs.readTranscriptMeta),
       },
     };
   }
@@ -171,7 +213,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
   const target = (await resolveSessionTarget(name)) ?? name;
   const result = (await aiTool.execute({ command: "session", target })) as {
     success?: boolean;
-    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean };
+    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean; hero?: string | null };
     message?: string;
   };
 
@@ -193,6 +235,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         status: result.data?.status ?? null,
         waitingFor: result.data?.waitingFor ?? null,
         stopped: result.data?.stopped ?? false,
+        hero: result.data?.hero ?? null,
       },
     };
   }
@@ -215,6 +258,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         status: result.data?.status ?? null,
         waitingFor: result.data?.waitingFor ?? null,
         stopped: result.data?.stopped ?? false,
+        hero: result.data?.hero ?? null,
       },
     };
   } catch {

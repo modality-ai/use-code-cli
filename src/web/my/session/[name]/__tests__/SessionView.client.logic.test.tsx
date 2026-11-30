@@ -22,6 +22,27 @@ describe("label", () => {
   it("defaults to claude label when role is missing", () => {
     expect(label({} as any)).toBe("⏺ Claude");
   });
+  it("adds the hero to an assistant label", () => {
+    expect(label({ role: "assistant" } as any, "SARAH")).toBe(
+      "⏺ Claude ( SARAH )"
+    );
+  });
+  it("adds the hero when the role is missing", () => {
+    expect(label({} as any, "SARAH")).toBe("⏺ Claude ( SARAH )");
+  });
+  it("ignores a blank hero", () => {
+    expect(label({ role: "assistant" } as any, "  ")).toBe("⏺ Claude");
+    expect(label({ role: "assistant" } as any, null)).toBe("⏺ Claude");
+  });
+  it("normalizes hero whitespace", () => {
+    expect(label({ role: "assistant" } as any, "  SARAH \n JAMES  ")).toBe(
+      "⏺ Claude ( SARAH JAMES )"
+    );
+  });
+  it("keeps user and system labels unchanged when a hero is present", () => {
+    expect(label({ role: "user" } as any, "SARAH")).toBe("❯ You");
+    expect(label({ role: "system" } as any, "SARAH")).toBe("📋 Recap");
+  });
 });
 
 describe("decodeHtmlText", () => {

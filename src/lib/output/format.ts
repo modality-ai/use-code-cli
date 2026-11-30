@@ -57,6 +57,12 @@ export function oneLine(text: string, max: number): string {
   return single.length > max ? `${single.slice(0, max - 1)}…` : single;
 }
 
+/** Display text for metadata: non-strings carry no label, so callers must
+ *  coerce explicitly when their source is untyped. */
+export function normalizeText(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+}
+
 /** A count with a pluralised word, e.g. `3 sessions` / `1 session`. */
 export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;

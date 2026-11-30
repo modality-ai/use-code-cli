@@ -92,20 +92,37 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
   };
 
   const rows = Array.isArray(sessions) ? sessions : [];
-  if (error) return <p className="text-text-primary">Error: {error}</p>;
-  if (rows.length === 0) return <p className="text-text-muted">No active sessions.</p>;
+  const breadcrumb = (
+    <nav aria-label="Breadcrumb" className="flex items-center gap-2 mb-md">
+      <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
+      <span className="text-text-muted" aria-hidden="true">/</span>
+      <h1 className="text-2xl font-semibold font-display">Sessions</h1>
+      {!error && lastUpdated > 0 && (
+        <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
+          Live · updated {new Date(lastUpdated).toLocaleTimeString()}
+        </span>
+      )}
+    </nav>
+  );
+  if (error) {
+    return (
+      <div>
+        {breadcrumb}
+        <p className="text-text-primary">Error: {error}</p>
+      </div>
+    );
+  }
+  if (rows.length === 0) {
+    return (
+      <div>
+        {breadcrumb}
+        <p className="text-text-muted">No active sessions.</p>
+      </div>
+    );
+  }
   return (
     <div>
-      <div className="flex items-center gap-2 mb-md">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
-        <span className="text-text-muted">/</span>
-        <h1 className="text-2xl font-semibold font-display">Sessions</h1>
-        {lastUpdated > 0 && (
-          <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
-            Live · updated {new Date(lastUpdated).toLocaleTimeString()}
-          </span>
-        )}
-      </div>
+      {breadcrumb}
       {rows.map((s, i) => (
         <div className="border border-border rounded-sm p-3 mb-sm bg-surface" key={i}>
           <a

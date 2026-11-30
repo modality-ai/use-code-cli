@@ -36,6 +36,7 @@ let throwStatus = false;
 let liveStatusCalls = 0;
 let liveStatusStage = 1;
 let throwLiveStatus = false;
+const statusOptions: any[] = [];
 
 mock.module(
   new URL("../../../../../../lib/sse", import.meta.url).pathname,
@@ -70,11 +71,13 @@ mock.module(
           online: true,
           status: `status-${statusStage}`,
           waitingFor: null,
+          hero: "BOOT-HERO",
         },
       };
     },
-    fetchSessionStatus: async () => {
+    fetchSessionStatus: async (_name: string, options?: any) => {
       liveStatusCalls++;
+      statusOptions.push(options);
       if (throwLiveStatus) throw new Error("status refresh failed");
       return {
         success: true,
@@ -84,6 +87,7 @@ mock.module(
           status: `live-status-${liveStatusStage}`,
           waitingFor: `wait-${liveStatusStage}`,
           stopped: liveStatusStage > 1,
+          hero: options?.includeHero === false ? undefined : `hero-${liveStatusStage}`,
         },
       };
     },
@@ -284,5 +288,24 @@ describe("session events route SSE options", () => {
     expect(second.appended).toEqual([]);
     expect(second.data.status).toBe("live-status-7");
     expect("entries" in second.data).toBe(false);
+  });
+
+  it("skips hero metadata scan on status-only polls and refreshes it after a transcript write", async () => {
+    writeFileSync(transcriptPath, `${line("alpha")}\n`);
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    const options = captured!;
+    const boot = (await options.payload()) as any;
+    expect(boot.data.hero).toBe("BOOT-HERO");
+
+    const before = statusOptions.length;
+    liveStatusStage = 10;
+    const poll = (await options.payload()) as any;
+    expect(statusOptions[before]).toEqual({ includeHero: false });
+    expect(poll.data.hero).toBe("BOOT-HERO");
+
+    appendFileSync(transcriptPath, `${line("beta")}\n`);
+    const changed = (await options.payload()) as any;
+    expect(statusOptions[before + 1]).toEqual({ includeHero: true });
+    expect(changed.data.hero).toBe("hero-10");
   });
 });

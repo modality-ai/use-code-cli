@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { escHtml, formatTime, oneLine, plural, preHtml } from "../format";
+import {
+  escHtml,
+  formatTime,
+  normalizeText,
+  oneLine,
+  plural,
+  preHtml,
+} from "../format";
 
 describe("oneLine", () => {
   it("collapses whitespace and trims", () => {
@@ -12,6 +19,18 @@ describe("oneLine", () => {
 
   it("keeps text at exactly max", () => {
     expect(oneLine("abcd", 4)).toBe("abcd");
+  });
+});
+
+describe("normalizeText", () => {
+  it("collapses whitespace in strings", () => {
+    expect(normalizeText("  a\n b\t c  ")).toBe("a b c");
+  });
+
+  it("returns empty for non-string metadata", () => {
+    expect(normalizeText(42)).toBe("");
+    expect(normalizeText(null)).toBe("");
+    expect(normalizeText(undefined)).toBe("");
   });
 });
 

@@ -108,7 +108,18 @@ export async function GET(request: Request): Promise<Response> {
     payload: async () => {
       if (pushed) {
         try {
-          const refreshed = await fetchSessionStatus(name);
+          // Hero changes only when transcript bytes change; skip the reverse
+          // scan on status-only polls.
+          const stat = transcriptStat();
+          const heroUnchanged = !!(
+            stat &&
+            cachedStat &&
+            stat.size === cachedStat.size &&
+            stat.mtimeMs === cachedStat.mtimeMs
+          );
+          const refreshed = await fetchSessionStatus(name, {
+            includeHero: !heroUnchanged,
+          });
           if (refreshed.success && refreshed.data) {
             currentStatus = {
               ...currentStatus,
@@ -118,6 +129,9 @@ export async function GET(request: Request): Promise<Response> {
                 status: refreshed.data.status,
                 waitingFor: refreshed.data.waitingFor,
                 stopped: refreshed.data.stopped,
+                ...(refreshed.data.hero !== undefined
+                  ? { hero: refreshed.data.hero }
+                  : {}),
               },
             };
           }
@@ -159,6 +173,7 @@ export async function GET(request: Request): Promise<Response> {
           online: currentStatus.data?.online ?? false,
           status: currentStatus.data?.status ?? null,
           waitingFor: currentStatus.data?.waitingFor ?? null,
+          hero: currentStatus.data?.hero ?? null,
         },
       };
     },

@@ -1,11 +1,13 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../components/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import ChatInput from "./ChatInput.client";
-import { prettyJson, tryPrettyJson } from "../../../../lib/output/json";
+import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
+import { ToolBlock } from "../../../../lib/web/blocks/registry";
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
 // exists, but fall back to a macrotask elsewhere.
@@ -39,12 +41,6 @@ interface OptimisticEntry {
   status: "sending" | "sent" | "failed";
 }
 
-function normalizeText(v: unknown): string {
-  return String(v ?? "")
-    .trim()
-    .replace(/\s+/g, " ");
-}
-
 interface BootProps {
   name: string;
   initial?: SessionData | null;
@@ -53,10 +49,11 @@ interface BootProps {
 /** Pinned context indicator: most recent user entry fully scrolled past. */
 type BarState = { index: number; teaser: string } | null;
 
-export function label(e: Entry): string {
+export function label(e: Entry, hero?: string | null): string {
   if (e.role === "user") return "❯ You";
   if (e.role === "system") return "📋 Recap";
-  return "⏺ Claude";
+  const name = normalizeText(hero);
+  return name ? `⏺ Claude ( ${name} )` : "⏺ Claude";
 }
 
 /** Plain-text preview of an entry's message for the pinned one-line row. */
@@ -77,226 +74,6 @@ export function decodeHtmlText(html: string): string {
 export function teaserOf(e: Entry): string {
   const source = e.text != null ? String(e.text) : decodeHtmlText(e.html || "");
   return source.replace(/\s+/g, " ").trim().slice(0, 200);
-}
-
-/** Shared lazy-fetch state for a fold: mounts its body on first open and
- *  fetches on demand when the payload wasn't shipped initially. */
-function useLazyFold(
-  initialFetched: boolean,
-  canFetch: boolean,
-  doFetch: () => Promise<void>
-) {
-  const [loaded, setLoaded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [fetched, setFetched] = useState(initialFetched);
-  const fetchingRef = useRef(false);
-  const run = useCallback(async () => {
-    if (!canFetch) {
-      setFetched(true);
-      return;
-    }
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
-    setLoading(true);
-    try {
-      await doFetch();
-    } catch {
-      // ignore; keep empty
-    } finally {
-      setLoading(false);
-      fetchingRef.current = false;
-    }
-  }, [canFetch, doFetch]);
-  const onToggle = useCallback(
-    async (ev: any) => {
-      if (!ev.currentTarget.open) return;
-      setLoaded(true);
-      if (fetched) return;
-      if (!canFetch) {
-        setFetched(true);
-        return;
-      }
-      await run();
-      setFetched(true);
-    },
-    [fetched, canFetch, run]
-  );
-  const refetch = useCallback(async () => {
-    if (loading || !canFetch) return;
-    await run();
-  }, [loading, canFetch, run]);
-  return { loaded, loading, fetched, setFetched, onToggle, refetch };
-}
-
-/** A tool-call fold; its body (input + result) mounts on first open, and the
- *  result is fetched on demand if it wasn't shipped in the initial payload. */
-function ToolFold({ tool, sessionName }: { tool: any; sessionName?: string }) {
-  const [input, setInput] = useState<any>(tool.input);
-  const [result, setResult] = useState<string | undefined>(tool.result);
-  const [resultHtml, setResultHtml] = useState<string | undefined>(
-    tool.resultHtml
-  );
-  const canFetch = !!(tool.id && sessionName);
-  const fetchResult = useCallback(async () => {
-    if (!tool.id || !sessionName) return;
-    const r = await fetch(
-      `/my/api/session/tool-result?name=${encodeURIComponent(sessionName)}&toolId=${encodeURIComponent(tool.id)}`
-    );
-    const d = await r.json();
-    if (d?.success) {
-      setInput(d.input);
-      setResult(d.result);
-      setResultHtml(d.resultHtml);
-    }
-  }, [tool.id, sessionName]);
-  const { loaded, loading, fetched, setFetched, onToggle, refetch } =
-    useLazyFold(
-      !!(tool.input || tool.result || tool.resultHtml),
-      canFetch,
-      fetchResult
-    );
-  useEffect(() => {
-    if (tool.input || tool.result || tool.resultHtml) setFetched(true);
-  }, [tool.input, tool.result, tool.resultHtml]);
-  return (
-    <details
-      className="border-border mt-1 rounded-sm border p-2 pl-4"
-      onToggle={onToggle}
-    >
-      <summary>CLICK TO SEE {tool.name || "tool"}</summary>
-      {loaded && (
-        <>
-          {fetched && tool.id && sessionName && (
-            <button
-              type="button"
-              onClick={refetch}
-              disabled={loading}
-              className="text-text-muted border-border mt-1 cursor-pointer rounded-sm border px-2 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {loading ? "Updating…" : "Update"}
-            </button>
-          )}
-          {(() => {
-            const tname = String(tool?.name || "").toLowerCase();
-            const isDiffTool =
-              tname === "write" || tname === "edit" || tname === "read";
-            if (isDiffTool) {
-              return (
-                <>
-                  {loading && (
-                    <div className="text-text-muted mt-1 text-xs">Loading…</div>
-                  )}
-                  {!loading &&
-                    (resultHtml ? (
-                      // resultHtml is trusted server-generated content (tool output
-                      // rendered as HTML by the server-side transcript parser), not
-                      // user input — no sanitization needed.
-                      <div
-                        className="lazy-body max-h-96 overflow-y-auto"
-                        dangerouslySetInnerHTML={{ __html: resultHtml }}
-                      />
-                    ) : null)}
-                </>
-              );
-            }
-            return (
-              <>
-                <pre className="mt-1 text-xs whitespace-pre-wrap">
-                  {input != null ? prettyJson(input) : ""}
-                </pre>
-                {loading && (
-                  <div className="text-text-muted mt-1 text-xs">Loading…</div>
-                )}
-                {!loading &&
-                  (resultHtml ? (
-                    <div
-                      className="lazy-body max-h-96 overflow-y-auto"
-                      dangerouslySetInnerHTML={{ __html: resultHtml }}
-                    />
-                  ) : result ? (
-                    (() => {
-                      const pretty = tryPrettyJson(result);
-                      return (
-                        <pre
-                          className={
-                            (pretty ? "json " : "") +
-                            "mt-1 text-xs whitespace-pre-wrap"
-                          }
-                        >
-                          {pretty ?? String(result)}
-                        </pre>
-                      );
-                    })()
-                  ) : null)}
-              </>
-            );
-          })()}
-        </>
-      )}
-    </details>
-  );
-}
-
-/** A lazy fold for an entry's extracted <think> reasoning. Collapsed by
- *  default; its <pre> body mounts only on first open and, when the thinking
- *  content wasn't shipped in the initial payload, is fetched on demand. */
-function ThinkingFold({
-  thinking,
-  sessionName,
-  entryId,
-}: {
-  thinking?: string;
-  sessionName?: string;
-  entryId?: number;
-}) {
-  const [content, setContent] = useState<string | undefined>(thinking);
-  const canFetch = !!(entryId !== undefined && sessionName);
-  const fetchThinking = useCallback(async () => {
-    if (entryId === undefined || !sessionName) return;
-    const r = await fetch(
-      `/my/api/session/thinking?name=${encodeURIComponent(sessionName)}&index=${entryId}`
-    );
-    const d = await r.json();
-    if (d?.success) setContent(d.thinking);
-  }, [entryId, sessionName]);
-  const { loaded, loading, fetched, setFetched, onToggle, refetch } =
-    useLazyFold(thinking !== undefined, canFetch, fetchThinking);
-  // Keep content in sync if the thinking prop arrives/changes after mount.
-  useEffect(() => {
-    if (thinking !== undefined) {
-      setContent(thinking);
-      setFetched(true);
-    }
-  }, [thinking]);
-  return (
-    <details
-      className="border-border mt-1 rounded-sm border p-2 pl-4"
-      data-entry-id={entryId}
-      onToggle={onToggle}
-    >
-      <summary>CLICK TO SEE thinking</summary>
-      {loaded && (
-        <>
-          {fetched && entryId !== undefined && sessionName && (
-            <button
-              type="button"
-              onClick={refetch}
-              disabled={loading}
-              className="text-text-muted border-border mt-1 cursor-pointer rounded-sm border px-2 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {loading ? "Updating…" : "Update"}
-            </button>
-          )}
-          {loading && (
-            <div className="text-text-muted mt-1 text-xs">Loading…</div>
-          )}
-          {!loading && content !== undefined && (
-            <pre className="mt-1 text-xs whitespace-pre-wrap">{content}</pre>
-          )}
-        </>
-      )}
-    </details>
-  );
 }
 
 /** Entry payload: body + tool folds, shared by the transcript and the
@@ -320,7 +97,7 @@ function EntryBody({
       ) : null}
 
       {showThinking && (
-        <ThinkingFold
+        <BlockThinking
           thinking={e.thinking}
           sessionName={sessionName}
           entryId={entryId}
@@ -329,7 +106,7 @@ function EntryBody({
 
       {Array.isArray(e.tools) &&
         e.tools.map((t, i) => (
-          <ToolFold key={i} tool={t} sessionName={sessionName} />
+          <ToolBlock key={i} tool={t} sessionName={sessionName} />
         ))}
     </>
   );
@@ -344,10 +121,12 @@ const Entry = memo(function Entry({
   e,
   sessionName,
   entryId,
+  hero,
 }: {
   e: Entry;
   sessionName?: string;
   entryId?: number;
+  hero?: string | null;
 }) {
   return (
     <div className="mb-sm entry" data-role={e.role || ""}>
@@ -361,7 +140,7 @@ const Entry = memo(function Entry({
               : " text-text-primary")
         }
       >
-        {label(e)}
+        {label(e, hero)}
       </div>
       <EntryBody e={e} sessionName={sessionName} entryId={entryId} />
     </div>
@@ -464,6 +243,9 @@ export default function SessionView(props: BootProps) {
         }
       : { success: false, online: false, status: "idle", waitingFor: null }
   );
+  const [hero, setHero] = useState<string | null>(
+    () => initial?.data?.hero ?? null
+  );
   const [chatStatus, setChatStatus] = useState("");
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
@@ -522,6 +304,9 @@ export default function SessionView(props: BootProps) {
     // Only the session API carries `stopped`; SSE pushes omit it, so leave the
     // paused flag alone when the field is absent.
     if (typeof d.data?.stopped === "boolean") setPaused(d.data.stopped);
+    // Status-only refreshes omit `hero`; keep the last known value then.
+    if (d.data?.hero !== undefined)
+      setHero(normalizeText(String(d.data.hero ?? "")) || null);
     const next: typeof meta = d.success
       ? {
           success: true,
@@ -546,7 +331,10 @@ export default function SessionView(props: BootProps) {
         // incorrectly evict an optimistic item that has not yet been persisted.
         const matched = next.some((e: Entry, idx: number) => {
           if (e?.role !== "user") return false;
-          if (normalizeText(e.text ?? e.html) !== normalizeText(o.text))
+          if (
+            normalizeText(String(e.text ?? e.html ?? "")) !==
+            normalizeText(String(o.text ?? ""))
+          )
             return false;
           return idx >= (o.baseCount ?? 0);
         });
@@ -869,6 +657,8 @@ export default function SessionView(props: BootProps) {
             });
             if (typeof metaJson.data?.stopped === "boolean")
               setPaused(metaJson.data.stopped);
+            if (metaJson.data?.hero !== undefined)
+              setHero(normalizeText(String(metaJson.data.hero ?? "")) || null);
           }
         } catch {}
       } else {
@@ -971,7 +761,13 @@ export default function SessionView(props: BootProps) {
       ) : (
         <>
           {entries.map((e, i) => (
-            <Entry key={i} e={e} sessionName={name} entryId={e.id ?? i} />
+            <Entry
+              key={i}
+              e={e}
+              sessionName={name}
+              entryId={e.id ?? i}
+              hero={hero}
+            />
           ))}
           {optimistic.map((o) => (
             <div
