@@ -67,10 +67,11 @@ usage_modes:
       - "For one target, `use-code-cli session <name> --json` gives transcript path, branch, cron jobs, monitors, talk command."
       - "Classify: new/changed files since last tick → leave alone. Zero changes → nudge once."
       - "Idle with no new files: increment idle counter; apply escalation ladder (1st: nudge with deliverable, 2nd: ask blocker + supply input, 3rd: report to owner)."
-      - "Nudge: `use-code-cli talk <session> --- <message>` (default mode for reply). --one-way only when no reply wanted. Retrieve reply or fall back to transcript."
-      - "Preferred peer message: `use-code-cli talk-hero <hero> \"<message>\"` — the first active session in this project whose deployed hero matches the keyword. No need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name. Example: `use-code-cli talk-hero JAMES \"do the task\"`. Put `---` before literal text when shell expansion is a concern. Messaging, not deploying."
+      - "Nudge: `use-code-cli talk <session> --- <message>` (default mode for reply). Answer an existing message with `use-code-cli talk <session> '<answer>' --in-reply-to <msg_id> --one-way`; one msg_id gets one answer. --one-way otherwise only when no reply wanted. Retrieve reply or fall back to transcript."
+      - "Preferred peer message: `use-code-cli talk-hero <hero> '<full brief>'` — the first active session in this project whose deployed hero matches the keyword. No need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name, or when the message is a reply (`--in-reply-to <msg_id>`) or carries `--image`. Example: `use-code-cli talk-hero JAMES \"do the task\"`. For literal `$VAR`, backticks or `!`, put `---` before the message or pipe a quoted heredoc — put `---` before literal text when shell expansion is a concern; the separator protects CLI flags. Default mode appends a reply instruction; add `--one-way` only when no reply is wanted. Messaging, not deploying."
       - "Escalate to owner after 3 consecutive idle ticks; never reassign. Stop monitor when work finishes (TaskStop or timeout)."
     fallback:
+      - "If talk-hero reports no matching active session, say so plainly and check `use-code-cli sessions --filter-hero <hero> --filter-project <cwd>`; do not deploy a hero or assume the session is idle."
       - "If talk fails to deliver, report the exact error and keep the previous idle count."
       - "If a session is missing entirely, say so plainly instead of treating it as idle."
     usage_example:
@@ -99,7 +100,4 @@ tactical_notes:
     - "Keep monitor intervals at 60s or more, prefer 270s to stay in the prompt cache, and use 1200s+ when nothing is moving."
     - "End the monitor as soon as the work is done; an idle watch spends tokens to report that nothing happened."
     - "A question to the owner costs a round trip; when the rules already answer it, decide and state the rollback."
-    - "<!-- SLOW_UPDATE_START -->"
-    - "Long-horizon lessons: (1) Monitor discipline is the single most violated rule — always check `monitor` field before arming. (2) Peer messaging confusion between 'counter deploy' and 'use-code-cli talk' is the top failure mode — state the distinction explicitly. (3) A tick that changes nothing must be reported in one line — verbose no-op reports waste owner attention. (4) Execution flow bloat (15 items) overwhelmed weak models — consolidated to 10 imperative steps. (5) Tick checklist duplicated execution flow — removed redundant checklist."
-    - "<!-- SLOW_UPDATE_END -->"
 ```
