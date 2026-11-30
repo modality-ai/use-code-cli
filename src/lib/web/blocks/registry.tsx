@@ -3,6 +3,9 @@ import BlockEdit from "./BlockEdit";
 import BlockGeneric from "./BlockGeneric";
 import BlockRead from "./BlockRead";
 import BlockWrite from "./BlockWrite";
+import { BlockCounter } from "./BlockCounter";
+import { matchToolKey } from "../tool-label-meta";
+
 import type { ToolBlockProps } from "./BlockFold";
 
 /** Tool names are matched case-insensitively; anything else uses the generic
@@ -16,15 +19,10 @@ export function ToolBlock({ tool, sessionName }: ToolBlockProps) {
     edit: <BlockEdit tool={tool} sessionName={sessionName} />,
     read: <BlockRead tool={tool} sessionName={sessionName} />,
     write: <BlockWrite tool={tool} sessionName={sessionName} />,
+    counter: <BlockCounter tool={tool} sessionName={sessionName} />,
   };
 
-  let el = <BlockGeneric tool={tool} sessionName={sessionName} />;
-
-  for (const tool of Object.keys(Tools)) {
-    if (-1 !== toolName.indexOf(tool)) {
-      el = Tools[tool as keyof typeof Tools];
-      break;
-    }
-  }
-  return el;
+  const matchedKey = matchToolKey(toolName);
+  if (matchedKey) return Tools[matchedKey as keyof typeof Tools];
+  return <BlockGeneric tool={tool} sessionName={sessionName} />;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { normalizeText } from "../../output/format";
 import { prettyJson, tryPrettyJson } from "../../output/json";
+import { metadataKeysFor } from "../tool-label-meta";
 
 export interface ToolBlockProps {
   tool: any;
@@ -61,8 +62,12 @@ export function useLazyFold(
 
 export type FoldState = ReturnType<typeof useLazyFold>;
 
+export function dynLabelText(dynLabel?: string | null): string {
+  return normalizeText(dynLabel);
+}
+
 export function blockLabel(label: string, dynLabel?: string | null): string {
-  const detail = normalizeText(dynLabel);
+  const detail = dynLabelText(dynLabel);
   return detail ? `${label} (${detail})` : label;
 }
 
@@ -81,13 +86,19 @@ export function BlockFold({
   fold: FoldState;
   children: (loading: boolean) => ReactNode;
 }) {
+  const detail = dynLabelText(dynLabel);
   return (
     <details
       className="border-border mt-1 rounded-sm border p-2 pl-4"
       data-entry-id={entryId}
       onToggle={fold.onToggle}
     >
-      <summary>{blockLabel(label, dynLabel)}</summary>
+      <summary>
+        {label}
+        {detail && (
+          <span className="text-text-muted font-normal"> ({detail})</span>
+        )}
+      </summary>
       {fold.loaded && (
         <>
           {fold.fetched && fold.canFetch && (
@@ -107,20 +118,19 @@ export function BlockFold({
   );
 }
 
-const METADATA_KEYS = ["description", "file_path", "path"];
-
 export function toolPath(input: any): string {
   return normalizeText(input?.file_path) || normalizeText(input?.path);
 }
 
-/** Metadata-only input (description/path keys) is not a complete payload.
+/** Metadata-only input (label keys for the matched tool) is not a complete payload.
  *  Any other input key (or a result) means local data is ready. */
 function hasCompleteToolPayload(tool: any): boolean {
   if (tool?.result || tool?.resultHtml) return true;
   const input = tool?.input;
   if (!input) return false;
   if (typeof input !== "object") return true;
-  return Object.keys(input).some((key) => !METADATA_KEYS.includes(key));
+  const metadataKeys = metadataKeysFor(tool?.name);
+  return Object.keys(input).some((key) => !metadataKeys.includes(key));
 }
 
 /** Tool state and on-demand result loading, shared by every tool block. */

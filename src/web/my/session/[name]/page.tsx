@@ -1,4 +1,3 @@
-import React from "react";
 import SessionView from "./SessionView.client";
 import { fetchSessionData, SessionData } from "./session-data";
 

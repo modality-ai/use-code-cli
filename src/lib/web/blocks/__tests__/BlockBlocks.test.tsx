@@ -4,6 +4,7 @@ import React from "react";
 import { act, render } from "reshow-unit";
 import SessionView from "../../../../web/my/session/[name]/SessionView.client";
 import { blockLabel } from "../BlockFold";
+import { matchToolKey, metadataKeysFor, METADATA_KEYS } from "../../tool-label-meta";
 
 const defaultInitial = {
   success: true,
@@ -71,6 +72,46 @@ describe("blockLabel", () => {
   it("omits absent dynLabel", () => {
     expect(blockLabel("Click to view bash")).toBe("Click to view bash");
     expect(blockLabel("Click to view bash", null)).toBe("Click to view bash");
+  });
+});
+
+describe("METADATA_KEYS", () => {
+  it("contains every label metadata key plus the path alias", () => {
+    expect(METADATA_KEYS).toContain("description");
+    expect(METADATA_KEYS).toContain("file_path");
+    expect(METADATA_KEYS).toContain("path");
+    expect(METADATA_KEYS).toContain("method");
+  });
+});
+
+describe("matchToolKey", () => {
+  it("matches an exact tool name case-insensitively", () => {
+    expect(matchToolKey(" BASH ")).toBe("bash");
+    expect(matchToolKey("Counter")).toBe("counter");
+  });
+
+  it("matches a tool key inside a qualified name", () => {
+    expect(matchToolKey("mcp__counter___counter__executemethod")).toBe("counter");
+  });
+
+  it("returns null for unknown or blank names", () => {
+    expect(matchToolKey("customTool")).toBeNull();
+    expect(matchToolKey("   ")).toBeNull();
+  });
+});
+
+describe("metadataKeysFor", () => {
+  it("returns the mapped key plus path for file-based tools", () => {
+    expect(metadataKeysFor("read")).toEqual(["file_path", "path"]);
+  });
+
+  it("returns only the mapped key for other known tools", () => {
+    expect(metadataKeysFor("bash")).toEqual(["description"]);
+    expect(metadataKeysFor("counter")).toEqual(["method"]);
+  });
+
+  it("returns no keys for unknown tools", () => {
+    expect(metadataKeysFor("customTool")).toEqual([]);
   });
 });
 
@@ -378,6 +419,65 @@ describe("SessionView blocks", () => {
     ).toBeTruthy();
   });
 
+  it("fetches a counter fold whose input has only method metadata when opened", async () => {
+    let toolResultCalls = 0;
+    // @ts-ignore
+    globalThis.fetch = mock(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/tool-result")) {
+        toolResultCalls += 1;
+        return {
+          json: async () => ({
+            success: true,
+            input: { method: "someMethod", content: "full counter payload" },
+            result: "counter output",
+          }),
+        } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { json: async () => bootInitial } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            tools: [
+              {
+                id: "counter-1",
+                name: "counter",
+                input: { method: "someMethod" },
+              },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    expect(summaryFor(container, "Click to view counter (someMethod)")).toBeTruthy();
+    expect(toolResultCalls).toBe(0);
+    expect(container.querySelector("details pre")).toBeNull();
+
+    const details = await open(
+      summaryFor(container, "Click to view counter (someMethod)")
+    );
+    expect(toolResultCalls).toBe(1);
+    expect(details.querySelector("pre")?.textContent).toContain(
+      '"content": "full counter payload"'
+    );
+    expect(details.textContent).toContain("counter output");
+    expect(summaryFor(container, "Click to view counter (someMethod)")).toBeTruthy();
+  });
+
   it("does not fetch a Bash tool with a complete local input when opened", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
@@ -600,5 +700,52 @@ describe("SessionView blocks", () => {
       "Click to view read (/tmp/a.txt)",
       "Click to view customTool",
     ]);
+
+    const summaries = Array.from(container.querySelectorAll("summary"));
+    const bashDetail = summaries[0]!.querySelector("span.text-text-muted");
+    expect(bashDetail?.textContent).toBe(" (ls -la)");
+    expect(bashDetail?.getAttribute("class")).toBe("text-text-muted font-normal");
+    expect(summaries[0]!.firstChild?.textContent).toBe("Click to view bash");
+    expect(bashDetail?.textContent).not.toContain("Click to view bash");
+    const readDetail = summaries[1]!.querySelector("span.text-text-muted");
+    expect(readDetail?.textContent).toBe(" (/tmp/a.txt)");
+    expect(readDetail?.getAttribute("class")).toBe("text-text-muted font-normal");
+    expect(summaries[1]!.firstChild?.textContent).toBe("Click to view read");
+    expect(readDetail?.textContent).not.toContain("Click to view read");
+    expect(summaries[2]!.querySelector("span.text-text-muted")).toBeNull();
+  });
+
+  it("renders plain block summaries without a styled suffix span", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "x",
+        entries: [
+          {
+            role: "assistant",
+            text: "hi",
+            hasThinking: true,
+            tools: [
+              { id: "c", name: "counter", input: { content: "x" } },
+              { id: "g", name: "customTool", input: { key: "value" } },
+            ],
+          },
+        ],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    await act();
+    const summaries = Array.from(container.querySelectorAll("summary"));
+    expect(summaries.map((s) => s.textContent)).toEqual([
+      "Click to view thinking",
+      "Click to view counter",
+      "Click to view customTool",
+    ]);
+    for (const summary of summaries) {
+      expect(summary.querySelector("span.text-text-muted")).toBeNull();
+    }
   });
 });

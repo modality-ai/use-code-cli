@@ -211,6 +211,35 @@ describe("stripToolResults", () => {
     expect(unknown.type).toBe("tool_use");
   });
 
+  it("keeps only the method for counter tools, including qualified names", () => {
+    const entries = [
+      {
+        tools: [
+          {
+            id: "c",
+            name: "counter",
+            input: { method: "*review", content: "full payload" },
+            result: "out",
+            resultHtml: "<p>out</p>",
+          },
+          {
+            id: "m",
+            name: "mcp__counter___counter__executemethod",
+            input: { method: "*assemble", content: "full payload" },
+          },
+        ],
+      },
+    ];
+    stripToolResults(entries);
+    const [counter, qualified] = entries[0]!.tools!;
+    expect(counter.input).toEqual({ method: "*review" });
+    expect(qualified.input).toEqual({ method: "*assemble" });
+    for (const tool of [counter, qualified]) {
+      expect(tool.result).toBeUndefined();
+      expect(tool.resultHtml).toBeUndefined();
+    }
+  });
+
   it("is a no-op when there are no tools", () => {
     const entries = [{ text: "hi" }, { tools: null }];
     expect(() => stripToolResults(entries)).not.toThrow();

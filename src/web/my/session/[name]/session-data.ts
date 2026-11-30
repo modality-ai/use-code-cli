@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { normalizeText } from "../../../../lib/output/format";
+import { LABEL_META_KEY, matchToolKey } from "../../../../lib/web/tool-label-meta";
 import { sessionStatusRank } from "../../../../lib/status";
 import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
 import { parseTranscript } from "../../../../lib/transcript";
@@ -24,15 +25,12 @@ export function pickBestSession<T extends { online?: boolean; status?: string; u
   return sorted[0] ?? null;
 }
 
-const LABEL_META_KEY: Record<string, "description" | "file_path"> = {
-  bash: "description",
-  read: "file_path",
-  edit: "file_path",
-  write: "file_path",
-};
-
 function metadataInput(tool: any): Record<string, string> | null {
-  const key = LABEL_META_KEY[String(tool?.name ?? "").trim().toLowerCase()];
+  const toolName = String(tool?.name ?? "")
+    .trim()
+    .toLowerCase();
+  const keyName = matchToolKey(toolName);
+  const key = keyName ? LABEL_META_KEY[keyName] : undefined;
   if (key === "description") {
     const description = normalizeText(tool?.input?.description);
     return description ? { description } : null;
@@ -41,6 +39,10 @@ function metadataInput(tool: any): Record<string, string> | null {
     const filePath =
       normalizeText(tool?.input?.file_path) || normalizeText(tool?.input?.path);
     return filePath ? { file_path: filePath } : null;
+  }
+  if (key === "method") {
+    const method = normalizeText(tool?.input?.method);
+    return method ? { method } : null;
   }
   return null;
 }
