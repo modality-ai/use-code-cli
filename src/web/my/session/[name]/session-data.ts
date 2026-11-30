@@ -24,28 +24,37 @@ export function pickBestSession<T extends { online?: boolean; status?: string; u
   return sorted[0] ?? null;
 }
 
+const LABEL_META_KEY: Record<string, "description" | "file_path"> = {
+  bash: "description",
+  read: "file_path",
+  edit: "file_path",
+  write: "file_path",
+};
+
+function metadataInput(tool: any): Record<string, string> | null {
+  const key = LABEL_META_KEY[String(tool?.name ?? "").trim().toLowerCase()];
+  if (key === "description") {
+    const description = normalizeText(tool?.input?.description);
+    return description ? { description } : null;
+  }
+  if (key === "file_path") {
+    const filePath =
+      normalizeText(tool?.input?.file_path) || normalizeText(tool?.input?.path);
+    return filePath ? { file_path: filePath } : null;
+  }
+  return null;
+}
+
 /** Strip tool payloads but keep only label metadata inside input so folds can
  *  be labeled before their full payload is fetched. */
 export function stripToolResults(entries: any[]): void {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
-    for (const t of e.tools) {
-      const tool = t as any;
-      const name = String(tool?.name ?? "").trim().toLowerCase();
-      if (name === "read" || name === "edit" || name === "write") {
-        const filePath =
-          normalizeText(tool?.input?.file_path) ||
-          normalizeText(tool?.input?.path);
-        if (filePath) tool.input = { file_path: filePath };
-        else delete tool.input;
-      } else {
-        const description = normalizeText(tool?.input?.description);
-        if (description) tool.input = { description };
-        else delete tool.input;
-      }
-      delete tool.result;
-      delete tool.resultHtml;
-    }
+    e.tools = e.tools.map((t: any) => {
+      const { input: _i, result: _r, resultHtml: _h, ...keep } = t ?? {};
+      const nextInput = metadataInput(t);
+      return { ...keep, ...(nextInput ? { input: nextInput } : {}) };
+    });
   }
 }
 

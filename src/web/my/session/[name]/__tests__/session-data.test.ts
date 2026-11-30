@@ -186,6 +186,31 @@ describe("stripToolResults", () => {
     }
   });
 
+  it("drops input for an unknown tool even when it has a description", () => {
+    const entries = [
+      {
+        tools: [
+          {
+            id: "u",
+            name: "customTool",
+            type: "tool_use",
+            input: { description: "Run a custom check", cmd: "x" },
+            result: "out",
+            resultHtml: "<p>out</p>",
+          },
+        ],
+      },
+    ];
+    stripToolResults(entries);
+    const [unknown] = entries[0]!.tools!;
+    expect(unknown.input).toBeUndefined();
+    expect(unknown.result).toBeUndefined();
+    expect(unknown.resultHtml).toBeUndefined();
+    expect(unknown.id).toBe("u");
+    expect(unknown.name).toBe("customTool");
+    expect(unknown.type).toBe("tool_use");
+  });
+
   it("is a no-op when there are no tools", () => {
     const entries = [{ text: "hi" }, { tools: null }];
     expect(() => stripToolResults(entries)).not.toThrow();
