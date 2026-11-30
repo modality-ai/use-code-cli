@@ -128,6 +128,11 @@ const MAX_TERMINAL_DIM = 1000;
 
 const CONTROL_TIMEOUT_MS = 2000;
 
+// Server-side screen wait must finish inside the client control timeout, which
+// also covers connect + request delivery, so the partial-frame fallback reaches
+// the client instead of racing its 504.
+const SCREEN_READY_TIMEOUT_MS = CONTROL_TIMEOUT_MS - 500;
+
 const MAX_CONTROL_INPUT = 131_072;
 
 const MAX_CONTROL_REPLY_BYTES = 8 * 1024 * 1024;
@@ -155,6 +160,9 @@ interface ControlSocket {
 interface ScreenBuffer {
   ensure(): Terminal;
   getRenderedScreen(): string;
+  // Bounded wait for writes queued before the call, then renders. A first read
+  // must not return an empty frame; on timeout the last complete frame wins.
+  getRenderedScreenAsync(timeoutMs: number): Promise<string>;
   replayBytes(): number;
   renderCount: number;
   dispose(): void;
@@ -164,6 +172,9 @@ interface RawStreamBuffer {
   append(data: Uint8Array): Uint8Array;
   read(cursor: number): { cursor: number; data: Uint8Array; reset: boolean };
   snapshot(): { cursor: number; data: Uint8Array };
+  // Newest retained chunks totalling at most `limit` bytes. Whole leading
+  // chunks are dropped so a replay never starts mid escape sequence.
+  retainedTail(limit: number): Uint8Array[];
   end(): number;
 }
 
@@ -364,6 +375,12 @@ export function setMaxScreenReplayBytesForTests(bytes: number): number {
   return previous;
 }
 
+// Test-only: expose the screen-ready budget so its margin over the client
+// control timeout stays locked in.
+export function getScreenTimeoutBudgetForTests(): { readyMs: number; controlMs: number } {
+  return { readyMs: SCREEN_READY_TIMEOUT_MS, controlMs: CONTROL_TIMEOUT_MS };
+}
+
 export function setMaxRawStreamBytesForTests(bytes: number): number {
   const previous = maxRawStreamBytes;
   maxRawStreamBytes = bytes;
@@ -417,6 +434,18 @@ function createRawStream(): RawStreamBuffer {
         cursor: base + bytes,
         data: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))),
       };
+    },
+    retainedTail(limit: number) {
+      let start = 0;
+      let total = bytes;
+      while (total > limit && start < chunks.length - 1) {
+        total -= chunks[start++]!.length;
+      }
+      if (total > limit) {
+        const only = chunks[start]!;
+        return [only.subarray(only.length - limit)];
+      }
+      return chunks.slice(start);
     },
     end() {
       return base + bytes;
@@ -957,6 +986,16 @@ function buildPtyEnv(opts?: SpawnPtyOptions): Record<string, string> {
   return env;
 }
 
+function renderTerminalFrame(term: Terminal): string {
+  const buffer = term.buffer.active;
+  const lines: string[] = [];
+  for (let y = 0; y < term.rows; y++) {
+    lines.push(buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? "");
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n");
+}
+
 // -lic loads the profile (PATH) and interactive aliases used by web-terminal commands.
 // Fast mode trusts the caller with argv/env and skips that shell startup.
 export function spawnPty(
@@ -981,6 +1020,61 @@ export function spawnPty(
   let replayHead = 0;
   let replayBytes = 0;
   let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+  // Never reset: waiters compare against the total number of writes completed
+  // by the time they registered. termGeneration discards callbacks belonging
+  // to a disposed terminal so they cannot corrupt the live counter.
+  let completedWrites = 0;
+  let termGeneration = 0;
+  interface WriteWaiter {
+    target: number;
+    wake: () => void;
+  }
+  const writeWaiters = new Set<WriteWaiter>();
+
+  function wakeScreenWaiters(): void {
+    for (const waiter of writeWaiters) {
+      if (completedWrites >= waiter.target) waiter.wake();
+    }
+  }
+
+  function writeToTerm(currentTerm: Terminal, data: Uint8Array): void {
+    const generation = termGeneration;
+    pendingWrites++;
+    currentTerm.write(data, () => {
+      if (generation !== termGeneration) return;
+      pendingWrites--;
+      completedWrites++;
+      // Any parsed write makes the cached frame stale, even if newer writes
+      // are still in flight.
+      renderedScreenCache = undefined;
+      screenDirty = true;
+      wakeScreenWaiters();
+    });
+  }
+
+  // Resolves once every write issued before the call has been parsed, so steady
+  // output cannot keep a read waiting; a stalled parser falls back to the timeout.
+  function waitForPendingWrites(timeoutMs: number): Promise<void> {
+    if (pendingWrites === 0) return Promise.resolve();
+    const target = completedWrites + pendingWrites;
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        writeWaiters.delete(waiter);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      const waiter: WriteWaiter = { target, wake: finish };
+      writeWaiters.add(waiter);
+    });
+  }
+
+  const raw = createRawStream();
+  const hub = createStreamHub(raw);
 
   function disposeScreen(): void {
     if (disposeTimer !== undefined) {
@@ -989,12 +1083,18 @@ export function spawnPty(
     }
     term?.dispose();
     term = undefined;
-    replay = [];
+    termGeneration++;
+    // Keep the newest retained output so the next ensure() rebuilds the last
+    // frame instead of opening an empty terminal. The chunks are references into
+    // the shared raw buffer, so this adds no copy; the cap stays explicit.
+    replay = raw.retainedTail(maxScreenReplayBytes);
     replayHead = 0;
-    replayBytes = 0;
+    replayBytes = replay.reduce((sum, chunk) => sum + chunk.length, 0);
     pendingWrites = 0;
     renderedScreenCache = undefined;
     screenDirty = true;
+    // The buffered writes are gone; a waiting read must not burn its full budget.
+    for (const waiter of writeWaiters) waiter.wake();
   }
 
   const screen: ScreenBuffer = {
@@ -1014,14 +1114,7 @@ export function spawnPty(
           allowProposedApi: true,
         });
         for (let i = replayHead; i < replay.length; i++) {
-          pendingWrites++;
-          term.write(replay[i]!, () => {
-            pendingWrites--;
-            if (pendingWrites === 0) {
-              renderedScreenCache = undefined;
-              screenDirty = true;
-            }
-          });
+          writeToTerm(term, replay[i]!);
         }
         replay = [];
         replayHead = 0;
@@ -1035,19 +1128,20 @@ export function spawnPty(
       const currentTerm = this.ensure();
       if (pendingWrites > 0) return renderedScreenCache ?? "";
       if (screenDirty || renderedScreenCache === undefined) {
-        const buffer = currentTerm.buffer.active;
-        const lines: string[] = [];
-        for (let y = 0; y < currentTerm.rows; y++) {
-          lines.push(
-            buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? ""
-          );
-        }
-        while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-        renderedScreenCache = lines.join("\n");
+        renderedScreenCache = renderTerminalFrame(currentTerm);
         screenDirty = false;
         this.renderCount++;
       }
       return renderedScreenCache ?? "";
+    },
+    async getRenderedScreenAsync(timeoutMs: number) {
+      const currentTerm = this.ensure();
+      await waitForPendingWrites(timeoutMs);
+      if (pendingWrites === 0) return this.getRenderedScreen();
+      // Newer writes are still parsing; prefer the last complete frame, or
+      // render what has landed so far rather than returning "".
+      if (renderedScreenCache) return renderedScreenCache;
+      return renderTerminalFrame(currentTerm);
     },
     replayBytes() {
       return replayBytes;
@@ -1057,8 +1151,6 @@ export function spawnPty(
   };
   let pending: Uint8Array[] = [];
   let batchScheduled = false;
-  const raw = createRawStream();
-  const hub = createStreamHub(raw);
 
   function flushOutput(): void {
     batchScheduled = false;
@@ -1087,14 +1179,7 @@ export function spawnPty(
         }
         hub.publish(raw.append(data));
         if (term) {
-          pendingWrites++;
-          term.write(data, () => {
-            pendingWrites--;
-            if (pendingWrites === 0) {
-              renderedScreenCache = undefined;
-              screenDirty = true;
-            }
-          });
+          writeToTerm(term, data);
         } else {
           replay.push(data);
           replayBytes += data.length;
@@ -1199,11 +1284,19 @@ async function startControlSocket(
           return reply(socket, { ok: false });
         try {
           if (request.type === "screen") {
-            const screen = getScreen(jobId);
-            return reply(
-              socket,
-              screen === null ? { ok: false } : { ok: true, screen }
+            // Await xterm readiness so the first read does not return an empty frame.
+            // Use the shorter server budget so the reply beats the client timeout.
+            void getScreenAsync(jobId, SCREEN_READY_TIMEOUT_MS).then(
+              (screen) => {
+                if (!socket.destroyed && socket.writable) {
+                  reply(socket, screen === null ? { ok: false } : { ok: true, screen });
+                }
+              },
+              () => {
+                if (!socket.destroyed && socket.writable) reply(socket, { ok: false });
+              }
             );
+            return;
           }
           if (request.type === "input") {
             const data = request.data;
@@ -1731,6 +1824,19 @@ export function getScreen(jobId: string): string | null {
   const screen = jobs.get(jobId)?.screen;
   if (!screen) return null;
   return screen.getRenderedScreen();
+}
+
+// Async counterpart: waits (bounded) for in-flight xterm writes so a read right
+// after first use returns the rendered frame instead of an empty one.
+// Defaults to the local control timeout; the control-socket handler passes
+// SCREEN_READY_TIMEOUT_MS so its reply beats the client transport timeout.
+export async function getScreenAsync(
+  jobId: string,
+  timeoutMs = CONTROL_TIMEOUT_MS,
+): Promise<string | null> {
+  const screen = jobs.get(jobId)?.screen;
+  if (!screen) return null;
+  return screen.getRenderedScreenAsync(timeoutMs);
 }
 
 export function liveJobCount(): number {

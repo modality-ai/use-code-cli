@@ -9,7 +9,9 @@ import {
   getJob,
   getPtyPerfStats,
   getScreen,
+  getScreenAsync,
   getScreenReplayBytesForTests,
+  getScreenTimeoutBudgetForTests,
   getSharedFrameStatsForTests,
   getStreamSubscriberCountForTests,
   listJobs,
@@ -134,6 +136,57 @@ function installFakeTerminal(factory?: () => ReturnType<typeof makeFakeTerminal>
   } as any;
   setTerminalConstructorForTests(Ctor);
   return terms;
+}
+
+// Fake xterm that applies text only when a queued write is flushed, mirroring
+// real xterm: the buffer is stale until the write callback fires.
+function makeDeferredTerminal() {
+  const queue: Array<{ data: string; cb?: () => void }> = [];
+  let content = "";
+  const term = {
+    cols: 120,
+    rows: 40,
+    buffer: {
+      active: {
+        viewportY: 0,
+        getLine: (y: number) => {
+          const lines = content.replace(/\r\n/g, "\n").split("\n");
+          return { translateToString: () => lines[y] ?? "" };
+        },
+      },
+    },
+    write(data: Uint8Array | string, cb?: () => void) {
+      queue.push({ data: typeof data === "string" ? data : new TextDecoder().decode(data), cb });
+    },
+    flushNext(): boolean {
+      const next = queue.shift();
+      if (!next) return false;
+      content += next.data;
+      next.cb?.();
+      return true;
+    },
+    flush() {
+      while (term.flushNext());
+    },
+    dispose() {},
+    get _pending() {
+      return queue.length;
+    },
+  };
+  return term;
+}
+
+// Fake xterm whose buffer reflects the bytes written into it.
+function makeContentTerminal() {
+  const t = makeFakeTerminal();
+  let content = "";
+  t.write = (data: Uint8Array | string, cb?: () => void) => {
+    content += typeof data === "string" ? data : new TextDecoder().decode(data);
+    const lines = content.split("\r\n").filter(Boolean);
+    t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
+    cb?.();
+  };
+  return t;
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -317,6 +370,132 @@ describe("getScreen", () => {
     await proc.exited;
   });
 
+  it("getScreenAsync waits for deferred xterm writes before rendering", async () => {
+    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+    installFakeTerminal(() => {
+      deferred = makeDeferredTerminal();
+      return deferred as any;
+    });
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("deferred-ready\r\n"));
+
+      let settled = false;
+      const pendingScreen = getScreenAsync(jobId).then((screen) => {
+        settled = true;
+        return screen;
+      });
+      // ensure() replayed the buffered bytes into xterm, whose callback is deferred.
+      expect(deferred!._pending).toBeGreaterThan(0);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      deferred!.flush();
+      const screen = await pendingScreen;
+      expect(screen).toContain("deferred-ready");
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("getScreenAsync returns the last complete frame when readiness times out", async () => {
+    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+    installFakeTerminal(() => {
+      deferred = makeDeferredTerminal();
+      return deferred as any;
+    });
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("first-frame\r\n"));
+      const first = getScreenAsync(jobId);
+      deferred!.flush();
+      expect(await first).toContain("first-frame");
+
+      // New data is queued but its write callback never fires: the cached frame wins.
+      procs[0]._emit(new TextEncoder().encode("second-frame\r\n"));
+      expect(deferred!._pending).toBeGreaterThan(0);
+      const started = Date.now();
+      const screen = await getScreenAsync(jobId, 10);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(typeof screen).toBe("string");
+      expect(screen).toContain("first-frame");
+      expect(screen).not.toBe("");
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("getScreenAsync resolves once pre-call writes parse, even with newer output pending", async () => {
+    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+    installFakeTerminal(() => {
+      deferred = makeDeferredTerminal();
+      return deferred as any;
+    });
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("parsed-before\r\n"));
+      const pendingScreen = getScreenAsync(jobId, 500);
+      procs[0]._emit(new TextEncoder().encode("parsed-after\r\n"));
+      expect(deferred!._pending).toBe(2);
+
+      const started = Date.now();
+      deferred!.flushNext();
+      const screen = await pendingScreen;
+      expect(Date.now() - started).toBeLessThan(250);
+      expect(screen).toContain("parsed-before");
+      expect(screen).not.toContain("parsed-after");
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("ignores a stale write callback from a disposed terminal", async () => {
+    const previousTtl = setScreenIdleTtlMs(5);
+    const terms: ReturnType<typeof makeDeferredTerminal>[] = [];
+    setTerminalConstructorForTests(function (this: any) {
+      const t = makeDeferredTerminal();
+      terms.push(t);
+      return t as any;
+    } as any);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("stale\r\n"));
+      // The idle TTL disposes the first terminal while its write is still queued.
+      expect(await getScreenAsync(jobId, 500)).toBe("");
+      setScreenIdleTtlMs(previousTtl);
+
+      terms[0]!.flush();
+      procs[0]._emit(new TextEncoder().encode("fresh\r\n"));
+      const started = Date.now();
+      const pendingScreen = getScreenAsync(jobId, 500);
+      terms[1]!.flush();
+      expect(await pendingScreen).toContain("fresh");
+      expect(Date.now() - started).toBeLessThan(250);
+    } finally {
+      setScreenIdleTtlMs(previousTtl);
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("keeps the server screen-ready budget below the client control timeout", () => {
+    const { readyMs, controlMs } = getScreenTimeoutBudgetForTests();
+    expect(readyMs).toBeLessThan(controlMs);
+    // Leave room for connect + request delivery before the client 504 fires.
+    expect(controlMs - readyMs).toBeGreaterThanOrEqual(250);
+  });
+
   it("respects cols and rows", async () => {
     installFakeTerminal(() => {
       const t = makeFakeTerminal();
@@ -382,18 +561,11 @@ describe("getScreen", () => {
     }
   });
 
-  it("disposes an idle screen and rebuilds it on the next request", async () => {
+  it("disposes an idle screen and rebuilds it from retained output", async () => {
     const previousTtl = setScreenIdleTtlMs(10);
     const terms: ReturnType<typeof makeFakeTerminal>[] = [];
     setTerminalConstructorForTests(function (this: any) {
-      const t = makeFakeTerminal();
-      let content = "";
-      t.write = (data: Uint8Array | string, cb?: () => void) => {
-        content += typeof data === "string" ? data : new TextDecoder().decode(data);
-        const lines = content.split("\r\n").filter(Boolean);
-        t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
-        cb?.();
-      };
+      const t = makeContentTerminal();
       terms.push(t);
       return t;
     } as any);
@@ -413,7 +585,30 @@ describe("getScreen", () => {
       procs[0]._emit(new TextEncoder().encode("second\r\n"));
       screen = getScreen(jobId)!;
       expect(screen).toContain("second");
-      expect(screen).not.toContain("first");
+      expect(screen).toContain("first");
+      expect(terms.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      setScreenIdleTtlMs(previousTtl);
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("getScreenAsync returns the previous frame after idle disposal without new output", async () => {
+    const previousTtl = setScreenIdleTtlMs(5);
+    const terms = installFakeTerminal(makeContentTerminal);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("kept-frame\r\n"));
+      expect(getScreen(jobId)).toContain("kept-frame");
+      for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
+      expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
+
+      const screen = await getScreenAsync(jobId, 500);
+      expect(screen).toContain("kept-frame");
+      expect(terms.length).toBeGreaterThanOrEqual(2);
     } finally {
       setScreenIdleTtlMs(previousTtl);
       procs[0]._resolveExit(0);

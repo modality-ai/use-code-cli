@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isJsonMode, type CLICommand } from "modality-cli-kit";
-import { getControlTarget, getScreen, listJobs, readJobScreen } from "../../lib/pty";
+import { getControlTarget, getScreenAsync, listJobs, readJobScreen } from "../../lib/pty";
 
 const PtyScreenArgsSchema = z.object({
   jobId: z.string().min(1).describe("PTY job id"),
@@ -11,7 +11,7 @@ type ListJobs = typeof listJobs;
 type ReadScreen = typeof readJobScreen;
 
 interface PtyScreenDeps {
-  getScreen?: typeof getScreen;
+  getScreen?: typeof getScreenAsync;
   listJobs?: ListJobs;
   readScreen?: ReadScreen;
 }
@@ -21,8 +21,7 @@ async function ptyScreen(args: PtyScreenArgs, deps?: PtyScreenDeps) {
   if (!jobId) {
     return { success: false, message: "missing jobId", data: { statusCode: 400 } };
   }
-  const local = (deps?.getScreen ?? getScreen)(jobId);
-  let screen = local;
+  let screen = await (deps?.getScreen ?? getScreenAsync)(jobId);
   if (screen === null) {
     const target = await getControlTarget(jobId, deps?.listJobs);
     if (target) screen = await (deps?.readScreen ?? readJobScreen)(target.controlPath);

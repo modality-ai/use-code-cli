@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   getScreen,
+  getScreenAsync,
   getScreenReplayBytesForTests,
   registerJob,
   setMaxScreenReplayBytesForTests,
@@ -63,7 +64,7 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
     }
   });
 
-  it("disposes an idle screen and rebuilds it on the next request (real PTY)", async () => {
+  it("disposes an idle screen and rebuilds it from retained output (real PTY)", async () => {
     const previousTtl = setScreenIdleTtlMs(50);
     const originalDispose = Terminal.prototype.dispose;
     let disposed = 0;
@@ -89,13 +90,15 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
         await Bun.sleep(10);
       }
       expect(disposed).toBeGreaterThanOrEqual(1);
+      // The last frame survives disposal: an idle live job still renders.
+      expect(await getScreenAsync(jobId, 500)).toContain("first");
       for (let i = 0; i < 200; i++) {
         screen = getScreen(jobId) ?? "";
         if (screen.includes("second")) break;
         await Bun.sleep(10);
       }
+      expect(screen).toContain("first");
       expect(screen).toContain("second");
-      expect(screen).not.toContain("first");
     } finally {
       Terminal.prototype.dispose = originalDispose;
       setScreenIdleTtlMs(previousTtl);

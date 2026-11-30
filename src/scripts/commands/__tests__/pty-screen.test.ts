@@ -142,7 +142,7 @@ describe("pty-screen", () => {
     let readScreenCalls = 0;
     try {
       const result = await ptyScreenCommand.create({
-        getScreen: (jobId) => { getScreenCalls++; expect(jobId).toBe("pty-remote-1"); return null; },
+        getScreen: async (jobId) => { getScreenCalls++; expect(jobId).toBe("pty-remote-1"); return null; },
         listJobs: async () => {
           listJobsCalls++;
           return [{ jobId: "pty-remote-1", controlPath: "/tmp/pty-remote.sock" }] as any;
@@ -160,6 +160,38 @@ describe("pty-screen", () => {
       expect(getScreenCalls).toBe(1);
       expect(listJobsCalls).toBe(1);
       expect(readScreenCalls).toBe(1);
+    } finally {
+      console.log = originalLog;
+    }
+  });
+
+  it("awaits the async local screen read before returning", async () => {
+    const originalLog = console.log;
+    console.log = () => {};
+    let release!: (screen: string) => void;
+    let getScreenCalls = 0;
+    try {
+      const resultPromise = ptyScreenCommand.create({
+        getScreen: (jobId) => {
+          getScreenCalls++;
+          expect(jobId).toBe("pty-async-1");
+          return new Promise<string>((resolve) => { release = resolve; });
+        },
+        listJobs: async () => [],
+        readScreen: async () => null,
+      })({ jobId: "pty-async-1" } as any);
+
+      let settled = false;
+      void resultPromise.then(() => { settled = true; });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(getScreenCalls).toBe(1);
+
+      release("async-screen");
+      const result = await resultPromise;
+      expect(result.success).toBe(true);
+      expect(result.data?.statusCode).toBe(200);
+      expect(result.data?.screen).toBe("async-screen");
     } finally {
       console.log = originalLog;
     }
