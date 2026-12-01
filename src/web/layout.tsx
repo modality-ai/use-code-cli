@@ -1,5 +1,5 @@
 import React from "react";
-import { renderToString } from "react-dom/server";
+import { renderToReadableStream } from "react-dom/server";
 import { readFileSync } from "node:fs";
 
 export interface RootLayoutProps {
@@ -46,9 +46,10 @@ export default function RootLayout({ children, title = "use-code-cli", cssHref, 
   );
 }
 
-// Full HTML document render including the DOCTYPE declaration.
-// React components cannot emit a top-level <!DOCTYPE html>, so the
-// document shell (including doctype) is owned here in layout.tsx.
-export function renderDocument({ title, children, cssHref, bootProps }: RootLayoutProps): string {
-  return `<!DOCTYPE html>\n${renderToString(React.createElement(RootLayout, { title, children, cssHref, bootProps }))}`;
+// Full HTML document render. Streaming SSR supplies the doctype for the <html>
+// root and is required because the shared auto-lazy transform puts Suspense
+// boundaries in both the server and browser trees.
+export async function renderDocument({ title, children, cssHref, bootProps }: RootLayoutProps): Promise<string> {
+  const stream = await renderToReadableStream(React.createElement(RootLayout, { title, children, cssHref, bootProps }));
+  return await new Response(stream).text();
 }

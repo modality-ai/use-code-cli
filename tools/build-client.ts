@@ -8,8 +8,8 @@
 
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import { tmpdir } from "node:os";
 import { writeCompressedVariants } from "./compress-static";
+import { applyAutoLazy, directiveEnd, resolveSource } from "./auto-lazy";
 
 const SRC_ROOT = "src/web";
 const OUT_DIR = "public/dist";
@@ -56,24 +56,7 @@ interface BuildPlanItem {
 // First non-comment statement must be exactly 'use client'.
 // Validator only: discovery belongs to the page import graph.
 export function hasUseClient(code: string): boolean {
-  let rest = code.replace(/^#![^\n]*\n/, "");
-  for (;;) {
-    const at = rest.search(/\S/);
-    if (at < 0) return false;
-    rest = rest.slice(at);
-    if (rest.startsWith("//")) {
-      rest = rest.slice(rest.indexOf("\n") + 1);
-      continue;
-    }
-    if (rest.startsWith("/*")) {
-      const end = rest.indexOf("*/");
-      if (end < 0) return false;
-      rest = rest.slice(end + 2);
-      continue;
-    }
-    break;
-  }
-  return /^(['"])use client\1(\s*;)?\s*(\r?\n|$)/.test(rest);
+  return directiveEnd(code) !== undefined;
 }
 
 /** Read the real src/web tree into the same shape tests use for fixtures. */
@@ -115,13 +98,6 @@ function staticImports(code: string): StaticImport[] {
     statement = "";
   }
   return imports;
-}
-
-function resolveSource(importer: string, specifier: string, sources: SourceFiles): string | undefined {
-  if (!specifier.startsWith(".")) return undefined;
-  const base = posix.normalize(posix.join(posix.dirname(importer), specifier));
-  return [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]
-    .find((candidate) => Object.hasOwn(sources, candidate));
 }
 
 function declaredClientEntry(code: string): string | string[] | undefined {
@@ -305,6 +281,33 @@ export function buildManifest(
   return manifest;
 }
 
+/** Chunks each route entry needs, so SSR HTML can preload them before hydration. */
+export function buildPreloadManifest(
+  metafile: Bun.Build.BuildMetafile,
+  manifest: Record<string, string[]>,
+): Record<string, string[]> {
+  const preloads: Record<string, string[]> = {};
+  for (const [routeDir, urls] of Object.entries(manifest)) {
+    const entry = urls[0];
+    if (entry === undefined) continue;
+    const entryKey = `.${entry.slice("/dist".length)}`;
+    const seen = new Set<string>();
+    const visit = (key: string): void => {
+      for (const imported of metafile.outputs[key]?.imports ?? []) {
+        if (imported.path === entryKey || seen.has(imported.path)) continue;
+        seen.add(imported.path);
+        visit(imported.path);
+      }
+    };
+    visit(entryKey);
+    preloads[routeDir] = [...seen]
+      .filter((path) => path.endsWith(".js"))
+      .map((path) => `/dist/${path.replace(/^\.\//, "")}`)
+      .sort();
+  }
+  return preloads;
+}
+
 export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
 
 export const HYDRATE_CLIENT_SOURCE = `import React from "react";
@@ -419,13 +422,12 @@ if (import.meta.main) {
     const isClientJs = /\.(?:js|js\.map)$/.test(rel);
     const isStaleJsCompression = /\.js\.(?:gz|br)$/.test(rel);
     const isStaleMetafile = rel === "client-metafile.json" && !wantMetafile;
-    if (!isClientJs && !isStaleJsCompression && !isStaleMetafile) continue;
+    const isStalePreloads = rel === "client-preloads.json" && isDev;
+    if (!isClientJs && !isStaleJsCompression && !isStaleMetafile && !isStalePreloads) continue;
     if (rel === "client-manifest.json") continue;
     try { rmSync(join(OUT_DIR, rel), { force: true }); } catch {}
   }
 
-  const LAZY_THRESHOLD = 10_000;
-  const FALLBACK = `<p className="text-sm text-text-muted" role="status">Loading…</p>`;
   const autoLazyPlugin: Bun.BunPlugin = {
     name: "auto-lazy-heavy-components",
     setup(build) {
@@ -434,52 +436,8 @@ if (import.meta.main) {
         let code: string;
         try { code = await Bun.file(args.path).text(); } catch { return undefined; }
         const importerRel = relative(process.cwd(), args.path).split(sep).join(posix.sep);
-        const heavy: { name: string; specifier: string }[] = [];
-        const importRe = /import\s+(\w+)\s+from\s+["'](\.[^"']+)["'];/g;
-        let m: RegExpExecArray | null;
-        while ((m = importRe.exec(code)) !== null) {
-          const name = m[1];
-          const specifier = m[2];
-          const target = resolveSource(importerRel, specifier, sources);
-          if (target === undefined) continue;
-          if ((sources[target] ?? "").length < LAZY_THRESHOLD) continue;
-          heavy.push({ name, specifier });
-        }
-        if (heavy.length === 0) return undefined;
-        let out = code;
-        for (const h of heavy) {
-          const esc = h.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const specEsc = h.specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          out = out.replace(new RegExp("import\\s+" + esc + "\\s+from\\s+['\"]" + specEsc + "['\"];?\\s*\\n?", "g"), "");
-        }
-        const hasLazy = /\blazy\b/.test(out);
-        const hasSuspense = /\bSuspense\b/.test(out);
-        if (!hasLazy || !hasSuspense) {
-          const reactImportRe = /import\s+(React,\s*)?\{([^}]*)\}\s+from\s+["']react["'];/;
-          const rm = out.match(reactImportRe);
-          if (rm) {
-            const names = (rm[2] || "").split(",").map((x) => x.trim()).filter(Boolean);
-            if (!names.includes("lazy")) names.push("lazy");
-            if (!names.includes("Suspense")) names.push("Suspense");
-            out = out.replace(reactImportRe, (full) => full.replace(/\{[^}]*\}/, "{ " + names.join(", ") + " }"));
-          } else if (/import\s+React\s+from\s+["']react["'];/.test(out)) {
-            out = out.replace(
-              /import\s+React\s+from\s+["']react["'];/,
-              'import React, { lazy, Suspense } from "react";',
-            );
-          } else {
-            out = 'import React, { lazy, Suspense } from "react";\n' + out;
-          }
-        }
-        const consts = heavy.map((h) => 'const ' + h.name + ' = lazy(() => import(' + JSON.stringify(h.specifier) + '));').join("\n");
-        out = out.replace(/(import[^;]*from\s+["']react["'];)/, "$1\n" + consts);
-        for (const h of heavy) {
-          const n = h.name;
-          out = out.replace(new RegExp("<" + n + "\\b([^>]*?)\\/>", "g"), "<Suspense fallback={" + FALLBACK + "}><" + n + "$1/></Suspense>");
-          out = out.replace(new RegExp("<" + n + "\\b([^>]*)>([\\s\\S]*?)</" + n + ">", "g"), "<Suspense fallback={" + FALLBACK + "}><" + n + "$1>$2</" + n + "></Suspense>");
-        }
-
-        return { contents: out, loader: "tsx" };
+        const out = applyAutoLazy(code, importerRel, sources);
+        return out === undefined ? undefined : { contents: out, loader: "tsx" };
       });
     },
   };
@@ -492,13 +450,14 @@ if (import.meta.main) {
     treeShaking: true,
     minify: !isDev,
     sourcemap: isDev ? "linked" : "none",
-    metafile: wantMetafile,
+    metafile: wantMetafile || !isDev,
     drop: isDev ? [] : ["console", "debugger"],
     define: {
       "process.env.NODE_ENV": JSON.stringify(isDev ? "development" : "production"),
     },
     naming: "[dir]/[name].[ext]",
-    plugins: [autoLazyPlugin],
+    // Dev serves untransformed src, so keep the dev bundle untransformed too.
+    plugins: isDev ? [] : [autoLazyPlugin],
   });
 
   if (!result.success) {
@@ -509,6 +468,10 @@ if (import.meta.main) {
 
   const manifest = buildManifest(graph.routes);
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  if (!isDev && result.metafile) {
+    const preloads = buildPreloadManifest(result.metafile, manifest);
+    await Bun.write(join(OUT_DIR, "client-preloads.json"), JSON.stringify(preloads, null, 2) + "\n");
+  }
   if (wantMetafile && result.metafile) {
     await Bun.write(join(OUT_DIR, "client-metafile.json"), JSON.stringify(result.metafile, null, 2) + "\n");
   }

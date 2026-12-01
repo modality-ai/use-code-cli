@@ -29,13 +29,16 @@ export function pageTitle(route: string, params: Record<string, string> = {}): s
 
 const webDir = new URL("../web", import.meta.url).pathname;
 
-// client-manifest.json (written by tools/build-client.ts) maps route dir -> entry script URLs.
+// client-manifest.json maps route dir -> entry script URLs; client-preloads.json
+// lists modulepreload chunks so hydration starts before the entry executes.
 // Reload on mtime change so client rebuilds take effect without a server restart.
 const manifestPath = join(import.meta.dir, "..", "..", "public", "dist", "client-manifest.json");
+const preloadsPath = join(import.meta.dir, "..", "..", "public", "dist", "client-preloads.json");
 let cachedManifest: Record<string, string[]> = {};
+let cachedPreloads: Record<string, string[]> = {};
 let cachedMtime = -1;
 
-async function clientScriptsFor(relDir: string): Promise<string[]> {
+async function clientAssetsFor(relDir: string): Promise<{ scripts: string[]; preloads: string[] }> {
   let mtime = -1;
   try {
     mtime = statSync(manifestPath).mtimeMs;
@@ -47,10 +50,20 @@ async function clientScriptsFor(relDir: string): Promise<string[]> {
     } catch {
       cachedManifest = {};
     }
+    try {
+      const parsed = JSON.parse(await readFile(preloadsPath, "utf8"));
+      cachedPreloads = parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      cachedPreloads = {};
+    }
     cachedMtime = mtime;
   }
   const scripts = cachedManifest[relDir];
-  return Array.isArray(scripts) ? scripts : [];
+  const preloads = cachedPreloads[relDir];
+  return {
+    scripts: Array.isArray(scripts) ? scripts : [],
+    preloads: Array.isArray(preloads) ? preloads : [],
+  };
 }
 
 function discoverFiles(dir: string, base = "", pattern: RegExp): Map<string, string> {
@@ -137,13 +150,14 @@ export function createApp(): Hono {
       const pageEl = React.createElement(Page, data || {});
       const title = pageTitle(route, params);
       const relDir = relDirFromFilePath(filePath);
-      const scripts = await clientScriptsFor(relDir);
+      const { scripts, preloads } = await clientAssetsFor(relDir);
       // Only routes with a graph entry need serialized boot props.
-      let html = renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
-      if (scripts.length) {
-        const tags = scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`).join("");
-        html = html.replace("</body>", tags + "</body>");
-      }
+      let html = await renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
+      const tags = [
+        ...preloads.map((url) => `<link rel="modulepreload" href="${Bun.escapeHTML(url)}">`),
+        ...scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`),
+      ].join("");
+      if (tags) html = html.replace("</body>", tags + "</body>");
       return c.html(html);
     });
   }

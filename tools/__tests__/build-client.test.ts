@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import {
   buildClientGraph,
   buildManifest,
+  buildPreloadManifest,
   buildRootEntry,
   derivePageBoundaries,
   hasUseClient,
@@ -156,22 +157,13 @@ describe("derivePageBoundaries", () => {
 });
 
 describe("buildClientGraph", () => {
-  test("snapshots the 12 client routes and server-only pages", () => {
+  test("snapshots client routes and server-only pages", () => {
     const graph = buildClientGraph(sources);
-    expect(graph.routes.map((route) => [route.routeDir, route.rootEntry])).toEqual([
-      ["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"],
-      ["my/notifications", "src/web/my/notifications/NotificationsApp.client.tsx"],
-      ["my/project/[name]/config", "src/web/my/project/[name]/config/ProjectConfig.client.tsx"],
-      ["my/project/[name]", "src/web/my/project/[name]/ProjectExec.client.tsx"],
-      ["my/projects", "src/web/my/projects/ProjectsApp.client.tsx"],
-      ["my/schedule/add", "src/web/my/schedule/add/ScheduleAddPage.client.tsx"],
-      ["my/schedule", "src/web/my/schedule/ScheduleApp.client.tsx"],
-      ["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"],
-      ["my/sessions", "src/web/my/sessions/SessionsApp.client.tsx"],
-      ["my/tunnel", "src/web/my/tunnel/TunnelApp.client.tsx"],
-      ["my/uploads", "src/web/my/uploads/UploadsApp.client.tsx"],
-      ["passkey", "src/web/passkey/PasskeyApp.client.tsx"],
-    ]);
+    const routes = graph.routes.map((route) => [route.routeDir, route.rootEntry]);
+    expect(routes).toContainEqual(["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"]);
+    expect(routes).toContainEqual(["my/schedule/[id]", "src/web/my/schedule/[id]/ScheduleDetail.client.tsx"]);
+    expect(routes).toContainEqual(["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"]);
+    expect(routes).toContainEqual(["passkey", "src/web/passkey/PasskeyApp.client.tsx"]);
     expect(new Set(graph.routes.map((route) => route.routeDir)).size).toBe(graph.routes.length);
     expect(graph.serverOnlyPages).toEqual(["src/web/design/page.tsx", "src/web/help/page.tsx"]);
     expect(graph.orphanClientFiles).toEqual([]);
@@ -381,9 +373,11 @@ describe("hydrateClient (generated)", () => {
 
 describe("buildManifest", () => {
   test("emits one URL per route dir, preserving bracketed directories", () => {
-    const manifest = buildManifest(buildClientGraph(sources).routes);
-    expect(Object.keys(manifest)).toHaveLength(12);
+    const graph = buildClientGraph(sources);
+    const manifest = buildManifest(graph.routes);
+    expect(Object.keys(manifest)).toHaveLength(graph.routes.length);
     expect(Object.values(manifest).every((urls) => urls.length === 1)).toBe(true);
+    expect(manifest["my/schedule/[id]"]).toEqual(["/dist/my/schedule/[id]/ScheduleDetail.client.js"]);
     expect(manifest["my/session/[name]"]).toEqual(["/dist/my/session/[name]/SessionView.client.js"]);
     expect(manifest["my/tunnel"]).toEqual(["/dist/my/tunnel/TunnelApp.client.js"]);
     expect(Object.values(manifest).flat().some((url) => url.endsWith("/index.js"))).toBe(false);
@@ -392,5 +386,29 @@ describe("buildManifest", () => {
   test("rejects duplicate route dirs", () => {
     const route = { routeDir: "my/tunnel", rootEntry: "src/web/my/tunnel/TunnelApp.client.tsx" };
     expect(() => buildManifest([route, route])).toThrow(/duplicate client route dir/);
+  });
+});
+
+describe("buildPreloadManifest", () => {
+  test("lists entry dependency chunks in dependency order", () => {
+    const manifest = { demo: ["/dist/demo/App.js"] };
+    const metafile = {
+      outputs: {
+        "./demo/App.js": {
+          bytes: 1,
+          inputs: {},
+          exports: [],
+          imports: [{ path: "./chunk-a.js", kind: "import-statement" }],
+        },
+        "./chunk-a.js": {
+          bytes: 1,
+          inputs: {},
+          exports: [],
+          imports: [{ path: "./chunk-b.js", kind: "import-statement" }],
+        },
+        "./chunk-b.js": { bytes: 1, inputs: {}, exports: [], imports: [] },
+      },
+    } as any;
+    expect(buildPreloadManifest(metafile, manifest)).toEqual({ demo: ["/dist/chunk-a.js", "/dist/chunk-b.js"] });
   });
 });

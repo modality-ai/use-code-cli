@@ -64,7 +64,7 @@
     "start": "bun src/runner/server.ts",
     "dev": "bun tools/dev.ts",
     "watch:css": "bun tools/watch-css.ts",
-    "build:server": "bun build $(find src -type f \\( -name '*.ts' -o -name '*.tsx' \\) ! -path '*/__tests__/*') --target=bun --outdir=./dist --root=./src --no-bundle --external @modality-counter/core"
+    "build:server": "bun tools/build-server.ts"
   },
   "files": [
     "dist",
