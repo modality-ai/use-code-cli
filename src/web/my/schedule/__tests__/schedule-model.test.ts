@@ -13,6 +13,8 @@ import {
 import {
   applyLocalAdds,
   emptySchedule,
+  migrateLocalAddsToStore,
+  migrateLocalCompletionsToStore,
   readLocalAdds,
   setScheduleNotice,
   sortItems,
@@ -278,5 +280,51 @@ describe("schedule-model applyLocalAdds", () => {
     expect(res.items.map((item) => item.id)).not.toContain("off-routine");
     expect(res.routines.map((routine) => routine.id)).toEqual(["off-routine"]);
     expect(res.countToday).toBe(0);
+  });
+});
+
+describe("schedule-model localStorage migration", () => {
+  const saved = (id: string): ScheduleSaved => ({
+    id,
+    title: id,
+    kind: "once",
+    project: "p",
+    targetDate: "2099-01-01",
+    item: mkItem(id),
+  });
+
+  it("migrates entries once, keeps the legacy copy, and never duplicates", async () => {
+    writeLocalAdd(saved("m1"), "2099-01-01");
+    const store = new Map<string, ScheduleSaved>();
+    const upsert = async (add: ScheduleSaved) => { store.set(add.id, add); };
+
+    expect(await migrateLocalAddsToStore(upsert)).toEqual({ migrated: 1, failed: 0 });
+    expect(store.size).toBe(1);
+    // Revision 2 keeps the legacy copy for a release; the marker stops re-runs.
+    expect(readLocalAdds("2099-01-01").map((add) => add.id)).toEqual(["m1"]);
+
+    expect(await migrateLocalAddsToStore(upsert)).toEqual({ migrated: 0, failed: 0 });
+    expect(store.size).toBe(1);
+  });
+
+  it("migrates local completions once per date", async () => {
+    window.localStorage.setItem("schedule:completed:2099-01-01", JSON.stringify(["m1"]));
+    const patches: Array<{ id: string; date: string; value: boolean }> = [];
+    const patch = async (input: { id: string; date: string; value: boolean }) => {
+      patches.push(input);
+      return true;
+    };
+
+    expect(await migrateLocalCompletionsToStore("2099-01-01", patch)).toEqual({ migrated: 1, failed: 0 });
+    expect(patches).toEqual([{ id: "m1", date: "2099-01-01", value: true }]);
+
+    expect(await migrateLocalCompletionsToStore("2099-01-01", patch)).toEqual({ migrated: 0, failed: 0 });
+    expect(patches).toHaveLength(1);
+  });
+
+  it("keeps failed entries in localStorage for a later retry", async () => {
+    writeLocalAdd(saved("m2"), "2099-01-01");
+    expect(await migrateLocalAddsToStore(() => false)).toEqual({ migrated: 0, failed: 1 });
+    expect(readLocalAdds("2099-01-01").map((add) => add.id)).toEqual(["m2"]);
   });
 });

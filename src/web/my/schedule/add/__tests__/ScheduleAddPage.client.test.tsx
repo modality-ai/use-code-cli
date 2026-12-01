@@ -15,15 +15,24 @@ import ScheduleAddPage from "../ScheduleAddPage.client";
 
 const date = "2026-11-22";
 let navigated: string | null = null;
+let fetchCalls: Array<{ url: string; method?: string }> = [];
+let originalFetch: typeof fetch;
 
 beforeEach(() => {
   navigated = null;
   clearScheduleStorage();
+  fetchCalls = [];
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: { method?: string }) => {
+    fetchCalls.push({ url: String(input), method: init?.method });
+    return { ok: true, status: 200, json: async () => ({ success: true }) };
+  }) as unknown as typeof fetch;
 });
 
 afterEach(() => {
   cleanup();
   clearScheduleStorage();
+  globalThis.fetch = originalFetch;
 });
 
 const mount = async (project: string | null = "foo") => {
@@ -38,6 +47,11 @@ const mount = async (project: string | null = "foo") => {
   });
   await act(async () => {});
   return result!;
+};
+
+const submitAndWait = async (container: HTMLElement) => {
+  await act(() => { submitButton(container).click(); });
+  await waitFor(() => navigated === "/my/schedule");
 };
 
 describe("schedule add page", () => {
@@ -74,8 +88,9 @@ describe("schedule add page", () => {
   it("submits a Once item, shows a notice, and navigates back", async () => {
     const { container } = await mount();
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
 
+    expect(fetchCalls).toEqual([{ url: "/my/api/schedule", method: "POST" }]);
     expect(navigated).toBe("/my/schedule");
     const adds = readLocalAdds(date);
     expect(adds.length).toBe(1);
@@ -89,6 +104,21 @@ describe("schedule add page", () => {
     expect(adds[0]?.enabled).toBe(true);
     expect(adds[0]?.item.enabled).toBe(true);
     expect(takeScheduleNotice()).toContain("for foo");
+  });
+
+  it("shows an error and does not navigate when the API rejects the save", async () => {
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false, error: "store unavailable" }),
+    })) as unknown as typeof fetch;
+    const { container } = await mount();
+    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Reject me"); });
+    await act(() => { submitButton(container).click(); });
+    await waitFor(() => (container.textContent ?? "").includes("Could not save"));
+    expect(navigated).toBeNull();
+    expect(container.textContent).toContain("store unavailable");
+    expect(readLocalAdds(date)).toHaveLength(0);
   });
 
   it("renders a default-on Enabled switch in both Once and Routine modes", async () => {
@@ -111,7 +141,7 @@ describe("schedule add page", () => {
     await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
     expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled bill"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
     const adds = readLocalAdds(date);
     expect(adds.length).toBe(1);
     expect(adds[0]?.enabled).toBe(false);
@@ -124,7 +154,7 @@ describe("schedule add page", () => {
     await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
     expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled stretch"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
     const adds = readLocalAdds(date);
     expect(adds.length).toBe(1);
     expect(adds[0]?.kind).toBe("routine");
@@ -223,7 +253,7 @@ describe("schedule add page", () => {
     await act(() => { setFieldValue(endDate, "2026-12-01"); });
     expect(endDate.getAttribute("aria-invalid")).toBe("false");
     expect(submitButton(container).disabled).toBe(false);
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
 
     expect(navigated).toBe("/my/schedule");
     const adds = readLocalAdds(date);
@@ -265,7 +295,7 @@ describe("schedule add page", () => {
     const { container } = await mount();
     await clickButton(container, "Routine");
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Evening walk"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
 
     expect(navigated).toBe("/my/schedule");
     const adds = readLocalAdds(date);
@@ -288,7 +318,7 @@ describe("schedule add page", () => {
     const { container } = await mount();
     await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "  custom-session  "); });
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
     const adds = readLocalAdds(date);
     expect(adds[0]?.item.sessionId).toBe("custom-session");
     expect(adds[0]?.item.sessionName).toBe("custom-session");
@@ -299,7 +329,7 @@ describe("schedule add page", () => {
     await clickButton(container, "Routine");
     await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "routine-session"); });
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Stretch"); });
-    await act(() => { submitButton(container).click(); });
+    await submitAndWait(container);
     const adds = readLocalAdds(date);
     if (adds[0]?.kind === "routine") {
       expect(adds[0].routine.sessionId).toBe("routine-session");

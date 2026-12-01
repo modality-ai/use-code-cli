@@ -23,13 +23,29 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
     if (!project) navigateTo(PICKER_HREF);
   }, [project, navigateTo]);
 
-  const handleSave = (saved: ScheduleSaved) => {
-    if (!writeLocalAdd(saved, date)) {
-      setError("Could not save the schedule item. Check browser storage and try again.");
+  const handleSave = async (saved: ScheduleSaved) => {
+    let response: Response | null = null;
+    let detail = "";
+    try {
+      response = await fetch("/my/api/schedule", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(saved),
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        if (typeof payload?.error === "string" && payload.error) detail = ` ${payload.error}`;
+      }
+    } catch (cause) {
+      detail = ` ${cause instanceof Error ? cause.message : String(cause)}`;
+    }
+    if (!response?.ok) {
+      setError(`Could not save the schedule item.${detail || " The server rejected the change."}`);
       return;
     }
-    const message = `Added "${saved.title}" locally for ${saved.project}.`;
-    setScheduleNotice(message);
+    // Keep the local overlay for this session; the store is the durable copy.
+    writeLocalAdd(saved, date);
+    setScheduleNotice(`Added "${saved.title}" for ${saved.project}.`);
     navigateTo("/my/schedule");
   };
 

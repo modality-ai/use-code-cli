@@ -18,7 +18,7 @@ import {
   type StopJobDeps,
 } from "../../lib/pty";
 
-const ProjectPsArgsSchema = z.object({
+const PsArgsSchema = z.object({
   target: z
     .string()
     .min(1)
@@ -36,7 +36,7 @@ const ProjectPsArgsSchema = z.object({
     .describe("Attach to <jobId> with ANSI-preserving output; detach with double Ctrl-]"),
 });
 
-type ProjectPsArgs = z.infer<typeof ProjectPsArgsSchema>;
+type PsArgs = z.infer<typeof PsArgsSchema>;
 type ListJobs = typeof listJobs;
 type ReadScreen = typeof readJobScreen;
 type ReadStream = typeof readJobStream;
@@ -82,7 +82,7 @@ interface AttachDeps {
   clearInterval?: (handle: unknown) => void;
 }
 
-interface ProjectPsDeps extends StopJobDeps, AttachDeps {}
+interface PsDeps extends StopJobDeps, AttachDeps {}
 
 type AttachResult = {
   success: boolean;
@@ -380,7 +380,105 @@ async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult
   });
 }
 
-async function projectPs(args: ProjectPsArgs, deps?: ProjectPsDeps) {
+function psStatus(status: string): string {
+  if (status === "running") return "R";
+  if (status === "exited") return "Z";
+  return status ? status.slice(0, 1).toUpperCase() : "?";
+}
+
+function formatElapsed(startedAt: number, finishedAt: number | undefined, now: number): string {
+  const end = typeof finishedAt === "number" ? finishedAt : now;
+  const totalSeconds = Math.max(0, Math.floor((end - startedAt) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const hh = String(hours).padStart(2, "0");
+  const mm = String(minutes).padStart(2, "0");
+  const ss = String(seconds).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function psCommandLabel(job: { command?: string; log?: string }): string {
+  if (typeof job.command === "string" && job.command.trim()) return job.command;
+  if (typeof job.log === "string" && job.log.trim()) return job.log;
+  return "(no command)";
+}
+
+function formatPsList(jobs: Array<{ pid: number; jobId: string; status: string; startedAt?: number; finishedAt?: number; command?: string; log?: string }>, now = Date.now()): string {
+  const header = ["  PID", "JOB", "STAT", "ELAPSED", "COMMAND"];
+  const rows = jobs.map((job) => [
+    String(job.pid),
+    job.jobId,
+    psStatus(job.status),
+    formatElapsed(typeof job.startedAt === "number" ? job.startedAt : now, job.finishedAt, now),
+    psCommandLabel(job),
+  ]);
+
+  const pidWidth = Math.max(header[0]!.length, ...rows.map((row) => row[0]!.length));
+  const jobWidth = Math.max(header[1]!.length, ...rows.map((row) => row[1]!.length));
+  const statWidth = Math.max(header[2]!.length, ...rows.map((row) => row[2]!.length));
+  const elapsedWidth = Math.max(header[3]!.length, ...rows.map((row) => row[3]!.length));
+
+  const formatRow = (row: string[]) =>
+    `${row[0]!.padStart(pidWidth)} ${row[1]!.padEnd(jobWidth)}  ${row[2]!.padEnd(statWidth)}  ${row[3]!.padEnd(elapsedWidth)}  ${row[4]!}`;
+
+  return [formatRow(header), ...rows.map(formatRow)].join("\n");
+}
+
+function formatTimestamp(value: number | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "-";
+  const d = new Date(value);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+type PsJobDetail = {
+  pid?: number;
+  jobId?: string;
+  status?: string;
+  live?: boolean;
+  approvable?: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  exitCode?: number | null;
+  cwd?: string;
+  command?: string;
+  log?: string;
+  controlPath?: string;
+  [key: string]: unknown;
+};
+
+function formatPsDetail(job: PsJobDetail, now = Date.now()): { message: string; data: Record<string, unknown> } {
+  const startedAt = typeof job.startedAt === "number" ? job.startedAt : undefined;
+  const finishedAt = typeof job.finishedAt === "number" ? job.finishedAt : undefined;
+  const state = psStatus(String(job.status ?? ""));
+  const elapsed = formatElapsed(startedAt ?? now, finishedAt, now);
+  const fields: Array<[string, string]> = [
+    ["JOB", job.jobId ?? "-"],
+    ["PID", job.pid !== undefined ? String(job.pid) : "-"],
+    ["STATE", state],
+    ["STATUS", typeof job.status === "string" && job.status ? job.status : "-"],
+    ["STARTED", formatTimestamp(startedAt)],
+    ["ELAPSED", elapsed],
+    ["EXIT", typeof job.exitCode === "number" ? String(job.exitCode) : "-"],
+    ["CWD", typeof job.cwd === "string" && job.cwd ? job.cwd : "-"],
+    ["COMMAND", psCommandLabel(job)],
+    ["LOG", typeof job.log === "string" && job.log ? job.log : "-"],
+    ["CONTROL", typeof job.controlPath === "string" && job.controlPath ? job.controlPath : "-"],
+  ];
+  const labelWidth = Math.max(...fields.map(([label]) => label.length));
+  const message = fields.map(([label, value]) => `${label.padEnd(labelWidth)}  ${value}`).join("\n");
+  return {
+    message,
+    data: {
+      ...job,
+      state,
+      elapsed,
+    },
+  };
+}
+
+async function runPs(args: PsArgs, deps?: PsDeps) {
   if (args.stop && args.attach) {
     return {
       success: false,
@@ -409,24 +507,34 @@ async function projectPs(args: ProjectPsArgs, deps?: ProjectPsDeps) {
   }
 
   const jobs = await (deps?.listJobs ?? listJobs)();
-  const lines = jobs.map(
-    (j) => `${j.jobId}\t${j.pid}\t${j.status}\t${j.cwd ?? ""}\t${j.log ?? ""}`,
-  );
-  const message = jobs.length ? lines.join("\n") : "No background jobs.";
+  const target = String(args.target ?? "").trim();
+  if (target) {
+    const job = (jobs as any[]).find((j) => j?.jobId === target);
+    if (!job) {
+      return { success: false, message: `Unknown job: ${target}`, data: { statusCode: 404 } };
+    }
+    const detail = formatPsDetail(job as PsJobDetail);
+    return { success: true, message: detail.message, data: detail.data };
+  }
+
+  const message = formatPsList(jobs as any);
   return { success: true, message, data: jobs };
 }
 
-export const projectPsCommand: CLICommand<ProjectPsDeps, ProjectPsArgs, any> = {
-  name: "project-ps",
-  aliases: ["project-ps"],
-  description: "List background PTY jobs, attach to one with <jobId> --attach, or stop one with --stop",
-  inputSchema: ProjectPsArgsSchema,
+export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
+  name: "ps",
+  aliases: ["project-ps", "project ps"],
+  description: "List background PTY jobs (global), show detail for <jobId>, attach with <jobId> --attach, or stop with --stop",
+  inputSchema: PsArgsSchema,
   positionalKeys: ["target"],
-  execute: (args) => projectPs(args),
-  create: (deps) => (args) => projectPs(args, deps),
+  execute: (args) => runPs(args),
+  create: (deps) => (args) => runPs(args, deps),
   examples: [
-    "use-code-cli project-ps",
-    "use-code-cli project-ps pty-1-12345 --attach",
-    "use-code-cli project-ps pty-1-12345 --stop",
+    "use-code-cli ps",
+    "use-code-cli ps pty-1-12345",
+    "use-code-cli ps pty-1-12345 --attach",
+    "use-code-cli ps pty-1-12345 --stop",
+    "use-code-cli project-ps  # deprecated alias",
   ],
 };
+

@@ -17,7 +17,7 @@ export async function normalizeCliArgv(argv: string[]): Promise<NormalizedArgv> 
     normalized = ["project-run", ...normalized.slice(2)];
   }
   if (normalized[0] === "project" && normalized[1] === "ps") {
-    normalized = ["project-ps", ...normalized.slice(2)];
+    normalized = ["ps", ...normalized.slice(2)];
   }
 
   normalized = preprocessProjectRunArgv(normalized).argv;

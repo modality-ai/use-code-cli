@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
 import {
   DAY_LETTERS,
   headerDate,
@@ -15,11 +16,106 @@ import {
   applyLocalAdds,
   eyebrow,
   emptySchedule,
+  migrateLocalAddsToStore,
+  migrateLocalCompletionsToStore,
   readLocalAdds,
   takeScheduleNotice,
   type ScheduleData,
   type ScheduleItem,
+  type ScheduleSaved,
 } from "./schedule-model";
+
+interface ScheduleItemWithClient extends ScheduleItem {
+  clientId?: string | null;
+}
+
+async function postScheduleAdd(add: ScheduleSaved): Promise<boolean> {
+  try {
+    const response = await fetch("/my/api/schedule", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(add),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+type PatchResult =
+  | { ok: true; updatedAt?: string }
+  | { ok: false; kind: "conflict"; current?: unknown }
+  | { ok: false; kind: "error"; message: string };
+
+async function patchCompletion(input: {
+  id: string;
+  date: string;
+  value: boolean;
+  expectedUpdatedAt?: string;
+}): Promise<PatchResult> {
+  try {
+    const response = await fetch("/my/api/schedule", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        id: input.id,
+        expectedUpdatedAt: input.expectedUpdatedAt ?? "",
+        patch: { completed: { date: input.date, value: input.value } },
+      }),
+    });
+    if (response.status === 409) {
+      const payload = (await response.json().catch(() => null)) as { data?: unknown } | null;
+      return { ok: false, kind: "conflict", current: payload?.data };
+    }
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => null)) as { error?: unknown } | null;
+      const detail = typeof payload?.error === "string" ? payload.error : `request failed with ${response.status}`;
+      return { ok: false, kind: "error", message: detail };
+    }
+    const payload = (await response.json().catch(() => null)) as { data?: { updatedAt?: unknown } } | null;
+    const updatedAt = payload?.data?.updatedAt;
+    return { ok: true, updatedAt: typeof updatedAt === "string" ? updatedAt : undefined };
+  } catch (cause) {
+    return {
+      ok: false,
+      kind: "error",
+      message: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+}
+
+async function loadProjection<T>(url: string, key: "loops" | "monitors"): Promise<T[]> {
+  const response = await fetch(url);
+  const payload = await response.json();
+  if (!response.ok || !payload?.success || !payload?.data) {
+    throw new Error(payload?.error || `Request failed with ${response.status}`);
+  }
+  const rows = payload.data[key];
+  return Array.isArray(rows) ? (rows as T[]) : [];
+}
+
+function readLocalCompleted(date: string): string[] {
+  try {
+    const raw = typeof window === "undefined"
+      ? null
+      : window.localStorage.getItem(`schedule:completed:${date}`);
+    const ids = raw ? JSON.parse(raw) : [];
+    return Array.isArray(ids) ? ids.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Domain-1 overlay only: hide legacy adds the server already knows about
+// (matched by clientId) so migration never shows the same entry twice.
+function mergeLocalAdds(data: ScheduleData): ScheduleData {
+  const known = new Set(
+    data.items
+      .map((item) => (item as ScheduleItemWithClient).clientId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  return applyLocalAdds(data, readLocalAdds(data.date).filter((add) => !known.has(add.id)));
+}
 
 type Tab = "all" | "once" | "routines";
 
@@ -29,7 +125,13 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: "routines", label: "Routines" },
 ];
 
-function CheckCircle({ checked, onClick, title, disabled = false }: { checked: boolean; onClick: () => void; title: string; disabled?: boolean }) {
+function CheckCircle({ checked, onClick, title, disabled = false, blocked = false }: {
+  checked: boolean;
+  onClick: () => void;
+  title: string;
+  disabled?: boolean;
+  blocked?: boolean;
+}) {
   const circle = (
     <span
       className={`flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 transition-colors duration-150 group-active:scale-95 ${
@@ -43,6 +145,17 @@ function CheckCircle({ checked, onClick, title, disabled = false }: { checked: b
       )}
     </span>
   );
+  if (blocked) {
+    return (
+      <span
+        className="group flex h-11 w-11 shrink-0 items-center justify-center rounded-full opacity-50"
+        role="img"
+        aria-label={`Completion unavailable: schedule storage writes are paused (${title})`}
+      >
+        {circle}
+      </span>
+    );
+  }
   if (disabled) {
     return (
       <span className="group flex h-11 w-11 shrink-0 items-center justify-center rounded-full" role="img" aria-label="Completion unavailable: disabled item">
@@ -66,10 +179,12 @@ function CheckCircle({ checked, onClick, title, disabled = false }: { checked: b
 function ScheduleCard({
   item,
   checked,
+  writesPaused,
   onToggle,
 }: {
   item: ScheduleItem;
   checked: boolean;
+  writesPaused: boolean;
   onToggle: (id: string) => void;
 }) {
   const isRoutine = item.kind === "routine";
@@ -85,7 +200,7 @@ function ScheduleCard({
   const detail = item.cadence;
 
   return (
-    <article className={`schedule-card ${checked ? "opacity-70" : ""} ${disabled ? "opacity-50" : ""}`}>
+    <article data-schedule-id={item.id} data-source="schedule" className={`schedule-card ${checked ? "opacity-70" : ""} ${disabled ? "opacity-50" : ""}`}>
       <div className="flex items-start gap-1.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-3">
@@ -93,6 +208,7 @@ function ScheduleCard({
             {title}
           </div>
           <p className="mt-2 flex items-center gap-2 text-xs font-medium leading-4">
+            <span className="font-medium text-accent-collaboration">Your schedule</span>
             <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
             <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>
               {isRoutine ? "Routine" : "Once"}
@@ -101,7 +217,13 @@ function ScheduleCard({
             <span className="text-text-muted">• {detail}</span>
           </p>
         </div>
-        <CheckCircle checked={checked} onClick={() => onToggle(item.id)} title={item.title} disabled={disabled} />
+        <CheckCircle
+          checked={checked}
+          onClick={() => onToggle(item.id)}
+          title={item.title}
+          disabled={disabled}
+          blocked={writesPaused}
+        />
       </div>
     </article>
   );
@@ -141,7 +263,7 @@ function DayPill({ label, active, today }: { label: string; active: boolean; tod
 export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   const [schedule, setSchedule] = useState<ScheduleData>(() => {
     const base = initial ?? emptySchedule(todayKey());
-    return applyLocalAdds(base, readLocalAdds(base.date));
+    return mergeLocalAdds(base);
   });
   const [tab, setTab] = useState<Tab>("all");
   const [completed, setCompleted] = useState<Set<string>>(() => new Set());
@@ -149,27 +271,92 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const [loops, setLoops] = useState<LoopProjection[]>([]);
+  const [monitors, setMonitors] = useState<MonitorProjection[]>([]);
+  const [loopsError, setLoopsError] = useState<string | null>(null);
+  const [monitorsError, setMonitorsError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ state: string; writesPaused: boolean } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+
+    const migrateCompletions = async (loaded: ScheduleData) => {
+      const byLegacy = new Map<string, ScheduleItemWithClient>();
+      const byId = new Map<string, ScheduleItemWithClient>();
+      for (const item of loaded.items as ScheduleItemWithClient[]) {
+        byId.set(item.id, item);
+        if (item.clientId) byLegacy.set(item.clientId, item);
+      }
+      const migrated: string[] = [];
+      await migrateLocalCompletionsToStore(loaded.date, async ({ id, date }) => {
+        const target = byLegacy.get(id) ?? byId.get(id);
+        if (!target) return true; // no matching entry on this date
+        const result = await patchCompletion({
+          id: target.id,
+          date,
+          value: true,
+          expectedUpdatedAt: target.updatedAt,
+        });
+        if (result.ok) migrated.push(target.id);
+        return result.ok;
+      });
+      if (migrated.length > 0 && !cancelled) {
+        setCompleted((previous) => new Set([...previous, ...migrated]));
+      }
+    };
+
     const load = async () => {
+      let loaded: (ScheduleData & { recovery?: { state: string; writesPaused: boolean } }) | null = null;
       try {
         const response = await fetch("/my/api/schedule");
         const payload = await response.json();
         if (!response.ok || !payload?.success || !payload?.data) {
           throw new Error(payload?.error || `Request failed with ${response.status}`);
         }
+        loaded = payload.data as ScheduleData & { recovery?: { state: string; writesPaused: boolean } };
         if (!cancelled) {
-          const loaded = payload.data as ScheduleData;
-          setSchedule(applyLocalAdds(loaded, readLocalAdds(loaded.date)));
+          setSchedule(mergeLocalAdds(loaded));
+          setCompleted(new Set(loaded.items.filter((item) => item.completed).map((item) => item.id)));
+          setRecovery(loaded.recovery ?? null);
           setError(null);
         }
       } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+          setCompleted(new Set(readLocalCompleted(schedule.date)));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
+
+      if (cancelled) return;
+      // Domain-1 migrations only; domains 2 and 3 are projections, never stored.
+      await migrateLocalAddsToStore(postScheduleAdd);
+      if (loaded) await migrateCompletions(loaded);
+      if (cancelled) return;
+
+      // Separate read-only domains, each fetched independently: a projection
+      // failure never hides the user's schedule.
+      const [loopResult, monitorResult] = await Promise.allSettled([
+        loadProjection<LoopProjection>("/my/api/loops", "loops"),
+        loadProjection<MonitorProjection>("/my/api/monitors", "monitors"),
+      ]);
+      if (cancelled) return;
+      if (loopResult.status === "fulfilled") {
+        setLoops(loopResult.value);
+        setLoopsError(null);
+      } else {
+        setLoopsError(loopResult.reason instanceof Error ? loopResult.reason.message : String(loopResult.reason));
+      }
+      if (monitorResult.status === "fulfilled") {
+        setMonitors(monitorResult.value);
+        setMonitorsError(null);
+      } else {
+        setMonitorsError(monitorResult.reason instanceof Error ? monitorResult.reason.message : String(monitorResult.reason));
+      }
     };
+
     void load();
     return () => { cancelled = true; };
   }, [reload]);
@@ -179,26 +366,53 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     if (message) setNotice(message);
   }, []);
 
-  useEffect(() => {
-    try {
-      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(`schedule:completed:${schedule.date}`) : null;
-      const ids = raw ? JSON.parse(raw) : [];
-      setCompleted(new Set(Array.isArray(ids) ? ids.map(String) : []));
-    } catch {
-      setCompleted(new Set());
-    }
-  }, [schedule.date]);
+  const writesPaused = recovery?.writesPaused === true;
 
   const toggleComplete = (id: string) => {
-    const next = new Set(completed);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setCompleted(next);
-    try {
-      localStorage.setItem(`schedule:completed:${schedule.date}`, JSON.stringify([...next]));
-    } catch {
-      // completion stays local to this view when storage is unavailable
+    if (writesPaused) {
+      setConflict("Schedule storage is read-only while recovery is unresolved. Completion was not saved.");
+      return;
     }
+    const item = schedule.items.find((candidate) => candidate.id === id);
+    if (!item || item.enabled === false) return;
+
+    const previousCompleted = new Set(completed);
+    const next = new Set(completed);
+    const value = !next.has(id);
+    if (value) next.add(id);
+    else next.delete(id);
+    setCompleted(next);
+    setConflict(null);
+
+    void patchCompletion({
+      id,
+      date: schedule.date,
+      value,
+      expectedUpdatedAt: item.updatedAt,
+    }).then((result) => {
+      if (result.ok) {
+        if (result.updatedAt) {
+          setSchedule((previous) => ({
+            ...previous,
+            items: previous.items.map((entry) =>
+              entry.id === id ? { ...entry, updatedAt: result.updatedAt, completed: value } : entry),
+          }));
+        }
+        return;
+      }
+
+      // Revert optimistic state — never leave a rejected toggle looking saved.
+      setCompleted(previousCompleted);
+      if (result.kind === "conflict") {
+        const current = result.current as { updatedAt?: unknown; title?: unknown } | undefined;
+        const title = typeof current?.title === "string" ? current.title : item.title;
+        setConflict(
+          `Conflict: "${title}" changed on the server. Your change was not saved. Reload to reconcile the latest state.`,
+        );
+        return;
+      }
+      setConflict(`Could not save completion: ${result.message}. Your change was not saved.`);
+    });
   };
 
   const visibleItems = useMemo(() => {
@@ -229,19 +443,41 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
             {schedule.countToday} today
           </span>
         </nav>
+        {recovery && recovery.state !== "ok" && (
+          <div className="mt-3 rounded-[16px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
+            {recovery.state === "recovered"
+              ? "Schedule storage was recovered from a backup. Review your entries before making changes."
+              : "Schedule storage is corrupt — writes are paused until it is resolved. Add, edit, and completion actions are unavailable."}
+          </div>
+        )}
         <div className="mt-1 flex items-center justify-between gap-3">
           <p className={eyebrow}>{headerDate(schedule.date)}</p>
-          <a
-            href="/my/projects?from=schedule-add"
-            aria-label="Add schedule item — choose a project"
-            title="Add schedule item — choose a project"
-            data-testid="schedule-add"
-            className="schedule-add fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-white shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:static md:ml-auto md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
-          >
-            <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
-            </svg>
-          </a>
+          {writesPaused ? (
+            <span
+              aria-label="Add schedule item unavailable while schedule storage is read-only"
+              title="Schedule writes are paused until recovery is resolved"
+              data-testid="schedule-add"
+              className="schedule-add fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex h-14 w-14 items-center justify-center rounded-[20px] bg-border text-text-muted shadow-none md:static md:ml-auto md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:ring-1 md:ring-border"
+              aria-disabled="true"
+              role="img"
+            >
+              <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
+              </svg>
+            </span>
+          ) : (
+            <a
+              href="/my/projects?from=schedule-add"
+              aria-label="Add schedule item — choose a project"
+              title="Add schedule item — choose a project"
+              data-testid="schedule-add"
+              className="schedule-add fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-white shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:static md:ml-auto md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
+            >
+              <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
+              </svg>
+            </a>
+          )}
         </div>
 
         {notice && (
@@ -250,11 +486,23 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
           </p>
         )}
 
+        <section aria-labelledby="schedule-your-heading" className="mt-5">
+          <div className="mb-3 flex items-baseline justify-between gap-3">
+            <h2 id="schedule-your-heading" className={eyebrow}>Your schedule</h2>
+            <span
+              data-testid="schedule-count"
+              className="text-xs font-medium tabular-nums text-text-muted"
+              aria-live="polite"
+            >
+              {schedule.countToday} today
+            </span>
+          </div>
+
         <div
           role="tablist"
           aria-label="Schedule filters"
           onKeyDown={handleTabKey}
-          className="relative mt-5 grid h-11 grid-cols-3 rounded-[14px] bg-shell p-1"
+          className="relative grid h-11 grid-cols-3 rounded-[14px] bg-shell p-1"
         >
           <span
             aria-hidden="true"
@@ -307,7 +555,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
           <div className="min-w-0">
             <section role="tabpanel" id="schedule-panel" aria-labelledby={`schedule-tab-${tab}`}>
               <div className="mb-3 flex items-baseline justify-between gap-3">
-                <h2 className={eyebrow}>Today</h2>
+                <h3 className={eyebrow}>Today</h3>
                 <span className="text-xs tabular-nums text-text-muted">{visibleItems.length} shown</span>
               </div>
 
@@ -324,11 +572,26 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 </div>
               )}
 
+              {conflict && (
+                <div className="mb-3 rounded-[16px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
+                  <p>{conflict}</p>
+                  <button
+                    type="button"
+                    onClick={() => { setConflict(null); setLoading(true); setReload((value) => value + 1); }}
+                    className="mt-2 rounded-sm border border-orange/40 px-2 py-0.5 text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    Reload schedule
+                  </button>
+                </div>
+              )}
+
               {!error && loading && <SkeletonCards />}
 
               {!error && !loading && visibleItems.length === 0 && (
                 <div className="rounded-[16px] border border-border bg-surface p-4 text-sm text-text-muted">
-                  Nothing scheduled for {longDate(schedule.date)}.
+                  {recovery?.state === "corrupt"
+                    ? "Schedule data is unavailable while storage recovery is unresolved."
+                    : `Nothing scheduled for ${longDate(schedule.date)}.`}
                 </div>
               )}
 
@@ -336,7 +599,12 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 <div className="space-y-3">
                   {visibleItems.map((item, index) => (
                     <div key={item.id} className="schedule-reveal" style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}>
-                      <ScheduleCard item={item} checked={completed.has(item.id)} onToggle={toggleComplete} />
+                      <ScheduleCard
+                        item={item}
+                        checked={completed.has(item.id)}
+                        writesPaused={writesPaused}
+                        onToggle={toggleComplete}
+                      />
                     </div>
                   ))}
                 </div>
@@ -345,14 +613,18 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
             <section className="mt-7" aria-labelledby="schedule-routines-heading">
               <div className="mb-3 flex items-center justify-between gap-3">
-                <h2 id="schedule-routines-heading" className={eyebrow}>Your routines</h2>
+                <h3 id="schedule-routines-heading" className={eyebrow}>Your routines</h3>
                 <a href="/my/sessions" className="text-xs font-medium text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
                   Manage
                 </a>
               </div>
 
               {schedule.routines.length === 0 ? (
-                <p className="text-sm text-text-muted">No recurring jobs yet.</p>
+                <p className="text-sm text-text-muted">
+                  {recovery?.state === "corrupt"
+                    ? "Routines are unavailable while storage recovery is unresolved."
+                    : "No recurring jobs yet."}
+                </p>
               ) : (
                 <div className="space-y-3">
                   {schedule.routines.map((routine) => {
@@ -360,7 +632,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                     const titleClass = `text-[15px] font-semibold leading-5${disabled ? " text-text-muted" : ""}`;
                     const detail = routine.endsOn ? `${routine.cadence} · Ends ${shortDate(routine.endsOn)}` : routine.cadence;
                     return (
-                      <article key={routine.id} className={`schedule-card ${disabled ? "opacity-50" : ""}`}>
+                      <article key={routine.id} data-schedule-id={routine.id} data-source="schedule" className={`schedule-card ${disabled ? "opacity-50" : ""}`}>
                         <div className="flex items-start justify-between gap-4">
                           <div className="min-w-0">
                             {routine.href ? (
@@ -389,6 +661,69 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
             </section>
           </div>
         </div>
+        </section>
+
+        {/* Domain 2: read-only Claude loops. Never merged into the schedule. */}
+            <section className="mt-7" aria-labelledby="schedule-loops-heading">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 id="schedule-loops-heading" className={eyebrow}>Claude loops</h2>
+                <span data-testid="loops-count" className="text-xs tabular-nums text-text-muted" aria-live="polite">{loops.length}</span>
+              </div>
+              <p className="mb-3 text-xs text-text-muted">Read-only · Claude session memory, not saved to your schedule.</p>
+              {loops.length === 0 ? (
+                <p className="text-sm text-text-muted">No active Claude loops.</p>
+              ) : (
+                <div className="space-y-3">
+                  {loops.map((loop) => (
+                    <article key={loop.id} data-schedule-id={loop.id} data-source={loop.source} data-readonly="true" className="schedule-card">
+                      <div className="flex items-baseline gap-3">
+                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{loop.time}</time>
+                        <span className="truncate text-[15px] font-semibold leading-5">{loop.title}</span>
+                      </div>
+                      <p className="mt-2 text-xs text-text-muted">
+                        <span className="font-medium text-accent-collaboration">Claude loop</span> · Read-only · {loop.cadence} · <span className="font-code">{loop.cron}</span> · Session {loop.sessionName}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+              {loopsError && (
+                <p className="mt-2 text-xs text-orange" role="status">
+                  Could not load Claude loops: {loopsError}. Your schedule is still available.
+                </p>
+              )}
+            </section>
+
+            {/* Domain 3: read-only Claude monitors. Never merged into the schedule. */}
+            <section className="mt-7" aria-labelledby="schedule-monitors-heading">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 id="schedule-monitors-heading" className={eyebrow}>Monitors</h2>
+                <span data-testid="monitors-count" className="text-xs tabular-nums text-text-muted" aria-live="polite">{monitors.length}</span>
+              </div>
+              <p className="mb-3 text-xs text-text-muted">Read-only · Claude session memory, not saved to your schedule.</p>
+              {monitors.length === 0 ? (
+                <p className="text-sm text-text-muted">No active monitors.</p>
+              ) : (
+                <div className="space-y-3">
+                  {monitors.map((monitor) => (
+                    <article key={monitor.id} data-schedule-id={monitor.id} data-source={monitor.source} data-readonly="true" className="schedule-card">
+                      <div className="flex items-baseline gap-3">
+                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{monitor.time}</time>
+                        <span className="truncate text-[15px] font-semibold leading-5">{monitor.title}</span>
+                      </div>
+                      <p className="mt-2 text-xs text-text-muted">
+                        <span className="font-medium text-orange">Monitor</span> · Read-only · Session {monitor.sessionName}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              )}
+              {monitorsError && (
+                <p className="mt-2 text-xs text-orange" role="status">
+                  Could not load monitors: {monitorsError}. Your schedule is still available.
+                </p>
+              )}
+        </section>
       </main>
     </>
   );

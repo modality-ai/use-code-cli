@@ -215,8 +215,9 @@ use-code-cli pty-input <jobId> 'y\r'
 Attach to a detached PTY job and drive it from the current terminal:
 
 ```bash
-use-code-cli project-ps <jobId> --attach
-use-code-cli project ps <jobId> --attach   # same command via argv normalization
+use-code-cli ps <jobId> --attach
+use-code-cli project-ps <jobId> --attach   # deprecated alias
+use-code-cli project ps <jobId> --attach    # deprecated alias (argv-normalized)
 ```
 
 Attach is an **ANSI-preserving, push-based raw stream**: escape sequences, colors, cursor movement, and full-screen redraws are written verbatim to stdout, so full-screen TUIs such as Vim work. A long-lived `subscribe` request on the existing per-job control socket delivers newline-delimited JSON byte frames as soon as PTY data arrives, so the raw path has no 500 ms poll timer. The one-shot `stream` request remains the capability probe and compatibility path. The local stdout size is sent to the job before streaming and again on every `SIGWINCH`, using Bun's `proc.terminal.resize(cols, rows)`. Press **double Ctrl-]** (two `0x1d` taps within 400 ms) to detach locally; a single Ctrl-] is forwarded to the job, so Vim tag jumps still work. The job keeps running after detach. When the job exits, the attach loop ends with a short message. `--attach` requires an interactive TTY on stdin and cannot be combined with `--stop`. If the runtime cannot resize the PTY, attach fails with a clear error instead of streaming at the wrong size.
@@ -227,7 +228,7 @@ The raw replay window is bounded to 2 MB per live job. If the client cursor fall
 
 `use-code-cli project-run --detach <command>` starts a detached PTY host process that owns the terminal and its control socket. Interactive programs such as `top` keep running and can be inspected with `pty-screen` and driven with `pty-input`; the host exits when the command exits.
 
-List jobs with `use-code-cli project-ps`. Stop one by its exact job id with `use-code-cli project-ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). There is no top-level `ps` command; nested `project ps ...` forms are rewritten to `project-ps ...` by argv normalization.
+List jobs with `use-code-cli ps`. Stop one by its exact job id with `use-code-cli ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). `project-ps` and nested `project ps ...` remain supported deprecated aliases; argv normalization rewrites `project ps ...` to the top-level `ps` command.
 
 ## PTY benchmark
 
