@@ -92,9 +92,9 @@ export default function PasskeyApp({ initial }: PasskeyAppProps = {}) {
 
   return (
     <div className="max-w-3xl mx-auto my-6 p-4">
-      <h1 className="text-2xl font-semibold font-display mb-md">Passkey Login</h1>
-      <p className="text-text-muted mb-md">Register or sign in with a passkey (WebAuthn).</p>
-      <div className="flex gap-2 mb-md">
+      <h1 className="text-2xl font-semibold font-display mb-4">Passkey Login</h1>
+      <p className="text-text-muted mb-4">Register or sign in with a passkey (WebAuthn).</p>
+      <div className="flex gap-2 mb-4">
         {!hasCredentials && !loggedIn && (
           <button onClick={register} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold">Register</button>
         )}

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schedulerCommand } from "../scheduler";
-import { entryFromLegacyAdd, scheduleStorePath } from "../../../lib/schedule-store";
+import { entryFromLegacyAdd, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/schedule-store";
 
 const testHome = mkdtempSync(join(tmpdir(), "scheduler-cmd-"));
 const originalHome = process.env.HOME;
@@ -42,6 +42,12 @@ function seed(entries = [entryFromLegacyAdd(legacy() as any)]) {
   }, null, 2));
 }
 
+function trashed(clientId = "trashed", title = "Old") {
+  const entry = entryFromLegacyAdd(legacy(clientId, title) as any);
+  entry.deletedAt = entry.updatedAt;
+  return entry;
+}
+
 beforeEach(() => {
   rmSync(stateDir, { recursive: true, force: true });
 });
@@ -72,9 +78,11 @@ describe("scheduler command (domain 1)", () => {
     expect(result.success).toBe(true);
     expect(result.data.deleted).toBe(true);
 
-    const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
-    expect(raw.entries[0].deletedAt).toBeTruthy();
-    expect(raw.entries[0].updatedAt).toBe(raw.entries[0].deletedAt);
+    const activeRaw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    const trashRaw = JSON.parse(readFileSync(scheduleTrashStorePath(), "utf8"));
+    expect(activeRaw.entries).toHaveLength(0);
+    expect(trashRaw.entries[0].deletedAt).toBeTruthy();
+    expect(trashRaw.entries[0].updatedAt).toBe(trashRaw.entries[0].deletedAt);
   });
 
   it("returns not found for a missing id", async () => {
@@ -115,4 +123,116 @@ describe("scheduler command (domain 1)", () => {
     expect(result.success).toBe(false);
     expect(result.message.toLowerCase()).toContain("corrupt");
   });
+
+  it("lists trashed entries with --list-trash and --trash alias", async () => {
+    const old = trashed();
+    seed([old, entryFromLegacyAdd(legacy("active", "Current") as any)]);
+
+    const list = await schedulerCommand.execute({ "list-trash": true } as any);
+    expect(list.success).toBe(true);
+    expect(list.data.count).toBe(1);
+    expect(list.data.entries[0].id).toBe(old.id);
+
+    const alias = await schedulerCommand.execute({ trash: true } as any);
+    expect(alias.data.count).toBe(1);
+  });
+
+  it("restores a trashed entry and preserves its fields", async () => {
+    const old = trashed("restore-1", "Restore me");
+    old.completions["2026-11-22"] = { at: "2026-11-22T10:00:00.000Z", by: "web" };
+    seed([old]);
+
+    const result = await schedulerCommand.execute({ restore: old.id } as any);
+    expect(result.success).toBe(true);
+    expect(result.data.restored).toBe(true);
+    expect(result.data.entry.deletedAt).toBeNull();
+    expect(result.data.entry.clientId).toBe("restore-1");
+    expect(result.data.entry.completions["2026-11-22"].by).toBe("web");
+
+    const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    expect(raw.entries[0].deletedAt).toBeNull();
+  });
+
+  it("rejects restore for missing ids and stale tokens", async () => {
+    seed();
+    const missing = await schedulerCommand.execute({ restore: "missing" } as any);
+    expect(missing.success).toBe(false);
+    expect(missing.message).toContain("not found");
+
+    const old = trashed();
+    seed([old]);
+    const stale = await schedulerCommand.execute({
+      restore: old.id,
+      "updated-at": "2020-01-01T00:00:00.000Z",
+    } as any);
+    expect(stale.success).toBe(false);
+    expect(stale.message.toLowerCase()).toContain("updated");
+    expect(stale.data.current.id).toBe(old.id);
+  });
+
+  it("permanently deletes one trashed entry after a token check", async () => {
+    const old = trashed("perm-1");
+    const active = entryFromLegacyAdd(legacy("keep", "Keep") as any);
+    seed([old, active]);
+
+    const missing = await schedulerCommand.execute({ "delete-permanent": active.id } as any);
+    expect(missing.success).toBe(false);
+    expect(missing.message).toContain("not found");
+
+    const stale = await schedulerCommand.execute({
+      "delete-permanent": old.id,
+      "updated-at": "2020-01-01T00:00:00.000Z",
+    } as any);
+    expect(stale.success).toBe(false);
+    expect(stale.data.current.id).toBe(old.id);
+
+    const result = await schedulerCommand.execute({ "delete-permanent": old.id } as any);
+    expect(result.success).toBe(true);
+    expect(result.data.permanent).toBe(true);
+    const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    expect(raw.entries.map((entry: { id: string }) => entry.id)).toEqual([active.id]);
+  });
+
+  it("empties trash and is idempotent", async () => {
+    seed([trashed("t1"), trashed("t2"), entryFromLegacyAdd(legacy("keep", "Keep") as any)]);
+
+    const first = await schedulerCommand.execute({ "empty-trash": true } as any);
+    expect(first.success).toBe(true);
+    expect(first.data.removed).toBe(2);
+
+    const second = await schedulerCommand.execute({ "empty-trash": true } as any);
+    expect(second.data.removed).toBe(0);
+    expect(readScheduleStoreCount()).toBe(1);
+  });
+
+  it("rejects multiple action flags", async () => {
+    seed();
+    const result = await schedulerCommand.execute({ delete: "a", "empty-trash": true } as any);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("one action");
+  });
+
+  it("reports corrupt store for trash actions", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(scheduleStorePath(), "{ broken");
+    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleTrashStorePath(), "{ broken");
+    writeFileSync(`${scheduleTrashStorePath()}.bak`, "{ also broken");
+
+    for (const args of [
+      { "list-trash": true },
+      { restore: "sched-1" },
+      { "delete-permanent": "sched-1" },
+      { "empty-trash": true },
+    ]) {
+      const result = await schedulerCommand.execute(args as any);
+      expect(result.success).toBe(false);
+      expect(result.message.toLowerCase()).toContain("corrupt");
+    }
+  });
 });
+
+function readScheduleStoreCount() {
+  const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8")) as { entries: unknown[] };
+  return raw.entries.length;
+}

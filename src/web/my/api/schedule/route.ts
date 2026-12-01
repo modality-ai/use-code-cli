@@ -1,11 +1,16 @@
 import { buildScheduleData } from "../../../../lib/schedule";
 import {
+  deleteEntryPermanentlyFromTrash,
+  emptyTrashStore,
   entryFromLegacyAdd,
   findByClientId,
   isScheduleEntry,
   isScheduleSaved,
-  mutateScheduleStore,
-  readScheduleStore,
+  moveEntryToTrash,
+  mutateActiveScheduleStore,
+  readActiveScheduleStore,
+  readTrashScheduleStore,
+  restoreEntryFromTrash,
   ScheduleStoreCorruptError,
   serverTimeZone,
 } from "../../../../lib/schedule-store";
@@ -21,6 +26,11 @@ function err(error: unknown, status = 500): Response {
   );
 }
 
+function storeError(error: unknown): Response {
+  if (error instanceof ScheduleStoreCorruptError) return err(error, 503);
+  return err(error);
+}
+
 function readDate(request: Request): Date {
   const value = new URL(request.url).searchParams.get("date");
   if (!value) return new Date();
@@ -28,8 +38,8 @@ function readDate(request: Request): Date {
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
 
-function schedulePayload(request: Request) {
-  const store = readScheduleStore();
+async function schedulePayload(request: Request) {
+  const store = await readActiveScheduleStore();
   return {
     ...buildScheduleData(store.entries, readDate(request)),
     recovery: store.recovery,
@@ -40,6 +50,7 @@ interface SchedulePatch {
   title?: string;
   enabled?: boolean;
   completed?: { date: string; value: boolean };
+  restore?: true;
 }
 
 function validatePatch(patch: unknown): SchedulePatch | null {
@@ -63,6 +74,11 @@ function validatePatch(patch: unknown): SchedulePatch | null {
     if (typeof value !== "boolean") return null;
     out.completed = { date, value };
   }
+  if ("restore" in record) {
+    if (record.restore !== true) return null;
+    out.restore = true;
+  }
+  if (out.restore && Object.keys(out).length > 1) return null;
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -70,9 +86,32 @@ function validatePatch(patch: unknown): SchedulePatch | null {
 // /my/api/monitors so no single response merges the three domains.
 export async function GET(request: Request): Promise<Response> {
   try {
-    return json({ success: true, data: schedulePayload(request) });
+    const params = new URL(request.url).searchParams;
+    const id = params.get("id");
+    if (id) {
+      const includeTrashed = params.get("includeTrashed") === "1";
+      const store = includeTrashed
+        ? await readTrashScheduleStore()
+        : await readActiveScheduleStore();
+      const entry = store.entries.find((candidate) =>
+        candidate.id === id &&
+        (includeTrashed ? candidate.deletedAt !== null : candidate.deletedAt === null));
+      if (!entry) return json({ success: false, error: "not found" }, 404);
+      return json({ success: true, data: { entry, recovery: store.recovery } });
+    }
+    if (params.get("trash") === "1") {
+      const store = await readTrashScheduleStore();
+      const entries = store.entries.filter((entry) => entry.deletedAt !== null);
+      return json({ success: true, data: { entries, count: entries.length, recovery: store.recovery } });
+    }
+    if (params.get("all") === "1") {
+      const store = await readActiveScheduleStore();
+      const entries = store.entries.filter((entry) => entry.deletedAt === null);
+      return json({ success: true, data: { entries, count: entries.length, recovery: store.recovery } });
+    }
+    return json({ success: true, data: await schedulePayload(request) });
   } catch (error) {
-    return err(error);
+    return storeError(error);
   }
 }
 
@@ -93,9 +132,10 @@ export async function POST(request: Request): Promise<Response> {
       ? entryFromLegacyAdd(body, timeZone)
       : null;
   if (!entry) return json({ success: false, error: "invalid schedule entry" }, 400);
+  if (entry.deletedAt !== null) return json({ success: false, error: "invalid schedule entry" }, 400);
 
   try {
-    const result = await mutateScheduleStore((entries) => {
+    const result = await mutateActiveScheduleStore((entries) => {
       const existing = findByClientId(entries, entry.clientId);
       if (existing) {
         return { status: 200 as const, entry: existing, created: false };
@@ -110,8 +150,7 @@ export async function POST(request: Request): Promise<Response> {
     });
     return json({ success: true, data: result.entry, created: result.created }, result.status);
   } catch (error) {
-    if (error instanceof ScheduleStoreCorruptError) return err(error, 503);
-    return err(error);
+    return storeError(error);
   }
 }
 
@@ -131,57 +170,64 @@ export async function PATCH(request: Request): Promise<Response> {
   if (!patch) return json({ success: false, error: "invalid patch" }, 400);
 
   try {
-    const result = await mutateScheduleStore((entries) => {
-      const entry = entries.find((candidate) => candidate.id === id && candidate.deletedAt === null);
-      if (!entry) return { type: "not-found" as const };
-      if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
-      if (typeof patch.title === "string") entry.title = patch.title;
-      if (typeof patch.enabled === "boolean") entry.enabled = patch.enabled;
-      const completion = patch.completed;
-      if (completion) {
-        if (completion.value) {
-          entry.completions[completion.date] = { at: new Date().toISOString(), by: "web" };
-        } else {
-          delete entry.completions[completion.date];
+    const result = patch.restore
+      ? await restoreEntryFromTrash(id, expectedUpdatedAt)
+      : await mutateActiveScheduleStore((entries) => {
+        const entry = entries.find((candidate) => candidate.id === id && candidate.deletedAt === null);
+        if (!entry) return { type: "not-found" as const };
+        if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
+        if (typeof patch.title === "string") entry.title = patch.title;
+        if (typeof patch.enabled === "boolean") entry.enabled = patch.enabled;
+        const completion = patch.completed;
+        if (completion) {
+          if (completion.value) {
+            entry.completions[completion.date] = { at: new Date().toISOString(), by: "web" };
+          } else {
+            delete entry.completions[completion.date];
+          }
         }
-      }
-      entry.updatedAt = new Date().toISOString();
-      return { type: "ok" as const, entry };
-    });
+        entry.updatedAt = new Date().toISOString();
+        return { type: "ok" as const, entry };
+      });
     if (result.type === "not-found") return json({ success: false, error: "not found" }, 404);
     if (result.type === "conflict") {
       return json({ success: false, error: "conflict", data: result.entry }, 409);
     }
     return json({ success: true, data: result.entry });
   } catch (error) {
-    if (error instanceof ScheduleStoreCorruptError) return err(error, 503);
-    return err(error);
+    return storeError(error);
   }
 }
 
 export async function DELETE(request: Request): Promise<Response> {
-  const url = new URL(request.url);
-  const id = url.searchParams.get("id");
-  const expectedUpdatedAt = url.searchParams.get("expectedUpdatedAt") ?? "";
-  if (!id) return json({ success: false, error: "missing id" }, 400);
-  if (!expectedUpdatedAt) return json({ success: false, error: "missing expectedUpdatedAt" }, 400);
-
+  const params = new URL(request.url).searchParams;
   try {
-    const result = await mutateScheduleStore((entries) => {
-      const entry = entries.find((candidate) => candidate.id === id && candidate.deletedAt === null);
-      if (!entry) return { type: "not-found" as const };
-      if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
-      entry.deletedAt = new Date().toISOString();
-      entry.updatedAt = entry.deletedAt;
-      return { type: "ok" as const, entry };
-    });
+    if (params.get("trash") === "1") {
+      const removed = await emptyTrashStore();
+      return json({ success: true, data: { removed } });
+    }
+
+    const id = params.get("id");
+    const expectedUpdatedAt = params.get("expectedUpdatedAt") ?? "";
+    if (!id) return json({ success: false, error: "missing id" }, 400);
+    if (!expectedUpdatedAt) return json({ success: false, error: "missing expectedUpdatedAt" }, 400);
+
+    if (params.get("permanent") === "1") {
+      const result = await deleteEntryPermanentlyFromTrash(id, expectedUpdatedAt);
+      if (result.type === "not-found") return json({ success: false, error: "not found" }, 404);
+      if (result.type === "conflict") {
+        return json({ success: false, error: "conflict", data: result.entry }, 409);
+      }
+      return json({ success: true, data: { removed: true, id } });
+    }
+
+    const result = await moveEntryToTrash(id, expectedUpdatedAt);
     if (result.type === "not-found") return json({ success: false, error: "not found" }, 404);
     if (result.type === "conflict") {
       return json({ success: false, error: "conflict", data: result.entry }, 409);
     }
     return json({ success: true, data: { removed: true, id } });
   } catch (error) {
-    if (error instanceof ScheduleStoreCorruptError) return err(error, 503);
-    return err(error);
+    return storeError(error);
   }
 }

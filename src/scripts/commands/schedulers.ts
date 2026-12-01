@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "modality-cli-kit";
 import { loadTasks } from "../../runner/scheduler";
+import { cronTime } from "../../lib/cron";
 import { readScheduleStore, type ScheduleEntry } from "../../lib/schedule-store";
 import { scan } from "../scheduler-tasks/second";
 
@@ -12,11 +13,11 @@ const SchedulersArgsSchema = z.object({
 
 type SchedulersArgs = z.infer<typeof SchedulersArgsSchema>;
 
-function recurrenceLabel(entry: ScheduleEntry): string {
-  if (entry.recurrence.type === "once") {
-    return entry.onceAt ? `${entry.onceAt.date} ${entry.onceAt.time}` : "once";
+function timingLabel(entry: ScheduleEntry): string {
+  if (entry.timing.kind === "once") {
+    return entry.endsOn ? `${entry.endsOn} ${cronTime(entry.timing.cron)}` : "once";
   }
-  return entry.recurrence.cron;
+  return entry.timing.cron;
 }
 
 function scheduleEntryRow(entry: ScheduleEntry): string[] {
@@ -24,7 +25,7 @@ function scheduleEntryRow(entry: ScheduleEntry): string[] {
     entry.id,
     entry.title,
     entry.project,
-    recurrenceLabel(entry),
+    timingLabel(entry),
     entry.enabled ? "enabled" : "disabled",
     entry.updatedAt,
   ];

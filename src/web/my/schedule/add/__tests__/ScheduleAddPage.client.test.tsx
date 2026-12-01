@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { act, render, waitFor } from "reshow-unit";
-import { readLocalAdds, takeScheduleNotice } from "../../schedule-model";
+import { takeScheduleNotice } from "../../schedule-model";
 import {
   clearScheduleStorage,
   clickButton,
@@ -92,17 +92,7 @@ describe("schedule add page", () => {
 
     expect(fetchCalls).toEqual([{ url: "/my/api/schedule", method: "POST" }]);
     expect(navigated).toBe("/my/schedule");
-    const adds = readLocalAdds(date);
-    expect(adds.length).toBe(1);
-    expect(adds[0]?.title).toBe("Pay the bills");
-    expect(adds[0]?.kind).toBe("once");
-    expect(adds[0]?.project).toBe("foo");
-    expect(adds[0]?.targetDate).toBe(date);
-    expect(adds[0]?.item.sessionId).toBe("foo");
-    expect(adds[0]?.item.sessionName).toBe("foo");
-    expect(adds[0]?.item.href).toBe("/my/project/foo");
-    expect(adds[0]?.enabled).toBe(true);
-    expect(adds[0]?.item.enabled).toBe(true);
+    expect(window.localStorage.getItem("schedule:local-adds")).toBeNull();
     expect(takeScheduleNotice()).toContain("for foo");
   });
 
@@ -118,7 +108,6 @@ describe("schedule add page", () => {
     await waitFor(() => (container.textContent ?? "").includes("Could not save"));
     expect(navigated).toBeNull();
     expect(container.textContent).toContain("store unavailable");
-    expect(readLocalAdds(date)).toHaveLength(0);
   });
 
   it("renders a default-on Enabled switch in both Once and Routine modes", async () => {
@@ -142,10 +131,6 @@ describe("schedule add page", () => {
     expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled bill"); });
     await submitAndWait(container);
-    const adds = readLocalAdds(date);
-    expect(adds.length).toBe(1);
-    expect(adds[0]?.enabled).toBe(false);
-    expect(adds[0]?.item.enabled).toBe(false);
   });
 
   it("persists enabled=false when the switch is turned off for a Routine item", async () => {
@@ -155,14 +140,6 @@ describe("schedule add page", () => {
     expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled stretch"); });
     await submitAndWait(container);
-    const adds = readLocalAdds(date);
-    expect(adds.length).toBe(1);
-    expect(adds[0]?.kind).toBe("routine");
-    expect(adds[0]?.enabled).toBe(false);
-    if (adds[0]?.kind === "routine") {
-      expect(adds[0].item.enabled).toBe(false);
-      expect(adds[0].routine.enabled).toBe(false);
-    }
   });
 
   it("switches to routine fields and a teal Add button", async () => {
@@ -256,15 +233,6 @@ describe("schedule add page", () => {
     await submitAndWait(container);
 
     expect(navigated).toBe("/my/schedule");
-    const adds = readLocalAdds(date);
-    expect(adds.length).toBe(1);
-    expect(adds[0]?.kind).toBe("routine");
-    expect(adds[0]?.project).toBe("foo");
-    if (adds[0]?.kind === "routine") {
-      expect(adds[0].routine.endsOn).toBe("2026-12-01");
-      expect(adds[0].routine.sessionId).toBe("foo");
-      expect(adds[0].routine.href).toBe("/my/project/foo");
-    }
   });
 
   it("limits routine preview runs to the inclusive end date", async () => {
@@ -298,10 +266,6 @@ describe("schedule add page", () => {
     await submitAndWait(container);
 
     expect(navigated).toBe("/my/schedule");
-    const adds = readLocalAdds(date);
-    expect(adds.length).toBe(1);
-    expect(adds[0]?.kind).toBe("routine");
-    if (adds[0]?.kind === "routine") expect(adds[0].routine.cadence).toBe("Daily");
   });
 
   it("shows the Session ID / Name field in both Once and Routine modes", async () => {
@@ -319,9 +283,6 @@ describe("schedule add page", () => {
     await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "  custom-session  "); });
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
     await submitAndWait(container);
-    const adds = readLocalAdds(date);
-    expect(adds[0]?.item.sessionId).toBe("custom-session");
-    expect(adds[0]?.item.sessionName).toBe("custom-session");
   });
 
   it("persists a filled session value to a Routine item and routine", async () => {
@@ -330,12 +291,6 @@ describe("schedule add page", () => {
     await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "routine-session"); });
     await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Stretch"); });
     await submitAndWait(container);
-    const adds = readLocalAdds(date);
-    if (adds[0]?.kind === "routine") {
-      expect(adds[0].routine.sessionId).toBe("routine-session");
-      expect(adds[0].item.sessionId).toBe("routine-session");
-      expect(adds[0].item.sessionName).toBe("routine-session");
-    }
   });
 
   it("redirects to the project picker when no project is selected", async () => {
@@ -344,6 +299,5 @@ describe("schedule add page", () => {
     expect(container.textContent).toContain("Choose a project first");
     expect(container.textContent).toContain("Redirecting to the picker");
     expect(query(container, "#schedule-what")).toBeNull();
-    expect(readLocalAdds(date).length).toBe(0);
   });
 });

@@ -1,9 +1,12 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { cronTime, cronWeekdays } from "../../../lib/cron";
+import { cadenceForDays } from "../../../lib/schedule";
 import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
 import {
   DAY_LETTERS,
+  dateKey,
   headerDate,
   longDate,
   parseDate,
@@ -13,34 +16,12 @@ import {
   WEEKDAYS,
 } from "../../../lib/schedule-date";
 import {
-  applyLocalAdds,
   eyebrow,
   emptySchedule,
-  migrateLocalAddsToStore,
-  migrateLocalCompletionsToStore,
-  readLocalAdds,
   takeScheduleNotice,
   type ScheduleData,
   type ScheduleItem,
-  type ScheduleSaved,
 } from "./schedule-model";
-
-interface ScheduleItemWithClient extends ScheduleItem {
-  clientId?: string | null;
-}
-
-async function postScheduleAdd(add: ScheduleSaved): Promise<boolean> {
-  try {
-    const response = await fetch("/my/api/schedule", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(add),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
 
 type PatchResult =
   | { ok: true; updatedAt?: string }
@@ -94,30 +75,19 @@ async function loadProjection<T>(url: string, key: "loops" | "monitors"): Promis
   return Array.isArray(rows) ? (rows as T[]) : [];
 }
 
-function readLocalCompleted(date: string): string[] {
-  try {
-    const raw = typeof window === "undefined"
-      ? null
-      : window.localStorage.getItem(`schedule:completed:${date}`);
-    const ids = raw ? JSON.parse(raw) : [];
-    return Array.isArray(ids) ? ids.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-// Domain-1 overlay only: hide legacy adds the server already knows about
-// (matched by clientId) so migration never shows the same entry twice.
-function mergeLocalAdds(data: ScheduleData): ScheduleData {
-  const known = new Set(
-    data.items
-      .map((item) => (item as ScheduleItemWithClient).clientId)
-      .filter((id): id is string => Boolean(id)),
-  );
-  return applyLocalAdds(data, readLocalAdds(data.date).filter((add) => !known.has(add.id)));
-}
-
 type Tab = "all" | "once" | "routines";
+
+type ViewMode = "day" | "all";
+
+interface AllScheduleEntry {
+  id: string;
+  title: string;
+  href: string;
+  enabled: boolean;
+  endsOn: string | null;
+  timing: { kind: "once" | "routine"; cron: string; timeZone: string };
+  updatedAt: string;
+}
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "all", label: "All" },
@@ -190,12 +160,11 @@ function ScheduleCard({
   const isRoutine = item.kind === "routine";
   const disabled = item.enabled === false;
   const titleClass = `truncate text-[15px] font-semibold leading-5 ${checked ? "line-through decoration-border" : ""}`;
-  const title = item.href ? (
-    <a href={item.href} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
+  const detailHref = `/my/schedule/${encodeURIComponent(item.id)}`;
+  const title = (
+    <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
       {item.title}
     </a>
-  ) : (
-    <span className={titleClass}>{item.title}</span>
   );
   const detail = item.cadence;
 
@@ -225,6 +194,58 @@ function ScheduleCard({
           blocked={writesPaused}
         />
       </div>
+    </article>
+  );
+}
+
+function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
+  return [...entries].sort((a, b) => {
+    if (a.endsOn && b.endsOn) {
+      const byEnd = a.endsOn.localeCompare(b.endsOn);
+      if (byEnd !== 0) return byEnd;
+    } else if (a.endsOn) {
+      return -1;
+    } else if (b.endsOn) {
+      return 1;
+    }
+    const byTime = cronTime(a.timing.cron).localeCompare(cronTime(b.timing.cron));
+    if (byTime !== 0) return byTime;
+    return a.title.localeCompare(b.title);
+  });
+}
+
+function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
+  const isRoutine = entry.timing.kind === "routine";
+  const disabled = entry.enabled === false;
+  const time = cronTime(entry.timing.cron);
+  const cadence = isRoutine ? cadenceForDays(cronWeekdays(entry.timing.cron), true) : "One-time";
+  const detailHref = `/my/schedule/${encodeURIComponent(entry.id)}`;
+
+  return (
+    <article
+      data-schedule-id={entry.id}
+      data-source="schedule"
+      data-readonly="true"
+      data-testid="schedule-all-entry"
+      className={`schedule-card ${disabled ? "opacity-50" : ""}`}
+    >
+      <div className="flex items-baseline gap-3">
+        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{time}</time>
+        <a
+          href={detailHref}
+          className="truncate text-[15px] font-semibold leading-5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          {entry.title}
+        </a>
+      </div>
+      <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium leading-4">
+        <span className="font-medium text-accent-collaboration">Your schedule</span>
+        <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
+        <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>{isRoutine ? "Routine" : "Once"}</span>
+        <span className="text-text-muted">• {cadence}</span>
+        <span className="text-text-muted">• {disabled ? "Disabled" : "Enabled"}</span>
+        {entry.endsOn && <span className="text-text-muted">• Ends {shortDate(entry.endsOn)}</span>}
+      </p>
     </article>
   );
 }
@@ -260,14 +281,28 @@ function DayPill({ label, active, today }: { label: string; active: boolean; tod
   );
 }
 
+function readDateParam(): string | null {
+  if (typeof window === "undefined") return null;
+  const value = new URLSearchParams(window.location.search).get("date");
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  return dateKey(parseDate(value)) === value ? value : null;
+}
+
+function readViewParam(): ViewMode {
+  if (typeof window === "undefined") return "day";
+  return new URLSearchParams(window.location.search).get("view") === "all" ? "all" : "day";
+}
+
 export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
-  const [schedule, setSchedule] = useState<ScheduleData>(() => {
-    const base = initial ?? emptySchedule(todayKey());
-    return mergeLocalAdds(base);
-  });
+  const [selectedDate, setSelectedDate] = useState(() =>
+    readDateParam() ?? initial?.date ?? todayKey());
+  const [schedule, setSchedule] = useState<ScheduleData>(() => initial ?? emptySchedule(selectedDate));
+  const [viewMode, setViewMode] = useState<ViewMode>(() => readViewParam());
+  const [hydrated, setHydrated] = useState(false);
+  const [allEntries, setAllEntries] = useState<AllScheduleEntry[]>([]);
   const [tab, setTab] = useState<Tab>("all");
   const [completed, setCompleted] = useState<Set<string>>(() => new Set());
-  const [loading, setLoading] = useState(!initial);
+  const [loading, setLoading] = useState(() => !initial || readViewParam() === "all");
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -281,59 +316,40 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   useEffect(() => {
     let cancelled = false;
 
-    const migrateCompletions = async (loaded: ScheduleData) => {
-      const byLegacy = new Map<string, ScheduleItemWithClient>();
-      const byId = new Map<string, ScheduleItemWithClient>();
-      for (const item of loaded.items as ScheduleItemWithClient[]) {
-        byId.set(item.id, item);
-        if (item.clientId) byLegacy.set(item.clientId, item);
-      }
-      const migrated: string[] = [];
-      await migrateLocalCompletionsToStore(loaded.date, async ({ id, date }) => {
-        const target = byLegacy.get(id) ?? byId.get(id);
-        if (!target) return true; // no matching entry on this date
-        const result = await patchCompletion({
-          id: target.id,
-          date,
-          value: true,
-          expectedUpdatedAt: target.updatedAt,
-        });
-        if (result.ok) migrated.push(target.id);
-        return result.ok;
-      });
-      if (migrated.length > 0 && !cancelled) {
-        setCompleted((previous) => new Set([...previous, ...migrated]));
-      }
-    };
-
     const load = async () => {
-      let loaded: (ScheduleData & { recovery?: { state: string; writesPaused: boolean } }) | null = null;
       try {
-        const response = await fetch("/my/api/schedule");
+        const url = viewMode === "all"
+          ? "/my/api/schedule?all=1"
+          : `/my/api/schedule?date=${encodeURIComponent(selectedDate)}`;
+        const response = await fetch(url);
         const payload = await response.json();
         if (!response.ok || !payload?.success || !payload?.data) {
           throw new Error(payload?.error || `Request failed with ${response.status}`);
         }
-        loaded = payload.data as ScheduleData & { recovery?: { state: string; writesPaused: boolean } };
         if (!cancelled) {
-          setSchedule(mergeLocalAdds(loaded));
-          setCompleted(new Set(loaded.items.filter((item) => item.completed).map((item) => item.id)));
-          setRecovery(loaded.recovery ?? null);
+          if (viewMode === "all") {
+            const data = payload.data as {
+              entries?: AllScheduleEntry[];
+              recovery?: { state: string; writesPaused: boolean };
+            };
+            setAllEntries(Array.isArray(data.entries) ? data.entries : []);
+            setRecovery(data.recovery ?? null);
+          } else {
+            const loaded = payload.data as ScheduleData & { recovery?: { state: string; writesPaused: boolean } };
+            setSchedule(loaded);
+            setCompleted(new Set(loaded.items.filter((item) => item.completed).map((item) => item.id)));
+            setRecovery(loaded.recovery ?? null);
+          }
           setError(null);
         }
       } catch (cause) {
         if (!cancelled) {
           setError(cause instanceof Error ? cause.message : String(cause));
-          setCompleted(new Set(readLocalCompleted(schedule.date)));
         }
       } finally {
         if (!cancelled) setLoading(false);
       }
 
-      if (cancelled) return;
-      // Domain-1 migrations only; domains 2 and 3 are projections, never stored.
-      await migrateLocalAddsToStore(postScheduleAdd);
-      if (loaded) await migrateCompletions(loaded);
       if (cancelled) return;
 
       // Separate read-only domains, each fetched independently: a projection
@@ -359,7 +375,11 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
     void load();
     return () => { cancelled = true; };
-  }, [reload]);
+  }, [reload, selectedDate, viewMode]);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
 
   useEffect(() => {
     const message = takeScheduleNotice();
@@ -367,6 +387,34 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   }, []);
 
   const writesPaused = recovery?.writesPaused === true;
+  // Render the server's day shell on the first client pass so hydration
+  // matches, then apply ?view=all without a flash of the wrong data.
+  const shownView: ViewMode = hydrated ? viewMode : "day";
+
+  const selectDate = (next: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next) || next === selectedDate) return;
+    setSelectedDate(next);
+    setLoading(true);
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      params.set("date", next);
+      params.delete("view");
+      window.history.replaceState(null, "", `?${params.toString()}`);
+    }
+  };
+
+  const selectView = (next: ViewMode) => {
+    if (next === viewMode) return;
+    setViewMode(next);
+    setLoading(true);
+    setConflict(null);
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (next === "all") params.set("view", "all");
+    else params.delete("view");
+    const search = params.toString();
+    window.history.replaceState(null, "", search ? `?${search}` : window.location.pathname);
+  };
 
   const toggleComplete = (id: string) => {
     if (writesPaused) {
@@ -386,7 +434,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
     void patchCompletion({
       id,
-      date: schedule.date,
+      date: selectedDate,
       value,
       expectedUpdatedAt: item.updatedAt,
     }).then((result) => {
@@ -420,8 +468,19 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     return schedule.items.filter((item) => item.kind === tab);
   }, [schedule.items, tab]);
 
-  const days = useMemo(() => weekOf(schedule.date), [schedule.date]);
-  const todayIndex = parseDate(schedule.date).getDay();
+  const visibleAllEntries = useMemo(() => {
+    const sorted = sortAllEntries(allEntries);
+    if (tab === "all") return sorted;
+    const kind = tab === "once" ? "once" : "routine";
+    return sorted.filter((entry) => entry.timing.kind === kind);
+  }, [allEntries, tab]);
+
+  const weekDays = useMemo(
+    () => weekOf(selectedDate).map((day) => ({ day, key: dateKey(day) })),
+    [selectedDate],
+  );
+  const today = todayKey();
+  const todayWeekday = parseDate(today).getDay();
 
   const handleTabKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -435,12 +494,12 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   return (
     <>
       <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-28 pt-5 md:max-w-[880px] md:pb-8 xl:max-w-[1120px]">
-        <nav aria-label="Breadcrumb" className="mb-md flex flex-wrap items-center gap-2">
+        <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-2">
           <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
           <span className="text-text-muted" aria-hidden="true">/</span>
           <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary">Schedule</h1>
           <span className="ml-auto text-xs font-medium tabular-nums text-text-muted" aria-live="polite">
-            {schedule.countToday} today
+            {shownView === "all" ? allEntries.length : schedule.countToday} scheduled
           </span>
         </nav>
         {recovery && recovery.state !== "ok" && (
@@ -450,34 +509,92 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               : "Schedule storage is corrupt — writes are paused until it is resolved. Add, edit, and completion actions are unavailable."}
           </div>
         )}
-        <div className="mt-1 flex items-center justify-between gap-3">
-          <p className={eyebrow}>{headerDate(schedule.date)}</p>
-          {writesPaused ? (
-            <span
-              aria-label="Add schedule item unavailable while schedule storage is read-only"
-              title="Schedule writes are paused until recovery is resolved"
-              data-testid="schedule-add"
-              className="schedule-add fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex h-14 w-14 items-center justify-center rounded-[20px] bg-border text-text-muted shadow-none md:static md:ml-auto md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:ring-1 md:ring-border"
-              aria-disabled="true"
-              role="img"
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <p className={eyebrow} suppressHydrationWarning>
+            {shownView === "all" ? "All schedules" : headerDate(selectedDate)}
+          </p>
+          <div className="flex items-center gap-2">
+            <div
+              role="group"
+              aria-label="Schedule view"
+              className="inline-flex rounded-[12px] bg-shell p-1"
             >
-              <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
-              </svg>
-            </span>
-          ) : (
+              <button
+                type="button"
+                data-testid="schedule-view-day"
+                aria-pressed={shownView === "day"}
+                onClick={() => selectView("day")}
+                className={`min-h-9 cursor-pointer rounded-[9px] px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                  shownView === "day" ? "bg-surface text-text-primary shadow-sm" : "text-text-muted hover:text-text-primary"
+                }`}
+              >
+                Day
+              </button>
+              <button
+                type="button"
+                data-testid="schedule-view-all"
+                aria-pressed={shownView === "all"}
+                onClick={() => selectView("all")}
+                className={`min-h-9 cursor-pointer rounded-[9px] px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                  shownView === "all" ? "bg-surface text-text-primary shadow-sm" : "text-text-muted hover:text-text-primary"
+                }`}
+              >
+                All
+              </button>
+            </div>
+            {shownView === "day" && (
+              <input
+                type="date"
+                aria-label="Choose schedule date"
+                data-testid="schedule-date-picker"
+                suppressHydrationWarning
+                value={selectedDate}
+                onInput={(event) => selectDate(event.currentTarget.value)}
+                className="h-9 rounded-[12px] border border-border bg-surface px-2 text-xs font-medium tabular-nums text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              />
+            )}
+          </div>
+          <div
+            data-testid="schedule-actions"
+            className="fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex items-center gap-2 md:static md:ml-auto md:z-auto"
+          >
             <a
-              href="/my/projects?from=schedule-add"
-              aria-label="Add schedule item — choose a project"
-              title="Add schedule item — choose a project"
-              data-testid="schedule-add"
-              className="schedule-add fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-white shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:static md:ml-auto md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
+              href="/my/schedule/trash"
+              aria-label="Open Trash"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
+              <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true">
+                <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-8 0l1 12h8l1-12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
+              Trash
             </a>
-          )}
+            {writesPaused ? (
+              <button
+                type="button"
+                disabled
+                aria-label="Add schedule item unavailable while schedule storage is read-only"
+                title="Schedule writes are paused until recovery is resolved"
+                data-testid="schedule-add"
+                className="schedule-add flex h-14 w-14 items-center justify-center rounded-[20px] bg-border text-text-muted shadow-none md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:ring-1 md:ring-border"
+              >
+                <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
+                </svg>
+              </button>
+            ) : (
+              <a
+                href="/my/projects?from=schedule-add"
+                aria-label="Add schedule item — choose a project"
+                title="Add schedule item — choose a project"
+                data-testid="schedule-add"
+                className="schedule-add flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-white shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
+              >
+                <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
+                </svg>
+              </a>
+            )}
+          </div>
         </div>
 
         {notice && (
@@ -488,13 +605,15 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
         <section aria-labelledby="schedule-your-heading" className="mt-5">
           <div className="mb-3 flex items-baseline justify-between gap-3">
-            <h2 id="schedule-your-heading" className={eyebrow}>Your schedule</h2>
+            <h2 id="schedule-your-heading" className={eyebrow}>
+              {shownView === "all" ? "All schedules" : "Your schedule"}
+            </h2>
             <span
               data-testid="schedule-count"
               className="text-xs font-medium tabular-nums text-text-muted"
               aria-live="polite"
             >
-              {schedule.countToday} today
+              {shownView === "all" ? allEntries.length : schedule.countToday} scheduled
             </span>
           </div>
 
@@ -527,35 +646,98 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
           ))}
         </div>
 
-        <div className="mt-6 md:grid md:grid-cols-[220px_minmax(0,1fr)] md:gap-6 xl:grid-cols-[240px_minmax(0,1fr)]">
+        <div className={shownView === "day"
+          ? "mt-6 md:grid md:grid-cols-[220px_minmax(0,1fr)] md:gap-6 xl:grid-cols-[240px_minmax(0,1fr)]"
+          : "mt-6"}>
+          {shownView === "day" && (
           <aside className="hidden md:block" aria-label="Routine week">
             <div className="rounded-[20px] bg-shell p-1.5 ring-1 ring-black/5">
               <div className="rounded-2xl bg-surface p-4">
                 <h2 className={eyebrow}>This week</h2>
                 <div className="mt-3 space-y-1">
-                  {days.map((day) => {
+                  {weekDays.map(({ day, key }) => {
                     const index = day.getDay();
                     const active = schedule.routines.some((routine) => routine.enabled !== false && routine.days.includes(index));
+                    const selected = key === selectedDate;
                     return (
-                      <div
-                        key={day.toISOString()}
-                        className={`flex items-center justify-between rounded-[10px] px-2 py-1.5 text-xs ${index === todayIndex ? "bg-teal-soft text-accent-collaboration" : "text-text-muted"}`}
+                      <button
+                        key={key}
+                        type="button"
+                        data-testid={`week-day-${key}`}
+                        aria-label={`Show schedule for ${longDate(key)}${key === today ? ", today" : ""}`}
+                        aria-current={selected ? "date" : undefined}
+                        onClick={() => selectDate(key)}
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-[10px] px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                          selected ? "bg-teal-soft text-accent-collaboration" : "text-text-muted hover:bg-shell"
+                        }`}
                       >
                         <span className="font-medium">{WEEKDAYS[index]}</span>
                         <span className="tabular-nums">{day.getDate()}</span>
-                        <span className={`h-1.5 w-1.5 rounded-full ${active ? "bg-accent-collaboration" : "bg-border"}`} aria-hidden="true" />
-                      </div>
+                        <span className="flex items-center gap-1">
+                          {key === today && <span className="h-1 w-1 rounded-full bg-orange" aria-hidden="true" />}
+                          <span className={`h-1.5 w-1.5 rounded-full ${active ? "bg-accent-collaboration" : "bg-border"}`} aria-hidden="true" />
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
               </div>
             </div>
           </aside>
+          )}
 
           <div className="min-w-0">
+            {shownView === "all" ? (
+              <section
+                role="tabpanel"
+                id="schedule-panel"
+                aria-labelledby={`schedule-tab-${tab}`}
+                aria-label="All schedule entries"
+                data-testid="schedule-all-list"
+              >
+                <div className="mb-3 flex items-baseline justify-between gap-3">
+                  <h3 className={eyebrow}>Every active entry</h3>
+                  <span className="text-xs tabular-nums text-text-muted">{visibleAllEntries.length} shown</span>
+                </div>
+
+                {error && (
+                  <div className="rounded-[16px] border border-border bg-surface p-4 text-sm text-text-primary" role="alert">
+                    <p>Could not load the schedule: {error}</p>
+                    <button
+                      type="button"
+                      onClick={() => { setLoading(true); setReload((value) => value + 1); }}
+                      className="mt-2 rounded-sm border border-border px-2 py-0.5 text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {!error && loading && <SkeletonCards />}
+
+                {!error && !loading && visibleAllEntries.length === 0 && (
+                  <div className="rounded-[16px] border border-border bg-surface p-4 text-sm text-text-muted">
+                    {recovery?.state === "corrupt"
+                      ? "Schedule data is unavailable while storage recovery is unresolved."
+                      : "No schedule entries yet."}
+                  </div>
+                )}
+
+                {!loading && visibleAllEntries.length > 0 && (
+                  <div className="space-y-3">
+                    {visibleAllEntries.map((entry, index) => (
+                      <div key={entry.id} className="schedule-reveal" style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}>
+                        <AllScheduleCard entry={entry} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : (
+              <>
             <section role="tabpanel" id="schedule-panel" aria-labelledby={`schedule-tab-${tab}`}>
               <div className="mb-3 flex items-baseline justify-between gap-3">
-                <h3 className={eyebrow}>Today</h3>
+                <h3 className={eyebrow} suppressHydrationWarning>{selectedDate === today ? "Today" : headerDate(selectedDate)}</h3>
                 <span className="text-xs tabular-nums text-text-muted">{visibleItems.length} shown</span>
               </div>
 
@@ -591,11 +773,11 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 <div className="rounded-[16px] border border-border bg-surface p-4 text-sm text-text-muted">
                   {recovery?.state === "corrupt"
                     ? "Schedule data is unavailable while storage recovery is unresolved."
-                    : `Nothing scheduled for ${longDate(schedule.date)}.`}
+                    : `Nothing scheduled for ${longDate(selectedDate)}.`}
                 </div>
               )}
 
-              {visibleItems.length > 0 && (
+              {!loading && visibleItems.length > 0 && (
                 <div className="space-y-3">
                   {visibleItems.map((item, index) => (
                     <div key={item.id} className="schedule-reveal" style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}>
@@ -631,17 +813,14 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                     const disabled = routine.enabled === false;
                     const titleClass = `text-[15px] font-semibold leading-5${disabled ? " text-text-muted" : ""}`;
                     const detail = routine.endsOn ? `${routine.cadence} · Ends ${shortDate(routine.endsOn)}` : routine.cadence;
+                    const detailHref = `/my/schedule/${encodeURIComponent(routine.id)}`;
                     return (
                       <article key={routine.id} data-schedule-id={routine.id} data-source="schedule" className={`schedule-card ${disabled ? "opacity-50" : ""}`}>
                         <div className="flex items-start justify-between gap-4">
                           <div className="min-w-0">
-                            {routine.href ? (
-                              <a href={routine.href} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-                                {routine.title}
-                              </a>
-                            ) : (
-                              <span className={titleClass}>{routine.title}</span>
-                            )}
+                            <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
+                              {routine.title}
+                            </a>
                             <p className="mt-2 text-xs leading-4 text-text-muted">
                               <span className="font-code tabular-nums">{routine.time}</span> • {detail}
                               {disabled && <span> • Disabled</span>}
@@ -649,7 +828,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                           </div>
                           <div className="flex shrink-0 gap-1.5" aria-label={`Runs on ${routine.days.map((day) => WEEKDAYS[day]).join(", ")}`}>
                             {DAY_LETTERS.map((letter, index) => (
-                              <DayPill key={`${routine.id}-${index}`} label={letter ?? ""} active={!disabled && routine.days.includes(index)} today={index === todayIndex} />
+                              <DayPill key={`${routine.id}-${index}`} label={letter ?? ""} active={!disabled && routine.days.includes(index)} today={index === todayWeekday} />
                             ))}
                           </div>
                         </div>
@@ -659,6 +838,8 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 </div>
               )}
             </section>
+              </>
+            )}
           </div>
         </div>
         </section>

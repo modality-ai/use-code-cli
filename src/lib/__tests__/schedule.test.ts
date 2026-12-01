@@ -66,6 +66,16 @@ describe("buildScheduleData (domain 1 only)", () => {
     expect(data.items[0]?.enabled).toBe(false);
   });
 
+  it("selects once items by cron date inside the endsOn window", () => {
+    const entry = entryFromLegacyAdd(legacy("once-window"));
+
+    expect(buildScheduleData([entry], new Date("2026-11-21T12:00:00")).items).toHaveLength(0);
+    expect(buildScheduleData([entry], new Date("2026-11-22T12:00:00")).items).toHaveLength(1);
+    expect(buildScheduleData([entry], new Date("2026-11-23T12:00:00")).items).toHaveLength(0);
+    expect(buildScheduleData([entry], new Date("2025-11-22T12:00:00")).items).toHaveLength(0);
+    expect(buildScheduleData([entry], new Date("2027-11-22T12:00:00")).items).toHaveLength(0);
+  });
+
   it("marks per-occurrence completion by date key", () => {
     const entry = entryFromLegacyAdd(legacy("c1"));
     entry.completions["2026-11-22"] = { at: "2026-11-22T10:00:00.000Z", by: "web" };

@@ -30,7 +30,7 @@ export default function ProjectsApp({ initial, fromScheduleAdd = false }: Projec
 
   return (
     <div>
-      <div className="mb-md flex flex-wrap items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <a href={fromScheduleAdd ? "/my/schedule" : "/"} className="text-xs text-accent-collaboration hover:underline">
           {fromScheduleAdd ? "← Back to schedule" : "Home"}
         </a>
@@ -41,11 +41,11 @@ export default function ProjectsApp({ initial, fromScheduleAdd = false }: Projec
       </div>
 
       {fromScheduleAdd && (
-        <p className="mb-md text-sm text-text-muted">Pick a project, then add a schedule item for it.</p>
+        <p className="mb-4 text-sm text-text-muted">Pick a project, then add a schedule item for it.</p>
       )}
 
       {fromScheduleAdd && projects.length > 0 && (
-        <div className="mb-md">
+        <div className="mb-4">
           <label htmlFor="project-filter" className="block text-[10px] font-medium uppercase leading-[14px] tracking-[0.16em] text-text-muted">
             Filter projects
           </label>
@@ -68,7 +68,7 @@ export default function ProjectsApp({ initial, fromScheduleAdd = false }: Projec
         visible.map((p, i) => {
           const path = projectPath(p);
           return (
-            <div className="border border-border rounded-sm p-3 mb-sm bg-surface" key={path || i}>
+            <div className="border border-border rounded-sm p-3 mb-2 bg-surface" key={path || i}>
               <a
                 href={"/my/project/" + encodeURIComponent(path)}
                 className="font-semibold text-accent-collaboration hover:underline"

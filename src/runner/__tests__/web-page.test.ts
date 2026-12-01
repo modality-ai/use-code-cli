@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import React from "react";
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp } from "../server";
 import * as sessions from "../../lib/sessions";
@@ -41,8 +42,8 @@ describe("web page SSR + client bundle injection", () => {
     }
   });
 
-  it("emits an escaped JSON props script in head, outside #root, only when bootProps are given", () => {
-    const withProps = renderDocument({
+  it("emits an escaped JSON props script in head, outside #root, only when bootProps are given", async () => {
+    const withProps = await renderDocument({
       title: "test",
       children: null,
       bootProps: { html: "<b>&" },
@@ -51,7 +52,21 @@ describe("web page SSR + client bundle injection", () => {
     expect(withProps.indexOf("__CLIENT_PROPS__")).toBeLessThan(withProps.indexOf('<div id="root"'));
     expect(withProps.indexOf("__CLIENT_PROPS__")).toBeLessThan(withProps.indexOf("</head>"));
 
-    expect(renderDocument({ title: "test", children: null })).not.toContain("__CLIENT_PROPS__");
+    expect(await renderDocument({ title: "test", children: null })).not.toContain("__CLIENT_PROPS__");
+  });
+
+  it("resolves lazy Suspense boundaries during SSR instead of deferring them to the client", async () => {
+    const Lazy = React.lazy(async () => ({ default: () => React.createElement("span", null, "lazy body") }));
+    const children = React.createElement(
+      React.Suspense,
+      { fallback: React.createElement("p", null, "loading") },
+      React.createElement(Lazy),
+    );
+    const html = await renderDocument({ title: "test", children });
+    expect(html).toContain("lazy body");
+    expect(html).not.toContain("<!--$!-->");
+    expect(html).toContain("<!--$?-->");
+    expect(html.match(/<!DOCTYPE html>/g)).toHaveLength(1);
   });
 
   it("emits loadData as parseable boot props outside #root on a client route", async () => {
@@ -71,6 +86,7 @@ describe("web page SSR + client bundle injection", () => {
       ["/my/projects", "/dist/my/projects/ProjectsApp.client.js"],
       ["/my/schedule", "/dist/my/schedule/ScheduleApp.client.js"],
       ["/my/schedule/add", "/dist/my/schedule/add/ScheduleAddPage.client.js"],
+      ["/my/schedule/trash", "/dist/my/schedule/trash/ScheduleTrashApp.client.js"],
       ["/my/session/foo", "/dist/my/session/[name]/SessionView.client.js"],
       ["/my/sessions", "/dist/my/sessions/SessionsApp.client.js"],
       ["/my/tunnel", "/dist/my/tunnel/TunnelApp.client.js"],
@@ -82,6 +98,10 @@ describe("web page SSR + client bundle injection", () => {
       expect(html.match(/<script type="module"/g)?.length ?? 0).toBe(1);
       expect(html).toContain(`<script type="module" src="${url}">`);
       expect(html).not.toContain("__REACT_DATA__");
+      const scriptAt = html.indexOf(`<script type="module" src="${url}">`);
+      for (const preload of html.match(/<link rel="modulepreload" href="([^"]+)"/g) ?? []) {
+        expect(html.indexOf(preload)).toBeLessThan(scriptAt);
+      }
     }
   });
 
@@ -89,7 +109,7 @@ describe("web page SSR + client bundle injection", () => {
     const source = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
     expect(source).not.toMatch(/\bmod\.clientScript\b/);
     expect(source).not.toMatch(/\bif \(clientScript\)/);
-    expect(source).toContain("clientScriptsFor(relDir)");
+    expect(source).toContain("clientAssetsFor(relDir)");
   });
 
   it("injects the co-located client component bundle for tunnel", async () => {

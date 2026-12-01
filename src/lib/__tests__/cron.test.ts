@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, normalizeCron, splitCron, timeCron } from "../cron";
+import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, normalizeCron, onceCron, scheduleCron, splitCron, timeCron } from "../cron";
 
 const now = new Date(2026, 10, 22, 12, 0);
 
@@ -61,5 +61,32 @@ describe("cron validity and timeCron", () => {
   it("builds a cron expression from a HH:MM time", () => {
     expect(timeCron("07:30")).toBe("30 7 * * *");
     expect(timeCron("07:30", [1, 3, 5])).toBe("30 7 * * 1,3,5");
+  });
+
+  it("builds a date-specific once cron from a date and time", () => {
+    expect(onceCron("2026-11-22", "18:00")).toBe("0 18 22 11 *");
+    expect(onceCron("2026-12-02", "09:05")).toBe("5 9 2 12 *");
+  });
+});
+
+describe("scheduleCron", () => {
+  it("translates daily mode from the time alone", () => {
+    expect(scheduleCron({ mode: "daily", time: "08:00" })).toBe("0 8 * * *");
+    expect(scheduleCron({ mode: "daily", time: "08:00", weekdays: [1, 3] })).toBe("0 8 * * *");
+  });
+
+  it("translates weekly mode with sorted, de-duplicated weekdays", () => {
+    expect(scheduleCron({ mode: "weekly", time: "07:30", weekdays: [5, 1, 3, 1] })).toBe("30 7 * * 1,3,5");
+    expect(scheduleCron({ mode: "weekly", time: "07:30", weekdays: [] })).toBe("30 7 * * *");
+    expect(scheduleCron({ mode: "weekly", time: "07:30" })).toBe("30 7 * * *");
+  });
+
+  it("normalizes an explicit cron rule", () => {
+    expect(scheduleCron({ mode: "cron", time: "08:00", cronRule: "0 30 9 * * *" })).toBe("30 9 * * *");
+  });
+
+  it("normalizes a missing or empty cron rule to every minute", () => {
+    expect(scheduleCron({ mode: "cron", time: "08:00" })).toBe("* * * * *");
+    expect(scheduleCron({ mode: "cron", time: "08:00", cronRule: "" })).toBe("* * * * *");
   });
 });

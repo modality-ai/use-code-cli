@@ -149,7 +149,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
 
   return (
     <div className="max-w-3xl mx-auto my-6 p-4">
-      <div className="flex items-center gap-2 mb-md">
+      <div className="flex items-center gap-2 mb-4">
         <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
         <span className="text-text-muted">/</span>
         <h1 className="text-2xl font-semibold font-display">Tunnel (cloudflared)</h1>
@@ -171,8 +171,8 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
         <button id={COPY_BTN} onClick={copy} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Copy</button>
         <button id={UNLINK_BTN} onClick={unlink} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
       </div>
-      <div className="border border-border rounded-sm p-3 bg-surface mt-md">
-        <div className="font-semibold mb-xs">Output</div>
+      <div className="border border-border rounded-sm p-3 bg-surface mt-4">
+        <div className="font-semibold mb-1">Output</div>
         <pre id={TUNNEL_OUTPUT} className="font-code text-xs whitespace-pre-wrap max-h-96 overflow-auto text-text-muted"></pre>
       </div>
     </div>

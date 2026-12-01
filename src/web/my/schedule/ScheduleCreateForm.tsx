@@ -5,9 +5,8 @@ import {
   cronWeekdays,
   isCronValid,
   nextCronRuns,
-  normalizeCron,
+  scheduleCron,
   splitCron,
-  timeCron,
 } from "../../../lib/cron";
 import {
   addDays,
@@ -17,6 +16,7 @@ import {
   shortDate,
   WEEKDAYS,
 } from "../../../lib/schedule-date";
+import EnabledSwitch from "./EnabledSwitch";
 import {
   eyebrow,
   type CreateKind,
@@ -290,10 +290,10 @@ export default function ScheduleCreateForm({
         endInvalid)
     );
 
-  const routineExpression = useMemo(() => {
-    if (repeats === "cron") return normalizeCron(cronRule);
-    return timeCron(time, repeats === "weekly" ? weekDays : undefined);
-  }, [repeats, cronRule, time, weekDays]);
+  const routineExpression = useMemo(
+    () => scheduleCron({ mode: repeats, time, weekdays: weekDays, cronRule }),
+    [repeats, cronRule, time, weekDays],
+  );
 
   const routineRuns = useMemo(() => {
     if (!isCronValid(routineExpression)) return [];
@@ -376,10 +376,7 @@ export default function ScheduleCreateForm({
         : repeats === "weekly"
           ? [...weekDays].sort((a, b) => a - b)
           : cronWeekdays(cronRule);
-    const expression =
-      repeats === "cron"
-        ? normalizeCron(cronRule)
-        : timeCron(time, repeats === "weekly" ? days : undefined);
+    const expression = scheduleCron({ mode: repeats, time, weekdays: days, cronRule });
     const cadence =
       repeats === "daily"
         ? "Daily"
@@ -504,24 +501,12 @@ export default function ScheduleCreateForm({
         >
           Enabled
         </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-labelledby="schedule-enabled-label"
-          data-testid="schedule-enabled-switch"
-          onClick={() => setEnabled((value) => !value)}
-          className={`focus-visible:ring-focus relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors focus-visible:ring-2 focus-visible:outline-none ${
-            enabled ? "bg-accent-collaboration" : "bg-border"
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
-              enabled ? "left-0.5" : "left-5.5"
-            }`}
-          />
-        </button>
+        <EnabledSwitch
+          enabled={enabled}
+          onToggle={() => setEnabled((value) => !value)}
+          labelledBy="schedule-enabled-label"
+          testId="schedule-enabled-switch"
+        />
       </div>
 
       {createKind === "once" ? (

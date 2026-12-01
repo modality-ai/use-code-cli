@@ -46,7 +46,7 @@ export interface ScheduleData {
   routines: ScheduleRoutine[];
 }
 
-function cadenceForDays(days: number[], recurring: boolean): string {
+export function cadenceForDays(days: number[], recurring: boolean): string {
   if (!recurring) return "Today only";
   if (days.length === 7) return "Daily";
   if (days.length === 1) {
@@ -63,10 +63,10 @@ function sessionRefFor(entry: ScheduleEntry): { sessionId: string; sessionName: 
 }
 
 function routineFields(entry: ScheduleEntry): { time: string; days: number[]; cadence: string } {
-  if (entry.recurrence.type !== "routine") return { time: "00:00", days: [], cadence: "Today only" };
-  const days = cronWeekdays(entry.recurrence.cron);
+  if (entry.timing.kind !== "routine") return { time: "00:00", days: [], cadence: "Today only" };
+  const days = cronWeekdays(entry.timing.cron);
   return {
-    time: cronTime(entry.recurrence.cron),
+    time: cronTime(entry.timing.cron),
     days,
     cadence: cadenceForDays(days, true),
   };
@@ -83,7 +83,7 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
     const ref = sessionRefFor(entry);
     const completed = entry.completions[key] !== undefined;
 
-    if (entry.recurrence.type === "routine") {
+    if (entry.timing.kind === "routine") {
       const fields = routineFields(entry);
       routines.push({
         id: entry.id,
@@ -98,7 +98,7 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
         updatedAt: entry.updatedAt,
       });
       // Plan §4.4: a routine appears on its active days, or when completed.
-      if (!completed && !cronMatchesDate(entry.recurrence.cron, date)) continue;
+      if (!completed && !cronMatchesDate(entry.timing.cron, date)) continue;
       items.push({
         id: entry.id,
         sessionId: ref.sessionId,
@@ -117,13 +117,15 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
       continue;
     }
 
-    if (entry.onceAt?.date !== key) continue;
+    // A once entry is stored as a month/day cron, which repeats every year;
+    // only its exact endsOn date is an occurrence.
+    if (entry.endsOn !== key) continue;
     items.push({
       id: entry.id,
       sessionId: ref.sessionId,
       sessionName: ref.sessionName,
       title: entry.title,
-      time: entry.onceAt.time,
+      time: cronTime(entry.timing.cron),
       kind: "once",
       cadence: "Today only",
       days: [date.getDay()],

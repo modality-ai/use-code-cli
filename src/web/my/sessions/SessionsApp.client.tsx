@@ -93,7 +93,7 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
 
   const rows = Array.isArray(sessions) ? sessions : [];
   const breadcrumb = (
-    <nav aria-label="Breadcrumb" className="flex items-center gap-2 mb-md">
+    <nav aria-label="Breadcrumb" className="flex items-center gap-2 mb-4">
       <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
       <span className="text-text-muted" aria-hidden="true">/</span>
       <h1 className="text-2xl font-semibold font-display">Sessions</h1>
@@ -124,7 +124,7 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
     <div>
       {breadcrumb}
       {rows.map((s, i) => (
-        <div className="border border-border rounded-sm p-3 mb-sm bg-surface" key={i}>
+        <div className="border border-border rounded-sm p-3 mb-2 bg-surface" key={i}>
           <a
             href={"/my/session/" + encodeURIComponent(s.sessionId || s.name || "")}
             className="font-semibold text-accent-collaboration hover:underline"

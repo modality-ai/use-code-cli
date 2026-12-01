@@ -210,6 +210,15 @@ export function nextCronRuns(rule: string, now: Date, count = 3, until?: Date): 
   return results;
 }
 
+/** Build a date-specific 5-field cron from a YYYY-MM-DD date and HH:MM time. */
+export function onceCron(date: string, time: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const month = match ? Number(match[2]) : 1;
+  const day = match ? Number(match[3]) : 1;
+  const [minute, hour] = timeCron(time).split(" ");
+  return normalizeCron(`${minute ?? "0"} ${hour ?? "0"} ${day} ${month} *`);
+}
+
 /** Build a 5-field cron from a HH:MM time and optional weekday numbers (0=Sunday). */
 export function timeCron(time: string, weekdays?: number[]): string {
   const [hourToken, minuteToken] = time.split(":");
@@ -223,4 +232,19 @@ export function timeCron(time: string, weekdays?: number[]): string {
     if (days.length > 0 && days.length < 7) weekdayField = days.join(",");
   }
   return `${minuteField} ${hourField} * * ${weekdayField}`;
+}
+
+export type ScheduleCronMode = "daily" | "weekly" | "cron";
+
+export interface ScheduleCronInput {
+  mode: ScheduleCronMode;
+  time: string;
+  weekdays?: number[];
+  cronRule?: string;
+}
+
+/** Translate the schedule form's repeat mode into a 5-field cron. */
+export function scheduleCron({ mode, time, weekdays, cronRule }: ScheduleCronInput): string {
+  if (mode === "cron") return normalizeCron(cronRule ?? "");
+  return timeCron(time, mode === "weekly" ? weekdays : undefined);
 }

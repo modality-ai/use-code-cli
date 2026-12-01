@@ -94,7 +94,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
   return (
     <div>
-      <div className="mb-md grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-2 sm:flex sm:flex-wrap sm:gap-x-3">
+      <div className="mb-4 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-2 sm:flex sm:flex-wrap sm:gap-x-3">
         <a href="/my/projects" className="order-1 shrink-0 whitespace-nowrap text-xs text-accent-collaboration hover:underline">← Back to projects</a>
         <h1
           className="order-3 col-span-2 min-w-0 truncate text-2xl font-semibold font-display sm:order-2 sm:col-span-1 sm:flex-1"
@@ -153,7 +153,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
           </a>
         </div>
       </div>
-      <div className="mb-sm">
+      <div className="mb-2">
         <input
           id="bash-command"
           type="text"
@@ -164,7 +164,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
           className="w-full px-3 py-2 rounded-sm border border-border bg-surface text-text-primary font-code"
         />
       </div>
-      <div className="flex items-center gap-3 mb-md">
+      <div className="flex items-center gap-3 mb-4">
         <button
           id="bash-run"
           onClick={run}
@@ -183,9 +183,9 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
           Run in background
         </label>
       </div>
-      {cwd && <div className="text-xs text-text-muted mb-sm font-code">cwd: {cwd}</div>}
+      {cwd && <div className="text-xs text-text-muted mb-2 font-code">cwd: {cwd}</div>}
       {jobId && (
-        <div className="flex items-center gap-2 mb-sm">
+        <div className="flex items-center gap-2 mb-2">
           <input
             id="pty-input"
             type="text"
@@ -217,7 +217,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
           </button>
         </div>
       )}
-      {error && <div className="text-red-500 text-sm mb-sm">{error}</div>}
+      {error && <div className="text-red-500 text-sm mb-2">{error}</div>}
       {output !== null && (
         <pre className="border border-border rounded-sm p-3 bg-surface font-code text-sm overflow-auto max-h-96 whitespace-pre-wrap">
           {stripAnsi(output)}

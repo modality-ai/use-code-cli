@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import ScheduleCreateForm from "../ScheduleCreateForm";
-import { setScheduleNotice, writeLocalAdd, type ScheduleSaved } from "../schedule-model";
+import { setScheduleNotice, type ScheduleSaved } from "../schedule-model";
 
 export interface ScheduleAddPageProps {
   date: string;
@@ -43,8 +43,6 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
       setError(`Could not save the schedule item.${detail || " The server rejected the change."}`);
       return;
     }
-    // Keep the local overlay for this session; the store is the durable copy.
-    writeLocalAdd(saved, date);
     setScheduleNotice(`Added "${saved.title}" for ${saved.project}.`);
     navigateTo("/my/schedule");
   };

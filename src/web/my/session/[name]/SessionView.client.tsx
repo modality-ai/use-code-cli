@@ -129,7 +129,7 @@ const Entry = memo(function Entry({
   hero?: string | null;
 }) {
   return (
-    <div className="mb-sm entry" data-role={e.role || ""}>
+    <div className="mb-2 entry" data-role={e.role || ""}>
       <div
         className={
           "relative font-semibold " +
@@ -700,7 +700,7 @@ export default function SessionView(props: BootProps) {
 
   return (
     <div ref={contentRef} className="p-3">
-      <div className="mb-md flex items-center gap-3">
+      <div className="mb-4 flex items-center gap-3">
         <a
           href="/my/sessions"
           className="text-accent-collaboration text-xs hover:underline"
@@ -773,7 +773,7 @@ export default function SessionView(props: BootProps) {
             <div
               key={o.localId}
               className={
-                "mb-sm entry " +
+                "mb-2 entry " +
                 (o.status === "failed" ? "opacity-100" : "opacity-60")
               }
               data-role="user"

@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scheduleStorePath } from "../../../../../lib/schedule-store";
+import { scheduleStorePath, scheduleTrashStorePath } from "../../../../../lib/schedule-store";
 import { todayKey } from "../../../../../lib/schedule-date";
 import { DELETE, GET, PATCH, POST } from "../route";
 
@@ -13,13 +13,13 @@ const stateDir = join(testHome, ".use-code-cli");
 
 const today = todayKey();
 
-function legacyAdd(id = "local-1", title = "Evening walk") {
+function legacyAdd(id = "local-1", title = "Evening walk", targetDate = today) {
   return {
     id,
     title,
     kind: "once",
     project: "alpha",
-    targetDate: today,
+    targetDate,
     item: {
       id,
       sessionId: "alpha",
@@ -44,6 +44,17 @@ const request = (method: string, body?: unknown): Request =>
 
 async function getPayload(url = "http://localhost/my/api/schedule") {
   return (await GET(new Request(url))).json();
+}
+
+async function createTrashedEntry(clientId = "trash-1", title = "Trashed walk") {
+  const created = await POST(request("POST", legacyAdd(clientId, title)));
+  const entry = (await created.json()).data;
+  const deleted = await DELETE(new Request(
+    `http://localhost/my/api/schedule?id=${encodeURIComponent(entry.id)}&expectedUpdatedAt=${encodeURIComponent(entry.updatedAt)}`,
+    { method: "DELETE" },
+  ));
+  expect(deleted.status).toBe(200);
+  return entry;
 }
 
 beforeEach(() => {
@@ -77,6 +88,24 @@ describe("GET /my/api/schedule (domain 1 only)", () => {
     expect(payload.data).not.toHaveProperty("monitors");
   });
 
+  it("returns active entries from every date for all=1 and excludes trash", async () => {
+    await POST(request("POST", legacyAdd("all-1", "Older walk", "2026-11-20")));
+    await POST(request("POST", legacyAdd("all-2", "Newer walk", "2026-11-25")));
+    await createTrashedEntry("all-trash", "Trashed walk");
+
+    const payload = await getPayload("http://localhost/my/api/schedule?all=1");
+    expect(payload.success).toBe(true);
+    expect(payload.data.count).toBe(2);
+    expect(payload.data.entries).toHaveLength(2);
+    expect(payload.data.entries.every((entry: { deletedAt: string | null }) => entry.deletedAt === null)).toBe(true);
+    expect(payload.data.entries.map((entry: { endsOn: string }) => entry.endsOn).sort())
+      .toEqual(["2026-11-20", "2026-11-25"]);
+    expect(payload.data.entries.map((entry: { title: string }) => entry.title).sort())
+      .toEqual(["Newer walk", "Older walk"]);
+    expect(payload.data.recovery).toEqual({ state: "ok", writesPaused: false });
+    expect(payload.data).not.toHaveProperty("items");
+  });
+
   it("never persists transcript projections", async () => {
     await POST(request("POST", legacyAdd()));
     await getPayload();
@@ -93,6 +122,78 @@ describe("GET /my/api/schedule (domain 1 only)", () => {
     expect(payload.data.items).toEqual([]);
     expect(payload.data.recovery).toEqual({ state: "corrupt", writesPaused: true });
     expect(readFileSync(scheduleStorePath(), "utf8")).toBe("{ broken");
+  });
+
+  it("returns an entry and recovery by id", async () => {
+    const created = await POST(request("POST", legacyAdd("detail-1", "Detail walk")));
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()).data;
+    const payload = await getPayload(`http://localhost/my/api/schedule?id=${id}`);
+    expect(payload.success).toBe(true);
+    expect(payload.data.entry.id).toBe(id);
+    expect(payload.data.entry.title).toBe("Detail walk");
+    expect(payload.data.recovery).toEqual({ state: "ok", writesPaused: false });
+  });
+
+  it("returns 404 for a missing id", async () => {
+    const response = await GET(new Request("http://localhost/my/api/schedule?id=missing"));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: "not found" });
+  });
+
+  it("returns 404 for a soft-deleted id", async () => {
+    const created = await POST(request("POST", legacyAdd("detail-2", "Deleted walk")));
+    const entry = (await created.json()).data;
+    const removal = await DELETE(new Request(
+      `http://localhost/my/api/schedule?id=${entry.id}&expectedUpdatedAt=${encodeURIComponent(entry.updatedAt)}`,
+      { method: "DELETE" },
+    ));
+    expect(removal.status).toBe(200);
+    const response = await GET(new Request(`http://localhost/my/api/schedule?id=${entry.id}`));
+    expect(response.status).toBe(404);
+  });
+
+  it("never returns transcript projection fields in the detail payload", async () => {
+    const created = await POST(request("POST", legacyAdd("detail-3", "Projection-free walk")));
+    const { id } = (await created.json()).data;
+    const payload = await getPayload(`http://localhost/my/api/schedule?id=${id}`);
+    expect(Object.keys(payload.data).sort()).toEqual(["entry", "recovery"]);
+    expect(payload.data.entry).not.toHaveProperty("loops");
+    expect(payload.data.entry).not.toHaveProperty("monitors");
+    expect(payload.data.entry).not.toHaveProperty("source");
+    expect(payload.data.entry).not.toHaveProperty("readOnly");
+  });
+
+  it("returns a trashed entry with includeTrashed=1 and 404 otherwise", async () => {
+    const entry = await createTrashedEntry("detail-trash");
+    const response = await GET(new Request(
+      `http://localhost/my/api/schedule?id=${encodeURIComponent(entry.id)}&includeTrashed=1`,
+    ));
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.data.entry.id).toBe(entry.id);
+    expect(payload.data.entry.deletedAt).toBeTruthy();
+    expect(payload.data.recovery).toEqual({ state: "ok", writesPaused: false });
+    expect((await GET(new Request(`http://localhost/my/api/schedule?id=${entry.id}`))).status).toBe(404);
+    expect((await GET(new Request("http://localhost/my/api/schedule?id=missing&includeTrashed=1"))).status).toBe(404);
+  });
+
+  it("lists trashed entries with trash=1 without a date payload or projections", async () => {
+    await createTrashedEntry("list-trash-a", "A");
+    await createTrashedEntry("list-trash-b", "B");
+    await POST(request("POST", legacyAdd("list-active", "Active")));
+
+    const response = await GET(new Request("http://localhost/my/api/schedule?trash=1"));
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload.data.count).toBe(2);
+    expect(payload.data.entries).toHaveLength(2);
+    expect(payload.data.recovery.state).toBe("ok");
+    expect(payload.data).not.toHaveProperty("date");
+    expect(payload.data).not.toHaveProperty("items");
+    expect(payload.data).not.toHaveProperty("routines");
+    expect(payload.data).not.toHaveProperty("loops");
+    expect(payload.data).not.toHaveProperty("monitors");
   });
 });
 
@@ -162,6 +263,56 @@ describe("PATCH /my/api/schedule", () => {
     }));
     expect(response.status).toBe(404);
   });
+
+  it("restores a trashed entry and preserves its fields", async () => {
+    const entry = await createTrashedEntry("restore-1");
+    const trashed = (await getPayload(
+      `http://localhost/my/api/schedule?id=${entry.id}&includeTrashed=1`,
+    )).data.entry;
+
+    const response = await PATCH(request("PATCH", {
+      id: entry.id,
+      expectedUpdatedAt: trashed.updatedAt,
+      patch: { restore: true },
+    }));
+    expect(response.status).toBe(200);
+    const restored = (await response.json()).data;
+    expect(restored.deletedAt).toBeNull();
+    expect(restored.clientId).toBe("restore-1");
+    expect(restored.completions).toEqual(trashed.completions);
+    expect((await getPayload(`http://localhost/my/api/schedule?id=${entry.id}`)).data.entry.id).toBe(entry.id);
+  });
+
+  it("rejects invalid restore patches, active entries, and stale tokens", async () => {
+    await POST(request("POST", legacyAdd("active-restore")));
+    const active = (await getPayload()).data.items[0];
+    const invalid = await PATCH(request("PATCH", {
+      id: active.id,
+      expectedUpdatedAt: active.updatedAt,
+      patch: { restore: "yes" },
+    }));
+    expect(invalid.status).toBe(400);
+    const mixed = await PATCH(request("PATCH", {
+      id: active.id,
+      expectedUpdatedAt: active.updatedAt,
+      patch: { restore: true, title: "mixed" },
+    }));
+    expect(mixed.status).toBe(400);
+    const notTrashed = await PATCH(request("PATCH", {
+      id: active.id,
+      expectedUpdatedAt: active.updatedAt,
+      patch: { restore: true },
+    }));
+    expect(notTrashed.status).toBe(404);
+
+    const trashedEntry = await createTrashedEntry("restore-stale");
+    const stale = await PATCH(request("PATCH", {
+      id: trashedEntry.id,
+      expectedUpdatedAt: "stale",
+      patch: { restore: true },
+    }));
+    expect(stale.status).toBe(409);
+  });
 });
 
 describe("DELETE /my/api/schedule", () => {
@@ -178,5 +329,95 @@ describe("DELETE /my/api/schedule", () => {
 
   it("requires an id and token", async () => {
     expect((await DELETE(new Request("http://localhost/my/api/schedule", { method: "DELETE" }))).status).toBe(400);
+  });
+
+  it("permanently deletes a trashed entry after a token check", async () => {
+    const trashedEntry = await createTrashedEntry("perm-1");
+    const activeResponse = await POST(request("POST", legacyAdd("perm-active")));
+    const active = (await activeResponse.json()).data;
+    const trashed = (await getPayload(
+      `http://localhost/my/api/schedule?id=${trashedEntry.id}&includeTrashed=1`,
+    )).data.entry;
+
+    const notTrashed = await DELETE(new Request(
+      `http://localhost/my/api/schedule?id=${active.id}&expectedUpdatedAt=${encodeURIComponent(active.updatedAt)}&permanent=1`,
+      { method: "DELETE" },
+    ));
+    expect(notTrashed.status).toBe(404);
+
+    const stale = await DELETE(new Request(
+      `http://localhost/my/api/schedule?id=${trashedEntry.id}&expectedUpdatedAt=stale&permanent=1`,
+      { method: "DELETE" },
+    ));
+    expect(stale.status).toBe(409);
+
+    const response = await DELETE(new Request(
+      `http://localhost/my/api/schedule?id=${trashedEntry.id}&expectedUpdatedAt=${encodeURIComponent(trashed.updatedAt)}&permanent=1`,
+      { method: "DELETE" },
+    ));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({ removed: true, id: trashedEntry.id });
+    expect((await GET(new Request(
+      `http://localhost/my/api/schedule?id=${trashedEntry.id}&includeTrashed=1`,
+    ))).status).toBe(404);
+    expect((await getPayload()).data.items.map((item: { id: string }) => item.id)).toEqual([active.id]);
+  });
+
+  it("empties trash idempotently and returns the removed count", async () => {
+    await createTrashedEntry("empty-1");
+    await createTrashedEntry("empty-2");
+    await POST(request("POST", legacyAdd("empty-active")));
+
+    const first = await DELETE(new Request("http://localhost/my/api/schedule?trash=1", { method: "DELETE" }));
+    expect(first.status).toBe(200);
+    expect((await first.json()).data.removed).toBe(2);
+
+    const second = await DELETE(new Request("http://localhost/my/api/schedule?trash=1", { method: "DELETE" }));
+    expect((await second.json()).data.removed).toBe(0);
+    expect((await getPayload()).data.items).toHaveLength(1);
+    expect((await GET(new Request("http://localhost/my/api/schedule?trash=1"))).status).toBe(200);
+  });
+});
+
+describe("operation-scoped recovery across the split stores", () => {
+  it("keeps active-only reads healthy and blocks cross-store writes when trash is corrupt", async () => {
+    const created = await POST(request("POST", legacyAdd("scope-active", "Active")));
+    const entry = (await created.json()).data;
+
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(scheduleTrashStorePath(), "{ broken");
+    writeFileSync(`${scheduleTrashStorePath()}.bak`, "{ also broken");
+
+    const active = await GET(new Request("http://localhost/my/api/schedule"));
+    expect(active.status).toBe(200);
+    expect((await active.json()).data.recovery).toEqual({ state: "ok", writesPaused: false });
+
+    const removal = await DELETE(new Request(
+      `http://localhost/my/api/schedule?id=${encodeURIComponent(entry.id)}&expectedUpdatedAt=${encodeURIComponent(entry.updatedAt)}`,
+      { method: "DELETE" },
+    ));
+    expect(removal.status).toBe(503);
+  });
+
+  it("keeps trash-only reads healthy and blocks restore when active is corrupt", async () => {
+    const trashedEntry = await createTrashedEntry("scope-trash");
+    const trashed = (await getPayload(
+      `http://localhost/my/api/schedule?id=${trashedEntry.id}&includeTrashed=1`,
+    )).data.entry;
+
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(scheduleStorePath(), "{ broken");
+    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+
+    const trash = await GET(new Request("http://localhost/my/api/schedule?trash=1"));
+    expect(trash.status).toBe(200);
+    expect((await trash.json()).data.recovery).toEqual({ state: "ok", writesPaused: false });
+
+    const restore = await PATCH(request("PATCH", {
+      id: trashedEntry.id,
+      expectedUpdatedAt: trashed.updatedAt,
+      patch: { restore: true },
+    }));
+    expect(restore.status).toBe(503);
   });
 });
