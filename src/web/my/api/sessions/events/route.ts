@@ -18,3 +18,8 @@ export async function GET(request: Request): Promise<Response> {
     },
   });
 }
+
+/** POST alias: the browser cannot use EventSource for a tunnel-safe stream. */
+export async function POST(request: Request): Promise<Response> {
+  return GET(request);
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { connectSseStream } from "../sse-stream";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
@@ -35,33 +36,15 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
   const [stopping, setStopping] = useState<string | null>(null);
 
   useEffect(() => {
-    let es: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    const connect = () => {
-      es = new EventSource("/my/api/sessions/events");
-      es.onmessage = (ev: MessageEvent) => {
-        try {
-          const d = JSON.parse(ev.data);
-          if (Array.isArray(d.data)) setSessions(d.data);
-          setLastUpdated(Date.now());
-          setError(null);
-        } catch (e) {
-          setError(String(e));
-        }
-      };
-      es.onerror = () => {
-        if (es && es.readyState === EventSource.CLOSED) {
-          es.close();
-          if (retry) clearTimeout(retry);
-          retry = setTimeout(connect, 3000);
-        }
-      };
-    };
-    connect();
-    return () => {
-      if (retry) clearTimeout(retry);
-      if (es) es.close();
-    };
+    return connectSseStream("/my/api/sessions/events", {
+      onMessage: (payload) => {
+        const d = payload as { data?: Session[] };
+        if (Array.isArray(d.data)) setSessions(d.data);
+        setLastUpdated(Date.now());
+        setError(null);
+      },
+      onParseError: (error) => setError(String(error)),
+    });
   }, []);
 
   const stopSession = async (s: Session) => {

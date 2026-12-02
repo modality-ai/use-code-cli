@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
+import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const bootInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 const entry = (id: number, text: string) => ({ id, role: "user", text });
@@ -10,32 +11,25 @@ const entryTexts = (container: HTMLElement) =>
   Array.from(container.querySelectorAll(".entry[data-role]:not([data-optimistic])")).map(
     (el) => el.textContent || ""
   );
+const sse = createSseTestSession();
 const setup = (entries: any[]) => {
-  let sse: any;
-  globalThis.EventSource = class {
-    onmessage: any = null;
-    onerror: any = null;
-    readyState = 1;
-    constructor() { sse = this; }
-    close() {}
-    addEventListener() {}
-  } as any;
+  sse.reset();
   const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } } as any;
-  globalThis.fetch = mock(async (url: string) => {
+  globalThis.fetch = sse.fetchMock(async (url: string) => {
     if (String(url).includes("/my/api/session")) return { json: async () => initial } as any;
     if (String(url).includes("/my/api/talk")) return { json: async () => ({ success: true, data: { success: true } }) } as any;
     return { json: async () => ({}) } as any;
   });
-  return { sse: () => sse, initial };
+  return { initial };
 };
-const push = (sse: any, payload: any) =>
-  act(() => { sse.onmessage({ data: JSON.stringify(payload) }); }, 10);
+const push = (payload: unknown) =>
+  act(() => { sse.current().push(payload); }, 10);
 
 beforeEach(() => {
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   if (!(globalThis as any).getComputedStyle) (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
-  globalThis.EventSource = class { onmessage: any = null; onerror: any = null; readyState = 1; close() {} addEventListener() {} } as any;
-  globalThis.fetch = mock(async (url: string) => {
+  sse.reset();
+  globalThis.fetch = sse.fetchMock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
       const boot = bootInitial;
       return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
@@ -60,10 +54,11 @@ describe("recon", () => {
   });
 
   it("merges an appended-only SSE message by id and ignores the full entries field", async () => {
-    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);
     await act();
-    await push(sse(), {
+    expect(entryTexts(container)).toHaveLength(2);
+    await push({
       success: true,
       append: true,
       appended: [entry(2, "gamma")],
@@ -75,10 +70,10 @@ describe("recon", () => {
   });
 
   it("dedupes repeated ids while preserving file order", async () => {
-    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);
     await act();
-    await push(sse(), {
+    await push({
       success: true,
       append: true,
       appended: [entry(1, "bravo"), entry(2, "gamma"), entry(2, "delta")],
@@ -92,10 +87,10 @@ describe("recon", () => {
   });
 
   it("replaces entries with a full snapshot when append is false", async () => {
-    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);
     await act();
-    await push(sse(), {
+    await push({
       success: true,
       append: false,
       data: { name: "alpha", entries: [entry(7, "resync")], online: true, status: "idle" },
@@ -106,10 +101,10 @@ describe("recon", () => {
   });
 
   it("treats an empty append as a no-op", async () => {
-    const { sse, initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
+    const { initial } = setup([entry(0, "alpha"), entry(1, "beta")]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);
     await act();
-    await push(sse(), {
+    await push({
       success: true,
       append: true,
       appended: [],
@@ -123,21 +118,18 @@ describe("recon", () => {
   });
 
   it("keeps both appended entries when two messages arrive in one tick", async () => {
-    const { sse, initial } = setup([entry(0, "alpha")]);
+    const { initial } = setup([entry(0, "alpha")]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);
     await act();
-    const s = sse();
     const appendMessage = (e: any) => ({
-      data: JSON.stringify({
-        success: true,
-        append: true,
-        appended: [e],
-        data: { name: "alpha", entries: [], online: true, status: "idle" },
-      }),
+      success: true,
+      append: true,
+      appended: [e],
+      data: { name: "alpha", entries: [], online: true, status: "idle" },
     });
     await act(() => {
-      s.onmessage(appendMessage(entry(1, "beta")));
-      s.onmessage(appendMessage(entry(2, "gamma")));
+      sse.current().push(appendMessage(entry(1, "beta")));
+      sse.current().push(appendMessage(entry(2, "gamma")));
     }, 10);
     const rows = entryTexts(container);
     expect(rows.length).toBe(3);

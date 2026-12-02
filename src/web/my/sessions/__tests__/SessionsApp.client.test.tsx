@@ -3,9 +3,9 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, act } from "reshow-unit";
 import SessionsApp from "../SessionsApp.client";
+import { createSseTestSession } from "../../__tests__/sse-test-stream";
 
-let capturedUrl: string | null = null;
-let capturedSse: any = null;
+const sse = createSseTestSession();
 
 function expectBreadcrumb(container: HTMLElement) {
   const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement | null;
@@ -20,28 +20,22 @@ function expectBreadcrumb(container: HTMLElement) {
 }
 
 beforeEach(() => {
-  capturedUrl = null;
-  capturedSse = null;
+  sse.reset();
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
-  globalThis.EventSource = class {
-    constructor(url: string) { capturedUrl = url; capturedSse = this; }
-    onmessage: any = null;
-    onerror: any = null;
-    readyState = 1;
-    close() {}
-    addEventListener() {}
-  } as any;
+  globalThis.fetch = sse.fetchMock();
 });
 
 afterEach(() => cleanup());
 
 describe("SessionsApp client", () => {
-  it("connects to the renamed sessions events endpoint", () => {
+  it("connects to the renamed sessions events endpoint over POST", async () => {
     render(<SessionsApp initial={[]} />);
-    expect(capturedUrl).not.toBeNull();
-    expect(String(capturedUrl)).toContain("/my/api/sessions/events");
+    await act();
+    expect(sse.fetchCalls[0]?.url).toContain("/my/api/sessions/events");
+    expect(sse.fetchCalls[0]?.init?.method).toBe("POST");
+    expect(new Headers(sse.fetchCalls[0]?.init?.headers).get("Accept")).toBe("text/event-stream");
   });
 
   it("renders empty state below the breadcrumb", () => {
@@ -60,8 +54,9 @@ describe("SessionsApp client", () => {
 
   it("keeps the breadcrumb when loading fails", async () => {
     const { container } = render(<SessionsApp initial={[]} />);
+    await act();
     await act(() => {
-      capturedSse.onmessage({ data: "not json" });
+      sse.current().pushRaw("data: not json\n\n");
     }, 10);
     expect(container.textContent).toContain("Error:");
     expectBreadcrumb(container);
@@ -69,8 +64,9 @@ describe("SessionsApp client", () => {
 
   it("keeps the live timestamp in the empty state after a load", async () => {
     const { container } = render(<SessionsApp initial={[]} />);
+    await act();
     await act(() => {
-      capturedSse.onmessage({ data: JSON.stringify({ data: [] }) });
+      sse.current().push({ data: [] });
     }, 10);
     expect(container.textContent).toContain("No active sessions");
     expect(container.textContent).toContain("Live · updated");

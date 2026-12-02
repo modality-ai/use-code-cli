@@ -8,6 +8,7 @@ import { onlineEmoji, statusEmoji } from "./store";
 import ChatInput from "./ChatInput.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
+import { connectSseStream } from "../../sse-stream";
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
 // exists, but fall back to a macrotask elsewhere.
@@ -372,26 +373,23 @@ export default function SessionView(props: BootProps) {
 
   useEffect(() => {
     if (!name) return;
-    let es: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    let retryDelay = 1000;
-    const connect = () => {
-      es = new EventSource(
-        "/my/api/session/events?name=" + encodeURIComponent(name)
-      );
-      es.onmessage = (ev: MessageEvent) => {
-        if (!liveRef.current) return;
-        retryDelay = 1000;
-        try {
-          const d = JSON.parse(ev.data);
+    const close = connectSseStream(
+      "/my/api/session/events?name=" + encodeURIComponent(name),
+      {
+        onMessage: (payload) => {
+          if (!liveRef.current) return;
+          const d = payload as {
+            error?: string;
+            append?: boolean;
+            appended?: Entry[];
+            data?: { entries?: Entry[]; [key: string]: unknown };
+          };
           if (d.error) {
             setChatStatus("Error: " + d.error);
             setReconnecting(false);
           } else {
             if (d.append === true) {
-              const appended = Array.isArray(d.appended)
-                ? (d.appended as Entry[])
-                : [];
+              const appended = Array.isArray(d.appended) ? d.appended : [];
               if (appended.length) {
                 const next = mergeAppendedEntries(entriesRef.current, appended);
                 // React batches renders: keep the cursor in sync now so a second
@@ -401,7 +399,7 @@ export default function SessionView(props: BootProps) {
                 reconcileOptimistic(next);
               }
             } else if (Array.isArray(d.data?.entries)) {
-              const next = d.data.entries as Entry[];
+              const next = d.data.entries;
               entriesRef.current = next;
               setEntries(next);
               reconcileOptimistic(next);
@@ -409,28 +407,19 @@ export default function SessionView(props: BootProps) {
             applyMeta(d);
             if (!pendingSendRef.current) setReconnecting(false);
           }
-        } catch {}
-      };
-      es.onerror = () => {
-        if (!liveRef.current) return;
-        setReconnecting(true);
-        if (es && es.readyState === EventSource.CLOSED) {
-          es.close();
-          if (retry) clearTimeout(retry);
-          const delay =
-            Math.min(retryDelay, 30000) + Math.floor(Math.random() * 250);
-          retry = setTimeout(connect, delay);
-          retryDelay = Math.min(retryDelay * 2, 30000);
-        }
-      };
-    };
-    connect();
-    return () => {
-      const cached = es;
-      cached?.close();
-      es = null;
-      if (retry) clearTimeout(retry);
-    };
+        },
+        onNoContent: () => {
+          if (liveRef.current) setReconnecting(false);
+        },
+        onHttpError: () => {
+          if (liveRef.current) setReconnecting(false);
+        },
+        onDisconnect: () => {
+          if (liveRef.current) setReconnecting(true);
+        },
+      }
+    );
+    return close;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
 

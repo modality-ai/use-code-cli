@@ -43,7 +43,10 @@ mock.module(
   () => ({
     sseResponse: (_request: Request, options: CapturedSseOptions) => {
       captured = options;
-      return new Response(null, { status: 200 });
+      return new Response("data: {}\n\n", {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
     },
   })
 );
@@ -100,7 +103,7 @@ mock.module(
   })
 );
 
-const { GET } = await import("../route");
+const { GET, POST } = await import("../route");
 await GET(new Request("http://localhost/api/session/events?name=demo"));
 
 afterAll(() => {
@@ -308,4 +311,17 @@ describe("session events route SSE options", () => {
     expect(statusOptions[before + 1]).toEqual({ includeHero: true });
     expect(changed.data.hero).toBe("hero-10");
   });
+
+  it("aliases POST to GET with the same SSE response and payload shape", async () => {
+    writeFileSync(transcriptPath, `${line("post-alpha")}\n`);
+    const response = await POST(
+      new Request("http://localhost/api/session/events?name=demo", { method: "POST" })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/event-stream");
+    const snapshot = (await captured!.payload()) as any;
+    expect(snapshot.append).toBe(false);
+    expect(snapshot.data.entries.map((e: any) => e.text)).toEqual(["post-alpha"]);
+  });
+
 });

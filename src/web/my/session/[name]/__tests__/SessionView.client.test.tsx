@@ -3,26 +3,21 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
+import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 let bootInitial: any = defaultInitial;
+const sse = createSseTestSession();
 
 beforeEach(() => {
   bootInitial = defaultInitial;
+  sse.reset();
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
   if (!(globalThis as any).getComputedStyle) (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
   // @ts-ignore
-  globalThis.EventSource = class {
-    onmessage: any = null;
-    onerror: any = null;
-    readyState = 1;
-    close() {}
-    addEventListener() {}
-  } as any;
-  // @ts-ignore
-  globalThis.fetch = mock(async (url: string) => {
+  globalThis.fetch = sse.fetchMock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
       // Echo the boot payload so the mount catch-up is state-neutral in tests.
       const boot = bootInitial;
@@ -112,16 +107,7 @@ describe("SessionView optimistic updates", () => {
 
   it("keeps reconnecting visible when an SSE snapshot arrives mid-send", async () => {
     let resolveTalk: (value: any) => void = () => {};
-    let sse: any;
-    globalThis.EventSource = class {
-      onmessage: any = null;
-      onerror: any = null;
-      readyState = 1;
-      constructor() { sse = this; }
-      close() {}
-      addEventListener() {}
-    } as any;
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/talk")) {
         return new Promise((resolve) => { resolveTalk = resolve; }) as any;
       }
@@ -138,7 +124,7 @@ describe("SessionView optimistic updates", () => {
 
     // appendPrompt writes to the transcript, so SSE pushes an unchanged snapshot.
     await act(() => {
-      sse.onmessage({ data: JSON.stringify({ success: true, data: { entries: [], online: true, status: "idle" } }) });
+      sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
     }, 10);
     expect(state()).toContain("reconnecting");
 
@@ -150,20 +136,11 @@ describe("SessionView optimistic updates", () => {
   });
 
   it("clears reconnecting on a meta refresh when SSE never reconnects", async () => {
-    let sse: any;
-    globalThis.EventSource = class {
-      onmessage: any = null;
-      onerror: any = null;
-      readyState = 1;
-      constructor() { sse = this; }
-      close() {}
-      addEventListener() {}
-    } as any;
-    (globalThis as any).fetch = mock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
+    (globalThis as any).fetch = sse.fetchMock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
     const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
     await act();
     const state = () => container.querySelector("#session-state")?.textContent ?? "";
-    await act(() => { sse.onerror(); }, 10);
+    await act(() => { sse.current().fail(); }, 10);
     expect(state()).toContain("reconnecting");
 
     // Toggle auto-scroll off/on to trigger catchUp; SSE sends no snapshot.
@@ -189,7 +166,7 @@ describe("SessionView optimistic updates", () => {
   it("server batch arrival replaces all and removes optimistic", async () => {
     (window as any).__SERVER_ENTRIES__ = [];
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/session")) {
         const entries = (window as any).__SERVER_ENTRIES__ ?? [];
         return { json: async () => ({ success: true, data: { name: "Debug --init", entries, online: true, status: "idle" } }) } as any;
@@ -215,16 +192,7 @@ describe("SessionView optimistic updates", () => {
 
   it("keeps an optimistic message when an older identical user entry arrives", async () => {
     const existing = { role: "user", text: "hello" };
-    let sse: any;
-    globalThis.EventSource = class {
-      onmessage: any = null;
-      onerror: any = null;
-      readyState = 1;
-      constructor() { sse = this; }
-      close() {}
-      addEventListener() {}
-    } as any;
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/session")) {
         return { json: async () => ({ success: true, data: { name: "alpha", entries: [existing], online: true, status: "idle" } }) } as any;
       }
@@ -244,9 +212,8 @@ describe("SessionView optimistic updates", () => {
     await act(() => { btn.click(); }, 50);
     expect(container.querySelector("[data-optimistic]")).toBeTruthy();
 
-    const push = (entries: any[]) => {
-      sse.onmessage({ data: JSON.stringify({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } }) });
-    };
+    const push = (entries: any[]) =>
+      sse.current().push({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } });
     // The pre-existing "hello" sits before the optimistic send's baseCount.
     await act(() => { push([existing]); }, 10);
     expect(container.querySelector("[data-optimistic]")).toBeTruthy();
@@ -257,7 +224,7 @@ describe("SessionView optimistic updates", () => {
 
   it("POST failure shows failed status and retry button", async () => {
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/session")) {
         const boot = bootInitial;
         return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
@@ -282,7 +249,7 @@ describe("SessionView optimistic updates", () => {
   it("passes the uploaded image with the message and clears it only on success", async () => {
     const sentBodies: any[] = [];
     let talkOk = false;
-    globalThis.fetch = mock(async (url: string, init?: any) => {
+    globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {
       if (String(url).includes("/my/api/upload")) {
         return { ok: true, json: async () => ({ success: true, path: "/tmp/uploads/a.png" }) } as any;
       }
@@ -330,11 +297,48 @@ describe("SessionView optimistic updates", () => {
   });
 });
 
+describe("SessionView SSE transport", () => {
+  it("reconnects after a stream failure", async () => {
+    const { container } = render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    await act();
+    expect(sse.streams).toHaveLength(1);
+    sse.current().fail();
+    await act(() => {}, 1400);
+    expect(sse.streams.length).toBeGreaterThan(1);
+    expect(container.querySelector("#session-state")?.textContent ?? "").toContain("reconnecting");
+  });
+
+  it("stops without reconnecting on HTTP 204", async () => {
+    let eventCalls = 0;
+    globalThis.fetch = mock(async (url: string) => {
+      if (String(url).includes("/events")) {
+        eventCalls++;
+        return new Response(null, { status: 204 });
+      }
+      return { json: async () => defaultInitial } as any;
+    });
+    render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    await act();
+    expect(eventCalls).toBe(1);
+    await act(() => {}, 1200);
+    expect(eventCalls).toBe(1);
+  });
+
+  it("aborts the in-flight request on unmount", async () => {
+    render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    await act();
+    const signal = sse.fetchCalls.find((call) => call.url.includes("/events"))?.init?.signal as AbortSignal | undefined;
+    expect(signal?.aborted).toBe(false);
+    cleanup();
+    expect(signal?.aborted).toBe(true);
+  });
+});
+
 describe("SessionView tool fold refetch", () => {
   it("fetches tool result on first open and exposes an Update button that refetches", async () => {
     const toolResultCalls: string[] = [];
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/session/tool-result")) {
         toolResultCalls.push(String(url));
         return { json: async () => ({ success: true, input: { cmd: "ls" }, result: "out", resultHtml: "<p>out</p>" }) } as any;
@@ -366,7 +370,7 @@ describe("SessionView tool fold refetch", () => {
   it("does not fetch when tool has no id or sessionName, but still marks fetched", async () => {
     const toolResultCalls: string[] = [];
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
       if (String(url).includes("/my/api/session/tool-result")) {
         toolResultCalls.push(String(url));
         return { json: async () => ({ success: true }) } as any;
@@ -393,7 +397,7 @@ describe("SessionView tool fold refetch", () => {
       }
       return { json: async () => ({ success: true, data: { name: "x", entries: [], online: true, status: "idle" } }) } as any;
     });
-    globalThis.fetch = fetchMock as any;
+    globalThis.fetch = sse.fetchMock(fetchMock) as any;
     render(<SessionView name="x" initial={{ success: true, data: { name: "x", entries: [], online: true, status: "idle" } } as any} />);
     await act(() => {}, 30);
     const sessionCalls = (fetchMock as any).mock.calls.filter(
@@ -409,7 +413,7 @@ describe("SessionView tool fold refetch", () => {
       }
       return { json: async () => ({}) } as any;
     });
-    globalThis.fetch = fetchMock as any;
+    globalThis.fetch = sse.fetchMock(fetchMock) as any;
     const { container } = render(<SessionView name="x" initial={{ success: true, data: { name: "x", entries: [], online: true, status: "idle" } } as any} />);
     await act(() => {}, 10);
     const countCalls = () => (fetchMock as any).mock.calls.filter(
