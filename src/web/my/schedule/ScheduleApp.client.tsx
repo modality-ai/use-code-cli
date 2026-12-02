@@ -81,7 +81,7 @@ type ViewMode = "day" | "all";
 
 interface AllScheduleEntry {
   id: string;
-  title: string;
+  whatToDo: string;
   href: string;
   enabled: boolean;
   endsOn: string | null;
@@ -163,7 +163,7 @@ function ScheduleCard({
   const detailHref = `/my/schedule/${encodeURIComponent(item.id)}`;
   const title = (
     <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-      {item.title}
+      {item.whatToDo}
     </a>
   );
   const detail = item.cadence;
@@ -189,7 +189,7 @@ function ScheduleCard({
         <CheckCircle
           checked={checked}
           onClick={() => onToggle(item.id)}
-          title={item.title}
+          title={item.whatToDo}
           disabled={disabled}
           blocked={writesPaused}
         />
@@ -210,7 +210,7 @@ function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
     }
     const byTime = cronTime(a.timing.cron).localeCompare(cronTime(b.timing.cron));
     if (byTime !== 0) return byTime;
-    return a.title.localeCompare(b.title);
+    return a.whatToDo.localeCompare(b.whatToDo);
   });
 }
 
@@ -235,7 +235,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
           href={detailHref}
           className="truncate text-[15px] font-semibold leading-5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          {entry.title}
+          {entry.whatToDo}
         </a>
       </div>
       <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium leading-4">
@@ -452,10 +452,10 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
       // Revert optimistic state — never leave a rejected toggle looking saved.
       setCompleted(previousCompleted);
       if (result.kind === "conflict") {
-        const current = result.current as { updatedAt?: unknown; title?: unknown } | undefined;
-        const title = typeof current?.title === "string" ? current.title : item.title;
+        const current = result.current as { updatedAt?: unknown; whatToDo?: unknown } | undefined;
+        const whatToDo = typeof current?.whatToDo === "string" ? current.whatToDo : item.whatToDo;
         setConflict(
-          `Conflict: "${title}" changed on the server. Your change was not saved. Reload to reconcile the latest state.`,
+          `Conflict: "${whatToDo}" changed on the server. Your change was not saved. Reload to reconcile the latest state.`,
         );
         return;
       }
@@ -819,7 +819,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                         <div className="flex items-start justify-between gap-4">
                           <div className="min-w-0">
                             <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-                              {routine.title}
+                              {routine.whatToDo}
                             </a>
                             <p className="mt-2 text-xs leading-4 text-text-muted">
                               <span className="font-code tabular-nums">{routine.time}</span> • {detail}
@@ -862,7 +862,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                         <span className="truncate text-[15px] font-semibold leading-5">{loop.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">
-                        <span className="font-medium text-accent-collaboration">Claude loop</span> · Read-only · {loop.cadence} · <span className="font-code">{loop.cron}</span> · Session {loop.sessionName}
+                        <span className="font-medium text-accent-collaboration">Claude loop</span> · Read-only · {loop.cadence} · <span className="font-code">{loop.cron}</span> · Session {loop.sessionIdOrName}
                       </p>
                     </article>
                   ))}
@@ -893,7 +893,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                         <span className="truncate text-[15px] font-semibold leading-5">{monitor.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">
-                        <span className="font-medium text-orange">Monitor</span> · Read-only · Session {monitor.sessionName}
+                        <span className="font-medium text-orange">Monitor</span> · Read-only · Session {monitor.sessionIdOrName}
                       </p>
                     </article>
                   ))}

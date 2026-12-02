@@ -26,8 +26,8 @@ describe("loop projections (domain 2)", () => {
     const result = await fetchLoopProjections({ execute, now });
     expect(result.date).toBe("2026-11-22");
     expect(result.loops.map((loop) => loop.id)).toEqual([
-      "claude:cron:s1:j1",
-      "claude:cron:s2:j1",
+      "claude:cron:alpha:j1",
+      "claude:cron:beta:j1",
     ]);
     for (const loop of result.loops) {
       expect(loop.source).toBe("loop");
@@ -38,7 +38,9 @@ describe("loop projections (domain 2)", () => {
 
   it("filters to one session when asked", async () => {
     const result = await fetchLoopProjections({ execute, now, sessionId: "s2" });
-    expect(result.loops.every((loop) => loop.sessionId === "s2")).toBe(true);
+    expect(result.loops.every((loop) => loop.sessionIdOrName === "beta")).toBe(true);
+    expect(result.loops[0]).not.toHaveProperty("sessionId");
+    expect(result.loops[0]).not.toHaveProperty("sessionName");
   });
 });
 
@@ -46,8 +48,8 @@ describe("monitor projections (domain 3)", () => {
   it("returns namespaced, read-only monitor rows", async () => {
     const result = await fetchMonitorProjections({ execute, now });
     expect(result.monitors.map((monitor) => monitor.id)).toEqual([
-      "claude:monitor:s1:m1",
-      "claude:monitor:s2:m1",
+      "claude:monitor:alpha:m1",
+      "claude:monitor:beta:m1",
     ]);
     for (const monitor of result.monitors) {
       expect(monitor.source).toBe("monitor");
@@ -64,6 +66,7 @@ describe("monitor projections (domain 3)", () => {
       return { success: true, data: { crons: [], monitors: [{ id: "m9", description: "Watch" }] } };
     };
     const result = await fetchMonitorProjections({ execute: flaky, now });
-    expect(result.monitors.map((monitor) => monitor.id)).toEqual(["claude:monitor:good:m9"]);
+    expect(result.monitors.map((monitor) => monitor.id)).toEqual(["claude:monitor:beta:m9"]);
+    expect(result.monitors[0]?.sessionIdOrName).toBe("beta");
   });
 });

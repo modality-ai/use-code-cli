@@ -16,11 +16,10 @@ function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
     clientId: "local-detail",
     externalRef: null,
     project: "alpha",
-    title: "Evening walk",
+    whatToDo: "Evening walk",
     notes: "Bring shoes",
     href: "/my/project/alpha",
-    sessionId: "s1",
-    sessionName: "alpha",
+    sessionIdOrName: "alpha",
     timing: { kind: "once", cron: "0 18 22 11 *", timeZone: "UTC" },
     enabled: true,
     runnable: true,
@@ -125,7 +124,7 @@ describe("ScheduleDetail.client", () => {
 
     const text = container.textContent ?? "";
     for (const label of [
-      "Title", "Project", "Enabled", "Kind", "Time", "Date",
+      "What to do", "Project", "Enabled", "Kind", "Time", "Date",
       "Weekdays", "Cadence", "Ends On", "Time Zone",
       "Created At", "Updated At", "Notes", "Session",
     ]) {
@@ -136,7 +135,7 @@ describe("ScheduleDetail.client", () => {
     expect(text).toContain("2026-11-22");
     expect(text).toContain("Bring shoes");
     expect(text).toContain("2026-11-20T09:00:00.000Z");
-    expect(container.querySelector('a[href="/my/session/s1"]')?.textContent).toBe("alpha");
+    expect(container.querySelector('a[href="/my/session/alpha"]')?.textContent).toBe("alpha");
   });
 
   it("shows a loading state before the detail response resolves", async () => {
@@ -209,7 +208,7 @@ describe("ScheduleDetail.client", () => {
         reads++;
         return {
           body: successPayload(
-            reads === 1 ? entry : makeEntry({ title: "Updated walk", updatedAt: "2026-11-22T11:00:00.000Z" }),
+            reads === 1 ? entry : makeEntry({ whatToDo: "Updated walk", updatedAt: "2026-11-22T11:00:00.000Z" }),
           ),
         };
       },
@@ -261,7 +260,7 @@ describe("ScheduleDetail.client", () => {
       [detailUrl()]: () => {
         reads++;
         return {
-          body: successPayload(reads === 1 ? entry : makeEntry({ enabled: false, title: "Updated walk" })),
+          body: successPayload(reads === 1 ? entry : makeEntry({ enabled: false, whatToDo: "Updated walk" })),
         };
       },
       [patchUrl]: { status: 409, body: { success: false, error: "conflict" } },
@@ -369,33 +368,4 @@ describe("ScheduleDetail.client", () => {
     expect(navigated).toBeNull();
   });
 
-  it("resolves a legacy clientId link to the canonical trashed entry", async () => {
-    const entry = makeEntry({
-      id: "sched_canonical",
-      clientId: "local-legacy",
-      deletedAt: "2026-11-23T09:00:00.000Z",
-    });
-    installRoutes({
-      [detailUrl("local-legacy")]: { status: 404, body: { success: false, error: "not found" } },
-      [trashedDetailUrl("local-legacy")]: { status: 404, body: { success: false, error: "not found" } },
-      [trashUrl]: {
-        body: {
-          success: true,
-          data: { entries: [entry], count: 1, recovery: { state: "ok", writesPaused: false } },
-        },
-      },
-      [trashedDetailUrl("sched_canonical")]: { body: successPayload(entry) },
-      [permanentUrl(entry)]: { body: { success: true, data: { removed: true, id: entry.id } } },
-    });
-    const { container } = await mount("local-legacy");
-    await waitFor(() => (container.textContent ?? "").includes("In Trash"));
-
-    expect(fetchCalls.some((call) => call.url === trashUrl)).toBe(true);
-    expect(fetchCalls.some((call) => call.url === trashedDetailUrl("sched_canonical"))).toBe(true);
-    expect(container.querySelector('[data-testid="schedule-detail-trash"]')?.textContent).toContain("Nov 23, 2026");
-
-    await clickButton(container, "Delete permanently");
-    await waitFor(() => navigated === "/my/schedule/trash");
-    expect(fetchCalls.some((call) => call.url === permanentUrl(entry) && call.method === "DELETE")).toBe(true);
-  });
 });

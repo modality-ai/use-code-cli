@@ -22,13 +22,13 @@ import {
   type CreateKind,
   type ScheduleItem,
   type ScheduleRoutine,
-  type ScheduleSaved,
+  type ScheduleDraft,
 } from "./schedule-model";
 
 export interface ScheduleCreateFormProps {
   date: string;
   project: string;
-  onSave: (saved: ScheduleSaved) => void;
+  onSave: (draft: ScheduleDraft) => void;
 }
 
 function ChoiceGroup<T extends string>({
@@ -345,9 +345,8 @@ export default function ScheduleCreateForm({
             : shortDate(targetDate);
       const item: ScheduleItem = {
         id,
-        sessionId: sessionValue || project,
-        sessionName: sessionValue || project,
-        title: itemTitle,
+        sessionIdOrName: sessionValue || project,
+        whatToDo: itemTitle,
         time,
         kind: "once",
         cadence,
@@ -359,7 +358,7 @@ export default function ScheduleCreateForm({
       };
       onSave({
         id,
-        title: itemTitle,
+        whatToDo: itemTitle,
         kind: "once",
         project,
         item,
@@ -387,8 +386,8 @@ export default function ScheduleCreateForm({
     const endsOn = ends === "On a date" ? endDate : undefined;
     const routine: ScheduleRoutine = {
       id,
-      sessionId: sessionValue || project,
-      title: itemTitle,
+      sessionIdOrName: sessionValue || project,
+      whatToDo: itemTitle,
       time: effectiveTime,
       cadence,
       days,
@@ -401,9 +400,8 @@ export default function ScheduleCreateForm({
     };
     const item: ScheduleItem = {
       id,
-      sessionId: sessionValue || project,
-      sessionName: sessionValue || project,
-      title: itemTitle,
+      sessionIdOrName: sessionValue || project,
+      whatToDo: itemTitle,
       time: effectiveTime,
       kind: "routine",
       cadence,
@@ -418,7 +416,7 @@ export default function ScheduleCreateForm({
     };
     onSave({
       id,
-      title: itemTitle,
+      whatToDo: itemTitle,
       kind: "routine",
       project,
       item,
@@ -481,7 +479,7 @@ export default function ScheduleCreateForm({
 
       <div className="mt-4">
         <label htmlFor="schedule-what" className={eyebrow}>
-          What
+          What to do
         </label>
         <input
           ref={whatRef}
@@ -734,7 +732,7 @@ export default function ScheduleCreateForm({
         </button>
         {!canSave && (
           <p id="schedule-save-hint" className="text-text-muted mt-2 text-xs">
-            Enter a title and fix any highlighted fields to continue.
+            Enter what to do and fix any highlighted fields to continue.
           </p>
         )}
       </div>

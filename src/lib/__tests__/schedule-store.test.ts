@@ -5,12 +5,13 @@ import { join } from "node:path";
 import {
   deleteTrashedEntryPermanently,
   emptyTrashedEntries,
-  entryFromLegacyAdd,
+  entryFromDraft,
   isScheduleEntry,
   listTrashedEntries,
   moveEntryToTrash,
   mutateActiveScheduleStore,
   mutateScheduleStore,
+  mutateTrashScheduleStore,
   readActiveScheduleStore,
   readScheduleStore,
   readTrashScheduleStore,
@@ -31,18 +32,17 @@ const stateDir = join(testHome, ".use-code-cli");
 const storePath = join(stateDir, "schedule.json");
 const trashPath = join(stateDir, "schedule-trash.json");
 
-function legacy(id = "add-1", title = "Test") {
+function draftPayload(id = "add-1", whatToDo = "Test") {
   return {
     id,
-    title,
+    whatToDo,
     kind: "once" as const,
     project: "p",
     targetDate: "2026-11-22",
     item: {
       id,
-      sessionId: "s",
-      sessionName: "n",
-      title,
+      sessionIdOrName: "s",
+      whatToDo,
       time: "09:00",
       kind: "once" as const,
       cadence: "Today only",
@@ -53,8 +53,8 @@ function legacy(id = "add-1", title = "Test") {
   };
 }
 
-function makeEntry(id = "add-1", title = "Test"): ScheduleEntry {
-  return entryFromLegacyAdd(legacy(id, title));
+function makeEntry(id = "add-1", whatToDo = "Test"): ScheduleEntry {
+  return entryFromDraft(draftPayload(id, whatToDo));
 }
 
 beforeEach(() => {
@@ -84,79 +84,19 @@ describe("schedule store v1", () => {
     expect(Array.isArray(raw.entries)).toBe(true);
   });
 
-  it("upgrades the legacy recurrence/onceAt shape instead of dropping it", async () => {
-    mkdirSync(stateDir, { recursive: true });
-    const base = {
-      origin: "user",
-      externalRef: null,
-      project: "p",
-      notes: null,
-      href: "/",
-      sessionId: null,
-      sessionName: null,
-      enabled: true,
-      runnable: true,
-      startsAt: "2026-11-22T00:00:00.000Z",
-      createdAt: "2026-11-22T00:00:00.000Z",
-      updatedAt: "2026-11-22T00:00:00.000Z",
-      completions: {},
-      deletedAt: null,
-    };
-    const legacyEntries = [
-      {
-        ...base,
-        id: "sched_legacy_routine",
-        clientId: "legacy-routine",
-        title: "Legacy routine",
-        recurrence: { type: "routine", cron: "0 8 * * *", timeZone: "UTC" },
-        onceAt: null,
-        endsAt: null,
-        endsOn: null,
-      },
-      {
-        ...base,
-        id: "sched_legacy_once",
-        clientId: "legacy-once",
-        title: "Legacy once",
-        recurrence: { type: "once", cron: null, timeZone: "UTC" },
-        onceAt: { date: "2026-12-25", time: "09:00" },
-        endsAt: "2026-12-25T23:59:59.999Z",
-        endsOn: "2026-12-25",
-      },
-    ];
-    writeFileSync(storePath, JSON.stringify({
-      version: 1,
-      generator: "use-code-cli",
-      updatedAt: "2026-11-22T00:00:00.000Z",
-      entries: legacyEntries,
-    }));
-
-    const read = await readActiveScheduleStore();
-    expect(read.recovery).toEqual({ state: "ok", writesPaused: false });
-    expect(read.entries.map((e) => e.clientId).sort()).toEqual(["legacy-once", "legacy-routine"]);
-    expect(read.entries.find((e) => e.clientId === "legacy-routine")?.timing)
-      .toEqual({ kind: "routine", cron: "0 8 * * *", timeZone: "UTC" });
-    expect(read.entries.find((e) => e.clientId === "legacy-once")?.timing)
-      .toEqual({ kind: "once", cron: "0 9 25 12 *", timeZone: "UTC" });
-
-    await mutateActiveScheduleStore((entries) => { entries.push(makeEntry("new")); });
-    const persisted = JSON.parse(readFileSync(storePath, "utf8")) as { entries: ScheduleEntry[] };
-    expect(persisted.entries.map((e) => e.clientId).sort()).toEqual(["legacy-once", "legacy-routine", "new"]);
-  });
-
-  it("migrates the earlier { adds } envelope into entries", async () => {
+  it("refuses a store holding an unrecognised entry instead of silently dropping it", async () => {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(storePath, JSON.stringify({
       version: 1,
       generator: "use-code-cli",
       updatedAt: "2026-11-22T00:00:00.000Z",
-      adds: [legacy("adds-1", "From adds")],
+      entries: [makeEntry("keep"), { id: "old", title: "Legacy" }],
     }));
 
     const read = await readActiveScheduleStore();
-    expect(read.recovery).toEqual({ state: "ok", writesPaused: false });
-    expect(read.entries.map((e) => e.clientId)).toEqual(["adds-1"]);
-    expect(read.entries[0]?.title).toBe("From adds");
+    expect(read.entries).toHaveLength(0);
+    expect(read.recovery).toEqual({ state: "corrupt", writesPaused: true });
+    expect(readFileSync(storePath, "utf8")).toContain("\"Legacy\"");
   });
 
   it("upserts by clientId through idempotent domain logic", async () => {
@@ -164,13 +104,13 @@ describe("schedule store v1", () => {
     await mutateScheduleStore((entries) => { entries.push(first); });
     await mutateScheduleStore((entries) => {
       const existing = entries.find((e) => e.clientId === "add-1");
-      if (existing) existing.title = "second";
+      if (existing) existing.whatToDo = "second";
     });
     expect(readScheduleStore().entries).toHaveLength(1);
-    expect(readScheduleStore().entries[0]?.title).toBe("second");
+    expect(readScheduleStore().entries[0]?.whatToDo).toBe("second");
   });
 
-  it("requires the timing shape and rejects removed onceAt/endsAt fields", () => {
+  it("requires the timing shape", () => {
     const entry = makeEntry("timing-1");
     expect(entry.timing).toEqual({
       kind: "once",
@@ -178,16 +118,7 @@ describe("schedule store v1", () => {
       timeZone: expect.any(String),
     });
     expect(entry.endsOn).toBe("2026-11-22");
-    expect("endsAt" in entry).toBe(false);
-    expect("onceAt" in entry.timing).toBe(false);
     expect(isScheduleEntry(entry)).toBe(true);
-
-    const legacyShape = { ...entry } as Record<string, unknown>;
-    delete legacyShape.timing;
-    legacyShape.recurrence = { type: "once", cron: null, timeZone: "UTC" };
-    legacyShape.onceAt = { date: "2026-11-22", time: "08:00" };
-    legacyShape.endsAt = null;
-    expect(isScheduleEntry(legacyShape)).toBe(false);
 
     const routine = makeEntry("timing-routine");
     routine.timing = { kind: "routine", cron: "0 9 * * 1-5", timeZone: "UTC" };
@@ -411,16 +342,16 @@ describe("schedule trash file split", () => {
     expect(trash).toHaveLength(0);
   });
 
-  it("auto-migrates legacy trashed entries idempotently when trash is healthy", async () => {
-    const trashed = makeEntry("legacy-trash", "Legacy");
+  it("moves trashed entries out of the active file idempotently", async () => {
+    const trashed = makeEntry("moved-trash", "Moved");
     trashed.deletedAt = trashed.updatedAt;
     const active = makeEntry("still-active", "Active");
     writeActive([trashed, active]);
 
     const first = await readTrashScheduleStore();
-    expect(first.entries.map((entry) => entry.clientId)).toEqual(["legacy-trash"]);
+    expect(first.entries.map((entry) => entry.clientId)).toEqual(["moved-trash"]);
     const second = await readTrashScheduleStore();
-    expect(second.entries.map((entry) => entry.clientId)).toEqual(["legacy-trash"]);
+    expect(second.entries.map((entry) => entry.clientId)).toEqual(["moved-trash"]);
 
     const activeOnly = await readActiveScheduleStore();
     expect(activeOnly.entries.map((entry) => entry.clientId)).toEqual(["still-active"]);
@@ -430,7 +361,7 @@ describe("schedule trash file split", () => {
   });
 
   it("skips migration safely when trash is corrupt without blocking active-only work", async () => {
-    const trashed = makeEntry("legacy-blocked", "Legacy");
+    const trashed = makeEntry("blocked-trash", "Blocked");
     trashed.deletedAt = trashed.updatedAt;
     const active = makeEntry("live", "Live");
     writeActive([trashed, active]);
@@ -444,10 +375,10 @@ describe("schedule trash file split", () => {
     expect(activeOnly.recovery).toEqual({ state: "ok", writesPaused: false });
     await mutateActiveScheduleStore((entries) => {
       const item = entries.find((entry) => entry.clientId === "live");
-      if (item) item.title = "Live edited";
+      if (item) item.whatToDo = "Live edited";
     });
     const activeRaw = JSON.parse(readFileSync(storePath, "utf8")) as { entries: ScheduleEntry[] };
-    expect(activeRaw.entries.map((entry) => entry.clientId).sort()).toEqual(["legacy-blocked", "live"]);
+    expect(activeRaw.entries.map((entry) => entry.clientId).sort()).toEqual(["blocked-trash", "live"]);
 
     const trashOnly = await readTrashScheduleStore();
     expect(trashOnly.recovery).toEqual({ state: "corrupt", writesPaused: true });

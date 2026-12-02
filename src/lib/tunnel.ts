@@ -84,8 +84,8 @@ function isPidAlive(pid: number): boolean {
 }
 
 /** A state written by a different, still-running instance is not ours to adopt.
- * A dead owner's state is an orphan and may be reclaimed; legacy files with no
- * owner predate attribution and stay adoptable. */
+ * A dead owner's state is an orphan and may be reclaimed; ownerless files stay
+ * adoptable. */
 function hasForeignOwner(state: PersistedTunnelState | null, deps?: TunnelDeps): boolean {
   const owner = state?.owner;
   if (!owner) return false;
@@ -130,7 +130,7 @@ export interface PersistedTunnelState {
   active?: boolean;
   port?: string;
   lastAliveAt?: string; // ISO timestamp of the last time the tunnel was confirmed alive
-  /** Which process/instance last wrote this state. Legacy files without an owner stay adoptable. */
+  /** Which process/instance last wrote this state. Ownerless files stay adoptable. */
   owner?: TunnelOwner;
   /** Set by the periodic probe when the URL stopped answering; never reused blindly. */
   stale?: boolean;

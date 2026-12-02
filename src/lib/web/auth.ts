@@ -133,7 +133,7 @@ export function isLocalhost(host: string | null): boolean {
 }
 
 // CSRF check for state-changing requests: browsers attach an Origin header to
-// the POST/fetch requests they initiate (a few legacy flows omit it — the
+// the POST/fetch requests they initiate (a few non-browser flows omit it — the
 // SameSite=Lax session cookie covers those), and a cross-site attacker cannot
 // forge it. Same-origin (or tunneled) requests have Origin host == request
 // host. A missing Origin means a non-browser client (curl, tests) — allowed.

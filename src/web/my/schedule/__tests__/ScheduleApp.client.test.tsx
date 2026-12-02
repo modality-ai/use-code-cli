@@ -12,38 +12,36 @@ const schedule = {
   items: [
     {
       id: "routine-1",
-      sessionId: "s1",
-      sessionName: "alpha",
-      title: "Morning stretch",
+      sessionIdOrName: "alpha",
+      whatToDo: "Morning stretch",
       time: "08:00",
       kind: "routine" as const,
       cadence: "Daily",
       days: [0, 1, 2, 3, 4, 5, 6],
       completed: false as const,
-      href: "/my/session/s1",
+      href: "/my/session/alpha",
     },
     {
       id: "once-1",
-      sessionId: "s1",
-      sessionName: "alpha",
-      title: "Call the landlord",
+      sessionIdOrName: "alpha",
+      whatToDo: "Call the landlord",
       time: "10:00",
       kind: "once" as const,
       cadence: "Today only",
       days: [0],
       completed: false as const,
-      href: "/my/session/s1",
+      href: "/my/session/alpha",
     },
   ],
   routines: [
     {
       id: "routine-1",
-      sessionId: "s1",
-      title: "Morning stretch",
+      sessionIdOrName: "alpha",
+      whatToDo: "Morning stretch",
       time: "08:00",
       cadence: "Daily",
       days: [0, 1, 2, 3, 4, 5, 6],
-      href: "/my/session/s1",
+      href: "/my/session/alpha",
     },
   ],
 };
@@ -122,9 +120,8 @@ const projectionRoutes = {
       data: {
         date: schedule.date,
         loops: [{
-          id: "claude:cron:s1:j1", source: "loop", readOnly: true, sessionId: "s1",
-          sessionName: "alpha", title: "Loop job", time: "09:00", cron: "0 9 * * *",
-          cadence: "Daily", days: [0], href: "/my/session/s1",
+          id: "claude:cron:alpha:j1", source: "loop", readOnly: true, sessionIdOrName: "alpha", title: "Loop job", time: "09:00", cron: "0 9 * * *",
+          cadence: "Daily", days: [0], href: "/my/session/alpha",
         }],
       },
     },
@@ -135,8 +132,7 @@ const projectionRoutes = {
       data: {
         date: schedule.date,
         monitors: [{
-          id: "claude:monitor:s1:m1", source: "monitor", readOnly: true, sessionId: "s1",
-          sessionName: "alpha", title: "Watch build", time: "09:30", href: "/my/session/s1",
+          id: "claude:monitor:alpha:m1", source: "monitor", readOnly: true, sessionIdOrName: "alpha", title: "Watch build", time: "09:30", href: "/my/session/alpha",
         }],
       },
     },
@@ -151,8 +147,8 @@ const tokenSchedule = {
 const allEntries = [
   {
     id: "once-2",
-    title: "Renew passport",
-    href: "/my/session/s1",
+    whatToDo: "Renew passport",
+    href: "/my/session/alpha",
     enabled: true,
     endsOn: "2026-12-01",
     timing: { kind: "once" as const, cron: "0 9 1 12 *", timeZone: "UTC" },
@@ -160,8 +156,8 @@ const allEntries = [
   },
   {
     id: "routine-2",
-    title: "Weekly review",
-    href: "/my/session/s1",
+    whatToDo: "Weekly review",
+    href: "/my/session/alpha",
     enabled: false,
     endsOn: null,
     timing: { kind: "routine" as const, cron: "0 17 * * 5", timeZone: "UTC" },
@@ -169,8 +165,8 @@ const allEntries = [
   },
   {
     id: "once-1",
-    title: "Call the landlord",
-    href: "/my/session/s1",
+    whatToDo: "Call the landlord",
+    href: "/my/session/alpha",
     enabled: true,
     endsOn: "2026-11-22",
     timing: { kind: "once" as const, cron: "0 10 22 11 *", timeZone: "UTC" },
@@ -419,8 +415,7 @@ describe("ScheduleApp", () => {
       targetDate: schedule.date,
       item: {
         id: "local-stale",
-        sessionId: "alpha",
-        sessionName: "alpha",
+        sessionIdOrName: "alpha",
         title: "Stale local item",
         time: "09:30",
         kind: "once",
@@ -446,8 +441,7 @@ describe("ScheduleApp", () => {
       targetDate: schedule.date,
       item: {
         id: "local-offline",
-        sessionId: "alpha",
-        sessionName: "alpha",
+        sessionIdOrName: "alpha",
         title: "Offline item",
         time: "09:30",
         kind: "once",
@@ -482,9 +476,8 @@ describe("ScheduleApp", () => {
             data: {
               date: schedule.date,
               loops: [{
-                id: "claude:cron:s1:j1", source: "loop", readOnly: true, sessionId: "s1",
-                sessionName: "alpha", title: "Loop job", time: "09:00", cron: "0 9 * * *",
-                cadence: "Daily", days: [0], href: "/my/session/s1",
+                id: "claude:cron:alpha:j1", source: "loop", readOnly: true, sessionIdOrName: "alpha", title: "Loop job", time: "09:00", cron: "0 9 * * *",
+                cadence: "Daily", days: [0], href: "/my/session/alpha",
               }],
             },
           }),
@@ -499,8 +492,7 @@ describe("ScheduleApp", () => {
             data: {
               date: schedule.date,
               monitors: [{
-                id: "claude:monitor:s1:m1", source: "monitor", readOnly: true, sessionId: "s1",
-                sessionName: "alpha", title: "Watch build", time: "09:30", href: "/my/session/s1",
+                id: "claude:monitor:alpha:m1", source: "monitor", readOnly: true, sessionIdOrName: "alpha", title: "Watch build", time: "09:30", href: "/my/session/alpha",
               }],
             },
           }),
@@ -527,14 +519,14 @@ describe("ScheduleApp", () => {
       countToday: 0,
       items: [
         {
-          id: "disabled-once", sessionId: "alpha", sessionName: "alpha", title: "Disabled once",
+          id: "disabled-once", sessionIdOrName: "alpha", whatToDo: "Disabled once",
           time: "09:30", kind: "once", cadence: "Today only", days: [0], completed: false,
           href: "/my/project/alpha", enabled: false,
         },
       ],
       routines: [
         {
-          id: "disabled-routine", sessionId: "alpha", title: "Disabled routine",
+          id: "disabled-routine", sessionIdOrName: "alpha", whatToDo: "Disabled routine",
           time: "08:30", cadence: "Daily", days: [0], href: "/my/project/alpha", enabled: false,
         },
       ],
@@ -651,12 +643,12 @@ describe("Revision 2 domain separation", () => {
     const loopRow = loopSection.querySelector("article")!;
     const monitorRow = monitorSection.querySelector("article")!;
 
-    expect(loopRow.getAttribute("data-schedule-id")).toBe("claude:cron:s1:j1");
+    expect(loopRow.getAttribute("data-schedule-id")).toBe("claude:cron:alpha:j1");
     expect(loopRow.getAttribute("data-source")).toBe("loop");
     expect(loopRow.getAttribute("data-readonly")).toBe("true");
     expect(loopRow.textContent).toContain("Claude loop");
     expect(loopRow.textContent).toContain("Read-only");
-    expect(monitorRow.getAttribute("data-schedule-id")).toBe("claude:monitor:s1:m1");
+    expect(monitorRow.getAttribute("data-schedule-id")).toBe("claude:monitor:alpha:m1");
     expect(monitorRow.getAttribute("data-source")).toBe("monitor");
     expect(monitorRow.getAttribute("data-readonly")).toBe("true");
     expect(monitorRow.textContent).toContain("Monitor");
@@ -700,7 +692,7 @@ describe("Revision 2 domain separation", () => {
             body: {
               success: false,
               error: "conflict",
-              data: { id: "routine-1", title: "Morning stretch", updatedAt: "v2" },
+              data: { id: "routine-1", whatToDo: "Morning stretch", updatedAt: "v2" },
             },
           }
         : { body: { success: true, data: tokenSchedule } },

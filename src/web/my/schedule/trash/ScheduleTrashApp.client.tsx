@@ -142,7 +142,7 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
         setError(errorMessage(result.body, result.status, "Could not restore this item"));
         return;
       }
-      setNotice(`Restored "${entry.title}" to your schedule.`);
+      setNotice(`Restored "${entry.whatToDo}" to your schedule.`);
       setReload((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -169,7 +169,7 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
         setError(errorMessage(result.body, result.status, "Could not permanently delete this item"));
         return;
       }
-      setNotice(`Permanently deleted "${entry.title}".`);
+      setNotice(`Permanently deleted "${entry.whatToDo}".`);
       setPendingFocus(entries.length <= 1 ? "empty-state" : "first-row");
       setReload((value) => value + 1);
     } catch (cause) {
@@ -180,7 +180,7 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
   };
 
   const deletePermanently = (entry: ScheduleEntry) => {
-    const message = `Permanently delete "${entry.title}" from Trash? This cannot be undone.`;
+    const message = `Permanently delete "${entry.whatToDo}" from Trash? This cannot be undone.`;
     if (confirmAction) {
       if (!confirmAction(message)) return;
       void performDeletePermanently(entry);
@@ -191,7 +191,7 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
       message: (
         <>
           <p>
-            Permanently delete <strong>{entry.title}</strong> from Trash?
+            Permanently delete <strong>{entry.whatToDo}</strong> from Trash?
           </p>
           <p className="mt-2 text-text-muted">This cannot be undone.</p>
         </>
@@ -306,9 +306,9 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
                     <a
                       href={`/my/schedule/${encodeURIComponent(entry.id)}`}
                       className="text-[15px] font-semibold leading-5 text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                      title={entry.title}
+                      title={entry.whatToDo}
                     >
-                      {entry.title}
+                      {entry.whatToDo}
                     </a>
                     <dl className="mt-2 grid grid-cols-[minmax(88px,auto)_1fr] gap-x-3 gap-y-1 text-xs text-text-muted">
                       <dt className="font-medium">Project</dt>

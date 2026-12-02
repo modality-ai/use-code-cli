@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import ScheduleCreateForm from "../ScheduleCreateForm";
-import { setScheduleNotice, type ScheduleSaved } from "../schedule-model";
+import { setScheduleNotice, type ScheduleDraft } from "../schedule-model";
 
 export interface ScheduleAddPageProps {
   date: string;
@@ -23,14 +23,14 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
     if (!project) navigateTo(PICKER_HREF);
   }, [project, navigateTo]);
 
-  const handleSave = async (saved: ScheduleSaved) => {
+  const handleSave = async (draft: ScheduleDraft) => {
     let response: Response | null = null;
     let detail = "";
     try {
       response = await fetch("/my/api/schedule", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(saved),
+        body: JSON.stringify(draft),
       });
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: unknown } | null;
@@ -43,7 +43,7 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
       setError(`Could not save the schedule item.${detail || " The server rejected the change."}`);
       return;
     }
-    setScheduleNotice(`Added "${saved.title}" for ${saved.project}.`);
+    setScheduleNotice(`Added "${draft.whatToDo}" for ${draft.project}.`);
     navigateTo("/my/schedule");
   };
 

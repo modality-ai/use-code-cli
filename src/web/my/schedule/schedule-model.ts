@@ -27,10 +27,10 @@ export interface ScheduleData extends BaseScheduleData {
   routines: ScheduleRoutine[];
 }
 
-export type ScheduleSaved =
+export type ScheduleDraft =
   | {
       id: string;
-      title: string;
+      whatToDo: string;
       kind: "once";
       project: string;
       item: ScheduleItem;
@@ -39,7 +39,7 @@ export type ScheduleSaved =
     }
   | {
       id: string;
-      title: string;
+      whatToDo: string;
       kind: "routine";
       project: string;
       item: ScheduleItem;

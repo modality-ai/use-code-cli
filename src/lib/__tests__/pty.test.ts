@@ -724,25 +724,6 @@ describe("control socket IPC", () => {
     expect(reply).toBe(`${JSON.stringify({ ok: true })}\n`);
   });
 
-  it("accepts legacy approval input fragmented across chunks", async () => {
-    await ensureShared();
-    const reply = await new Promise<string>((resolve) => {
-      const { createConnection } = require("node:net");
-      const socket = createConnection(sharedControlPath);
-      socket.setEncoding("utf8");
-      let out = "";
-      socket.on("data", (c: string) => { out += c; });
-      socket.on("close", () => resolve(out));
-      socket.on("error", () => resolve(out));
-      socket.on("connect", async () => {
-        socket.write("y");
-        await new Promise<void>(r => setTimeout(r, 2));
-        socket.write("\r");
-      });
-    });
-    expect(reply).toBe("ok");
-  });
-
   it("destroys the socket when accumulated input exceeds the cap", async () => {
     await ensureShared();
     const reply = await new Promise<string>((resolve) => {
@@ -759,21 +740,6 @@ describe("control socket IPC", () => {
       });
     });
     expect(reply).toBe("");
-  });
-
-  it("accepts a raw legacy y\\r request", async () => {
-    await ensureShared();
-    const reply = await new Promise<string>((resolve) => {
-      const { createConnection } = require("node:net");
-      const socket = createConnection(sharedControlPath);
-      socket.setEncoding("utf8");
-      let out = "";
-      socket.on("data", (c: string) => { out += c; });
-      socket.on("close", () => resolve(out));
-      socket.on("error", () => resolve(out));
-      socket.on("connect", () => { socket.write("y\r"); });
-    });
-    expect(reply).toBe("ok");
   });
 
   it("returns true when writeJobApproval receives an ok JSON reply", async () => {

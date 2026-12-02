@@ -12,9 +12,8 @@ export type ScheduleKind = "routine" | "once";
 
 export interface ScheduleItem {
   id: string;
-  sessionId: string;
-  sessionName: string;
-  title: string;
+  sessionIdOrName: string;
+  whatToDo: string;
   time: string;
   kind: ScheduleKind;
   cadence: string;
@@ -28,8 +27,8 @@ export interface ScheduleItem {
 
 export interface ScheduleRoutine {
   id: string;
-  sessionId: string;
-  title: string;
+  sessionIdOrName: string;
+  whatToDo: string;
   time: string;
   cadence: string;
   days: number[];
@@ -57,9 +56,8 @@ export function cadenceForDays(days: number[], recurring: boolean): string {
   return days.map((day) => weekdayLong(day).slice(0, 3)).join(", ");
 }
 
-function sessionRefFor(entry: ScheduleEntry): { sessionId: string; sessionName: string } {
-  const sessionId = entry.sessionId || entry.project;
-  return { sessionId, sessionName: entry.sessionName || sessionId };
+function sessionRefFor(entry: ScheduleEntry): string {
+  return entry.sessionIdOrName || entry.project;
 }
 
 function routineFields(entry: ScheduleEntry): { time: string; days: number[]; cadence: string } {
@@ -87,8 +85,8 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
       const fields = routineFields(entry);
       routines.push({
         id: entry.id,
-        sessionId: ref.sessionId,
-        title: entry.title,
+        sessionIdOrName: ref,
+        whatToDo: entry.whatToDo,
         time: fields.time,
         cadence: fields.cadence,
         days: fields.days,
@@ -101,9 +99,8 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
       if (!completed && !cronMatchesDate(entry.timing.cron, date)) continue;
       items.push({
         id: entry.id,
-        sessionId: ref.sessionId,
-        sessionName: ref.sessionName,
-        title: entry.title,
+        sessionIdOrName: ref,
+        whatToDo: entry.whatToDo,
         time: fields.time,
         kind: "routine",
         cadence: fields.cadence,
@@ -122,9 +119,8 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
     if (entry.endsOn !== key) continue;
     items.push({
       id: entry.id,
-      sessionId: ref.sessionId,
-      sessionName: ref.sessionName,
-      title: entry.title,
+      sessionIdOrName: ref,
+      whatToDo: entry.whatToDo,
       time: cronTime(entry.timing.cron),
       kind: "once",
       cadence: "Today only",
@@ -137,8 +133,8 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
     });
   }
 
-  items.sort((a, b) => a.time.localeCompare(b.time) || a.title.localeCompare(b.title));
-  routines.sort((a, b) => a.time.localeCompare(b.time) || a.title.localeCompare(b.title));
+  items.sort((a, b) => a.time.localeCompare(b.time) || a.whatToDo.localeCompare(b.whatToDo));
+  routines.sort((a, b) => a.time.localeCompare(b.time) || a.whatToDo.localeCompare(b.whatToDo));
 
   return {
     date: key,

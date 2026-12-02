@@ -112,19 +112,10 @@ describe("control socket IPC integration (real Unix socket + PTY) - protocol", (
     expect(reply).toBe(`${JSON.stringify({ ok: true })}\n`);
   });
 
-  it("accepts legacy approval input fragmented across chunks", async () => {
-    expect(controlPath).toBeTruthy();
-    expect(await controlFragments(controlPath, ["y", "\r"])).toBe("ok");
-  });
-
   it("destroys the socket when accumulated input exceeds the cap", async () => {
     expect(controlPath).toBeTruthy();
     const reply = await controlFragments(controlPath, ["x".repeat(70_000), "x".repeat(70_000)]);
     expect(reply).toBe("");
   });
 
-  it("accepts a raw legacy y\\r request", async () => {
-    expect(controlPath).toBeTruthy();
-    expect(await controlFragments(controlPath, ["y\r"])).toBe("ok");
-  });
 });

@@ -3,25 +3,24 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schedulerCommand } from "../scheduler";
-import { entryFromLegacyAdd, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/schedule-store";
+import { entryFromDraft, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/schedule-store";
 
 const testHome = mkdtempSync(join(tmpdir(), "scheduler-cmd-"));
 const originalHome = process.env.HOME;
 process.env.HOME = testHome;
 const stateDir = join(testHome, ".use-code-cli");
 
-function legacy(id = "sched-1", title = "Morning stretch") {
+function draftPayload(id = "sched-1", whatToDo = "Morning stretch") {
   return {
     id,
-    title,
+    whatToDo,
     kind: "once" as const,
     project: "alpha",
     targetDate: "2026-11-22",
     item: {
       id,
-      sessionId: "alpha",
-      sessionName: "alpha",
-      title,
+      sessionIdOrName: "alpha",
+      whatToDo,
       time: "08:00",
       kind: "once" as const,
       cadence: "Today only",
@@ -32,7 +31,7 @@ function legacy(id = "sched-1", title = "Morning stretch") {
   };
 }
 
-function seed(entries = [entryFromLegacyAdd(legacy() as any)]) {
+function seed(entries = [entryFromDraft(draftPayload() as any)]) {
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(scheduleStorePath(), JSON.stringify({
     version: 1,
@@ -43,7 +42,7 @@ function seed(entries = [entryFromLegacyAdd(legacy() as any)]) {
 }
 
 function trashed(clientId = "trashed", title = "Old") {
-  const entry = entryFromLegacyAdd(legacy(clientId, title) as any);
+  const entry = entryFromDraft(draftPayload(clientId, title) as any);
   entry.deletedAt = entry.updatedAt;
   return entry;
 }
@@ -60,18 +59,18 @@ afterAll(() => {
 
 describe("scheduler command (domain 1)", () => {
   it("lists active schedule entries", async () => {
-    const deleted = entryFromLegacyAdd(legacy("deleted", "Old") as any);
+    const deleted = entryFromDraft(draftPayload("deleted", "Old") as any);
     deleted.deletedAt = deleted.updatedAt;
-    seed([entryFromLegacyAdd(legacy() as any), deleted]);
+    seed([entryFromDraft(draftPayload() as any), deleted]);
 
     const result = await schedulerCommand.execute({} as any);
     expect(result.success).toBe(true);
     expect(result.data.count).toBe(1);
-    expect(result.data.entries[0].title).toBe("Morning stretch");
+    expect(result.data.entries[0].whatToDo).toBe("Morning stretch");
   });
 
   it("soft-deletes by id and persists deletedAt/updatedAt", async () => {
-    const entry = entryFromLegacyAdd(legacy() as any);
+    const entry = entryFromDraft(draftPayload() as any);
     seed([entry]);
 
     const result = await schedulerCommand.execute({ delete: entry.id } as any);
@@ -93,7 +92,7 @@ describe("scheduler command (domain 1)", () => {
   });
 
   it("returns conflict for a stale updated-at token", async () => {
-    const entry = entryFromLegacyAdd(legacy() as any);
+    const entry = entryFromDraft(draftPayload() as any);
     seed([entry]);
     const result = await schedulerCommand.execute({
       delete: entry.id,
@@ -126,7 +125,7 @@ describe("scheduler command (domain 1)", () => {
 
   it("lists trashed entries with --list-trash and --trash alias", async () => {
     const old = trashed();
-    seed([old, entryFromLegacyAdd(legacy("active", "Current") as any)]);
+    seed([old, entryFromDraft(draftPayload("active", "Current") as any)]);
 
     const list = await schedulerCommand.execute({ "list-trash": true } as any);
     expect(list.success).toBe(true);
@@ -172,7 +171,7 @@ describe("scheduler command (domain 1)", () => {
 
   it("permanently deletes one trashed entry after a token check", async () => {
     const old = trashed("perm-1");
-    const active = entryFromLegacyAdd(legacy("keep", "Keep") as any);
+    const active = entryFromDraft(draftPayload("keep", "Keep") as any);
     seed([old, active]);
 
     const missing = await schedulerCommand.execute({ "delete-permanent": active.id } as any);
@@ -194,7 +193,7 @@ describe("scheduler command (domain 1)", () => {
   });
 
   it("empties trash and is idempotent", async () => {
-    seed([trashed("t1"), trashed("t2"), entryFromLegacyAdd(legacy("keep", "Keep") as any)]);
+    seed([trashed("t1"), trashed("t2"), entryFromDraft(draftPayload("keep", "Keep") as any)]);
 
     const first = await schedulerCommand.execute({ "empty-trash": true } as any);
     expect(first.success).toBe(true);

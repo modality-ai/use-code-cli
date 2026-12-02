@@ -2,7 +2,7 @@ import { copyFile, open, rename } from "node:fs/promises";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ScheduleSaved } from "../web/my/schedule/schedule-model";
+import type { ScheduleDraft } from "../web/my/schedule/schedule-model";
 import { cronTime, isCronValid, normalizeCron, onceCron, timeCron } from "./cron";
 import { withLock } from "./file-lock";
 import { prettyJsonFile } from "./output/json";
@@ -16,7 +16,9 @@ import { prettyJsonFile } from "./output/json";
  * best-effort dir fsync), and leave a `.bak` snapshot. A malformed file is
  * quarantined and the store either recovers from `.bak` or turns read-only.
  */
-export const SCHEDULE_STORE_VERSION = 1;
+// Bumped for the whatToDo/sessionIdOrName schema. parseStore validates every
+// entry, so the version stays informational — it selects no migration path.
+export const SCHEDULE_STORE_VERSION = 2;
 const LOCK_STALE_MS = 60_000;
 
 export interface ScheduleCompletion {
@@ -34,11 +36,10 @@ export interface ScheduleEntry {
   clientId: string | null;
   externalRef: null;
   project: string;
-  title: string;
+  whatToDo: string;
   notes: null;
   href: string;
-  sessionId: string | null;
-  sessionName: string | null;
+  sessionIdOrName: string | null;
   timing: ScheduleTiming;
   enabled: boolean;
   runnable: boolean;
@@ -132,11 +133,10 @@ export function isScheduleEntry(value: unknown): value is ScheduleEntry {
   if (entry.clientId !== null && typeof entry.clientId !== "string") return false;
   if (entry.externalRef !== null) return false;
   if (typeof entry.project !== "string" || entry.project.trim() === "") return false;
-  if (typeof entry.title !== "string" || entry.title.trim() === "") return false;
+  if (typeof entry.whatToDo !== "string" || entry.whatToDo.trim() === "") return false;
   if (entry.notes !== null) return false;
   if (typeof entry.href !== "string") return false;
-  if (entry.sessionId !== null && typeof entry.sessionId !== "string") return false;
-  if (entry.sessionName !== null && typeof entry.sessionName !== "string") return false;
+  if (entry.sessionIdOrName !== null && typeof entry.sessionIdOrName !== "string") return false;
 
   const timing = entry.timing as Record<string, unknown> | undefined;
   if (!timing || typeof timing !== "object" || Array.isArray(timing)) return false;
@@ -158,64 +158,65 @@ export function isScheduleEntry(value: unknown): value is ScheduleEntry {
   return true;
 }
 
-/** Legacy localStorage/API shape (ScheduleSaved) still accepted for writes. */
-export function isScheduleSaved(value: unknown): value is ScheduleSaved {
+/** Shape check for the current schedule form payload. */
+export function isScheduleDraft(value: unknown): value is ScheduleDraft {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const saved = value as Record<string, unknown>;
-  if (typeof saved.id !== "string" || saved.id.trim() === "") return false;
-  if (typeof saved.title !== "string" || saved.title.trim() === "") return false;
-  if (saved.kind !== "once" && saved.kind !== "routine") return false;
-  if (typeof saved.project !== "string" || saved.project.trim() === "") return false;
-  if (!isDateKey(saved.targetDate)) return false;
-  if (!isOptionalBoolean(saved.enabled)) return false;
+  const draft = value as Record<string, unknown>;
+  if (typeof draft.id !== "string" || draft.id.trim() === "") return false;
+  if (typeof draft.whatToDo !== "string" || draft.whatToDo.trim() === "") return false;
+  if (draft.kind !== "once" && draft.kind !== "routine") return false;
+  if (typeof draft.project !== "string" || draft.project.trim() === "") return false;
+  if (!isDateKey(draft.targetDate)) return false;
+  if (!isOptionalBoolean(draft.enabled)) return false;
 
-  const item = saved.item as Record<string, unknown> | undefined;
+  const item = draft.item as Record<string, unknown> | undefined;
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  if (typeof item.id !== "string" || typeof item.title !== "string") return false;
+  if (typeof item.id !== "string" || typeof item.whatToDo !== "string") return false;
+  if (typeof item.sessionIdOrName !== "string") return false;
   if (typeof item.time !== "string" || typeof item.cadence !== "string") return false;
   if (typeof item.kind !== "string" || !isWeekdayList(item.days)) return false;
   if (!isOptionalBoolean(item.enabled)) return false;
 
-  if (saved.kind !== "routine") return true;
-  const routine = saved.routine as Record<string, unknown> | undefined;
+  if (draft.kind !== "routine") return true;
+  const routine = draft.routine as Record<string, unknown> | undefined;
   if (!routine || typeof routine !== "object" || Array.isArray(routine)) return false;
-  if (typeof routine.title !== "string" || typeof routine.href !== "string") return false;
+  if (typeof routine.whatToDo !== "string" || typeof routine.href !== "string") return false;
+  if (typeof routine.sessionIdOrName !== "string") return false;
   if (typeof routine.time !== "string" || typeof routine.cadence !== "string") return false;
   if (!isWeekdayList(routine.days)) return false;
   return isOptionalBoolean(routine.enabled);
 }
 
-function normalizedCron(add: ScheduleSaved): string | null {
-  if (add.kind !== "routine") return null;
-  if (typeof add.routine.cron === "string" && isCronValid(add.routine.cron)) {
-    return normalizeCron(add.routine.cron);
+function normalizedCron(draft: ScheduleDraft): string | null {
+  if (draft.kind !== "routine") return null;
+  if (typeof draft.routine.cron === "string" && isCronValid(draft.routine.cron)) {
+    return normalizeCron(draft.routine.cron);
   }
-  return timeCron(add.item.time, add.routine.days);
+  return timeCron(draft.item.time, draft.routine.days);
 }
 
-/** Adapter from the legacy form payload to the domain-1 entry schema. */
-export function entryFromLegacyAdd(add: ScheduleSaved, timeZone = serverTimeZone()): ScheduleEntry {
+/** Adapter from the current schedule form payload to a domain entry. */
+export function entryFromDraft(draft: ScheduleDraft, timeZone = serverTimeZone()): ScheduleEntry {
   const now = new Date().toISOString();
-  const date = add.targetDate;
+  const date = draft.targetDate;
   const startsAt = new Date(`${date}T00:00:00`).toISOString();
-  const endsOn = add.kind === "routine" ? add.routine.endsOn ?? null : date;
+  const endsOn = draft.kind === "routine" ? draft.routine.endsOn ?? null : date;
   return {
     id: newEntryId(),
     origin: "user",
-    clientId: add.id,
+    clientId: draft.id,
     externalRef: null,
-    project: add.project,
-    title: add.title,
+    project: draft.project,
+    whatToDo: draft.whatToDo,
     notes: null,
-    href: add.item.href,
-    sessionId: add.item.sessionId || null,
-    sessionName: add.item.sessionName || null,
-    timing: add.kind === "routine"
-      ? { kind: "routine", cron: normalizedCron(add)!, timeZone }
-      : { kind: "once", cron: onceCron(date, add.item.time), timeZone },
-    enabled: add.enabled !== false
-      && add.item.enabled !== false
-      && (add.kind !== "routine" || add.routine.enabled !== false),
+    href: draft.item.href,
+    sessionIdOrName: draft.item.sessionIdOrName || null,
+    timing: draft.kind === "routine"
+      ? { kind: "routine", cron: normalizedCron(draft)!, timeZone }
+      : { kind: "once", cron: onceCron(date, draft.item.time), timeZone },
+    enabled: draft.enabled !== false
+      && draft.item.enabled !== false
+      && (draft.kind !== "routine" || draft.routine.enabled !== false),
     runnable: true,
     startsAt,
     endsOn,
@@ -240,37 +241,6 @@ function emptyRead(recovery: Recovery): ScheduleStoreRead {
   return { entries: [], recovery };
 }
 
-/**
- * Rewrites the pre-`timing` persisted shape (`recurrence` + `onceAt`) into the
- * current schema. Without this, an upgrade filters every old entry out of the
- * array and the next write persists the empty result.
- */
-function upgradePersistedEntry(value: unknown): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const entry = value as Record<string, unknown>;
-  if (entry.timing !== undefined) return value;
-  const recurrence = entry.recurrence as Record<string, unknown> | undefined;
-  if (!recurrence || typeof recurrence !== "object" || Array.isArray(recurrence)) return value;
-  const timeZone = typeof recurrence.timeZone === "string" && recurrence.timeZone
-    ? recurrence.timeZone
-    : serverTimeZone();
-
-  if (recurrence.type === "routine" && typeof recurrence.cron === "string") {
-    entry.timing = { kind: "routine", cron: normalizeCron(recurrence.cron), timeZone };
-  } else if (recurrence.type === "once") {
-    const onceAt = entry.onceAt as Record<string, unknown> | undefined;
-    const date = typeof onceAt?.date === "string" ? onceAt.date : entry.endsOn;
-    const time = typeof onceAt?.time === "string" ? onceAt.time : undefined;
-    if (typeof date === "string" && time) {
-      entry.timing = { kind: "once", cron: onceCron(date, time), timeZone };
-    }
-  }
-  delete entry.recurrence;
-  delete entry.onceAt;
-  delete entry.endsAt;
-  return entry;
-}
-
 function parseStore(raw: string): ScheduleEntry[] | undefined {
   let parsed: unknown;
   try {
@@ -280,14 +250,11 @@ function parseStore(raw: string): ScheduleEntry[] | undefined {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   const record = parsed as Record<string, unknown>;
-  if (Array.isArray(record.entries)) {
-    return record.entries.map(upgradePersistedEntry).filter(isScheduleEntry);
-  }
-  // Migration path from the earlier `{ adds: ScheduleSaved[] }` envelope.
-  if (Array.isArray(record.adds)) {
-    return record.adds.filter(isScheduleSaved).map((add) => entryFromLegacyAdd(add));
-  }
-  return undefined;
+  if (!Array.isArray(record.entries)) return undefined;
+  // Reject the whole file rather than filter: dropping an unrecognised entry
+  // (an older schema, a hand edit) would let the next write persist the loss.
+  if (!record.entries.every(isScheduleEntry)) return undefined;
+  return record.entries;
 }
 
 export function scheduleTrashStorePath(): string {
@@ -428,8 +395,8 @@ function reconcileDuplicates(activeIn: ScheduleEntry[], trashIn: ScheduleEntry[]
 
 /**
  * Prepare both stores under the shared lock: reconcile crash duplicates and
- * migrate legacy trashed entries out of the active file. Migration is skipped
- * when the trash store is unhealthy; active-only work then remains available.
+ * move trashed entries out of the active file. The move is skipped when the
+ * trash store is unhealthy; active-only work then remains available.
  */
 async function prepareSplitUnlocked(): Promise<SplitSnapshot> {
   const activeRead = readStore("active");
@@ -444,10 +411,10 @@ async function prepareSplitUnlocked(): Promise<SplitSnapshot> {
     trash = reconciled.trash;
     changed = changed || reconciled.changed;
 
-    const legacy = active.filter((entry) => entry.deletedAt !== null);
-    if (legacy.length > 0) {
-      const legacyIds = new Set(legacy.map((entry) => entry.id));
-      for (const entry of legacy) {
+    const trashed = active.filter((entry) => entry.deletedAt !== null);
+    if (trashed.length > 0) {
+      const trashedIds = new Set(trashed.map((entry) => entry.id));
+      for (const entry of trashed) {
         const index = trash.findIndex((candidate) => candidate.id === entry.id);
         if (index < 0) {
           trash.push(entry);
@@ -456,7 +423,7 @@ async function prepareSplitUnlocked(): Promise<SplitSnapshot> {
           if (Date.parse(entry.updatedAt) > Date.parse(existing.updatedAt)) trash[index] = entry;
         }
       }
-      active = active.filter((entry) => !legacyIds.has(entry.id));
+      active = active.filter((entry) => !trashedIds.has(entry.id));
       changed = true;
     }
   }
@@ -515,7 +482,7 @@ export function readScheduleStore(): ScheduleStoreRead {
   };
 }
 
-/** Active-only mutation; preserves legacy trash entries if migration is blocked. */
+/** Active-only mutation; preserves trashed entries if migration is blocked. */
 export async function mutateActiveScheduleStore<T>(fn: (entries: ScheduleEntry[]) => T): Promise<T> {
   return withStoreLock(async () => {
     const snapshot = await prepareSplitUnlocked();
@@ -556,7 +523,7 @@ export async function mutateScheduleStore<T>(fn: (entries: ScheduleEntry[]) => T
   });
 }
 
-/** Domain-1 helper: the entry a legacy client id already created, if any. */
+/** Domain-1 helper: the entry a client id already created, if any. */
 export function findByClientId(entries: ScheduleEntry[], clientId: string | null): ScheduleEntry | undefined {
   if (!clientId) return undefined;
   return entries.find((entry) => entry.clientId === clientId && entry.deletedAt === null);

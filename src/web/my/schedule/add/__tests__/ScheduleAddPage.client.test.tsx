@@ -70,13 +70,13 @@ describe("schedule add page", () => {
 
     const whatLabel = query(container, 'label[for="schedule-what"]') as HTMLLabelElement;
     expect(whatLabel).not.toBeNull();
-    expect(whatLabel.textContent).toBe("What");
+    expect(whatLabel.textContent).toBe("What to do");
 
     const save = submitButton(container);
     expect(save.textContent).toBe("Add to schedule");
     expect(save.disabled).toBe(true);
     expect(save.getAttribute("aria-describedby")).toBe("schedule-save-hint");
-    expect(text).toContain("Enter a title and fix any highlighted fields to continue.");
+    expect(text).toContain("Enter what to do and fix any highlighted fields to continue.");
     expect(save.parentElement?.className).toContain("sticky");
     expect(save.className).toContain("bg-orange");
 

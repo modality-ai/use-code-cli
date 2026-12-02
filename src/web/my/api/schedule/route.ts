@@ -2,10 +2,10 @@ import { buildScheduleData } from "../../../../lib/schedule";
 import {
   deleteEntryPermanentlyFromTrash,
   emptyTrashStore,
-  entryFromLegacyAdd,
+  entryFromDraft,
   findByClientId,
+  isScheduleDraft,
   isScheduleEntry,
-  isScheduleSaved,
   moveEntryToTrash,
   mutateActiveScheduleStore,
   readActiveScheduleStore,
@@ -47,7 +47,7 @@ async function schedulePayload(request: Request) {
 }
 
 interface SchedulePatch {
-  title?: string;
+  whatToDo?: string;
   enabled?: boolean;
   completed?: { date: string; value: boolean };
   restore?: true;
@@ -57,9 +57,9 @@ function validatePatch(patch: unknown): SchedulePatch | null {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null;
   const record = patch as Record<string, unknown>;
   const out: SchedulePatch = {};
-  if ("title" in record) {
-    if (typeof record.title !== "string" || record.title.trim() === "") return null;
-    out.title = record.title.trim();
+  if ("whatToDo" in record) {
+    if (typeof record.whatToDo !== "string" || record.whatToDo.trim() === "") return null;
+    out.whatToDo = record.whatToDo.trim();
   }
   if ("enabled" in record) {
     if (typeof record.enabled !== "boolean") return null;
@@ -128,8 +128,8 @@ export async function POST(request: Request): Promise<Response> {
     : serverTimeZone();
   const entry = isScheduleEntry(body)
     ? body
-    : isScheduleSaved(body)
-      ? entryFromLegacyAdd(body, timeZone)
+    : isScheduleDraft(body)
+      ? entryFromDraft(body, timeZone)
       : null;
   if (!entry) return json({ success: false, error: "invalid schedule entry" }, 400);
   if (entry.deletedAt !== null) return json({ success: false, error: "invalid schedule entry" }, 400);
@@ -176,7 +176,7 @@ export async function PATCH(request: Request): Promise<Response> {
         const entry = entries.find((candidate) => candidate.id === id && candidate.deletedAt === null);
         if (!entry) return { type: "not-found" as const };
         if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
-        if (typeof patch.title === "string") entry.title = patch.title;
+        if (typeof patch.whatToDo === "string") entry.whatToDo = patch.whatToDo;
         if (typeof patch.enabled === "boolean") entry.enabled = patch.enabled;
         const completion = patch.completed;
         if (completion) {

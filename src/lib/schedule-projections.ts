@@ -13,8 +13,7 @@ export interface LoopProjection {
   id: string;
   source: "loop";
   readOnly: true;
-  sessionId: string;
-  sessionName: string;
+  sessionIdOrName: string;
   title: string;
   time: string;
   cron: string;
@@ -27,16 +26,14 @@ export interface MonitorProjection {
   id: string;
   source: "monitor";
   readOnly: true;
-  sessionId: string;
-  sessionName: string;
+  sessionIdOrName: string;
   title: string;
   time: string;
   href: string;
 }
 
 interface SessionRef {
-  sessionId: string;
-  sessionName: string;
+  sessionIdOrName: string;
   href: string;
 }
 
@@ -64,34 +61,39 @@ function cadenceFor(days: number[], recurring: boolean): string {
 
 function sessionRef(value: unknown): SessionRef | undefined {
   const record = asRecord(value) ?? {};
-  const sessionId = str(record.sessionId) || str(record.name) || str(record.pid);
-  if (!sessionId) return undefined;
-  const sessionName = str(record.name) || sessionId;
+  const sessionIdOrName = str(record.name) || str(record.sessionId) || str(record.pid);
+  if (!sessionIdOrName) return undefined;
   return {
-    sessionId,
-    sessionName,
-    href: `/my/session/${encodeURIComponent(sessionId)}`,
+    sessionIdOrName,
+    href: `/my/session/${encodeURIComponent(sessionIdOrName)}`,
   };
 }
 
-function loopId(sessionId: string, jobId: string): string {
-  return `claude:cron:${sessionId}:${jobId}`;
+function loopId(sessionIdOrName: string, jobId: string): string {
+  return `claude:cron:${sessionIdOrName}:${jobId}`;
 }
 
-function monitorId(sessionId: string, taskId: string): string {
-  return `claude:monitor:${sessionId}:${taskId}`;
+function monitorId(sessionIdOrName: string, taskId: string): string {
+  return `claude:monitor:${sessionIdOrName}:${taskId}`;
 }
 
 async function loadSessions(execute: Execute, sessionFilter?: string): Promise<SessionRef[]> {
   const result = await execute({ command: "sessions" });
-  const refs = asArray(asRecord(result)?.data)
-    .map(sessionRef)
-    .filter((ref): ref is SessionRef => Boolean(ref));
-  return sessionFilter ? refs.filter((ref) => ref.sessionId === sessionFilter) : refs;
+  const candidates = asArray(asRecord(result)?.data).flatMap((row) => {
+    const ref = sessionRef(row);
+    return ref ? [{ ref, record: asRecord(row) ?? {} }] : [];
+  });
+  const filtered = sessionFilter
+    ? candidates.filter(({ ref, record }) =>
+      ref.sessionIdOrName === sessionFilter
+      || str(record.sessionId) === sessionFilter
+      || str(record.pid) === sessionFilter)
+    : candidates;
+  return filtered.map(({ ref }) => ref);
 }
 
-async function loadSessionDetail(execute: Execute, sessionId: string): Promise<Record<string, unknown>> {
-  const result = await execute({ command: "session", target: sessionId });
+async function loadSessionDetail(execute: Execute, sessionIdOrName: string): Promise<Record<string, unknown>> {
+  const result = await execute({ command: "session", target: sessionIdOrName });
   return asRecord(asRecord(result)?.data) ?? {};
 }
 
@@ -108,7 +110,7 @@ export async function fetchLoopProjections(options: {
   for (const ref of refs) {
     let detail: Record<string, unknown>;
     try {
-      detail = await loadSessionDetail(execute, ref.sessionId);
+      detail = await loadSessionDetail(execute, ref.sessionIdOrName);
     } catch {
       continue;
     }
@@ -122,11 +124,10 @@ export async function fetchLoopProjections(options: {
       if (!cronMatchesDate(expression, now)) return;
       if (recurring && !days.includes(now.getDay())) return;
       loops.push({
-        id: loopId(ref.sessionId, str(cron.id) || String(index)),
+        id: loopId(ref.sessionIdOrName, str(cron.id) || String(index)),
         source: "loop",
         readOnly: true,
-        sessionId: ref.sessionId,
-        sessionName: ref.sessionName,
+        sessionIdOrName: ref.sessionIdOrName,
         title: titleFromPrompt(cron.prompt),
         time: cronTime(expression),
         cron: expression,
@@ -154,7 +155,7 @@ export async function fetchMonitorProjections(options: {
   for (const ref of refs) {
     let detail: Record<string, unknown>;
     try {
-      detail = await loadSessionDetail(execute, ref.sessionId);
+      detail = await loadSessionDetail(execute, ref.sessionIdOrName);
     } catch {
       continue;
     }
@@ -162,11 +163,10 @@ export async function fetchMonitorProjections(options: {
       const monitor = asRecord(raw) ?? {};
       const createdAt = Date.parse(str(monitor.createdAt));
       monitors.push({
-        id: monitorId(ref.sessionId, str(monitor.id) || String(index)),
+        id: monitorId(ref.sessionIdOrName, str(monitor.id) || String(index)),
         source: "monitor",
         readOnly: true,
-        sessionId: ref.sessionId,
-        sessionName: ref.sessionName,
+        sessionIdOrName: ref.sessionIdOrName,
         title: str(monitor.description) || "Background monitor",
         time: Number.isNaN(createdAt) ? formatTime(now) : formatTime(new Date(createdAt)),
         href: ref.href,

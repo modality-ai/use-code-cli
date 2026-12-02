@@ -330,7 +330,7 @@ export async function fetchThinking(name: string, entryId: number): Promise<Thin
   const loaded = await loadTranscriptEntries(name);
   if ("error" in loaded) return { success: false, error: loaded.error };
   // Prefer identity-based lookup (physical line id) so a shifted transcript
-  // can't return the wrong entry; fall back to positional index for legacy
+  // can't return the wrong entry; fall back to positional index for older
   // transcripts whose entries carry no id.
   const hasIds = loaded.entries.some((e: any) => typeof e?.id === "number");
   const entry = hasIds

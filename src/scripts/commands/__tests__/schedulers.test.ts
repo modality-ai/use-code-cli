@@ -2,25 +2,24 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryFromLegacyAdd, scheduleStorePath } from "../../../lib/schedule-store";
+import { entryFromDraft, scheduleStorePath } from "../../../lib/schedule-store";
 
 const testHome = mkdtempSync(join(tmpdir(), "schedulers-cmd-"));
 const originalHome = process.env.HOME;
 process.env.HOME = testHome;
 const stateDir = join(testHome, ".use-code-cli");
 
-function legacy(id = "web-1", title = "Morning stretch") {
+function draftPayload(id = "web-1", whatToDo = "Morning stretch") {
   return {
     id,
-    title,
+    whatToDo,
     kind: "once" as const,
     project: "alpha",
     targetDate: "2026-11-22",
     item: {
       id,
-      sessionId: "alpha",
-      sessionName: "alpha",
-      title,
+      sessionIdOrName: "alpha",
+      whatToDo,
       time: "08:00",
       kind: "once" as const,
       cadence: "Today only",
@@ -49,7 +48,7 @@ describe("schedulers command (approved naming)", () => {
       version: 1,
       generator: "use-code-cli",
       updatedAt: new Date().toISOString(),
-      entries: [entryFromLegacyAdd(legacy() as any)],
+      entries: [entryFromDraft(draftPayload())],
     }));
 
     const result = await schedulersCommand.execute({} as any);
@@ -59,7 +58,7 @@ describe("schedulers command (approved naming)", () => {
     expect(result.data.schedule).toBeDefined();
     expect(result.data.schedule.count).toBe(1);
     expect(result.data.schedule.entries).toHaveLength(1);
-    expect(result.data.schedule.entries[0].title).toBe("Morning stretch");
+    expect(result.data.schedule.entries[0].whatToDo).toBe("Morning stretch");
     expect(result.data.schedule.recovery.state).toBe("ok");
 
     // primary keys only
@@ -75,11 +74,11 @@ describe("schedulers command (approved naming)", () => {
       version: 1,
       generator: "use-code-cli",
       updatedAt: new Date().toISOString(),
-      entries: [entryFromLegacyAdd(legacy() as any)],
+      entries: [entryFromDraft(draftPayload())],
     }));
 
     const result = await schedulersCommand.execute({} as any);
-    const scheduleEntries = result.data.schedule.entries as Array<{ id: string; title: string }>;
+    const scheduleEntries = result.data.schedule.entries as Array<{ id: string; whatToDo: string }>;
     expect(scheduleEntries.every((entry) => !entry.id.startsWith("claude:cron:"))).toBe(true);
     expect(scheduleEntries.every((entry) => !entry.id.startsWith("claude:monitor:"))).toBe(true);
 

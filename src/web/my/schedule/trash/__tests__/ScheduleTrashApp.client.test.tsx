@@ -18,11 +18,10 @@ function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
     clientId: "local-trashed",
     externalRef: null,
     project: "alpha",
-    title: "Evening walk",
+    whatToDo: "Evening walk",
     notes: "Bring shoes",
     href: "/my/project/alpha",
-    sessionId: "s1",
-    sessionName: "alpha",
+    sessionIdOrName: "alpha",
     timing: { kind: "once", cron: "0 18 22 11 *", timeZone: "UTC" },
     enabled: true,
     runnable: true,
@@ -113,7 +112,7 @@ describe("ScheduleTrashApp.client", () => {
     const first = makeEntry();
     const second = makeEntry({
       id: "trashed_routine",
-      title: "Morning stretch",
+      whatToDo: "Morning stretch",
       project: "beta",
       timing: { kind: "routine", cron: "0 8 * * 1,2,3", timeZone: "UTC" },
       deletedAt: "2026-11-24T10:00:00.000Z",
@@ -241,7 +240,7 @@ describe("ScheduleTrashApp.client", () => {
   });
 
   it("asks for an irreversible count confirmation before emptying trash", async () => {
-    let stored = [makeEntry(), makeEntry({ id: "trashed_two", title: "Morning stretch" })];
+    let stored = [makeEntry(), makeEntry({ id: "trashed_two", whatToDo: "Morning stretch" })];
     installRoutes({
       [trashUrl]: (init) => {
         if (init?.method === "DELETE") {

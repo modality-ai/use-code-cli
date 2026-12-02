@@ -34,7 +34,7 @@ function timingLabel(entry: ScheduleEntry): string {
 function entryRow(entry: ScheduleEntry): string[] {
   return [
     entry.id,
-    entry.title,
+    entry.whatToDo,
     entry.project,
     timingLabel(entry),
     entry.enabled ? "enabled" : "disabled",
@@ -48,7 +48,7 @@ function listEntries(entries: ScheduleEntry[]) {
     if (active.length === 0) {
       console.log("No active schedule entries.");
     } else {
-      renderTable(["id", "title", "project", "when", "enabled", "updatedAt"], active.map(entryRow));
+      renderTable(["id", "whatToDo", "project", "when", "enabled", "updatedAt"], active.map(entryRow));
     }
   }
   return {
@@ -80,8 +80,8 @@ async function listTrash() {
       console.log("Trash is empty.");
     } else {
       renderTable(
-        ["id", "title", "project", "deletedAt", "updatedAt"],
-        entries.map((entry) => [entry.id, entry.title, entry.project, entry.deletedAt ?? "", entry.updatedAt]),
+        ["id", "whatToDo", "project", "deletedAt", "updatedAt"],
+        entries.map((entry) => [entry.id, entry.whatToDo, entry.project, entry.deletedAt ?? "", entry.updatedAt]),
       );
     }
   }

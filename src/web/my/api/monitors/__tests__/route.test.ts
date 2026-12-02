@@ -31,10 +31,10 @@ describe("GET /my/api/monitors", () => {
     expect(payload.success).toBe(true);
     expect(payload.data.monitors).toHaveLength(1);
     expect(payload.data.monitors[0]).toMatchObject({
-      id: "claude:monitor:s1:m1",
+      id: "claude:monitor:alpha:m1",
       source: "monitor",
       readOnly: true,
-      sessionId: "s1",
+      sessionIdOrName: "alpha",
       title: "Watch build",
     });
     expect(payload.data).not.toHaveProperty("items");

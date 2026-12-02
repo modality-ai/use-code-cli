@@ -23,7 +23,7 @@ function timingLabel(entry: ScheduleEntry): string {
 function scheduleEntryRow(entry: ScheduleEntry): string[] {
   return [
     entry.id,
-    entry.title,
+    entry.whatToDo,
     entry.project,
     timingLabel(entry),
     entry.enabled ? "enabled" : "disabled",
@@ -91,7 +91,7 @@ async function schedulers(args: SchedulersArgs) {
     } else if (userSchedule.recovery.state === "corrupt") {
       console.log("  (unavailable: schedule storage is corrupt; writes are paused until it is resolved)");
     } else if (userSchedule.entries.length > 0) {
-      renderTable(["id", "title", "project", "when", "enabled", "updatedAt"], userSchedule.entries.map(scheduleEntryRow));
+      renderTable(["id", "whatToDo", "project", "when", "enabled", "updatedAt"], userSchedule.entries.map(scheduleEntryRow));
     } else {
       console.log("  (none)");
     }

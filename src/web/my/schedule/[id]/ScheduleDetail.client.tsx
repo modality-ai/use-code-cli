@@ -45,7 +45,7 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     : "-";
 
   return [
-    ["Title", entry.title],
+    ["What to do", entry.whatToDo],
     ["Project", dash(entry.project)],
     ["Kind", routine ? "Routine" : "Once"],
     ["Time", time],
@@ -59,34 +59,16 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     ["Notes", dash(entry.notes)],
     [
       "Session",
-      entry.sessionId ? (
+      entry.sessionIdOrName ? (
         <a
-          href={`/my/session/${encodeURIComponent(entry.sessionId)}`}
+          href={`/my/session/${encodeURIComponent(entry.sessionIdOrName)}`}
           className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          {dash(entry.sessionName || entry.sessionId)}
+          {dash(entry.sessionIdOrName)}
         </a>
       ) : "-",
     ],
   ];
-}
-
-// Older schedule links can carry a local clientId as the path id. The store
-// keeps a different canonical id, so resolve the alias from the trash list.
-// @legacy-keep: saved links predate canonical ids; retired once they age out.
-async function findTrashedByClientId(clientId: string): Promise<string | null> {
-  try {
-    const response = await fetch("/my/api/schedule?trash=1");
-    const body = (await response.json().catch(() => null)) as {
-      data?: { entries?: Array<{ id?: unknown; clientId?: unknown }> };
-    } | null;
-    const entries = body?.data?.entries;
-    if (!response.ok || !Array.isArray(entries)) return null;
-    const match = entries.find((candidate) => candidate.clientId === clientId && typeof candidate.id === "string");
-    return match && typeof match.id === "string" ? match.id : null;
-  } catch {
-    return null;
-  }
 }
 
 function recoveryMessage(recovery: ScheduleRecovery | undefined): string | null {
@@ -131,13 +113,6 @@ export default function ScheduleDetail({
       if (response.status === 404) {
         response = await fetch(`${activeUrl}&includeTrashed=1`);
         body = (await response.json().catch(() => null)) as ScheduleDetailPayload | null;
-      }
-      if (response.status === 404) {
-        const canonicalId = await findTrashedByClientId(id);
-        if (canonicalId) {
-          response = await fetch(`/my/api/schedule?id=${encodeURIComponent(canonicalId)}&includeTrashed=1`);
-          body = (await response.json().catch(() => null)) as ScheduleDetailPayload | null;
-        }
       }
       setPayload(body);
       setNotFound(response.status === 404);
@@ -201,8 +176,8 @@ export default function ScheduleDetail({
     if (!entry) return;
     if (confirmDelete) {
       const message = isTrashed
-        ? `Permanently delete "${entry.title}" from Trash? This cannot be undone.`
-        : `Move "${entry.title}" to Trash? You can restore it later.`;
+        ? `Permanently delete "${entry.whatToDo}" from Trash? This cannot be undone.`
+        : `Move "${entry.whatToDo}" to Trash? You can restore it later.`;
       if (!confirmDelete(message)) return;
       await performDelete();
       return;
@@ -212,7 +187,7 @@ export default function ScheduleDetail({
       message: (
         <>
           <p>
-            {isTrashed ? "Permanently delete " : "Move "}<strong>{entry.title}</strong>
+            {isTrashed ? "Permanently delete " : "Move "}<strong>{entry.whatToDo}</strong>
             {isTrashed ? " from Trash?" : " to Trash?"}
           </p>
           <p className="mt-2 text-text-muted">
@@ -298,7 +273,7 @@ export default function ScheduleDetail({
     }
   };
 
-  const breadcrumbTitle = entry?.title || id || "Schedule item";
+  const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
 
   return (
     <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[720px]" data-testid="schedule-detail">
@@ -353,7 +328,7 @@ export default function ScheduleDetail({
 
       {entry && (
         <section className="mt-5 rounded-[16px] border border-border bg-surface p-4">
-          <h1 className="text-2xl font-semibold font-display text-text-primary">{entry.title}</h1>
+          <h1 className="text-2xl font-semibold font-display text-text-primary">{entry.whatToDo}</h1>
           {!isTrashed && (
             <div className="mt-4 flex items-center justify-between rounded-[12px] border border-border bg-shell px-3 py-2">
               <span id="schedule-detail-enabled-label" className="text-sm font-medium text-text-primary">Enabled</span>

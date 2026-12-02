@@ -48,12 +48,10 @@ function oauthSuffix(): string {
 }
 
 /**
- * The config file Claude Code reads and writes: `~/.claude.json` (honouring
- * CLAUDE_CONFIG_DIR and the legacy `~/.claude/.config.json` location).
+ * The config file Claude Code reads and writes: `~/.claude.json`, honouring
+ * CLAUDE_CONFIG_DIR and the OAuth suffix.
  */
 function globalConfigPath(): string {
-  const legacy = join(configHome(), ".config.json");
-  if (existsSync(legacy)) return legacy;
   const base = process.env.CLAUDE_CONFIG_DIR ?? homedir();
   return join(base, `.claude${oauthSuffix()}.json`);
 }

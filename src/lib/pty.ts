@@ -277,7 +277,7 @@ interface SpawnPtyOptions {
 
 // A persisted job record cannot carry a subprocess handle across CLI processes.
 // This socket lets a later process read the screen or deliver keystrokes to the
-// owning process. Legacy `y\r` approval is still accepted for older clients.
+// owning process.
 type ControlRequest =
   | { type: "approve" }
   | { type: "screen" }
@@ -1253,24 +1253,11 @@ async function startControlSocket(
       socket.setEncoding("utf8");
       const parts: string[] = [];
       let inputLength = 0;
-      let tail = "";
       let sawNewline = false;
       let handled = false;
 
       const handle = (input: string) => {
         if (handled) return;
-        if (input === "y\r") {
-          handled = true;
-          if (proc.exitCode !== null || !proc.terminal)
-            return void socket.end("err");
-          try {
-            proc.terminal.write(input);
-            socket.end("ok");
-          } catch {
-            socket.end("err");
-          }
-          return;
-        }
         const newline = input.indexOf("\n");
         if (newline < 0) return;
         handled = true;
@@ -1370,7 +1357,6 @@ async function startControlSocket(
         const input = parts.join("");
         parts.length = 0;
         inputLength = 0;
-        tail = "";
         sawNewline = false;
         handle(input);
       };
@@ -1384,8 +1370,7 @@ async function startControlSocket(
         inputLength += text.length;
         parts.push(text);
         if (!sawNewline && text.includes("\n")) sawNewline = true;
-        tail = text.length >= 2 ? text.slice(-2) : (tail + text).slice(-2);
-        if (sawNewline || (inputLength === 2 && tail === "y\r")) flush();
+        if (sawNewline) flush();
       });
       socket.on("end", () => {
         if (handled || inputLength === 0) return;

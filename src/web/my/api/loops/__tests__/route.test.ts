@@ -31,10 +31,10 @@ describe("GET /my/api/loops", () => {
     expect(payload.success).toBe(true);
     expect(payload.data.loops).toHaveLength(1);
     expect(payload.data.loops[0]).toMatchObject({
-      id: "claude:cron:s1:j1",
+      id: "claude:cron:alpha:j1",
       source: "loop",
       readOnly: true,
-      sessionId: "s1",
+      sessionIdOrName: "alpha",
       title: "Morning stretch",
     });
     expect(payload.data).not.toHaveProperty("items");
