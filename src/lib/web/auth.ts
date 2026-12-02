@@ -1,3 +1,30 @@
+/**
+ * Session & passkey trust model (security survey)
+ *
+ * Passkeys gate session *issuance*, not every request. The
+ * `/api/webauthn/*` verify routes check a WebAuthn assertion, then call
+ * `issueSession()` and set the `session` cookie. From then on `requireAuth()`
+ * only verifies that cookie; it never re-checks the passkey.
+ *
+ * The cookie is an HS256 bearer token signed with the local secret at
+ * `~/.use-code-cli/webauthn-secret` (32 random bytes, mode 0600). That secret
+ * is the root of trust: any process that can read it can mint a valid session
+ * for `owner` via `issueSession()`, exactly as the passkey flow does after a
+ * successful assertion. Sessions last `SESSION_TTL_SECONDS` (7 days).
+ *
+ * Consequences:
+ * - Same OS user (or root): can read the secret and mint sessions. This is the
+ *   intended boundary for a local-first tool; 0600 protects against other
+ *   users, not the owner.
+ * - Remote attacker: cannot read the secret or compute the HMAC, so a real
+ *   passkey assertion is still required.
+ * - Page JS / XSS: cannot mint a token (no secret) but can ride an existing
+ *   cookie if one is present.
+ *
+ * Hardening, if same-user processes are not trusted: move the secret to the OS
+ * keychain/HSM, bind the session to the passkey credential, shorten the TTL,
+ * and rotate on "log out everywhere".
+ */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE = "session";
