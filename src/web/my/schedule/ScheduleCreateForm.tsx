@@ -16,6 +16,7 @@ import {
   shortDate,
   WEEKDAYS,
 } from "../../../lib/schedule-date";
+import AutoGrowTextarea from "./AutoGrowTextarea";
 import EnabledSwitch from "./EnabledSwitch";
 import {
   eyebrow,
@@ -260,7 +261,7 @@ export default function ScheduleCreateForm({
   const [endDate, setEndDate] = useState(date);
   const [enabled, setEnabled] = useState(true);
 
-  const whatRef = useRef<HTMLInputElement>(null);
+  const whatRef = useRef<HTMLTextAreaElement>(null);
   const localSeq = useRef(0);
 
   useEffect(() => {
@@ -481,10 +482,9 @@ export default function ScheduleCreateForm({
         <label htmlFor="schedule-what" className={eyebrow}>
           What to do
         </label>
-        <input
+        <AutoGrowTextarea
           ref={whatRef}
           id="schedule-what"
-          type="text"
           value={what}
           onInput={(event) => setWhat(event.currentTarget.value)}
           placeholder="What needs doing?"

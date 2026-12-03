@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { act, render, waitFor } from "reshow-unit";
 import type { ScheduleEntry } from "../../../../../lib/schedule-store";
+import { notesHtml } from "../../../../../lib/web/md-html";
 import { clickButton } from "../../__tests__/helpers";
 import ScheduleDetail, {
   type ScheduleDetailPayload,
@@ -20,6 +21,7 @@ function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
     notes: "Bring shoes",
     href: "/my/project/alpha",
     sessionIdOrName: "alpha",
+    sessionId: null,
     timing: { kind: "once", cron: "0 18 22 11 *", timeZone: "UTC" },
     enabled: true,
     runnable: true,
@@ -37,7 +39,10 @@ function successPayload(
   entry: ScheduleEntry,
   recovery: ScheduleRecovery = { state: "ok", writesPaused: false },
 ): ScheduleDetailPayload {
-  return { success: true, data: { entry, recovery } };
+  return {
+    success: true,
+    data: { entry, notesHtml: notesHtml(entry.notes), recovery },
+  };
 }
 
 interface FetchCall {
@@ -90,6 +95,7 @@ const deleteUrl = (entry: ScheduleEntry) =>
   `/my/api/schedule?id=${encodeURIComponent(entry.id)}&expectedUpdatedAt=${encodeURIComponent(entry.updatedAt)}`;
 const permanentUrl = (entry: ScheduleEntry) => `${deleteUrl(entry)}&permanent=1`;
 const patchUrl = "/my/api/schedule";
+const runUrl = "/my/api/schedule/run";
 const trashUrl = "/my/api/schedule?trash=1";
 
 const mount = async (id = "sched_detail") => {
@@ -104,6 +110,27 @@ const mount = async (id = "sched_detail") => {
     );
   });
   return result!;
+};
+
+const setFieldValue = async (
+  field: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) => {
+  const EventCtor = (field.ownerDocument.defaultView as any)?.Event ?? Event;
+  await act(() => {
+    field.value = value;
+    field.dispatchEvent(new EventCtor("input", { bubbles: true }));
+  });
+};
+
+const saveForm = async (container: HTMLElement, formLabel: string) => {
+  const form = container.querySelector(`form[aria-label="${formLabel}"]`) as HTMLFormElement | null;
+  expect(form).not.toBeNull();
+  const save = [...(form?.querySelectorAll("button") ?? [])].find(
+    (node) => node.textContent?.trim() === "Save",
+  ) as HTMLButtonElement | undefined;
+  expect(save).not.toBeUndefined();
+  await act(() => { save?.click(); });
 };
 
 describe("ScheduleDetail.client", () => {
@@ -136,6 +163,153 @@ describe("ScheduleDetail.client", () => {
     expect(text).toContain("Bring shoes");
     expect(text).toContain("2026-11-20T09:00:00.000Z");
     expect(container.querySelector('a[href="/my/session/alpha"]')?.textContent).toBe("alpha");
+  });
+
+  it("links the resolved session id and exposes no edit control for it", async () => {
+    const entry = makeEntry({ sessionId: "live-abc" });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    const link = container.querySelector('a[href="/my/session/live-abc"]');
+    expect(link?.textContent).toBe("live-abc");
+    expect(container.querySelector('a[href="/my/session/alpha"]')).toBeNull();
+    const editLabels = [...container.querySelectorAll("button")]
+      .map((button) => button.getAttribute("aria-label"))
+      .filter((label): label is string => Boolean(label))
+      .sort();
+    expect(editLabels).toEqual(["Edit notes", "Edit what to do"]);
+  });
+
+  it("falls back to the entered session name when no id is resolved", async () => {
+    const entry = makeEntry({ sessionId: null, sessionIdOrName: "alpha" });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    expect(container.querySelector('a[href="/my/session/alpha"]')?.textContent).toBe("alpha");
+    expect(container.querySelector('button[aria-label="Edit session"]')).toBeNull();
+  });
+
+  it("edits whatToDo and updates the heading, breadcrumb, and detail row", async () => {
+    const entry = makeEntry();
+    const updated = makeEntry({ whatToDo: "Morning walk", updatedAt: "2026-11-22T13:00:00.000Z" });
+    installRoutes({
+      [detailUrl()]: { body: successPayload(entry) },
+      [patchUrl]: { body: { success: true, data: updated } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit what to do"]') as HTMLButtonElement).click();
+    });
+    const input = container.querySelector("#schedule-detail-whatToDo") as HTMLTextAreaElement;
+    expect(input.tagName).toBe("TEXTAREA");
+    expect(input.getAttribute("rows")).toBe("1");
+    expect(input.value).toBe("Evening walk");
+    await setFieldValue(input, "Morning walk");
+    await saveForm(container, "Edit what to do");
+
+    await waitFor(() => (container.querySelector("h1")?.textContent ?? "") === "Morning walk");
+    expect(container.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toContain("Morning walk");
+    expect(container.textContent).toContain("Morning walk");
+    expect(container.querySelector('form[aria-label="Edit what to do"]')).toBeNull();
+
+    const patch = fetchCalls.find((call) => call.url === patchUrl && call.method === "PATCH");
+    expect(patch?.body).toEqual({
+      id: entry.id,
+      expectedUpdatedAt: entry.updatedAt,
+      patch: { whatToDo: "Morning walk" },
+    });
+  });
+
+  it("edits notes, clears an empty value to null, and keeps Notes as the last field", async () => {
+    const entry = makeEntry();
+    const updated = makeEntry({ notes: null, updatedAt: "2026-11-22T13:00:00.000Z" });
+    installRoutes({
+      [detailUrl()]: { body: successPayload(entry) },
+      [patchUrl]: { body: { success: true, data: updated } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    const labels = [...container.querySelectorAll("dl dt")].map((dt) => dt.textContent);
+    expect(labels[labels.length - 1]).toBe("Notes");
+    const notesValue = container.querySelector('[data-testid="schedule-detail-notes-value"]') as HTMLElement;
+    // mdHtml output ends with a newline after the closing block tag.
+    expect(notesValue.textContent?.trim()).toBe("Bring shoes");
+    expect(notesValue.className).toContain("whitespace-pre-wrap");
+    expect(notesValue.className).toContain("[overflow-wrap:anywhere]");
+    expect(notesValue.className).toContain("min-w-0");
+    expect(container.querySelector('button[aria-label="Edit notes"]')?.previousElementSibling).toBe(notesValue);
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit notes"]') as HTMLButtonElement).click();
+    });
+    const textarea = container.querySelector("#schedule-detail-notes") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Bring shoes");
+    await setFieldValue(textarea, "");
+    await saveForm(container, "Edit notes");
+
+    await waitFor(
+      () => container.querySelector('[data-testid="schedule-detail-notes-value"]')?.textContent === "-",
+    );
+    const patch = fetchCalls.find((call) => call.url === patchUrl && call.method === "PATCH");
+    expect(patch?.body).toEqual({
+      id: entry.id,
+      expectedUpdatedAt: entry.updatedAt,
+      patch: { notes: null },
+    });
+  });
+
+  it("renders notes as markdown with the wrapping classes", async () => {
+    const notes = "# heading\n\n**bold**\n\n- one\n- two\n\nUse `code` and [link](https://example.com)";
+    const entry = makeEntry({ notes });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("bold"));
+
+    const notesValue = container.querySelector('[data-testid="schedule-detail-notes-value"]') as HTMLElement;
+    expect(notesValue.querySelector("h1")?.textContent).toBe("heading");
+    expect(notesValue.firstElementChild?.className).toContain("[&_h1]:text-lg");
+    expect(notesValue.querySelector("strong")?.textContent).toBe("bold");
+    expect([...notesValue.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
+    expect(notesValue.querySelector("code")?.textContent).toBe("code");
+    expect(notesValue.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+    expect(notesValue.className).toContain("whitespace-pre-wrap");
+    expect(notesValue.className).toContain("[overflow-wrap:anywhere]");
+    expect(container.querySelector('button[aria-label="Edit notes"]')?.previousElementSibling).toBe(notesValue);
+  });
+
+  it("reloads the latest detail after a save conflict", async () => {
+    const entry = makeEntry();
+    let reads = 0;
+    installRoutes({
+      [detailUrl()]: () => {
+        reads++;
+        return {
+          body: successPayload(
+            reads === 1 ? entry : makeEntry({ whatToDo: "Updated walk", updatedAt: "2026-11-22T14:00:00.000Z" }),
+          ),
+        };
+      },
+      [patchUrl]: { status: 409, body: { success: false, error: "conflict" } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit what to do"]') as HTMLButtonElement).click();
+    });
+    const input = container.querySelector("#schedule-detail-whatToDo") as HTMLInputElement;
+    await setFieldValue(input, "Evening walk edited");
+    await saveForm(container, "Edit what to do");
+
+    await waitFor(() => (container.textContent ?? "").includes("changed on the server"));
+    await waitFor(() => (container.textContent ?? "").includes("Updated walk"));
+    expect(reads).toBe(2);
+    expect(container.querySelector('form[aria-label="Edit what to do"]')).toBeNull();
   });
 
   it("shows a loading state before the detail response resolves", async () => {
@@ -184,6 +358,93 @@ describe("ScheduleDetail.client", () => {
       (node) => node.textContent?.includes("Move to trash"),
     ) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+    const testButton = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === "Test",
+    ) as HTMLButtonElement;
+    expect(testButton.disabled).toBe(true);
+  });
+
+  it("posts a test dispatch, shows a notice, and reloads the detail", async () => {
+    const entry = makeEntry();
+    const resolved = makeEntry({ sessionId: "live-test", updatedAt: "2026-11-22T13:00:00.000Z" });
+    let reads = 0;
+    installRoutes({
+      [detailUrl()]: () => {
+        reads++;
+        return { body: successPayload(reads === 1 ? entry : resolved) };
+      },
+      [runUrl]: {
+        body: { success: true, data: { status: "dispatched", sessionId: "live-test", msgId: "msg-1" } },
+      },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await clickButton(container, "Test");
+
+    await waitFor(() => (container.textContent ?? "").includes("Test dispatch sent."));
+    const run = fetchCalls.find((call) => call.url === runUrl);
+    expect(run?.method).toBe("POST");
+    expect(run?.body).toEqual({ id: entry.id });
+    await waitFor(() => container.querySelector('a[href="/my/session/live-test"]') !== null);
+    expect(reads).toBe(2);
+    const labels = [...container.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(labels).toContain("Test");
+  });
+
+  it("surfaces the API error when a test dispatch fails", async () => {
+    const entry = makeEntry();
+    installRoutes({
+      [detailUrl()]: { body: successPayload(entry) },
+      [runUrl]: { status: 500, body: { success: false, error: "Manual dispatch failed" } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await clickButton(container, "Test");
+
+    await waitFor(() => (container.textContent ?? "").includes("Manual dispatch failed"));
+    expect(container.textContent).not.toContain("Test dispatch sent.");
+  });
+
+  it("disables the Test button while the request is in flight", async () => {
+    const entry = makeEntry();
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    let resolveRun: ((response: unknown) => void) | undefined;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls.push({
+        url,
+        method: init?.method,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (url !== runUrl) {
+        return { ok: true, status: 200, json: async () => successPayload(entry) };
+      }
+      return new Promise((resolve) => { resolveRun = resolve; });
+    }) as unknown as typeof fetch;
+
+    const testButton = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === "Test",
+    ) as HTMLButtonElement;
+    await act(() => { testButton.click(); });
+
+    const busyButton = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === "Testing…",
+    ) as HTMLButtonElement;
+    expect(busyButton).not.toBeUndefined();
+    expect(busyButton.disabled).toBe(true);
+    expect([...container.querySelectorAll("button")]
+      .find((node) => node.textContent?.trim() === "Move to trash")?.hasAttribute("disabled")).toBe(true);
+
+    await act(async () => {
+      resolveRun?.({ ok: true, status: 200, json: async () => ({ success: true, data: null }) });
+    });
+    await waitFor(() => (container.textContent ?? "").includes("Test dispatch sent."));
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent?.trim())).toContain("Test");
   });
 
   it("confirms and deletes, then redirects to the schedule list", async () => {
@@ -298,6 +559,8 @@ describe("ScheduleDetail.client", () => {
     expect(text).not.toContain("Move to trash");
     expect(container.querySelector('[data-testid="schedule-detail-enabled-switch"]')).toBeNull();
     expect(container.querySelector('a[href="/my/schedule/trash"]')).not.toBeNull();
+    const labels = [...container.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(labels).not.toContain("Test");
   });
 
   it("restores a trashed item and redirects to the now-active detail", async () => {

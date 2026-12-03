@@ -53,13 +53,16 @@ describe("spawnPty integration (real PTY) - spawn/batch", () => {
 
   it("delivers batched chunks separately without a merged copy (real PTY)", async () => {
     const received: Uint8Array[] = [];
+    // Two temporally separate bursts: the 200 ms gap exceeds the batching
+    // window, so the PTY delivers at least two reads instead of relying on a
+    // rapid write burst happening to be coalesced differently under load.
     const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 200); do printf \"%03d\" $i; done; sleep 0.2"],
+      argv: ["sh", "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.2; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
     });
     try {
-      const expected = Array.from({ length: 200 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
-      for (let i = 0; i < 200; i++) {
+      const expected = Array.from({ length: 40 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
+      for (let i = 0; i < 100; i++) {
         const bytes = received.reduce((total, chunk) => total + chunk.length, 0);
         if (bytes >= expected.length) break;
         await Bun.sleep(10);
@@ -67,7 +70,10 @@ describe("spawnPty integration (real PTY) - spawn/batch", () => {
       const actual = received.map((chunk) => new TextDecoder().decode(chunk)).join("");
       expect(actual).toBe(expected);
       expect(received.length).toBeGreaterThan(1);
-      for (const chunk of received) expect(chunk.length).toBeLessThan(expected.length);
+      // Number of PTY reads varies with coalescing, so assert the invariant in
+      // one expect rather than looping (a per-chunk loop makes the suite's
+      // expect() count timing-dependent).
+      expect(received.every((chunk) => chunk.length < expected.length)).toBe(true);
     } finally {
       proc.kill();
       await proc.exited;

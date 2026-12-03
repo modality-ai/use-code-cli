@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { deliver, type LiveSession } from "../src/lib/peer";
 
-const SESSIONS_DIR = join(homedir(), ".claude", "sessions");
+const sessionsDir = () => join(process.env.HOME || homedir(), ".claude", "sessions");
 
 function arg(name: string, fallback: number): number {
   const i = process.argv.indexOf(`--${name}`);
@@ -55,10 +55,10 @@ async function runSocketSide(): Promise<{ roundLatencies: number[]; completeCoun
   for (let i = 0; i < TARGETS; i++) {
     const pid = basePid + i;
     const sock = join(tmpdir(), `bench-sock-${pid}.sock`);
-    const keyPath = join(SESSIONS_DIR, `${pid}.bench.key`);
+    const keyPath = join(sessionsDir(), `${pid}.bench.key`);
     sockPaths.push(sock);
     keyPaths.push(keyPath);
-    await mkdir(SESSIONS_DIR, { recursive: true });
+    await mkdir(sessionsDir(), { recursive: true });
     await writeFile(keyPath, JSON.stringify({ peerToken: "bench-token" }), "utf8");
     await rm(sock, { force: true });
 

@@ -1,12 +1,14 @@
 import { describe, expect, it, beforeAll, afterAll } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   startTunnel,
   launchTunnel,
   extractTunnelUrl,
+  classifyProvisioningFailure,
   getTunnelStatus,
+  probeLiveTunnelUrl,
   readPersistedState,
   writePersistedState,
   recoverPersistedUrl,
@@ -15,6 +17,28 @@ import {
   stopTunnel,
   registerLocalServer,
 } from "../tunnel";
+import { TUNNEL_ALIVE_GRACE_MS } from "../../config/constants";
+
+
+/**
+ * Poll until an async tail/notify path has published state. The log tail runs
+ * on a promise chain, so a fixed short sleep races it under load.
+ */
+async function waitFor<T>(
+  read: () => T | null | undefined | false,
+  what: string,
+  timeoutMs = 5000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (value) return value as T;
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 const LOCAL_HOST = "127.0.0.1";
 const LOCAL_PORT = 59998;
@@ -46,6 +70,8 @@ function makeFakeProc() {
   return { proc, killCalls };
 }
 
+let fakeUrlSeq = 0;
+
 function makeDeps(
   writeFn?: (fd: any, args: string[]) => void,
   fetchImpl: () => Promise<any> = async () => ({ ok: false, status: 530 }),
@@ -53,11 +79,17 @@ function makeDeps(
   const spawnCalls: any[] = [];
   const signalCalls: any[] = [];
   const { proc, killCalls } = makeFakeProc();
+  let nextProc = proc;
   const fakeSpawn = (args: any[], opts: any) => {
     spawnCalls.push({ args, opts });
+    // A relaunch must get a process that has not already exited: reusing one
+    // fake proc makes the new launch's exit handler fire before its first
+    // tail read, so the fresh URL would never be recorded.
+    if (nextProc.exitCode !== null) nextProc = makeFakeProc().proc;
+    const spawned = nextProc;
     // Write URL (and forwarding echo) to the log fd so the tail reader picks it up.
     const fd = opts?.stdout;
-    const url = `https://fake-${Date.now()}.trycloudflare.com`;
+    const url = `https://fake-${Date.now()}-${++fakeUrlSeq}.trycloudflare.com`;
     try {
       if (typeof fd === "number") {
         const { writeSync } = require("node:fs");
@@ -66,7 +98,7 @@ function makeDeps(
         else writeSync(fd, `your url is ${url}\n`);
       }
     } catch {}
-    return proc;
+    return spawned;
   };
   const deps: any = {
     spawn: fakeSpawn,
@@ -108,10 +140,7 @@ describe("launchTunnel (detached)", () => {
     const res = await startTunnel(deps);
     expect(res).not.toBeNull();
 
-    let url: string | null = null;
-    // instant tail polling: no wait needed
-    await new Promise((r) => setTimeout(r, 5));
-    url = getTunnelStatus().tunnelUrl;
+    const url = await waitFor(() => getTunnelStatus().tunnelUrl, "tunnel URL");
     expect(url).toMatch(/trycloudflare\.com$/);
     expect(readPersistedState()?.url).toBe(url);
 
@@ -146,9 +175,7 @@ describe("launchTunnel (detached)", () => {
     try {
       const res = await startTunnel(deps);
       expect(res).not.toBeNull();
-      await new Promise((r) => setTimeout(r, 35));
-      let url: string | null = null;
-      url = getTunnelStatus().tunnelUrl;
+      const url = await waitFor(() => getTunnelStatus().tunnelUrl, "split tunnel URL");
       expect(url).toMatch(/trycloudflare\.com$/);
       expect(readPersistedState()?.url).toBe(url);
     } finally {
@@ -207,9 +234,7 @@ describe("launchTunnel (detached)", () => {
     const { deps } = makeDeps();
     const res = await startTunnel(deps);
     expect(res).not.toBeNull();
-    let url: string | null = null;
-    await new Promise((r) => setTimeout(r, 5));
-    url = getTunnelStatus().tunnelUrl;
+    const url = await waitFor(() => getTunnelStatus().tunnelUrl, "post-truncation tunnel URL");
     expect(url).toMatch(/trycloudflare\.com$/);
     expect(url).not.toContain("stale-");
     expect(readPersistedState()?.url).toBe(url);
@@ -304,8 +329,7 @@ describe("launchTunnel (detached)", () => {
     const first = await startTunnel(tailDeps);
     expect(first?.reused).toBe(false);
     tick?.();
-    await new Promise((r) => setTimeout(r, 20));
-    const freshUrl = getTunnelStatus().tunnelUrl;
+    const freshUrl = await waitFor(() => getTunnelStatus().tunnelUrl, "tailed tunnel URL");
     expect(freshUrl).toMatch(/trycloudflare\.com$/);
 
     const staleUrl = `https://stale-${Date.now()}.trycloudflare.com`;
@@ -313,7 +337,7 @@ describe("launchTunnel (detached)", () => {
     expect(statSync(logFile).size).toBeGreaterThan(2_000_000);
 
     tick?.();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => statSync(logFile).size < 2_000_000, "log cap enforcement");
     const logNow = readFileSync(logFile, "utf8");
     expect(logNow.length).toBeLessThan(2_000_000);
     expect(logNow).not.toContain("stale-");
@@ -327,9 +351,10 @@ describe("launchTunnel (detached)", () => {
     const { deps, spawnCalls } = makeDeps();
     const res = await startTunnel(deps);
     expect(res).not.toBeNull();
-    await new Promise((r) => setTimeout(r, 5));
-    let log = "";
-    log = res!.session.output.join("");
+    const log = await waitFor(
+      () => res!.session.output.join("").includes(`tunnel --url http://${LOCAL_HOST}:${LOCAL_PORT}`) && res!.session.output.join(""),
+      "forwarded log line",
+    );
     expect(log).toContain(`tunnel --url http://${LOCAL_HOST}:${LOCAL_PORT}`);
     await stopTunnel(deps);
   }, 10000);
@@ -338,8 +363,7 @@ describe("launchTunnel (detached)", () => {
     const { deps, spawnCalls } = makeDeps(undefined, async () => ({ status: 200 }));
     const first = await startTunnel(deps);
     expect(first?.reused).toBe(false);
-    await new Promise((r) => setTimeout(r, 5));
-    const url = getTunnelStatus().tunnelUrl;
+    const url = await waitFor(() => getTunnelStatus().tunnelUrl, "tunnel URL to reuse");
     expect(url).toMatch(/trycloudflare\.com$/);
 
     const second = await startTunnel(deps);
@@ -353,7 +377,7 @@ describe("launchTunnel (detached)", () => {
   it("does not kill an adopted tunnel on a later POST", async () => {
     const { deps, spawnCalls, signalCalls } = makeDeps(undefined, async () => ({ status: 200 }));
     await startTunnel(deps);
-    await new Promise((r) => setTimeout(r, 5));
+    await waitFor(() => getTunnelStatus().tunnelUrl, "persisted tunnel URL");
     expect(await recoverPersistedUrl(deps)).toBe(getTunnelStatus().tunnelUrl);
 
     const second = await startTunnel(deps);
@@ -366,8 +390,7 @@ describe("launchTunnel (detached)", () => {
   it("forceNew skips adoption and spawns a fresh tunnel", async () => {
     const base = makeDeps(undefined, async () => ({ status: 200 }));
     await startTunnel(base.deps);
-    await new Promise((r) => setTimeout(r, 5));
-    const originalUrl = getTunnelStatus().tunnelUrl;
+    const originalUrl = await waitFor(() => getTunnelStatus().tunnelUrl, "original tunnel URL");
 
     // A live pid-file URL that the sweep would otherwise adopt.
     const forceDeps = {
@@ -382,7 +405,10 @@ describe("launchTunnel (detached)", () => {
     const fresh = await startTunnel(forceDeps, { forceNew: true });
     expect(fresh?.reused).toBe(false);
     expect(base.spawnCalls).toHaveLength(2);
-    await new Promise((r) => setTimeout(r, 5));
+    await waitFor(
+      () => getTunnelStatus().tunnelUrl !== null && getTunnelStatus().tunnelUrl !== originalUrl,
+      "fresh tunnel URL after forceNew",
+    );
     expect(getTunnelStatus().tunnelUrl).not.toBe(originalUrl);
     await stopTunnel(base.deps);
   }, 10000);
@@ -412,26 +438,33 @@ describe("launchTunnel (detached)", () => {
     await stopTunnel();
   }, 10000);
 
-  it("marks state stale when a periodic probe fails while the child is alive", async () => {
+  it("marks state stale when a periodic probe fails after the grace window", async () => {
     const { deps } = makeDeps(undefined, async () => ({ status: 200 }));
     await startTunnel(deps);
-    await new Promise((r) => setTimeout(r, 5));
-    expect(readPersistedState()?.stale).toBe(false);
-
-    const originalFetch = globalThis.fetch;
-    const originalDelay = process.env.TUNNEL_PROBE_DELAY_MS;
-    process.env.TUNNEL_PROBE_DELAY_MS = "0";
-    globalThis.fetch = (async () => new Response(null, { status: 530 })) as any;
     try {
-      await probeLiveTunnelUrl();
-      expect(readPersistedState()?.stale).toBe(true);
-      expect(readPersistedState()?.active).toBe(false);
+      await waitFor(() => readPersistedState()?.stale === false, "fresh persisted state");
+      expect(readPersistedState()?.stale).toBe(false);
+
+      // Outside the grace window: a dead endpoint is no longer a
+      // transient failure and must be marked stale.
+      writePersistedState({ ...readPersistedState()!, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
+
+      const originalFetch = globalThis.fetch;
+      const originalDelay = process.env.TUNNEL_PROBE_DELAY_MS;
+      process.env.TUNNEL_PROBE_DELAY_MS = "0";
+      globalThis.fetch = (async () => new Response(null, { status: 530 })) as any;
+      try {
+        await probeLiveTunnelUrl();
+        expect(readPersistedState()?.stale).toBe(true);
+        expect(readPersistedState()?.active).toBe(false);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (originalDelay === undefined) delete process.env.TUNNEL_PROBE_DELAY_MS;
+        else process.env.TUNNEL_PROBE_DELAY_MS = originalDelay;
+      }
     } finally {
-      globalThis.fetch = originalFetch;
-      if (originalDelay === undefined) delete process.env.TUNNEL_PROBE_DELAY_MS;
-      else process.env.TUNNEL_PROBE_DELAY_MS = originalDelay;
+      await stopTunnel(deps);
     }
-    await stopTunnel(deps);
   }, 10000);
 
   it("never probes a non-tunnel persisted URL during the launch sweep", async () => {
@@ -463,7 +496,7 @@ describe("launchTunnel (detached)", () => {
     const { deps, spawnCalls } = makeDeps(undefined, async () => ({ status: 200 }));
     const first = await startTunnel(deps);
     expect(first?.reused).toBe(false);
-    await new Promise((r) => setTimeout(r, 5));
+    await waitFor(() => getTunnelStatus().tunnelUrl, "tunnel URL before staleness check");
     expect(getTunnelStatus().tunnelUrl).toMatch(/trycloudflare\.com$/);
 
     writePersistedState({ ...readPersistedState()!, stale: true });
@@ -478,12 +511,70 @@ describe("launchTunnel (detached)", () => {
   it("honors forceNew supplied through deps", async () => {
     const { deps, spawnCalls } = makeDeps(undefined, async () => ({ status: 200 }));
     await startTunnel(deps);
-    await new Promise((r) => setTimeout(r, 5));
+    await waitFor(() => getTunnelStatus().tunnelUrl, "tunnel URL before forceNew");
     expect(getTunnelStatus().tunnelUrl).toMatch(/trycloudflare\.com$/);
 
     const fresh = await startTunnel({ ...deps, forceNew: true });
     expect(fresh?.reused).toBe(false);
     expect(spawnCalls).toHaveLength(2);
     await stopTunnel(deps);
+  }, 10000);
+
+  it("classifies a provisioning 429 as a rate-limit error, not a generic failure", () => {
+    const failure = classifyProvisioningFailure(
+      "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed",
+    );
+    expect(failure?.kind).toBe("rate-limited");
+    expect(failure?.status).toBe(429);
+    expect(failure?.message).toContain("rate-limiting new quick tunnels");
+  });
+
+  it("classifies a provisioning 503 as a rejection with its status", () => {
+    const failure = classifyProvisioningFailure(
+      "quick tunnel provisioning failed with status 503: [10000] Tunnelstore request failed",
+    );
+    expect(failure?.kind).toBe("rejected");
+    expect(failure?.status).toBe(503);
+    expect(failure?.message).toContain("HTTP 503");
+  });
+
+  it("streams a clear rate-limit message when cloudflared cannot provision a tunnel", async () => {
+    const { deps } = makeDeps((fd) => {
+      writeSync(
+        fd,
+        "2026-12-03T11:37:13Z INF Requesting new quick Tunnel on trycloudflare.com...\n" +
+          "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n",
+      );
+    });
+    const res = await startTunnel(deps);
+    expect(res).not.toBeNull();
+    await waitFor(
+      () => res!.session.output.join("").includes("rate-limiting new quick tunnels"),
+      "rate-limit message in tunnel output",
+    );
+
+    expect(res!.session.output.join("")).toContain("rate-limiting new quick tunnels");
+    expect(getTunnelStatus().tunnelError).toContain("rate-limiting new quick tunnels");
+    await stopTunnel(deps);
+  }, 10000);
+
+  it("does not mark a fresh tunnel stale on a transient DNS resolution failure", async () => {
+    const { deps } = makeDeps(undefined, async () => ({ status: 200 }));
+    await startTunnel(deps);
+    try {
+      await waitFor(() => getTunnelStatus().tunnelUrl, "tunnel URL before DNS probe");
+      expect(getTunnelStatus().tunnelUrl).toMatch(/trycloudflare\.com$/);
+
+      await probeLiveTunnelUrl({
+        fetch: async () => { throw new Error("getaddrinfo ENOTFOUND kyle-calendar-science-bone.trycloudflare.com"); },
+        probeDelayMs: 0,
+        setTimeout: (fn: () => void) => fn(),
+      });
+
+      expect(readPersistedState()?.stale).not.toBe(true);
+      expect(readPersistedState()?.active).toBe(true);
+    } finally {
+      await stopTunnel(deps);
+    }
   }, 10000);
 });

@@ -22,6 +22,16 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 /** How often the session SSE stream polls for live status changes. */
 export const SESSION_EVENTS_POLL_INTERVAL_MS = 1500;
 
+/**
+ * How long a tunnel URL stays trusted after its last confirmed-alive probe.
+ *
+ * A failed probe inside this window is treated as transient (DNS propagation,
+ * a negative resolver cache, or a brief edge hiccup), so the tunnel is not
+ * marked stale immediately. Outside the window, repeated failures mark it
+ * stale. Applies to both the periodic probe and persisted-state recovery.
+ */
+export const TUNNEL_ALIVE_GRACE_MS = 300_000; // 300 seconds
+
 /** Route-to-route redirects served by the runner. */
 export const REDIRECTS: Record<string, string> = {
   "/": "/help",

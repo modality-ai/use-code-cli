@@ -1,6 +1,7 @@
 import { cleanPrompt } from "./prompt";
 import { colorDiffHtml, resolveEditStartLine } from "./output/color-diff";
-import { escHtml, preHtml } from "./output/format";
+import { preHtml } from "./output/format";
+import { sanitizeHtml } from "./web/md-html";
 
 export interface TranscriptTool {
   name: string;
@@ -22,64 +23,6 @@ export interface TranscriptEntry {
    *  cleanly on rewrite/truncation. Used for lazy fetches instead of array
    *  index so a shifted transcript can't return the wrong entry. */
   id?: number;
-}
-
-/**
- * Raw HTML passes through CommonMark unchanged, so the rendered output can
- * carry markup from the transcript source. Whitelist strategy: only tags
- * markdown itself generates survive; every other raw tag becomes inert text.
- * This keeps source-quoted chrome (a tool result quoting "<summary>" or
- * "</details>") from reparenting the client's <details>/<summary> folds and
- * keeps swallowing elements (script/style rawtext) from eating siblings.
- */
-const MD_TAGS = new Set([
-  "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote",
-  "pre", "code", "em", "strong", "del", "a", "img", "br", "hr",
-  "table", "thead", "tbody", "tr", "th", "td", "input",
-  "span", "b", "i", "s", "sub", "sup", "section",
-]);
-
-/**
- * Balance guarantee: `code` is an HTML formatting element, so one unclosed
- * <code> (Bun markdown can emit it for an unpaired backtick) would stay on the
- * parser's active-formatting list and get RE-OPENED inside the next sibling's
- * markup — e.g. wrapping the pinned row's spans. Stack-tracking opens and
- * closing everything still open at the end makes every sanitized payload
- * self-contained, so nothing can leak across entry boundaries.
- */
-const VOID_TAGS = new Set(["br", "hr", "img", "input"]);
-
-function sanitizeHtml(html: string): string {
-  const stack: string[] = [];
-  const body = html.replace(
-    /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g,
-    (m, close: string, tag: string, attrs: string, self: string): string => {
-      const t = tag.toLowerCase();
-      if (!MD_TAGS.has(t)) return escHtml(m); // inert text: no reparent, no swallow
-      const clean = attrs
-        .replace(/\son[a-zA-Z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-        .replace(
-          /\s(href|src|action|formaction|xlink:href)\s*=\s*("|')?\s*(?:javascript|vbscript):[^\s"'<>]*/gi,
-          ' $1="#"',
-        );
-      if (close) {
-        const i = stack.lastIndexOf(t);
-        if (i === -1) return escHtml(m); // stray close: inert, keeps balance
-        let emit = "";
-        for (let j = stack.length - 1; j > i; j--) emit += `</${stack[j]!}>`;
-        stack.length = i;
-        return emit + `</${t}>`;
-      }
-      if (self || VOID_TAGS.has(t)) return `<${t}${clean}>`;
-      stack.push(t);
-      return `<${t}${clean}>`;
-    },
-  );
-  // close whatever raw inline HTML left open: unclosed formatting elements
-  // (code/b/i/em/strong) otherwise re-open inside the next sibling's markup
-  let tail = "";
-  while (stack.length) tail += `</${stack.pop()!}>`;
-  return body + tail;
 }
 
 /** Cap a tool result at display size; the full text remains on disk. */
@@ -189,6 +132,15 @@ function stripThinkTags(text: string): string {
     const tail = out.slice(open + 7);
     const nl = tail.search(/\n\s*\n/);
     out = out.slice(0, open) + (nl !== -1 ? tail.slice(nl) : "");
+  } else {
+    // Orphan closer: this line continues a think block whose opener is on an
+    // earlier JSONL line. Everything before the closer is a partial fragment;
+    // keep only what follows the tag.
+    const close = out.indexOf("</think");
+    if (close !== -1) {
+      const gt = out.indexOf(">", close);
+      out = gt === -1 ? "" : out.slice(gt + 1);
+    }
   }
   return out.trim();
 }
@@ -217,6 +169,13 @@ function recapText(text: string): string {
     recap = (cut === -1 ? rest : rest.slice(0, cut)).trim();
   }
   return recap || outer.trim();
+}
+
+/** True when a message's content is only text blocks — no tools or other block types. */
+function textsOnlyContent(content: unknown): boolean {
+  if (typeof content === "string") return true;
+  if (!Array.isArray(content)) return false;
+  return content.every((b) => (b as { type?: unknown } | null)?.type === "text");
 }
 
 export function parseTranscript(lines: string[]): TranscriptEntry[] {
@@ -330,6 +289,37 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
       } else if (typeof content === "string") {
         texts.push(content);
       }
+      // Gateway transcripts can persist one assistant message as several
+      // consecutive text-only JSONL lines sharing message.id (reasoning is
+      // streamed in chunks). Join them before extracting thinking so a think
+      // block split across line boundaries is still detected. Stop at tools,
+      // other roles, or a different message id; keep the first line's id.
+      const entryId = lineIndex;
+      const msgId = obj.message.id;
+      if (typeof msgId === "string" && msgId && textsOnlyContent(content)) {
+        let j = lineIndex + 1;
+        while (j < lines.length) {
+          let next: any;
+          try {
+            next = JSON.parse(lines[j]!);
+          } catch {
+            break;
+          }
+          if (
+            next?.promptHistoryOnly ||
+            next?.type !== "assistant" ||
+            next?.message?.id !== msgId ||
+            !textsOnlyContent(next.message.content)
+          ) {
+            break;
+          }
+          const nextContent = next.message.content;
+          if (typeof nextContent === "string") texts.push(nextContent);
+          else for (const b of nextContent) if (b?.type === "text" && b.text) texts.push(b.text);
+          lineIndex = j;
+          j++;
+        }
+      }
       const joined = texts.join("\n");
       const thinkMatches = [...joined.matchAll(/<think>([\s\S]*?)<\/think>/g)];
       const thinking = thinkMatches.length
@@ -345,7 +335,7 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
           tools: tools.length ? tools : undefined,
           thinking,
           hasThinking: !!thinking,
-          id: lineIndex,
+          id: entryId,
         });
       }
     } else if (obj.type === "system" && obj.subtype === "away_summary") {

@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import scheduler from "../scripts/scheduler-second/auto-connect";
 import { startScheduler as startCronScheduler } from "../runner/scheduler";
+import { TUNNEL_ALIVE_GRACE_MS } from "../config/constants";
 const watchdogAction = scheduler.watchdogAction;
 
 function tunnelStateDir(): string {
@@ -161,9 +162,54 @@ export function extractTunnelUrl(chunk: string): string | null {
   return m ? m[0] : null;
 }
 
+export type ProvisioningFailureKind = "rate-limited" | "rejected" | "unreachable";
+
+export interface ProvisioningFailure {
+  kind: ProvisioningFailureKind;
+  status?: number;
+  message: string;
+}
+
+/**
+ * Translate cloudflared's provisioning output into a user-facing error.
+ * A 429 here is Cloudflare limiting *new quick tunnel creation*, not the
+ * 200-in-flight-request limit of an already-running tunnel; the wording must
+ * not send the reader looking for a traffic spike on their own server.
+ */
+export function classifyProvisioningFailure(chunk: string): ProvisioningFailure | null {
+  const statusLine = chunk.match(/quick tunnel provisioning failed with status (\d+)(?::\s*([^\n]*))?/i);
+  if (statusLine) {
+    const status = Number.parseInt(statusLine[1] ?? "", 10);
+    const detail = redactTunnelUrl((statusLine[2] ?? "").trim()).slice(0, 300);
+    if (status === 429) {
+      return {
+        kind: "rate-limited",
+        status,
+        message: "Cloudflare is rate-limiting new quick tunnels from this network. Wait a few minutes before retrying. (HTTP 429)",
+      };
+    }
+    return {
+      kind: "rejected",
+      status,
+      message: `Cloudflare rejected the quick tunnel request (HTTP ${status}).${detail ? ` ${detail}` : ""}`,
+    };
+  }
+
+  const requestLine = chunk.match(/failed to request quick Tunnel:\s*([^\n]+)/i);
+  if (requestLine) {
+    const detail = redactTunnelUrl((requestLine[1] ?? "").trim()).slice(0, 300);
+    return {
+      kind: "unreachable",
+      message: `Could not reach Cloudflare's quick tunnel service: ${detail}`,
+    };
+  }
+
+  return null;
+}
 
 const sessions = new Map<string, TunnelSession>();
 let tunnelUrl: string | null = null;
+let lastTunnelError: string | null = null;
 let activeProc: Bun.Subprocess<"ignore", number, number> | null = null;
 
 // The actual server this module tunnels for, registered by the runner right
@@ -267,12 +313,12 @@ let periodicProbeRunning = false;
 /** While a child is alive, actually probe its URL each watchdog tick. A dead
  * endpoint is recorded as stale instead of refreshing lastAliveAt and hiding
  * the failure behind an alive process. */
-export async function probeLiveTunnelUrl(): Promise<void> {
+export async function probeLiveTunnelUrl(deps?: TunnelDeps): Promise<void> {
   if (periodicProbeRunning || !tunnelUrl || !isTunnelAlive()) return;
   periodicProbeRunning = true;
   try {
     const url = tunnelUrl;
-    const probe = await isUrlAlive(url);
+    const probe = await isUrlAlive(url, deps);
     await withStateLock(() => {
       const state = readPersistedState();
       if (!state || state.url !== url) return;
@@ -285,6 +331,20 @@ export async function probeLiveTunnelUrl(): Promise<void> {
           owner: state.owner ?? currentOwner(),
           lastAliveAt: new Date().toISOString(),
         });
+        return;
+      }
+      // A negative DNS answer for a just-created quick tunnel is common while
+      // the hostname propagates or the local resolver holds a negative cache
+      // entry. The process is still alive and the tunnel may already be
+      // serving, so apply the same liveness grace as recovery: keep the state
+      // fresh until the marker itself expires instead of raising a false
+      // stale alert on the first failed probe.
+      if (isRecentlyAlive(state.lastAliveAt)) {
+        const ageSec = Math.round((Date.now() - Date.parse(state.lastAliveAt!)) / 1000);
+        tunnelEvent(
+          `periodic probe failed (${probe.detail}) — lastAliveAt is ${ageSec}s old, ` +
+          `inside the ${TUNNEL_ALIVE_GRACE_MS / 1000}s grace window; keeping tunnel.json alive`,
+        );
         return;
       }
       tunnelEvent(`periodic probe failed (${probe.detail}) — marking tunnel.json stale`);
@@ -438,13 +498,8 @@ function withStateLock<T>(fn: () => T | Promise<T>): Promise<T> {
   return run;
 }
 
-// A failed liveness probe is not proof the tunnel is gone: a transient network
-// error or a slow cloudflared start can look dead. Keep the persisted state if
-// it was confirmed alive within this 180s grace window.
-const ALIVE_GRACE_MS = 180_000;
-
 /** True when `lastAliveAt` falls inside the liveness grace window. */
-export function isRecentlyAlive(lastAliveAt: string | undefined, graceMs: number = ALIVE_GRACE_MS): boolean {
+export function isRecentlyAlive(lastAliveAt: string | undefined, graceMs: number = TUNNEL_ALIVE_GRACE_MS): boolean {
   if (!lastAliveAt) return false;
   const at = Date.parse(lastAliveAt);
   if (!Number.isFinite(at)) return false;
@@ -516,14 +571,14 @@ async function reconcilePersistedUrl(
   if (isRecentlyAlive(state?.lastAliveAt)) {
     const ageSec = Math.round((Date.now() - Date.parse(state!.lastAliveAt!)) / 1000);
     tunnelEvent(
-      `lastAliveAt is ${ageSec}s old, inside the ${ALIVE_GRACE_MS / 1000}s grace window — ` +
+      `lastAliveAt is ${ageSec}s old, inside the ${TUNNEL_ALIVE_GRACE_MS / 1000}s grace window — ` +
       `tunnel.json kept despite the failed probe`,
     );
     return { alive: false, removed: false };
   }
   await withStateLock(() =>
     removePersistedFile(
-      `liveness probe failed (${probe.detail}) and lastAliveAt outside the ${ALIVE_GRACE_MS / 1000}s grace window`,
+      `liveness probe failed (${probe.detail}) and lastAliveAt outside the ${TUNNEL_ALIVE_GRACE_MS / 1000}s grace window`,
     ));
   return { alive: false, removed: true };
 }
@@ -847,6 +902,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   let extractWindow = "";
   // Chars, not bytes: the window is a JS string slice (UTF-16 code units).
   const EXTRACT_WINDOW_CHARS = 1024;
+  let provisioningErrorReported = false;
   let tailChain: Promise<void> = Promise.resolve();
   const readTail = () => {
     tailChain = tailChain
@@ -872,6 +928,16 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
           await fh.read(buf, 0, buf.length, start);
           const chunk = buf.toString("utf8");
           notify(s, chunk);
+          if (!provisioningErrorReported) {
+            // A log line can straddle two reads; classify across the rolling
+            // window as well as the current chunk.
+            const failure = classifyProvisioningFailure(extractWindow + chunk);
+            if (failure) {
+              provisioningErrorReported = true;
+              lastTunnelError = failure.message;
+              notify(s, `\n${failure.message}\n`);
+            }
+          }
           extractWindow = (extractWindow + chunk).slice(-EXTRACT_WINDOW_CHARS);
           // Prefer this chunk itself: a burst longer than the window could
           // otherwise carry the URL out of its reach. The window still catches
@@ -883,6 +949,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
           // outlives the kill) must not resurrect tunnel.json.
           if (m && !manualStop && !procExited) {
             tunnelUrl = m;
+            lastTunnelError = null;
             autoReconnectEnabled = true;
             reconnectAttempts = 0;
             writePersistedUrl(m, deps);
@@ -971,7 +1038,7 @@ export function getTunnelStatus() {
   // tunnelUrl must be non-null too: a normalized state file with url null
   // would otherwise satisfy both-null equality and read as current liveness.
   const lastAliveAt = currentUrl && persisted?.url === currentUrl ? persisted?.lastAliveAt ?? null : null;
-  return { tunnelUrl: currentUrl, autoReconnectEnabled, isTunnelAlive: isTunnelAlive(), lastAliveAt };
+  return { tunnelUrl: currentUrl, autoReconnectEnabled, isTunnelAlive: isTunnelAlive(), lastAliveAt, tunnelError: lastTunnelError };
 }
 
 /**
@@ -1008,6 +1075,7 @@ export async function startTunnel(deps?: TunnelDeps, options: { forceNew?: boole
   watchdogDisabled = false;
   clearReconnectTimer();
   reconnectAttempts = 0;
+  lastTunnelError = null;
   // Adoption runs before launch so a second POST never spawns a second URL.
   if (!launchDeps.forceNew) {
     const state = readPersistedState();
@@ -1035,6 +1103,7 @@ export async function stopTunnel(deps?: TunnelDeps) {
   clearReconnectTimer();
   watchdogDisabled = true;
   reconnectAttempts = 0;
+  lastTunnelError = null;
   if (activeProc) {
     try { activeProc.kill(); } catch {}
     activeProc = null;

@@ -16,15 +16,18 @@ import ScheduleAddPage from "../ScheduleAddPage.client";
 const date = "2026-11-22";
 let navigated: string | null = null;
 let fetchCalls: Array<{ url: string; method?: string }> = [];
+let postedBodies: unknown[] = [];
 let originalFetch: typeof fetch;
 
 beforeEach(() => {
   navigated = null;
   clearScheduleStorage();
   fetchCalls = [];
+  postedBodies = [];
   originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: unknown, init?: { method?: string }) => {
+  globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: string }) => {
     fetchCalls.push({ url: String(input), method: init?.method });
+    if (typeof init?.body === "string") postedBodies.push(JSON.parse(init.body));
     return { ok: true, status: 200, json: async () => ({ success: true }) };
   }) as unknown as typeof fetch;
 });
@@ -80,9 +83,24 @@ describe("schedule add page", () => {
     expect(save.parentElement?.className).toContain("sticky");
     expect(save.className).toContain("bg-orange");
 
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
+    const what = query(container, "#schedule-what") as HTMLTextAreaElement;
+    expect(what.tagName).toBe("TEXTAREA");
+    expect(what.getAttribute("rows")).toBe("1");
+    await act(() => { typeInto(what, "Pay\nthe bills"); });
     expect(save.disabled).toBe(false);
     expect(query(container, "#schedule-save-hint")).toBeNull();
+  });
+
+  it("saves a multi-line whatToDo with the newline preserved", async () => {
+    const { container } = await mount();
+    const what = query(container, "#schedule-what") as HTMLTextAreaElement;
+    await act(() => { typeInto(what, "Pay\nthe bills"); });
+    await submitAndWait(container);
+
+    const posted = postedBodies.at(-1) as { whatToDo?: unknown; item?: { whatToDo?: unknown } };
+    expect(posted.whatToDo).toBe("Pay\nthe bills");
+    expect(posted.item?.whatToDo).toBe("Pay\nthe bills");
+    expect(takeScheduleNotice()).toContain("Pay\nthe bills");
   });
 
   it("submits a Once item, shows a notice, and navigates back", async () => {

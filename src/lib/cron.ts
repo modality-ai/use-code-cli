@@ -133,13 +133,75 @@ export function isCronValid(rule: string): boolean {
   return Object.values(parsed).every((value) => !Array.isArray(value) || value.length > 0);
 }
 
-function dayMatches(date: Date, days: number[], weekdays: number[], dayField: string, weekdayField: string): boolean {
+type DayParts = Pick<Date, "getDate" | "getDay">;
+
+function dayMatches(date: DayParts, days: number[], weekdays: number[], dayField: string, weekdayField: string): boolean {
   const dayRestricted = dayField !== "*" && dayField !== "?";
   const weekdayRestricted = weekdayField !== "*" && weekdayField !== "?";
   const dayOk = days.includes(date.getDate());
   const weekdayOk = weekdays.includes(date.getDay());
   if (dayRestricted && weekdayRestricted) return dayOk || weekdayOk;
   return dayOk && weekdayOk;
+}
+
+export function scheduleLocalParts(now: Date, timeZone: string): {
+  dateKey: string;
+  time: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  weekday: number;
+} {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+    hourCycle: "h23",
+  });
+  const parts: Record<string, string> = {};
+  for (const part of formatter.formatToParts(now)) {
+    if (part.type !== "literal") parts[part.type] = part.value;
+  }
+  const year = Number(parts.year);
+  const month = Number(parts.month);
+  const day = Number(parts.day);
+  const hour = Number(parts.hour);
+  const minute = Number(parts.minute);
+  const weekday = WEEKDAY_NAMES[(parts.weekday ?? "").toLowerCase()] ?? 0;
+  return {
+    dateKey: `${year}-${pad(month)}-${pad(day)}`,
+    time: `${pad(hour)}:${pad(minute)}`,
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    weekday,
+  };
+}
+
+export function cronMatchesMinute(rule: string, now: Date, timeZone: string): boolean {
+  if (!isCronValid(rule)) return false;
+  try {
+    const { fields, minutes, hours, days, months, weekdays } = allFields(rule);
+    const local = scheduleLocalParts(now, timeZone);
+    const localDay = { getDate: () => local.day, getDay: () => local.weekday };
+    return (
+      minutes.includes(local.minute) &&
+      hours.includes(local.hour) &&
+      months.includes(local.month) &&
+      dayMatches(localDay, days, weekdays, fields.day, fields.weekday)
+    );
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
 }
 
 export function cronMatchesDate(rule: string, date: Date): boolean {

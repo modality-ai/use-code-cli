@@ -92,6 +92,36 @@ describe("SessionView client", () => {
   });
 });
 
+describe("SessionView entry body order", () => {
+  it("renders the thinking fold before the answer body when both exist", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "alpha",
+        entries: [{ role: "assistant", text: "the answer", hasThinking: true }],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+
+    const thinking = Array.from(container.querySelectorAll("summary")).find((s) =>
+      /thinking/i.test(s.textContent || ""),
+    ) as HTMLElement | undefined;
+    const body = container.querySelector(".entry-body") as HTMLElement | null;
+
+    expect(thinking).toBeTruthy();
+    expect(body).toBeTruthy();
+    const order = Array.from(
+      container.querySelectorAll<HTMLElement>("summary, .entry-body"),
+    );
+    expect(order.indexOf(thinking!)).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf(thinking!)).toBeLessThan(order.indexOf(body!));
+  });
+});
+
 describe("SessionView optimistic updates", () => {
   it("submit shows optimistic entry immediately and clears input", async () => {
     const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);

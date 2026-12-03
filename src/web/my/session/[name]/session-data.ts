@@ -222,7 +222,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
   }
 
   const target = (await resolveSessionTarget(name)) ?? name;
-  const result = (await aiTool.execute({ command: "session", target })) as {
+  const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
     data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean; hero?: string | null };
     message?: string;
@@ -290,7 +290,7 @@ export interface ToolResultData {
  *  two lazy-fetch endpoints (tool results and thinking) stay in sync. */
 async function loadTranscriptEntries(name: string): Promise<{ entries: ReturnType<typeof parseTranscript> } | { error: string }> {
   const target = (await resolveSessionTarget(name)) ?? name;
-  const result = (await aiTool.execute({ command: "session", target })) as {
+  const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
     data?: { transcriptPath?: string | null };
     message?: string;

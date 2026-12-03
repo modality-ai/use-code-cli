@@ -41,6 +41,6 @@ describe("session-status tracked log", () => {
     });
 
     const line = logged.find((l) => l.includes("session(s) tracked"));
-    expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] session-status: 1 session\(s\) tracked/);
+    expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[session-status\] 1 session\(s\) tracked/);
   });
 });

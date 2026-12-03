@@ -1,4 +1,3 @@
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
@@ -7,10 +6,30 @@ import { randomUUID } from "node:crypto";
 import { liveSessionStatus, liveSessionWaitingFor } from "./status";
 import { prettyJsonFile } from "./output/json";
 import { matchesProjectFolder, splitFilterProjectTerms } from "./filterProject";
+import { claudeDir } from "./state-paths";
 
-export const SESSIONS_DIR = join(homedir(), ".claude", "sessions");
-export const PROJECTS_DIR = join(homedir(), ".claude", "projects");
-const HISTORY_FILE = join(homedir(), ".claude", "history.jsonl");
+export function sessionsDir(): string {
+  return join(claudeDir(), "sessions");
+}
+export function projectsDir(): string {
+  return join(claudeDir(), "projects");
+}
+export function historyFile(): string {
+  return join(claudeDir(), "history.jsonl");
+}
+export function namesFile(): string {
+  return join(sessionsDir(), "names.json");
+}
+
+// Back-compat module-load values; prefer the functions above for HOME-aware resolution.
+export let SESSIONS_DIR = sessionsDir();
+export let PROJECTS_DIR = projectsDir();
+export let NAMES_FILE = namesFile();
+export function refreshSessionPaths(): void {
+  SESSIONS_DIR = sessionsDir();
+  PROJECTS_DIR = projectsDir();
+  NAMES_FILE = namesFile();
+}
 
 /** One live Claude Code session, as written to ~/.claude/sessions/<pid>.json. */
 export interface SessionFile {
@@ -49,8 +68,6 @@ export interface SessionFilter {
 }
 
 /** ~/.claude/sessions/names.json — the names the user set, keyed by sessionId. */
-export const NAMES_FILE = join(SESSIONS_DIR, "names.json");
-
 /** A user-set session name, keyed by the session it belongs to. */
 export type SessionNameRegistry = Record<string, string>;
 
@@ -61,7 +78,7 @@ export type SessionNameRegistry = Record<string, string>;
  */
 export async function readSessionNames(): Promise<SessionNameRegistry> {
   try {
-    const parsed = JSON.parse(await readFile(NAMES_FILE, "utf8")) as Record<string, unknown>;
+    const parsed = JSON.parse(await readFile(namesFile(), "utf8")) as Record<string, unknown>;
     const names: SessionNameRegistry = {};
     for (const [sessionId, name] of Object.entries(parsed)) {
       if (typeof name === "string") names[sessionId] = name;
@@ -80,8 +97,8 @@ export async function readSessionNames(): Promise<SessionNameRegistry> {
 export async function setSessionName(sessionId: string, name: string): Promise<void> {
   const names = await readSessionNames();
   names[sessionId] = name;
-  await mkdir(SESSIONS_DIR, { recursive: true });
-  await writeFile(NAMES_FILE, prettyJsonFile(names), "utf8");
+  await mkdir(sessionsDir(), { recursive: true });
+  await writeFile(namesFile(), prettyJsonFile(names), "utf8");
 }
 
 /**
@@ -115,7 +132,7 @@ export async function appendSessionTitle(s: SessionInfo, name: string): Promise<
 export async function appendPrompt(s: SessionInfo, text: string): Promise<number | undefined> {
   let path = await transcriptPath(s);
   if (!path) {
-    const dir = join(PROJECTS_DIR, encodeProjectDir(s.cwd));
+    const dir = join(projectsDir(), encodeProjectDir(s.cwd));
     try {
       await mkdir(dir, { recursive: true });
     } catch {
@@ -167,8 +184,8 @@ export async function appendPromptHistory(s: SessionInfo, text: string): Promise
     sessionId: s.sessionId,
   };
   try {
-    await mkdir(dirname(HISTORY_FILE), { recursive: true });
-    await appendFile(HISTORY_FILE, JSON.stringify(entry) + "\n", "utf8");
+    await mkdir(dirname(historyFile()), { recursive: true });
+    await appendFile(historyFile(), JSON.stringify(entry) + "\n", "utf8");
     return true;
   } catch {
     return false;
@@ -219,7 +236,7 @@ export async function transcriptProjectCwd(s: SessionInfo): Promise<string | und
 export async function moveTranscript(s: SessionInfo, newCwd: string): Promise<string | undefined> {
   const src = await transcriptPath(s);
   if (!src) return undefined;
-  const destDir = join(PROJECTS_DIR, encodeProjectDir(newCwd));
+  const destDir = join(projectsDir(), encodeProjectDir(newCwd));
   const dest = join(destDir, `${s.sessionId}.jsonl`);
   if (src === dest) return dest;
   await mkdir(destDir, { recursive: true });
@@ -340,7 +357,7 @@ export async function duplicateSession(
 
   const destDir = src
     ? dirname(src)
-    : join(PROJECTS_DIR, encodeProjectDir(s.cwd));
+    : join(projectsDir(), encodeProjectDir(s.cwd));
   await mkdir(destDir, { recursive: true });
   const dest = join(destDir, `${newSessionId}.jsonl`);
 
@@ -383,8 +400,8 @@ export async function deleteSession(s: SessionInfo): Promise<{ transcriptRemoved
     const names = await readSessionNames();
     if (Object.prototype.hasOwnProperty.call(names, s.sessionId)) {
       delete names[s.sessionId];
-      await mkdir(SESSIONS_DIR, { recursive: true });
-      await writeFile(NAMES_FILE, prettyJsonFile(names), "utf8");
+      await mkdir(sessionsDir(), { recursive: true });
+      await writeFile(namesFile(), prettyJsonFile(names), "utf8");
     }
   } catch {
     // Best-effort: registry cleanup shouldn't fail the delete.
@@ -489,16 +506,16 @@ export async function readTranscriptCwd(path: string): Promise<string | undefine
 export async function readSessionsLive(): Promise<SessionInfo[]> {
   let files: string[];
   try {
-    files = await readdir(SESSIONS_DIR);
+    files = await readdir(sessionsDir());
   } catch {
     return [];
   }
 
   const sessions: SessionInfo[] = [];
-  for (const file of files.filter((f) => f.endsWith(".json") && f !== basename(NAMES_FILE))) {
+  for (const file of files.filter((f) => f.endsWith(".json") && f !== basename(namesFile()))) {
     try {
       const data = JSON.parse(
-        await readFile(join(SESSIONS_DIR, file), "utf8"),
+        await readFile(join(sessionsDir(), file), "utf8"),
       ) as SessionFile;
       const online = isAlive(data.pid);
       const stopped = online && isStopped(data.pid);
@@ -570,7 +587,7 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
   const out: SessionInfo[] = [];
   let projects: string[];
   try {
-    projects = await readdir(PROJECTS_DIR);
+    projects = await readdir(projectsDir());
   } catch {
     return out;
   }
@@ -578,14 +595,14 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
   for (const project of projects) {
     let files: string[];
     try {
-      files = await readdir(join(PROJECTS_DIR, project));
+      files = await readdir(join(projectsDir(), project));
     } catch {
       continue;
     }
     for (const file of files.filter((f) => f.endsWith(".jsonl"))) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (known.has(sessionId)) continue;
-      const path = join(PROJECTS_DIR, project, file);
+      const path = join(projectsDir(), project, file);
       try {
         const st = await stat(path);
         const { start, end } = await readTranscriptCwds(path);
@@ -655,17 +672,17 @@ async function exists(path: string): Promise<boolean> {
  * scan is the fallback so a changed encoding never hides the transcript.
  */
 export async function transcriptPath(s: { cwd: string; sessionId: string }): Promise<string | undefined> {
-  const direct = join(PROJECTS_DIR, encodeProjectDir(s.cwd), `${s.sessionId}.jsonl`);
+  const direct = join(projectsDir(), encodeProjectDir(s.cwd), `${s.sessionId}.jsonl`);
   if (await exists(direct)) return direct;
 
   let projects: string[];
   try {
-    projects = await readdir(PROJECTS_DIR);
+    projects = await readdir(projectsDir());
   } catch {
     return undefined;
   }
   for (const project of projects) {
-    const candidate = join(PROJECTS_DIR, project, `${s.sessionId}.jsonl`);
+    const candidate = join(projectsDir(), project, `${s.sessionId}.jsonl`);
     if (await exists(candidate)) return candidate;
   }
   return undefined;
@@ -704,12 +721,12 @@ export async function findOfflineTranscriptPath(sessionId: string): Promise<stri
   if (!sessionId) return undefined;
   let projects: string[];
   try {
-    projects = await readdir(PROJECTS_DIR);
+    projects = await readdir(projectsDir());
   } catch {
     return undefined;
   }
   for (const project of projects) {
-    const candidate = join(PROJECTS_DIR, project, `${sessionId}.jsonl`);
+    const candidate = join(projectsDir(), project, `${sessionId}.jsonl`);
     if (await exists(candidate)) return candidate;
   }
   return undefined;

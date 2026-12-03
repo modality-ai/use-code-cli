@@ -63,7 +63,7 @@ function baseRow(f: MemoryFile): Row {
 }
 
 function shortPath(path: string): string {
-  const home = homedir();
+  const home = process.env.HOME || homedir();
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 

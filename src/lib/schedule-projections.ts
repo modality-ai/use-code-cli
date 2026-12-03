@@ -78,7 +78,7 @@ function monitorId(sessionIdOrName: string, taskId: string): string {
 }
 
 async function loadSessions(execute: Execute, sessionFilter?: string): Promise<SessionRef[]> {
-  const result = await execute({ command: "sessions" });
+  const result = await execute({ command: "sessions", json: true });
   const candidates = asArray(asRecord(result)?.data).flatMap((row) => {
     const ref = sessionRef(row);
     return ref ? [{ ref, record: asRecord(row) ?? {} }] : [];
@@ -93,7 +93,7 @@ async function loadSessions(execute: Execute, sessionFilter?: string): Promise<S
 }
 
 async function loadSessionDetail(execute: Execute, sessionIdOrName: string): Promise<Record<string, unknown>> {
-  const result = await execute({ command: "session", target: sessionIdOrName });
+  const result = await execute({ command: "session", target: sessionIdOrName, json: true });
   return asRecord(asRecord(result)?.data) ?? {};
 }
 

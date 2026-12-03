@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { talkHeroCommand } from "../talk-hero";
 import type { TalkHeroArgs, TalkHeroDeps } from "../talk-hero";
@@ -18,7 +18,15 @@ function setup() {
   const home = mkdtempSync(join(tmpdir(), "use-code-cli-"));
   const socketPath = join(home, "s");
   let received = "";
-  const sessionsDir = join(homedir(), ".claude", "sessions");
+    const originalHome = process.env.HOME;
+  const testHome = mkdtempSync(join(tmpdir(), "talk-hero-home-"));
+  process.env.HOME = testHome;
+  cleanups.push(() => {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    rmSync(testHome, { recursive: true, force: true });
+  });
+  const sessionsDir = join(testHome, ".claude", "sessions");
   mkdirSync(sessionsDir, { recursive: true });
   writeFileSync(join(sessionsDir, "12345.test.key"), JSON.stringify({ peerToken: "test-token" }));
   const server = Bun.listen({

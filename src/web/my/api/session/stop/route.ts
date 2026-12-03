@@ -29,7 +29,7 @@ export async function POST(request: Request): Promise<Response> {
 
   let result: { success?: boolean; message?: string; data?: { pid?: number; name?: string; sessionId?: string } };
   try {
-    result = (await aiTool.execute({ command: "session", target: String(s.pid), stop: true })) as typeof result;
+    result = (await aiTool.execute({ command: "session", target: String(s.pid), stop: true, json: true })) as typeof result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const status = statusForFailure(message);

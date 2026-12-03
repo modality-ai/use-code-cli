@@ -36,6 +36,7 @@ export type ScheduleDraft =
       item: ScheduleItem;
       targetDate: string;
       enabled?: boolean;
+      notes?: string | null;
     }
   | {
       id: string;
@@ -46,6 +47,7 @@ export type ScheduleDraft =
       routine: ScheduleRoutine;
       targetDate: string;
       enabled?: boolean;
+      notes?: string | null;
     };
 
 export const eyebrow = "text-[10px] font-medium uppercase leading-[14px] tracking-[0.16em] text-text-muted";

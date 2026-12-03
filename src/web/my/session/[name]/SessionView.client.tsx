@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import { normalizeText } from "../../../../lib/output/format";
-import MdContent from "../../../components/MdContent";
+import MdContent from "../../../../lib/web/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import ChatInput from "./ChatInput.client";
@@ -91,12 +91,6 @@ function EntryBody({
   const showThinking = e.hasThinking === true || e.thinking !== undefined;
   return (
     <>
-      {e.html ? (
-        <MdContent html={e.html} className="entry-body md-content max-w-none pl-4" />
-      ) : e.text ? (
-        <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
-      ) : null}
-
       {showThinking && (
         <BlockThinking
           thinking={e.thinking}
@@ -104,6 +98,12 @@ function EntryBody({
           entryId={entryId}
         />
       )}
+
+      {e.html ? (
+        <MdContent html={e.html} className="entry-body md-content max-w-none pl-4" />
+      ) : e.text ? (
+        <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
+      ) : null}
 
       {Array.isArray(e.tools) &&
         e.tools.map((t, i) => (

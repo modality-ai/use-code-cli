@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { stageServerSources } from "../build-server";
+import { collectEntrypoints, stageServerSources } from "../build-server";
 
 describe("stageServerSources", () => {
   test("applies the shared transform to web modules only", () => {
@@ -20,5 +20,11 @@ describe("stageServerSources", () => {
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }
+  });
+
+  test("leaves runner/cli.ts out of server entrypoints so the shebang bundle survives", () => {
+    const rels = collectEntrypoints(join(process.cwd(), "src")).map((p) => p.split(sep).join("/"));
+    expect(rels.some((rel) => rel.endsWith("/runner/cli.ts"))).toBe(false);
+    expect(rels.some((rel) => rel.endsWith("/runner/server.ts"))).toBe(true);
   });
 });

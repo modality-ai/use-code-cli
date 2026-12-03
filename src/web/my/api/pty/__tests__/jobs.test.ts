@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -32,14 +32,6 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
   await new Promise<void>((resolve) => setImmediate(resolve));
   for (let i = 0; i < 5; i++) await Promise.resolve();
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 100; i++) {
-    if (predicate()) return;
-    await flush();
-  }
-  throw new Error("condition was not met after flushing the event loop");
 }
 
 // Minimal PtyProc stand-in: only pid / exited / exitCode / terminal
@@ -133,7 +125,6 @@ describe("exit persistence resilience", () => {
     const errors: unknown[] = [];
     const handler = (reason: unknown) => errors.push(reason);
     process.on("unhandledRejection", handler);
-    const journalFile = join(testHome, ".use-code-cli", "pty-jobs.journal.ndjson");
     setPtyJobPersistenceEnabled(true);
     try {
       const { proc, resolveExit } = mockProc(9001);
@@ -141,7 +132,10 @@ describe("exit persistence resilience", () => {
       rmSync(testHome, { recursive: true, force: true });
       resolveExit(0);
       await proc.exited;
-      await waitFor(() => existsSync(journalFile));
+      // The behavior under test is that a failed journal write during exit is
+      // swallowed, not whether the deleted dir gets recreated: wait for the
+      // exit handler's async work to settle without asserting on the path.
+      await flush();
       await flush();
       expect(errors).toHaveLength(0);
     } finally {

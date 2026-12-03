@@ -18,7 +18,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!s) return Response.json({ success: false, error: "session not found" }, { status: 404 });
   if (!s.online) return Response.json({ success: false, error: "session is offline; cannot unpause it" }, { status: 409 });
 
-  const result = (await aiTool.execute({ command: "session", target: name, unpause: true })) as {
+  const result = (await aiTool.execute({ command: "session", target: name, unpause: true, json: true })) as {
     success?: boolean;
     message?: string;
     data?: { pid?: number; name?: string };

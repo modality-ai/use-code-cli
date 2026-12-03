@@ -10,8 +10,8 @@ import {
 import {
   encodeProjectDir,
   matchesSessionFilter,
-  NAMES_FILE,
-  PROJECTS_DIR,
+  namesFile,
+  projectsDir,
   readSessionNames,
   readSessions,
   transcriptPath,
@@ -84,7 +84,7 @@ export async function autoclean(args: {
     }
   }
 
-  const projectDir = join(PROJECTS_DIR, encodeProjectDir(project.cwd));
+  const projectDir = join(projectsDir(), encodeProjectDir(project.cwd));
 
   const all = await readSessions(true);
   const candidates = all.filter((s) =>
@@ -189,9 +189,9 @@ export async function autoclean(args: {
       }
       if (changed) {
         const { mkdir, writeFile } = await import("node:fs/promises");
-        await mkdir(dirname(NAMES_FILE), { recursive: true });
+        await mkdir(dirname(namesFile()), { recursive: true });
         const { prettyJsonFile } = await import("./output/json");
-        await writeFile(NAMES_FILE, prettyJsonFile(names), "utf8");
+        await writeFile(namesFile(), prettyJsonFile(names), "utf8");
       }
     } catch {
       // Best-effort registry cleanup.

@@ -7,6 +7,18 @@ function fakeJob(jobId: string, live: boolean) {
   return { jobId, pid: 4242, live, status: live ? "running" : "exited" } as any;
 }
 
+function captureTable(overrides: Record<string, any> = {}) {
+  const calls: Array<{ headers: string[]; rows: string[][]; opts?: any }> = [];
+  const deps: Record<string, any> = {
+    renderTable: (headers: string[], rows: string[][], opts?: any) => {
+      calls.push({ headers, rows, opts });
+    },
+    isJsonMode: () => false,
+    ...overrides,
+  };
+  return { deps, calls };
+}
+
 function emitter() {
   const listeners = new Map<string, Set<(...args: any[]) => void>>();
   return {
@@ -147,12 +159,14 @@ function rawAttachDeps(frames: Array<ReturnType<typeof streamFrame>>, overrides:
 }
 
 describe("ps", () => {
-  it("lists jobs with aligned header, compact status, elapsed, and command", async () => {
+  it("renders jobs through the shared table with compact status, elapsed, and command", async () => {
     const now = Date.parse("2026-12-01T08:00:00.000Z");
     const originalNow = Date.now;
     Date.now = () => now;
     try {
+      const t = captureTable();
       const result = await psCommand.create({
+        ...t.deps,
         listJobs: async () => [
           {
             jobId: "pty-1-4242",
@@ -170,12 +184,16 @@ describe("ps", () => {
             log: "/tmp/pty.log",
           },
         ],
-      })({} as any);
+      })({ all: true } as any);
       expect(result.success).toBe(true);
-      const lines = result.message.split("\n");
-      expect(lines[0]).toBe("  PID JOB         STAT  ELAPSED   COMMAND");
-      expect(lines[1]).toBe(" 4242 pty-1-4242  R     01:01:01  bun run dev");
-      expect(lines[2]).toBe(" 9999 pty-1-9999  Z     00:01:00  /tmp/pty.log");
+      expect(t.calls).toHaveLength(1);
+      expect(t.calls[0].headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
+      expect(t.calls[0].rows).toEqual([
+        ["4242", "pty-1-4242", "R", "01:01:01", "bun run dev"],
+        ["9999", "pty-1-9999", "Z", "00:01:00", "/tmp/pty.log"],
+      ]);
+      expect(t.calls[0].opts.align).toEqual(["right", "left", "left", "left", "left"]);
+      expect(t.calls[0].opts.align[0]).toBe("right");
       expect(result.data).toHaveLength(2);
       expect(result.data[0].jobId).toBe("pty-1-4242");
     } finally {
@@ -183,18 +201,115 @@ describe("ps", () => {
     }
   });
 
-  it("prints header only when no jobs exist and uses (no command) fallback", async () => {
-    const empty = await psCommand.create({ listJobs: async () => [] })({} as any);
-    expect(empty.success).toBe(true);
-    expect(empty.message).toBe("  PID JOB  STAT  ELAPSED  COMMAND");
-    expect(Array.isArray(empty.data)).toBe(true);
-    expect(empty.data).toEqual([]);
+  it("lists only running jobs by default", async () => {
+    const now = Date.parse("2026-12-01T08:00:00.000Z");
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const t = captureTable();
+      const result = await psCommand.create({
+        ...t.deps,
+        listJobs: async () => [
+          {
+            jobId: "pty-1-4242",
+            pid: 4242,
+            status: "running",
+            startedAt: now,
+            command: "bun run dev",
+          },
+          {
+            jobId: "pty-1-9999",
+            pid: 9999,
+            status: "exited",
+            startedAt: now - 65_000,
+            finishedAt: now - 5_000,
+            log: "/tmp/pty.log",
+          },
+        ],
+      })({} as any);
+      expect(result.success).toBe(true);
+      expect(t.calls).toHaveLength(1);
+      expect(t.calls[0].rows).toHaveLength(1);
+      expect(t.calls[0].rows[0][1]).toBe("pty-1-4242");
+      expect(t.calls[0].rows.some((row) => row[1] === "pty-1-9999")).toBe(false);
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].jobId).toBe("pty-1-4242");
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("lists every job in registry order with --all", async () => {
+    const now = Date.parse("2026-12-01T08:00:00.000Z");
+    const originalNow = Date.now;
+    Date.now = () => now;
+    try {
+      const t = captureTable();
+      const result = await psCommand.create({
+        ...t.deps,
+        listJobs: async () => [
+          {
+            jobId: "pty-1-9999",
+            pid: 9999,
+            status: "exited",
+            startedAt: now - 65_000,
+            finishedAt: now - 5_000,
+            log: "/tmp/pty.log",
+          },
+          {
+            jobId: "pty-1-4242",
+            pid: 4242,
+            status: "running",
+            startedAt: now,
+            command: "bun run dev",
+          },
+        ],
+      })({ all: true } as any);
+      expect(result.success).toBe(true);
+      expect(t.calls).toHaveLength(1);
+      expect(t.calls[0].rows.map((row) => row[1])).toEqual(["pty-1-9999", "pty-1-4242"]);
+      expect(result.data).toHaveLength(2);
+      expect(result.data.map((job: any) => job.jobId)).toEqual(["pty-1-9999", "pty-1-4242"]);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  it("returns data without rendering a table in JSON mode", async () => {
+    const t = captureTable({ isJsonMode: () => true });
+    const result = await psCommand.create({
+      ...t.deps,
+      listJobs: async () => [
+        { jobId: "pty-1-4242", pid: 4242, status: "running" },
+        { jobId: "pty-1-9999", pid: 9999, status: "exited" },
+      ],
+    })({ all: true } as any);
+    expect(result.success).toBe(true);
+    expect(t.calls).toHaveLength(0);
+    expect(result.data).toHaveLength(2);
+    expect(result.data.map((job: any) => job.jobId)).toEqual(["pty-1-4242", "pty-1-9999"]);
+  });
+
+  it("renders headers with no rows when no jobs exist and uses (no command) fallback", async () => {
+    const empty = captureTable();
+    const emptyResult = await psCommand.create({
+      ...empty.deps,
+      listJobs: async () => [],
+    })({} as any);
+    expect(emptyResult.success).toBe(true);
+    expect(empty.calls).toHaveLength(1);
+    expect(empty.calls[0].headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
+    expect(empty.calls[0].rows).toEqual([]);
+    expect(Array.isArray(emptyResult.data)).toBe(true);
+    expect(emptyResult.data).toEqual([]);
 
     const now = Date.parse("2026-12-01T08:00:00.000Z");
     const originalNow = Date.now;
     Date.now = () => now;
     try {
+      const t = captureTable();
       const fallback = await psCommand.create({
+        ...t.deps,
         listJobs: async () => [{
           jobId: "pty-1-1",
           pid: 1,
@@ -202,7 +317,8 @@ describe("ps", () => {
           startedAt: now,
         }],
       })({} as any);
-      expect(fallback.message).toContain("(no command)");
+      expect(fallback.success).toBe(true);
+      expect(t.calls[0].rows[0][4]).toBe("(no command)");
     } finally {
       Date.now = originalNow;
     }

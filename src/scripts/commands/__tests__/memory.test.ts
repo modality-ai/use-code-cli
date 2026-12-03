@@ -301,7 +301,8 @@ describe("memory — files", () => {
   });
 
   it("shortens the home prefix to ~", async () => {
-    const path = join(homedir(), ".claude", "projects", "w-alpha", "memory", "note.md");
+    const home = process.env.HOME || homedir();
+    const path = join(home, ".claude", "projects", "w-alpha", "memory", "note.md");
     const memFile = { project: "w-alpha", cwd: "/w/alpha", file: "note.md", path, updatedAt: Date.now() } as any;
     const result = await memoryCommand.create({ readMemoryFiles: async () => [memFile] })({ files: true } as MemoryArgs);
 

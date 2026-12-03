@@ -9,11 +9,14 @@ import { buildClientGraph, readWebSources } from "./build-client";
 
 const SRC_DIR = "src";
 
-function collectEntrypoints(dir: string): string[] {
+export function collectEntrypoints(dir: string): string[] {
   const entries: string[] = [];
   for (const name of readdirSync(dir, { recursive: true }) as string[]) {
     const rel = String(name).split(sep).join("/");
     if (/(?:^|\/)__tests__(?:\/|$)/.test(rel)) continue;
+    // runner/cli.ts is bundled by build:cli (with the executable shebang).
+    // Server-only builds must not overwrite that bundle with a no-bundle stub.
+    if (rel === "runner/cli.ts") continue;
     if (!/\.tsx?$/.test(rel) || rel.endsWith(".d.ts")) continue;
     entries.push(join(dir, rel));
   }

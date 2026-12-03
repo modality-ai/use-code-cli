@@ -1,7 +1,19 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pauseSession, unpauseSession, interruptFrame } from "../peer";
 import { promptFromLine } from "../sessions";
-import { applySessionNames, splitFilterTerms, matchesSessionFilter, describeSessionFilter, sessionLabel, findSessions, findSessionsFuzzy, encodeProjectDir, parseTranscriptSessionName, trimValue, compressTranscript, isStopped, duplicateSession, readSessionNames, resolveOfflineSession, findOfflineTranscriptPath, PROJECTS_DIR, SESSIONS_DIR } from "../sessions";
+
+const originalHome = process.env.HOME;
+const testHome = mkdtempSync(join(tmpdir(), "sessions-test-home-"));
+process.env.HOME = testHome;
+afterAll(() => {
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  rmSync(testHome, { recursive: true, force: true });
+});
+import { applySessionNames, splitFilterTerms, matchesSessionFilter, describeSessionFilter, sessionLabel, findSessions, findSessionsFuzzy, encodeProjectDir, parseTranscriptSessionName, trimValue, compressTranscript, isStopped, duplicateSession, readSessionNames, resolveOfflineSession, findOfflineTranscriptPath, projectsDir, sessionsDir } from "../sessions";
 import { liveSessionStatus, liveSessionWaitingFor } from "../status";
 
 describe("applySessionNames", () => {
@@ -484,7 +496,7 @@ describe("duplicateSession", () => {
     const cwd = `/tmp/dup-test-${randomUUID()}`;
     const sessionId = randomUUID();
     const projectDir = encodeProjectDir(cwd);
-    const dir = join(PROJECTS_DIR, projectDir);
+    const dir = join(projectsDir(), projectDir);
     await mkdir(dir, { recursive: true });
     const srcPath = join(dir, `${sessionId}.jsonl`);
     const content = JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }) + "\n";
@@ -505,8 +517,8 @@ describe("duplicateSession", () => {
       expect(names[result.newSessionId]).toBe("my-session");
     } finally {
       await rm(dir, { recursive: true, force: true });
-      await mkdir(SESSIONS_DIR, { recursive: true });
-      await writeFile(join(SESSIONS_DIR, "names.json"), JSON.stringify(beforeNames), "utf8");
+      await mkdir(sessionsDir(), { recursive: true });
+      await writeFile(join(sessionsDir(), "names.json"), JSON.stringify(beforeNames), "utf8");
     }
   });
 
@@ -518,7 +530,7 @@ describe("duplicateSession", () => {
     const sessionId = randomUUID();
     // ensure no transcript file exists
     const projectDir = encodeProjectDir(cwd);
-    const dir = join(PROJECTS_DIR, projectDir);
+    const dir = join(projectsDir(), projectDir);
 
     const beforeNames = await readSessionNames();
     const s = { sessionId, cwd, online: false } as any;
@@ -536,8 +548,8 @@ describe("duplicateSession", () => {
       expect(names[result.newSessionId]).toBe(sessionId);
     } finally {
       await rm(dir, { recursive: true, force: true });
-      await mkdir(SESSIONS_DIR, { recursive: true });
-      await writeFile(join(SESSIONS_DIR, "names.json"), JSON.stringify(beforeNames), "utf8");
+      await mkdir(sessionsDir(), { recursive: true });
+      await writeFile(join(sessionsDir(), "names.json"), JSON.stringify(beforeNames), "utf8");
     }
   });
 });
@@ -554,7 +566,7 @@ describe("findOfflineTranscriptPath", () => {
     const cwd = `/tmp/offline-test-${randomUUID()}`;
     const sessionId = randomUUID();
     const projectDir = encodeProjectDir(cwd);
-    const dir = join(PROJECTS_DIR, projectDir);
+    const dir = join(projectsDir(), projectDir);
     await mkdir(dir, { recursive: true });
     const tp = join(dir, `${sessionId}.jsonl`);
     await writeFile(tp, JSON.stringify({ type: "user", message: { role: "user", content: "hi", cwd } }) + "\n", "utf8");
@@ -589,7 +601,7 @@ describe("resolveOfflineSession", () => {
     const cwd = `/tmp/offline-resolve-${randomUUID()}`;
     const sessionId = randomUUID();
     const projectDir = encodeProjectDir(cwd);
-    const dir = join(PROJECTS_DIR, projectDir);
+    const dir = join(projectsDir(), projectDir);
     await mkdir(dir, { recursive: true });
     const tp = join(dir, `${sessionId}.jsonl`);
     await writeFile(tp, JSON.stringify({ type: "user", message: { role: "user", content: "hi" }, cwd }) + "\n", "utf8");

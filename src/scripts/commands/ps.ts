@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CLICommand } from "modality-cli-kit";
+import { isJsonMode, renderTable, type CLICommand } from "modality-cli-kit";
 import {
   ControlTransportError,
   getControlTarget,
@@ -34,6 +34,7 @@ const PsArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Attach to <jobId> with ANSI-preserving output; detach with double Ctrl-]"),
+  all: z.boolean().optional().default(false).describe("Include exited jobs"),
 });
 
 type PsArgs = z.infer<typeof PsArgsSchema>;
@@ -82,7 +83,10 @@ interface AttachDeps {
   clearInterval?: (handle: unknown) => void;
 }
 
-interface PsDeps extends StopJobDeps, AttachDeps {}
+interface PsDeps extends StopJobDeps, AttachDeps {
+  renderTable?: typeof renderTable;
+  isJsonMode?: () => boolean;
+}
 
 type AttachResult = {
   success: boolean;
@@ -404,27 +408,6 @@ function psCommandLabel(job: { command?: string; log?: string }): string {
   return "(no command)";
 }
 
-function formatPsList(jobs: Array<{ pid: number; jobId: string; status: string; startedAt?: number; finishedAt?: number; command?: string; log?: string }>, now = Date.now()): string {
-  const header = ["  PID", "JOB", "STAT", "ELAPSED", "COMMAND"];
-  const rows = jobs.map((job) => [
-    String(job.pid),
-    job.jobId,
-    psStatus(job.status),
-    formatElapsed(typeof job.startedAt === "number" ? job.startedAt : now, job.finishedAt, now),
-    psCommandLabel(job),
-  ]);
-
-  const pidWidth = Math.max(header[0]!.length, ...rows.map((row) => row[0]!.length));
-  const jobWidth = Math.max(header[1]!.length, ...rows.map((row) => row[1]!.length));
-  const statWidth = Math.max(header[2]!.length, ...rows.map((row) => row[2]!.length));
-  const elapsedWidth = Math.max(header[3]!.length, ...rows.map((row) => row[3]!.length));
-
-  const formatRow = (row: string[]) =>
-    `${row[0]!.padStart(pidWidth)} ${row[1]!.padEnd(jobWidth)}  ${row[2]!.padEnd(statWidth)}  ${row[3]!.padEnd(elapsedWidth)}  ${row[4]!}`;
-
-  return [formatRow(header), ...rows.map(formatRow)].join("\n");
-}
-
 function formatTimestamp(value: number | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "-";
   const d = new Date(value);
@@ -509,7 +492,7 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
   const jobs = await (deps?.listJobs ?? listJobs)();
   const target = String(args.target ?? "").trim();
   if (target) {
-    const job = (jobs as any[]).find((j) => j?.jobId === target);
+    const job = jobs.find((j) => j?.jobId === target);
     if (!job) {
       return { success: false, message: `Unknown job: ${target}`, data: { statusCode: 404 } };
     }
@@ -517,20 +500,35 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
     return { success: true, message: detail.message, data: detail.data };
   }
 
-  const message = formatPsList(jobs as any);
-  return { success: true, message, data: jobs };
+  const listed = args.all ? jobs : jobs.filter((job) => job.status === "running");
+  if (!(deps?.isJsonMode ?? isJsonMode)()) {
+    const now = Date.now();
+    (deps?.renderTable ?? renderTable)(
+      ["PID", "JOB", "STAT", "ELAPSED", "COMMAND"],
+      listed.map((job) => [
+        String(job.pid),
+        job.jobId,
+        psStatus(job.status),
+        formatElapsed(typeof job.startedAt === "number" ? job.startedAt : now, job.finishedAt, now),
+        psCommandLabel(job),
+      ]),
+      { align: ["right", "left", "left", "left", "left"] },
+    );
+  }
+  return { success: true, data: listed };
 }
 
 export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
   name: "ps",
   aliases: ["project-ps", "project ps"],
-  description: "List background PTY jobs (global), show detail for <jobId>, attach with <jobId> --attach, or stop with --stop",
+  description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId> --attach, or stop with --stop; use --all to include exited jobs",
   inputSchema: PsArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => runPs(args),
   create: (deps) => (args) => runPs(args, deps),
   examples: [
     "use-code-cli ps",
+    "use-code-cli ps --all",
     "use-code-cli ps pty-1-12345",
     "use-code-cli ps pty-1-12345 --attach",
     "use-code-cli ps pty-1-12345 --stop",

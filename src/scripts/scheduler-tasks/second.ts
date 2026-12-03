@@ -12,6 +12,9 @@ import { readdirSync, openSync, closeSync, writeFileSync, mkdirSync, unlinkSync,
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { schedulerScriptsDir } from "../../runner/scheduler";
+import { createTickLogger } from "../../lib/tick-logger";
+
+const logTickError = createTickLogger("second", (line) => console.error(line));
 
 // Hot-reload safety: a re-evaluated module must not leave the previous
 // instance's timers running (module state resets, but setInterval keeps firing).
@@ -325,7 +328,14 @@ export async function run(dir?: string): Promise<{ armed: boolean; moduleCount: 
       if (!verifyLeadership()) return;
       if (inFlight.has(m)) return;
       inFlight.add(m);
-      try { await m.run(); } catch (err) { console.error(`[second] module ${m.name} tick failed:`, err); } finally { inFlight.delete(m); }
+      try {
+        await m.run();
+      } catch (err) {
+        const detail = err instanceof Error ? err.stack ?? err.message : String(err);
+        logTickError(`module ${m.name} tick failed: ${detail}`);
+      } finally {
+        inFlight.delete(m);
+      }
     };
     const id = setInterval(() => { void tick(); }, ms);
     try { id?.unref?.(); } catch {}

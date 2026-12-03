@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import {
   readSessionsLive,
-  SESSIONS_DIR,
+  sessionsDir,
   sessionLabel,
   type SessionInfo,
 } from "./sessions";
@@ -77,12 +77,16 @@ export async function currentSession(
 
 /** The peer token lives in ~/.claude/sessions/<pid>.<hash>.key */
 async function peerToken(pid: number): Promise<string | undefined> {
-  const files = (await readdir(SESSIONS_DIR)).filter(
-    (f) => f.startsWith(`${pid}.`) && f.endsWith(".key"),
-  );
-  for (const f of files) {
+  let files: string[];
+  try {
+    files = await readdir(sessionsDir());
+  } catch {
+    // No sessions dir yet (first run, or an isolated HOME): no token exists.
+    return undefined;
+  }
+  for (const f of files.filter((name) => name.startsWith(`${pid}.`) && name.endsWith(".key"))) {
     try {
-      const k = JSON.parse(await readFile(join(SESSIONS_DIR, f), "utf8"));
+      const k = JSON.parse(await readFile(join(sessionsDir(), f), "utf8"));
       if (typeof k.peerToken === "string") return k.peerToken;
     } catch {
       // try next

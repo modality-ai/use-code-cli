@@ -1,11 +1,26 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer } from "node:net";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliver, interrupt } from "../peer";
 
-const SESSIONS_DIR = join(homedir(), ".claude", "sessions");
+let testHome: string;
+let originalHome: string | undefined;
+beforeAll(async () => {
+  originalHome = process.env.HOME;
+  testHome = await mkdtemp(join(tmpdir(), "peer-home-"));
+  process.env.HOME = testHome;
+});
+afterAll(async () => {
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  await rm(testHome, { recursive: true, force: true });
+});
+
+function sessionsDir(): string {
+  return join(process.env.HOME || homedir(), ".claude", "sessions");
+}
 
 describe("interrupt", () => {
   it("throws when the session has no messaging socket path", async () => {
@@ -21,8 +36,8 @@ describe("interrupt", () => {
 
   it("writes the auth + interrupt frame to the socket and returns the request id", async () => {
     const pid = 99999998;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-ok-${Date.now()}.sock`);
@@ -59,8 +74,8 @@ describe("interrupt", () => {
 
   it("defaults the interrupt reason to user-cancel when omitted", async () => {
     const pid = 99999997;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-default-${Date.now()}.sock`);
@@ -89,8 +104,8 @@ describe("interrupt", () => {
 
   it("throws when the socket refuses the connection", async () => {
     const pid = 99999996;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-refused-${Date.now()}.sock`);
@@ -104,8 +119,8 @@ describe("interrupt", () => {
 
   it("forwards a custom reason onto the interrupt frame", async () => {
     const pid = 99999995;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-reason-${Date.now()}.sock`);
@@ -133,8 +148,8 @@ describe("interrupt", () => {
 
   it("settles by its absolute deadline even when the peer streams non-stop", async () => {
     const pid = 99999994;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-stream-${Date.now()}.sock`);
@@ -166,8 +181,8 @@ describe("interrupt", () => {
 
   it("settles when the peer closes the connection before the frame is sent", async () => {
     const pid = 99999993;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-close-${Date.now()}.sock`);
@@ -196,8 +211,8 @@ describe("interrupt", () => {
 describe("deliver", () => {
   it("resolves while the peer streams non-stop and never closes, even for a long payload", async () => {
     const pid = 99999991;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-stream-${Date.now()}.sock`);
@@ -223,8 +238,8 @@ describe("deliver", () => {
 
   it("rejects with a clear timeout error when the peer never reads a large payload", async () => {
     const pid = 99999990;
-    await mkdir(SESSIONS_DIR, { recursive: true });
-    const keyPath = join(SESSIONS_DIR, `${pid}.test.key`);
+    await mkdir(sessionsDir(), { recursive: true });
+    const keyPath = join(sessionsDir(), `${pid}.test.key`);
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-stall-${Date.now()}.sock`);

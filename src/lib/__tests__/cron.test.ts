@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, normalizeCron, onceCron, scheduleCron, splitCron, timeCron } from "../cron";
+import { cronMatchesMinute, cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, normalizeCron, onceCron, scheduleCron, scheduleLocalParts, splitCron, timeCron } from "../cron";
 
 const now = new Date(2026, 10, 22, 12, 0);
 
@@ -66,6 +66,79 @@ describe("cron validity and timeCron", () => {
   it("builds a date-specific once cron from a date and time", () => {
     expect(onceCron("2026-11-22", "18:00")).toBe("0 18 22 11 *");
     expect(onceCron("2026-12-02", "09:05")).toBe("5 9 2 12 *");
+  });
+});
+
+describe("cronMatchesMinute", () => {
+  it("matches the exact local minute and hour only", () => {
+    const at = new Date("2026-12-03T09:00:00Z");
+    expect(cronMatchesMinute("0 9 * * *", at, "UTC")).toBe(true);
+    expect(cronMatchesMinute("1 9 * * *", at, "UTC")).toBe(false);
+    expect(cronMatchesMinute("0 10 * * *", at, "UTC")).toBe(false);
+  });
+
+  it("supports minute steps", () => {
+    const at = new Date("2026-12-03T09:05:00Z");
+    expect(cronMatchesMinute("*/5 * * * *", at, "UTC")).toBe(true);
+    expect(cronMatchesMinute("*/5 * * * *", new Date("2026-12-03T09:06:00Z"), "UTC")).toBe(false);
+  });
+
+  it("respects weekday restrictions", () => {
+    const weekday = new Date("2026-12-03T09:00:00Z");
+    const weekend = new Date("2026-12-05T09:00:00Z");
+    expect(cronMatchesMinute("0 9 * * 1-5", weekday, "UTC")).toBe(true);
+    expect(cronMatchesMinute("0 9 * * 1-5", weekend, "UTC")).toBe(false);
+  });
+
+  it("respects day-of-month and month restrictions", () => {
+    const at = new Date("2026-12-15T14:30:00Z");
+    expect(cronMatchesMinute("30 14 15 12 *", at, "UTC")).toBe(true);
+    expect(cronMatchesMinute("30 14 16 12 *", at, "UTC")).toBe(false);
+    expect(cronMatchesMinute("30 14 15 11 *", at, "UTC")).toBe(false);
+  });
+
+  it("treats ? as unrestricted in the day and weekday fields", () => {
+    const results = [
+      cronMatchesMinute("0 9 ? * 1-5", new Date("2026-12-03T09:00:00Z"), "UTC"),
+      cronMatchesMinute("0 9 ? * 1-5", new Date("2026-12-05T09:00:00Z"), "UTC"),
+      cronMatchesMinute("0 9 3 ? *", new Date("2026-12-03T09:00:00Z"), "UTC"),
+      cronMatchesMinute("0 9 4 ? *", new Date("2026-12-03T09:00:00Z"), "UTC"),
+    ];
+    expect(results).toEqual([true, false, true, false]);
+  });
+
+  it("uses the requested timezone, including across a date boundary", () => {
+    const at = new Date("2026-12-03T16:30:00Z");
+    expect(cronMatchesMinute("30 0 4 12 *", at, "Asia/Taipei")).toBe(true);
+    expect(cronMatchesMinute("30 0 4 12 *", at, "UTC")).toBe(false);
+  });
+
+  it("returns false for invalid cron rules and timezones", () => {
+    const at = new Date("2026-12-03T09:00:00Z");
+    expect(cronMatchesMinute("not a cron", at, "UTC")).toBe(false);
+    expect(cronMatchesMinute("99 * * * *", at, "UTC")).toBe(false);
+    expect(cronMatchesMinute("* * * * *", at, "Not/AZone")).toBe(false);
+  });
+});
+
+describe("scheduleLocalParts", () => {
+  it("returns the local date key and HH:mm across a date boundary", () => {
+    const at = new Date("2026-12-03T16:30:00Z");
+    expect(scheduleLocalParts(at, "Asia/Taipei")).toEqual({
+      dateKey: "2026-12-04",
+      time: "00:30",
+      year: 2026,
+      month: 12,
+      day: 4,
+      hour: 0,
+      minute: 30,
+      weekday: 5,
+    });
+    expect(scheduleLocalParts(at, "UTC")).toMatchObject({
+      dateKey: "2026-12-03",
+      time: "16:30",
+      weekday: 4,
+    });
   });
 });
 

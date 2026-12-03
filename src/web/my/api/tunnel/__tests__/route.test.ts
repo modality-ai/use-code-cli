@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GET, POST } from "../route";
-import { registerLocalServer, stopTunnel } from "../../../../../lib/tunnel";
+import { registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
 
 // Keep the two-probe retry deterministic and fast in route tests.
 const ORIGINAL_PROBE_DELAY = process.env.TUNNEL_PROBE_DELAY_MS;
@@ -71,6 +71,32 @@ describe("GET /my/api/tunnel", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("passes a provisioning failure through as tunnelError", async () => {
+    const failure = "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
+    const proc = {
+      pid: 12345,
+      exitCode: null as number | null,
+      exited: new Promise<number>(() => {}),
+      kill: () => true,
+      unref: () => {},
+    };
+    const deps = {
+      spawn: (_args: unknown[], opts: { stdout?: number }) => {
+        if (typeof opts.stdout === "number") writeSync(opts.stdout, `${failure}\n`);
+        return proc;
+      },
+      which: () => "/fake/cloudflared",
+      tailIntervalMs: 1,
+      setInterval: (fn: () => void) => { fn(); return 0; },
+      execFileSync: () => "cloudflared",
+    };
+    expect(await startTunnel(deps as any, { forceNew: true })).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const res = await GET(new Request("http://localhost/my/api/tunnel"));
+    expect((await res.json()).tunnelError).toContain("rate-limiting new quick tunnels");
+  });
 });
 
 describe("POST /my/api/tunnel", () => {
@@ -92,6 +118,7 @@ describe("POST /my/api/tunnel", () => {
       const d = await res.json();
       expect(d.reused).toBe(true);
       expect(d.url).toBe("https://adopted.trycloudflare.com");
+      expect(Object.hasOwn(d, "tunnelError")).toBe(true);
 
       const stream = await GET(new Request(`http://localhost/my/api/tunnel?stream=${d.sessionId}`));
       expect(await stream.text()).toContain("Adopted existing tunnel");

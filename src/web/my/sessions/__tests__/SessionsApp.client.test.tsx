@@ -7,6 +7,31 @@ import { createSseTestSession } from "../../__tests__/sse-test-stream";
 
 const sse = createSseTestSession();
 
+/**
+ * Push an SSE payload on every tick until `text` shows up. A single push can
+ * land on a stream that a React effect re-run is about to replace, which loses
+ * the event; re-pushing makes the wait independent of effect timing.
+ */
+async function pushUntilText(
+  container: HTMLElement,
+  push: () => void,
+  text: string,
+  timeoutMs = 5000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  let seen = container.textContent || "";
+  while (!seen.includes(text)) {
+    push();
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    seen = container.textContent || "";
+    if (!seen.includes(text) && Date.now() > deadline) {
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for "${text}" in: ${seen}`);
+    }
+  }
+}
+
 function expectBreadcrumb(container: HTMLElement) {
   const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement | null;
   expect(nav).not.toBeNull();
@@ -55,9 +80,7 @@ describe("SessionsApp client", () => {
   it("keeps the breadcrumb when loading fails", async () => {
     const { container } = render(<SessionsApp initial={[]} />);
     await act();
-    await act(() => {
-      sse.current().pushRaw("data: not json\n\n");
-    }, 10);
+    await pushUntilText(container, () => sse.current().pushRaw("data: not json\n\n"), "Error:");
     expect(container.textContent).toContain("Error:");
     expectBreadcrumb(container);
   });
@@ -65,9 +88,7 @@ describe("SessionsApp client", () => {
   it("keeps the live timestamp in the empty state after a load", async () => {
     const { container } = render(<SessionsApp initial={[]} />);
     await act();
-    await act(() => {
-      sse.current().push({ data: [] });
-    }, 10);
+    await pushUntilText(container, () => sse.current().push({ data: [] }), "Live · updated");
     expect(container.textContent).toContain("No active sessions");
     expect(container.textContent).toContain("Live · updated");
   });

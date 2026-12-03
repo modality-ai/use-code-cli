@@ -71,10 +71,13 @@ describe("sseResponse", () => {
       });
       const reader = res.body!.getReader();
       await reader.read();
-      writeFileSync(join(dir, "touch"), "1");
-      const deadline = Date.now() + 2000;
+      // fs.watch delivery latency is unbounded under load and a single event
+      // can be missed; keep touching the dir until the watch source lands.
+      const deadline = Date.now() + 10_000;
+      let touch = 0;
       while (!sources.includes("watch") && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 10));
+        writeFileSync(join(dir, "touch"), String(++touch));
+        await new Promise((r) => setTimeout(r, 25));
       }
       ac.abort();
       reader.cancel();

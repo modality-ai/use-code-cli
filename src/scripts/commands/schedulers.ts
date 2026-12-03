@@ -1,8 +1,17 @@
 import { z } from "zod";
 import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "modality-cli-kit";
 import { loadTasks } from "../../runner/scheduler";
-import { cronTime } from "../../lib/cron";
-import { readScheduleStore, type ScheduleEntry } from "../../lib/schedule-store";
+import { cronTime, scheduleLocalParts } from "../../lib/cron";
+import {
+  mutateActiveScheduleStore,
+  readScheduleStore,
+  type ScheduleEntry,
+} from "../../lib/schedule-store";
+import type {
+  DispatchCandidate,
+  DispatchDeps,
+  DispatchResult,
+} from "../scheduler-tasks/schedule-dispatch";
 import { scan } from "../scheduler-tasks/second";
 
 const SchedulersArgsSchema = z.object({
@@ -12,6 +21,12 @@ const SchedulersArgsSchema = z.object({
 });
 
 type SchedulersArgs = z.infer<typeof SchedulersArgsSchema>;
+
+interface SchedulersDeps {
+  dispatchEntry?: (candidate: DispatchCandidate, deps: DispatchDeps) => Promise<DispatchResult>;
+  loadTasks?: typeof loadTasks;
+  scan?: typeof scan;
+}
 
 function timingLabel(entry: ScheduleEntry): string {
   if (entry.timing.kind === "once") {
@@ -46,9 +61,9 @@ function readUserSchedule() {
   }
 }
 
-async function schedulers(args: SchedulersArgs) {
-  const tasks = await loadTasks(args.dir);
-  const secondModules = await scan();
+async function schedulers(args: SchedulersArgs, deps: SchedulersDeps = {}) {
+  const tasks = await (deps.loadTasks ?? loadTasks)(args.dir);
+  const secondModules = await (deps.scan ?? scan)();
   const userSchedule = readUserSchedule();
 
   const runArg = args.run === undefined || args.run === "" ? undefined : args.run;
@@ -58,6 +73,57 @@ async function schedulers(args: SchedulersArgs) {
   const matchFile = (n: string) => !runTarget || n.endsWith(runTarget) || n === runTarget;
   const runTasksList = tasks.filter((t) => matchFile(t.name));
   const runSecondList = secondModules.filter((m) => matchFile(m.name));
+  const scheduleTarget = runTarget
+    ? userSchedule.entries.find((entry) => entry.id === runTarget)
+    : undefined;
+
+  const scheduleData = {
+    entries: userSchedule.entries,
+    count: userSchedule.count,
+    recovery: userSchedule.recovery,
+    ...("error" in userSchedule ? { error: userSchedule.error } : {}),
+  };
+
+  if (scheduleTarget) {
+    const now = new Date();
+    let occurrence: string;
+    try {
+      const local = scheduleLocalParts(now, scheduleTarget.timing.timeZone);
+      occurrence = `${local.dateKey}T${local.time}`;
+    } catch {
+      occurrence = now.toISOString().slice(0, 16);
+    }
+    // Lazy imports keep this generated command out of an index -> registry ->
+    // commands -> index initialization cycle.
+    const { aiTool } = await import("../index");
+    const manualDispatchEntry = deps.dispatchEntry
+      ?? (await import("../scheduler-tasks/schedule-dispatch")).dispatchEntry;
+    const manualDispatch = await manualDispatchEntry(
+      { entry: scheduleTarget, occurrence },
+      {
+        aiTool,
+        mutateStore: mutateActiveScheduleStore,
+        manual: true,
+      },
+    );
+    let failureMessage: string | undefined;
+    if (manualDispatch.status === "failed") failureMessage = manualDispatch.lastError ?? "Manual dispatch failed";
+    else if (manualDispatch.status === "skipped") failureMessage = "schedule entry is no longer available";
+    return {
+      success: failureMessage === undefined,
+      ...(failureMessage ? { message: failureMessage } : {}),
+      data: {
+        cronTasks: tasks.map((t) => ({ name: t.name, schedule: t.schedule ?? null, intervalMs: t.intervalMs ?? null })),
+        secondTasks: secondModules.map((m) => ({ name: m.name, schedule: m.schedule ?? null, timeZone: m.timeZone ?? null })),
+        schedule: scheduleData,
+        manualDispatch,
+      },
+    };
+  }
+
+  if (runTarget && runTasksList.length === 0 && runSecondList.length === 0) {
+    return { success: false, message: `No schedule entry or task matches ${runTarget}` };
+  }
 
   if (runTarget || runAll || args.run !== undefined) {
     for (const t of runTasksList) {
@@ -102,12 +168,7 @@ async function schedulers(args: SchedulersArgs) {
     data: {
       cronTasks: tasks.map((t) => ({ name: t.name, schedule: t.schedule ?? null, intervalMs: t.intervalMs ?? null })),
       secondTasks: secondModules.map((m) => ({ name: m.name, schedule: m.schedule ?? null, timeZone: m.timeZone ?? null })),
-      schedule: {
-        entries: userSchedule.entries,
-        count: userSchedule.count,
-        recovery: userSchedule.recovery,
-        ...("error" in userSchedule ? { error: userSchedule.error } : {}),
-      },
+      schedule: scheduleData,
     },
   };
 }

@@ -16,7 +16,7 @@ import {
 } from "../../lib/projects";
 import {
   encodeProjectDir,
-  PROJECTS_DIR,
+  projectsDir,
   readSessions,
   type SessionInfo,
 } from "../../lib/sessions";
@@ -105,7 +105,7 @@ async function projectDelete(
   const statFn = deps?.stat ?? nodeStat;
   const forgetFn = deps?.forgetProjectConfig ?? forgetProjectConfig;
   const rmFn = deps?.rm ?? nodeRm;
-  const projectsDir = deps?.projectsDir ?? PROJECTS_DIR;
+  const projectsDirPath = deps?.projectsDir ?? projectsDir();
 
   const projects = await readProjectsFn();
   const target = args.target.replace(/\/+$/, "");
@@ -136,7 +136,7 @@ async function projectDelete(
     }
   }
 
-  const path = join(projectsDir, project.dir);
+  const path = join(projectsDirPath, project.dir);
   const active = (await readSessionsFn()).filter((s) => s.cwd === project.cwd).length;
   const data = {
     dir: project.dir,

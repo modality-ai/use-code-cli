@@ -1,4 +1,5 @@
 import { buildScheduleData } from "../../../../lib/schedule";
+import { notesHtml } from "../../../../lib/web/md-html";
 import {
   deleteEntryPermanentlyFromTrash,
   emptyTrashStore,
@@ -8,6 +9,7 @@ import {
   isScheduleEntry,
   moveEntryToTrash,
   mutateActiveScheduleStore,
+  normalizeNotes,
   readActiveScheduleStore,
   readTrashScheduleStore,
   restoreEntryFromTrash,
@@ -48,18 +50,30 @@ async function schedulePayload(request: Request) {
 
 interface SchedulePatch {
   whatToDo?: string;
+  notes?: string | null;
   enabled?: boolean;
   completed?: { date: string; value: boolean };
   restore?: true;
 }
 
+const SYSTEM_OWNED_FIELDS = ["sessionId", "dispatches"] as const;
+
 function validatePatch(patch: unknown): SchedulePatch | null {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return null;
   const record = patch as Record<string, unknown>;
+  // sessionId and dispatches are system-owned: dispatch writes them, so a
+  // client patch carrying either is rejected rather than silently ignored.
+  for (const field of SYSTEM_OWNED_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(record, field)) return null;
+  }
   const out: SchedulePatch = {};
   if ("whatToDo" in record) {
     if (typeof record.whatToDo !== "string" || record.whatToDo.trim() === "") return null;
     out.whatToDo = record.whatToDo.trim();
+  }
+  if ("notes" in record) {
+    if (record.notes !== null && typeof record.notes !== "string") return null;
+    out.notes = normalizeNotes(record.notes);
   }
   if ("enabled" in record) {
     if (typeof record.enabled !== "boolean") return null;
@@ -97,7 +111,10 @@ export async function GET(request: Request): Promise<Response> {
         candidate.id === id &&
         (includeTrashed ? candidate.deletedAt !== null : candidate.deletedAt === null));
       if (!entry) return json({ success: false, error: "not found" }, 404);
-      return json({ success: true, data: { entry, recovery: store.recovery } });
+      return json({
+        success: true,
+        data: { entry, notesHtml: notesHtml(entry.notes), recovery: store.recovery },
+      });
     }
     if (params.get("trash") === "1") {
       const store = await readTrashScheduleStore();
@@ -132,6 +149,12 @@ export async function POST(request: Request): Promise<Response> {
       ? entryFromDraft(body, timeZone)
       : null;
   if (!entry) return json({ success: false, error: "invalid schedule entry" }, 400);
+  if (isScheduleEntry(body)) {
+    // A full-entry create body bypasses validatePatch, so reset system-owned
+    // fields here instead of trusting the payload.
+    entry.sessionId = null;
+    entry.dispatches = {};
+  }
   if (entry.deletedAt !== null) return json({ success: false, error: "invalid schedule entry" }, 400);
 
   try {
@@ -177,6 +200,7 @@ export async function PATCH(request: Request): Promise<Response> {
         if (!entry) return { type: "not-found" as const };
         if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
         if (typeof patch.whatToDo === "string") entry.whatToDo = patch.whatToDo;
+        if ("notes" in patch) entry.notes = patch.notes ?? null;
         if (typeof patch.enabled === "boolean") entry.enabled = patch.enabled;
         const completion = patch.completed;
         if (completion) {
@@ -193,7 +217,7 @@ export async function PATCH(request: Request): Promise<Response> {
     if (result.type === "conflict") {
       return json({ success: false, error: "conflict", data: result.entry }, 409);
     }
-    return json({ success: true, data: result.entry });
+    return json({ success: true, data: result.entry, notesHtml: notesHtml(result.entry.notes) });
   } catch (error) {
     return storeError(error);
   }

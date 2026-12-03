@@ -17,12 +17,14 @@ const InboundArgsSchema = z.object({
 
 type InboundArgs = z.infer<typeof InboundArgsSchema>;
 
-const SETTINGS_PATH = join(homedir(), ".claude", "settings.json");
+function settingsPath(): string {
+  return join(process.env.HOME || homedir(), ".claude", "settings.json");
+}
 
 async function readSettings(): Promise<Record<string, unknown>> {
   let text: string;
   try {
-    text = await readFile(SETTINGS_PATH, "utf8");
+    text = await readFile(settingsPath(), "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw err;
@@ -30,7 +32,7 @@ async function readSettings(): Promise<Record<string, unknown>> {
   if (text.trim() === "") return {};
   const parsed = JSON.parse(text);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`${SETTINGS_PATH} is not a JSON object`);
+    throw new Error(`${settingsPath()} is not a JSON object`);
   }
   return parsed as Record<string, unknown>;
 }
@@ -56,13 +58,13 @@ async function inbound(args: InboundArgs) {
   else settings[KEY] = args.value;
 
   // Write atomically so a crash cannot corrupt the user's settings.
-  const tmp = `${SETTINGS_PATH}.tmp.${process.pid}`;
+  const tmp = `${settingsPath()}.tmp.${process.pid}`;
   await writeFile(tmp, prettyJsonFile(settings));
-  await rename(tmp, SETTINGS_PATH);
+  await rename(tmp, settingsPath());
 
   return {
     success: true,
-    message: `${KEY} ${args.value === "unset" ? "removed" : `set to "${args.value}"`} in ${SETTINGS_PATH}. Applies to sessions started afterwards.`,
+    message: `${KEY} ${args.value === "unset" ? "removed" : `set to "${args.value}"`} in ${settingsPath()}. Applies to sessions started afterwards.`,
     data: { previous: current ?? null, value: args.value === "unset" ? null : args.value },
   };
 }

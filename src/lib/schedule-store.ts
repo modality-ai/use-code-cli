@@ -16,14 +16,26 @@ import { prettyJsonFile } from "./output/json";
  * best-effort dir fsync), and leave a `.bak` snapshot. A malformed file is
  * quarantined and the store either recovers from `.bak` or turns read-only.
  */
-// Bumped for the whatToDo/sessionIdOrName schema. parseStore validates every
-// entry, so the version stays informational — it selects no migration path.
-export const SCHEDULE_STORE_VERSION = 2;
+// v3 adds per-occurrence dispatch markers (`dispatches`). parseStore applies a
+// {} default to v2 entries before validation; the version selects no migration
+// path and every entry is still validated in full.
+export const SCHEDULE_STORE_VERSION = 3;
 const LOCK_STALE_MS = 60_000;
 
 export interface ScheduleCompletion {
   at: string;
   by: string;
+}
+
+type ScheduleDispatchState = "pending" | "sent" | "failed";
+
+export interface ScheduleDispatch {
+  state: ScheduleDispatchState;
+  at: string;
+  sessionId: string;
+  msgId?: string;
+  attempts: number;
+  lastError?: string;
 }
 
 export type ScheduleTiming =
@@ -37,9 +49,11 @@ export interface ScheduleEntry {
   externalRef: null;
   project: string;
   whatToDo: string;
-  notes: null;
+  notes: string | null;
   href: string;
   sessionIdOrName: string | null;
+  /** Last live session id resolved by a dispatch; system-owned, null until then. */
+  sessionId: string | null;
   timing: ScheduleTiming;
   enabled: boolean;
   runnable: boolean;
@@ -48,6 +62,7 @@ export interface ScheduleEntry {
   createdAt: string;
   updatedAt: string;
   completions: Record<string, ScheduleCompletion>;
+  dispatches: Record<string, ScheduleDispatch>;
   deletedAt: string | null;
 }
 
@@ -92,6 +107,7 @@ export function newEntryId(): string {
 }
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const DISPATCH_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function isDateKey(value: unknown): value is string {
   if (typeof value !== "string" || !DATE_KEY.test(value)) return false;
@@ -100,6 +116,12 @@ function isDateKey(value: unknown): value is string {
     && parsed.getFullYear() === Number(value.slice(0, 4))
     && parsed.getMonth() === Number(value.slice(5, 7)) - 1
     && parsed.getDate() === Number(value.slice(8, 10));
+}
+
+function isDispatchKey(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const [date, time, ...rest] = value.split("T");
+  return rest.length === 0 && isDateKey(date) && typeof time === "string" && DISPATCH_TIME.test(time);
 }
 
 function isWeekdayList(value: unknown): value is number[] {
@@ -124,6 +146,22 @@ function isCompletionMap(value: unknown): value is Record<string, ScheduleComple
   });
 }
 
+function isScheduleDispatchMap(value: unknown): value is Record<string, ScheduleDispatch> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value as Record<string, unknown>).every(([key, raw]) => {
+    if (!isDispatchKey(key)) return false;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const dispatch = raw as Record<string, unknown>;
+    if (dispatch.state !== "pending" && dispatch.state !== "sent" && dispatch.state !== "failed") return false;
+    if (!isIsoString(dispatch.at)) return false;
+    if (typeof dispatch.sessionId !== "string" || dispatch.sessionId.trim() === "") return false;
+    if (dispatch.msgId !== undefined && (typeof dispatch.msgId !== "string" || dispatch.msgId.trim() === "")) return false;
+    if (!Number.isInteger(dispatch.attempts) || (dispatch.attempts as number) < 1) return false;
+    if (dispatch.lastError !== undefined && typeof dispatch.lastError !== "string") return false;
+    return true;
+  });
+}
+
 /** Shape check for a persisted domain-1 entry. */
 export function isScheduleEntry(value: unknown): value is ScheduleEntry {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -134,9 +172,11 @@ export function isScheduleEntry(value: unknown): value is ScheduleEntry {
   if (entry.externalRef !== null) return false;
   if (typeof entry.project !== "string" || entry.project.trim() === "") return false;
   if (typeof entry.whatToDo !== "string" || entry.whatToDo.trim() === "") return false;
-  if (entry.notes !== null) return false;
+  if (entry.notes !== null && typeof entry.notes !== "string") return false;
   if (typeof entry.href !== "string") return false;
   if (entry.sessionIdOrName !== null && typeof entry.sessionIdOrName !== "string") return false;
+  if (entry.sessionId !== null
+    && (typeof entry.sessionId !== "string" || entry.sessionId.trim() === "")) return false;
 
   const timing = entry.timing as Record<string, unknown> | undefined;
   if (!timing || typeof timing !== "object" || Array.isArray(timing)) return false;
@@ -154,6 +194,7 @@ export function isScheduleEntry(value: unknown): value is ScheduleEntry {
   }
   if (!isIsoString(entry.createdAt) || !isIsoString(entry.updatedAt)) return false;
   if (!isCompletionMap(entry.completions)) return false;
+  if (!isScheduleDispatchMap(entry.dispatches)) return false;
   if (entry.deletedAt !== null && !isIsoString(entry.deletedAt)) return false;
   return true;
 }
@@ -195,6 +236,13 @@ function normalizedCron(draft: ScheduleDraft): string | null {
   return timeCron(draft.item.time, draft.routine.days);
 }
 
+/** Normalize a notes value for persistence: trim, with empty becoming null. */
+export function normalizeNotes(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
 /** Adapter from the current schedule form payload to a domain entry. */
 export function entryFromDraft(draft: ScheduleDraft, timeZone = serverTimeZone()): ScheduleEntry {
   const now = new Date().toISOString();
@@ -208,9 +256,10 @@ export function entryFromDraft(draft: ScheduleDraft, timeZone = serverTimeZone()
     externalRef: null,
     project: draft.project,
     whatToDo: draft.whatToDo,
-    notes: null,
+    notes: normalizeNotes(draft.notes),
     href: draft.item.href,
     sessionIdOrName: draft.item.sessionIdOrName || null,
+    sessionId: null,
     timing: draft.kind === "routine"
       ? { kind: "routine", cron: normalizedCron(draft)!, timeZone }
       : { kind: "once", cron: onceCron(date, draft.item.time), timeZone },
@@ -223,6 +272,7 @@ export function entryFromDraft(draft: ScheduleDraft, timeZone = serverTimeZone()
     createdAt: now,
     updatedAt: now,
     completions: {},
+    dispatches: {},
     deletedAt: null,
   };
 }
@@ -241,6 +291,19 @@ function emptyRead(recovery: Recovery): ScheduleStoreRead {
   return { entries: [], recovery };
 }
 
+function applyEntryDefaults(entries: unknown[]): void {
+  for (const value of entries) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entry = value as Record<string, unknown>;
+    // v2 entries predate dispatch markers. This is a schema default, not an
+    // alias: a present-but-invalid `dispatches` value still fails validation.
+    if (entry.dispatches === undefined) entry.dispatches = {};
+    // Entries written before the system-owned sessionId existed default to
+    // null; a present-but-invalid value still fails validation below.
+    if (entry.sessionId === undefined) entry.sessionId = null;
+  }
+}
+
 function parseStore(raw: string): ScheduleEntry[] | undefined {
   let parsed: unknown;
   try {
@@ -251,6 +314,7 @@ function parseStore(raw: string): ScheduleEntry[] | undefined {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   const record = parsed as Record<string, unknown>;
   if (!Array.isArray(record.entries)) return undefined;
+  applyEntryDefaults(record.entries);
   // Reject the whole file rather than filter: dropping an unrecognised entry
   // (an older schema, a hand edit) would let the next write persist the loss.
   if (!record.entries.every(isScheduleEntry)) return undefined;

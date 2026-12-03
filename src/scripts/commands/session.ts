@@ -5,7 +5,7 @@ import {
   appendSessionTitle,
   findSessions,
   moveTranscript,
-  NAMES_FILE,
+  namesFile,
   readCronJobs,
   readMonitors,
   type SessionMonitor,
@@ -168,7 +168,7 @@ async function performSessionUpdate(
         ? `Session is already named "${newName}" — pinned as its permanent name.`
         : `Renamed session "${from}" → "${newName}"`;
     lines.push(renamed);
-    lines.push(`Pinned via ${NAMES_FILE}; it survives session exit and wins over the derived name.`);
+    lines.push(`Pinned via ${namesFile()}; it survives session exit and wins over the derived name.`);
   }
 
   if (newCwd !== undefined) {

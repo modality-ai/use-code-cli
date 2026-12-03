@@ -292,6 +292,52 @@ describe("parseTranscript think-tag handling", () => {
   });
 });
 
+describe("parseTranscript message-id coalescing", () => {
+  it("joins text-only assistant lines sharing message.id to complete a think block", () => {
+    const entries = parseTranscript([
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: `before${OPEN}first half` }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: `second half${CLOSE}after` }] } }),
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.id).toBe(0);
+    expect(entries[0]!.thinking).toBe("first half\nsecond half");
+    expect(entries[0]!.text).toBe("beforeafter");
+  });
+
+  it("does not merge across a tool_use line and leaks no partial fragment", () => {
+    const entries = parseTranscript([
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: `before${OPEN}partial` }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: `${CLOSE}after` }] } }),
+    ]);
+    expect(entries).toHaveLength(3);
+    expect(entries[0]!.text).toBe("before");
+    expect(entries[1]!.tools![0]!.name).toBe("bash");
+    expect(entries[2]!.text).toBe("after");
+    for (const e of entries) {
+      expect(e.text).not.toContain(OPEN);
+      expect(e.text).not.toContain(CLOSE);
+    }
+  });
+
+  it("keeps a complete single-line think block unchanged", () => {
+    const entries = parseTranscript([
+      JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: `${OPEN}reason${CLOSE}answer` }] } }),
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.thinking).toBe("reason");
+    expect(entries[0]!.text).toBe("answer");
+  });
+
+  it("keeps per-line behavior when message.id is absent", () => {
+    const entries = parseTranscript([
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `a${OPEN}x` }] } }),
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `y${CLOSE}b` }] } }),
+    ]);
+    expect(entries).toHaveLength(2);
+  });
+});
+
 describe("parseTranscript markdown fence handling", () => {
   const render = (text: string) =>
     parseTranscript([

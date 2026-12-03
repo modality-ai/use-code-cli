@@ -1,5 +1,5 @@
 import { statSync, watch, type FSWatcher } from "node:fs";
-import { PROJECTS_DIR, SESSIONS_DIR } from "./sessions";
+import { projectsDir, sessionsDir } from "./sessions";
 import { cleanPrompt } from "./prompt";
 import { aiTool } from "../scripts/index";
 
@@ -23,7 +23,7 @@ export interface LiveSession {
 
 /** Fetch the current sessions list (cleaned). */
 export async function fetchSessions(): Promise<LiveSession[]> {
-  const result = (await aiTool.execute({ command: "sessions" })) as { success?: boolean; data?: unknown[] };
+  const result = (await aiTool.execute({ command: "sessions", json: true })) as { success?: boolean; data?: unknown[] };
   return Array.isArray(result?.data) ? (result.data.map(cleanSession) as LiveSession[]) : [];
 }
 
@@ -47,7 +47,7 @@ function notify() {
 
 function ensureWatchers() {
   if (watchers.length) return;
-  for (const dir of [PROJECTS_DIR, SESSIONS_DIR]) {
+  for (const dir of [projectsDir(), sessionsDir()]) {
     try {
       if (statSync(dir).isDirectory()) {
         const w = watch(dir, { recursive: true } as any, notify);

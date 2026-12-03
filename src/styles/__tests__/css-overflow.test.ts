@@ -5,12 +5,12 @@ import { jsdom } from "reshow-unit-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import MdContent from "../web/components/MdContent";
+import MdContent from "../../lib/web/MdContent";
 
 describe("long English overflow (css)", () => {
   beforeEach(() => {
     jsdom();
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "styles", "index.css"), "utf8");
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "index.css"), "utf8");
     const style = document.createElement("style");
     style.textContent = css;
     document.head.appendChild(style);
@@ -42,6 +42,8 @@ describe("long English overflow (css)", () => {
     const cls = (container.firstElementChild as HTMLElement).className;
     for (const token of [
       "[&_p]:mt-1", "[&_p]:mb-1",
+      "[&_h1]:text-lg", "[&_h2]:text-base", "[&_h3]:text-sm",
+      "[&_blockquote]:border-l-2", "[&_blockquote]:pl-3", "[&_blockquote]:text-text-muted",
       "[&_ul]:list-disc", "[&_ul]:pl-6", "[&_ul]:mt-1", "[&_ul]:mb-1",
       "[&_ol]:list-decimal", "[&_ol]:pl-6", "[&_ol]:mt-1", "[&_ol]:mb-1",
       "[&_li]:mt-0.5", "[&_li]:mb-0.5",
@@ -53,7 +55,7 @@ describe("long English overflow (css)", () => {
   });
 
   it("keeps .md-content presentation out of the stylesheet", () => {
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "styles", "index.css"), "utf8");
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "index.css"), "utf8");
     for (const selector of [
       ".md-content p", ".md-content ul", ".md-content ol", ".md-content li",
       ".md-content table", ".md-content th", ".md-content td", ".md-content pre",
@@ -70,7 +72,7 @@ describe("long English overflow (css)", () => {
   });
 
   it("keeps native date/time picker indicators pointer-clickable", () => {
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "styles", "index.css"), "utf8");
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "index.css"), "utf8");
     for (const id of ["schedule-pick-date", "schedule-time", "schedule-end-date"]) {
       expect(css).toContain(`#${id}`);
     }

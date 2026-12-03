@@ -157,7 +157,7 @@ describe("GET /my/api/schedule (domain 1 only)", () => {
     const created = await POST(request("POST", draftPayload("detail-3", "Projection-free walk")));
     const { id } = (await created.json()).data;
     const payload = await getPayload(`http://localhost/my/api/schedule?id=${id}`);
-    expect(Object.keys(payload.data).sort()).toEqual(["entry", "recovery"]);
+    expect(Object.keys(payload.data).sort()).toEqual(["entry", "notesHtml", "recovery"]);
     expect(payload.data.entry).not.toHaveProperty("loops");
     expect(payload.data.entry).not.toHaveProperty("monitors");
     expect(payload.data.entry).not.toHaveProperty("source");
@@ -203,6 +203,33 @@ describe("POST /my/api/schedule", () => {
     expect(response.status).toBe(400);
   });
 
+  it("strips system-owned sessionId and dispatches from a full-entry body", async () => {
+    const created = await POST(request("POST", draftPayload("full-entry")));
+    const entry = (await created.json()).data;
+    const tampered = {
+      ...entry,
+      clientId: null,
+      sessionId: "hijacked",
+      dispatches: {
+        [`${today}T18:00`]: {
+          state: "sent",
+          at: new Date().toISOString(),
+          sessionId: "hijacked",
+          attempts: 1,
+        },
+      },
+    };
+
+    const response = await POST(request("POST", tampered));
+    expect(response.status).toBe(201);
+
+    const stored = (await getPayload(
+      `http://localhost/my/api/schedule?id=${encodeURIComponent(entry.id)}`,
+    )).data.entry;
+    expect(stored.sessionId).toBeNull();
+    expect(stored.dispatches).toEqual({});
+  });
+
   it("accepts the current form payload and persists it", async () => {
     const response = await POST(request("POST", draftPayload()));
     expect(response.status).toBe(201);
@@ -240,6 +267,114 @@ describe("PATCH /my/api/schedule", () => {
     }));
     expect(response.status).toBe(200);
     expect((await getPayload()).data.items[0].completed).toBe(true);
+  });
+
+  it("saves notes, normalizes blank to null, and rejects an invalid notes type", async () => {
+    await POST(request("POST", draftPayload()));
+    const item = (await getPayload()).data.items[0];
+
+    const saved = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: item.updatedAt,
+      patch: { notes: "  Bring shoes  " },
+    }));
+    expect(saved.status).toBe(200);
+    const savedEntry = (await saved.json()).data;
+    expect(savedEntry.notes).toBe("Bring shoes");
+
+    const detail = (await getPayload(
+      `http://localhost/my/api/schedule?id=${encodeURIComponent(item.id)}`,
+    )).data.entry;
+    expect(detail.notes).toBe("Bring shoes");
+
+    const cleared = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: savedEntry.updatedAt,
+      patch: { notes: "   " },
+    }));
+    expect(cleared.status).toBe(200);
+    const clearedEntry = (await cleared.json()).data;
+    expect(clearedEntry.notes).toBeNull();
+
+    const explicitNull = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: clearedEntry.updatedAt,
+      patch: { notes: null },
+    }));
+    expect(explicitNull.status).toBe(200);
+    expect((await explicitNull.json()).data.notes).toBeNull();
+
+    const invalid = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: clearedEntry.updatedAt,
+      patch: { notes: 42 },
+    }));
+    expect(invalid.status).toBe(400);
+  });
+
+  it("derives markdown html for notes", async () => {
+    await POST(request("POST", draftPayload()));
+    const item = (await getPayload()).data.items[0];
+    const markdown = "**bold**\n\n- a\n- b\n\n`code`\n\n[link](https://example.com)";
+    const saved = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: item.updatedAt,
+      patch: { notes: markdown },
+    }));
+    expect(saved.status).toBe(200);
+    const body = await saved.json();
+    expect(body.notesHtml).toContain("<strong>bold</strong>");
+    expect(body.notesHtml).toContain("<li>a</li>");
+    expect(body.notesHtml).toContain("<code>code</code>");
+    expect(body.notesHtml).toContain('href="https://example.com"');
+
+    const detail = (await getPayload(
+      `http://localhost/my/api/schedule?id=${encodeURIComponent(item.id)}`,
+    )).data;
+    expect(detail.notesHtml).toBe(body.notesHtml);
+  });
+
+  it("rejects a sessionId patch and leaves the stored value unchanged", async () => {
+    await POST(request("POST", draftPayload()));
+    const item = (await getPayload()).data.items[0];
+    const detailUrl = `http://localhost/my/api/schedule?id=${encodeURIComponent(item.id)}`;
+    const before = (await getPayload(detailUrl)).data.entry;
+    expect(before.sessionId).toBeNull();
+
+    const rejected = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: before.updatedAt,
+      patch: { sessionId: "hijacked" },
+    }));
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).error).toBe("invalid patch");
+
+    const mixed = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: before.updatedAt,
+      patch: { whatToDo: "Changed", sessionId: null },
+    }));
+    expect(mixed.status).toBe(400);
+
+    const dispatchesRejected = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: before.updatedAt,
+      patch: { dispatches: {} },
+    }));
+    expect(dispatchesRejected.status).toBe(400);
+    expect((await dispatchesRejected.json()).error).toBe("invalid patch");
+
+    const after = (await getPayload(detailUrl)).data.entry;
+    expect(after.sessionId).toBeNull();
+    expect(after.whatToDo).toBe("Evening walk");
+
+    const allowed = await PATCH(request("PATCH", {
+      id: item.id,
+      expectedUpdatedAt: after.updatedAt,
+      patch: { whatToDo: "Evening stroll" },
+    }));
+    expect(allowed.status).toBe(200);
+    expect((await allowed.json()).data.whatToDo).toBe("Evening stroll");
   });
 
   it("returns 409 with the current entry on a stale token", async () => {

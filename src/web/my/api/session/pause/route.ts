@@ -46,7 +46,7 @@ export async function POST(request: Request): Promise<Response> {
 
   // Freeze the session's process (SIGSTOP) without killing it. Route through
   // the shared CLI command so the pause path matches `use-code-cli session --pause`.
-  const result = (await aiTool.execute({ command: "session", target: name, pause: true })) as {
+  const result = (await aiTool.execute({ command: "session", target: name, pause: true, json: true })) as {
     success?: boolean;
     message?: string;
     data?: { pid?: number; name?: string; pause?: string };

@@ -16,6 +16,7 @@ import {
   recoverPersistedUrl,
   stopTunnel,
 } from "../tunnel";
+import { TUNNEL_ALIVE_GRACE_MS } from "../../config/constants";
 
 // The production retry gap is 5s; tests inject zero so probe-retry cases stay fast.
 const ORIGINAL_PROBE_DELAY = process.env.TUNNEL_PROBE_DELAY_MS;
@@ -124,7 +125,7 @@ describe("shouldReplacePersistedUrl", () => {
   });
 
   it("replaces a different url once its marker times out", () => {
-    expect(shouldReplacePersistedUrl(state(OLD, new Date(Date.now() - 200_000).toISOString()), NEW)).toBe(true);
+    expect(shouldReplacePersistedUrl(state(OLD, new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString()), NEW)).toBe(true);
   });
 
   it("replaces a different url with no liveness marker", () => {
@@ -137,12 +138,12 @@ describe("isRecentlyAlive", () => {
     expect(isRecentlyAlive(new Date(Date.now() - 10_000).toISOString())).toBe(true);
   });
 
-  it("treats a 120s-old marker as alive inside the 180s grace window", () => {
+  it("treats a 120s-old marker as alive inside the grace window", () => {
     expect(isRecentlyAlive(new Date(Date.now() - 120_000).toISOString())).toBe(true);
   });
 
   it("is false for a timestamp older than the grace window", () => {
-    expect(isRecentlyAlive(new Date(Date.now() - 200_000).toISOString())).toBe(false);
+    expect(isRecentlyAlive(new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString())).toBe(false);
   });
 
   it("is false for undefined or invalid timestamps", () => {
@@ -220,7 +221,7 @@ describe("readPersistedState / writePersistedState", () => {
   });
 
   it("removes state when the liveness marker is stale", async () => {
-    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => { throw new Error("down"); }) as any;
     try {
@@ -232,7 +233,7 @@ describe("readPersistedState / writePersistedState", () => {
   });
 
   it("keeps state when the endpoint answers with an origin error behind a live tunnel (502)", async () => {
-    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => ({ ok: false, status: 502 })) as any;
     try {
@@ -244,7 +245,7 @@ describe("readPersistedState / writePersistedState", () => {
   });
 
   it("retries a failed probe and treats a non-530 response as alive", async () => {
-    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
     const originalFetch = globalThis.fetch;
     let calls = 0;
     globalThis.fetch = (async () => {
@@ -262,7 +263,7 @@ describe("readPersistedState / writePersistedState", () => {
   });
 
   it("removes state when Cloudflare edge reports the tunnel is unreachable (530)", async () => {
-    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => ({ ok: false, status: 530 })) as any;
     try {
@@ -288,7 +289,7 @@ describe("readPersistedState / writePersistedState", () => {
   });
 
   it("serializes concurrent prunes without deadlock", async () => {
-    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+    writePersistedState({ url: "https://x.trycloudflare.com", active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => { throw new Error("down"); }) as any;
     try {
@@ -341,7 +342,7 @@ describe("recoverPersistedUrl", () => {
       expect(await recoverPersistedUrl()).toBeNull();
       expect(readPersistedState()?.url).toBe(TUNNEL_URL);
 
-      writePersistedState({ url: TUNNEL_URL, active: true, lastAliveAt: new Date(Date.now() - 200_000).toISOString() });
+      writePersistedState({ url: TUNNEL_URL, active: true, lastAliveAt: new Date(Date.now() - (TUNNEL_ALIVE_GRACE_MS + 1_000)).toISOString() });
       expect(await recoverPersistedUrl()).toBeNull();
       expect(readPersistedState()).toBeNull();
     });

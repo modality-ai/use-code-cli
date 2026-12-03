@@ -239,6 +239,33 @@ describe("session events route SSE options", () => {
     expect(second.data.entries[1].tools[0].name).toBe("Read");
   });
 
+  it("forces a full resync when appended raw text closes a think block", async () => {
+    writeFileSync(transcriptPath, `${line("alpha")}\n`);
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    const options = captured!;
+    expect(((await options.payload()) as any).append).toBe(false);
+
+    const thinkLine = (text: string) =>
+      JSON.stringify({
+        type: "assistant",
+        message: { id: "m1", content: [{ type: "text", text }] },
+      });
+
+    appendFileSync(transcriptPath, `${thinkLine("before<think>first half")}\n`);
+    const partial = (await options.payload()) as any;
+    expect(partial.append).toBe(true);
+    expect(partial.appended[0].text).toBe("before");
+    expect(partial.appended[0].thinking).toBeUndefined();
+
+    appendFileSync(transcriptPath, `${thinkLine("second half</think>after")}\n`);
+    const full = (await options.payload()) as any;
+    expect(full.append).toBe(false);
+    expect(full.appended).toEqual([]);
+    expect(full.data.entries).toHaveLength(2);
+    expect(full.data.entries[1].text).toBe("beforeafter");
+    expect(full.data.entries[1].thinking).toBe("first half\nsecond half");
+  });
+
   it("uses the connect status on the first push and live status on later pushes", async () => {
     await GET(new Request("http://localhost/api/session/events?name=demo"));
     const options = captured!;

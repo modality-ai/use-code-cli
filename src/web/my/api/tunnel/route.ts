@@ -55,7 +55,7 @@ export async function GET(request: Request): Promise<Response> {
   await recoverPersistedUrl();
   const status = getTunnelStatus();
   const cloud = await checkCloudflared();
-  return Response.json({ success: cloud.success, version: cloud.version, url: status.tunnelUrl, autoReconnect: status.autoReconnectEnabled, lastAliveAt: status.lastAliveAt, error: cloud.error });
+  return Response.json({ success: cloud.success, version: cloud.version, url: status.tunnelUrl, autoReconnect: status.autoReconnectEnabled, lastAliveAt: status.lastAliveAt, tunnelError: status.tunnelError, error: cloud.error });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -83,6 +83,7 @@ export async function POST(request: Request): Promise<Response> {
       projectUrl: getLocalProjectUrl(),
       url: res.url ?? status.tunnelUrl,
       reused: res.reused,
+      tunnelError: status.tunnelError,
     });
   } catch (err) {
     // A mis-wired registration (getLocalProjectUrl throws) or a spawn failure

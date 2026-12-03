@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { cronTime, cronWeekdays } from "../../../../lib/cron";
+import AutoGrowTextarea from "../AutoGrowTextarea";
+import MdContent from "../../../../lib/web/MdContent";
 import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
 import { WEEKDAYS } from "../../../../lib/schedule-date";
@@ -14,7 +16,10 @@ export type ScheduleRecovery = {
 };
 
 export type ScheduleDetailPayload =
-  | { success: true; data: { entry: ScheduleEntry; recovery: ScheduleRecovery } }
+  | {
+    success: true;
+    data: { entry: ScheduleEntry; notesHtml?: string | null; recovery: ScheduleRecovery };
+  }
   | { success?: false; error?: string; data?: { recovery?: ScheduleRecovery } };
 
 interface ScheduleDetailProps {
@@ -44,6 +49,10 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     ? days.map((day) => WEEKDAYS[day] ?? "").join(", ")
     : "-";
 
+  // A dispatch resolves and stores the live session id; the user-entered name
+  // stays as the fallback for entries that have never dispatched.
+  const sessionRef = entry.sessionId ?? entry.sessionIdOrName;
+
   return [
     ["What to do", entry.whatToDo],
     ["Project", dash(entry.project)],
@@ -56,15 +65,14 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     ["Time Zone", dash(timing.timeZone)],
     ["Created At", dash(entry.createdAt)],
     ["Updated At", dash(entry.updatedAt)],
-    ["Notes", dash(entry.notes)],
     [
       "Session",
-      entry.sessionIdOrName ? (
+      sessionRef ? (
         <a
-          href={`/my/session/${encodeURIComponent(entry.sessionIdOrName)}`}
+          href={`/my/session/${encodeURIComponent(sessionRef)}`}
           className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          {dash(entry.sessionIdOrName)}
+          {dash(sessionRef)}
         </a>
       ) : "-",
     ],
@@ -90,7 +98,10 @@ export default function ScheduleDetail({
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"delete" | "restore" | "toggle" | null>(null);
+  const [busyAction, setBusyAction] = useState<"delete" | "restore" | "toggle" | "test" | null>(null);
+  const [editingField, setEditingField] = useState<"whatToDo" | "notes" | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [savingField, setSavingField] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<null | {
     title: string;
     message: React.ReactNode;
@@ -144,6 +155,7 @@ export default function ScheduleDetail({
   const entry = payload?.success === true ? payload.data.entry : null;
   const isTrashed = entry !== null && entry.deletedAt !== null;
   const recovery = payload?.data?.recovery;
+  const notesHtml = payload?.success === true ? payload.data.notesHtml ?? null : null;
   const banner = recoveryMessage(recovery);
 
   const performDelete = async () => {
@@ -201,6 +213,31 @@ export default function ScheduleDetail({
         void performDelete();
       },
     });
+  };
+
+  const handleTest = async () => {
+    if (!entry) return;
+    setBusyAction("test");
+    setError(null);
+    try {
+      const response = await fetch("/my/api/schedule/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: entry.id }),
+      });
+      const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+      if (!response.ok) {
+        setError(typeof body?.error === "string" && body.error ? body.error : "Could not test this schedule item.");
+        return;
+      }
+      setNotice("Test dispatch sent.");
+      // A test dispatch may persist a newly resolved sessionId.
+      await loadDetail();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleRestore = async () => {
@@ -273,6 +310,96 @@ export default function ScheduleDetail({
     }
   };
 
+  const canEdit = entry !== null && !isTrashed && !recovery?.writesPaused;
+
+  const startEditField = (field: "whatToDo" | "notes") => {
+    if (!entry || !canEdit) return;
+    setEditingField(field);
+    setEditValue(field === "whatToDo" ? entry.whatToDo : entry.notes ?? "");
+    setError(null);
+  };
+
+  const cancelEditField = () => {
+    if (savingField) return;
+    setEditingField(null);
+    setEditValue("");
+  };
+
+  const handleSaveField = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!entry || !editingField || savingField || !canEdit) return;
+    const value = editValue.trim();
+    if (editingField === "whatToDo" && value === "") return;
+    setSavingField(true);
+    setError(null);
+    try {
+      const patch = editingField === "whatToDo"
+        ? { whatToDo: value }
+        : { notes: value === "" ? null : value };
+      const response = await fetch("/my/api/schedule", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: entry.id,
+          expectedUpdatedAt: entry.updatedAt,
+          patch,
+        }),
+      });
+      if (response.status === 409) {
+        setNotice("This item changed on the server. The latest version was loaded; review before saving.");
+        setEditingField(null);
+        await loadDetail();
+        return;
+      }
+      const body = (await response.json().catch(() => null)) as {
+        data?: ScheduleEntry;
+        notesHtml?: string | null;
+        error?: unknown;
+      } | null;
+      if (!response.ok) {
+        setError(typeof body?.error === "string" && body.error ? body.error : "Could not save this schedule item.");
+        return;
+      }
+      if (!body?.data) {
+        setEditingField(null);
+        await loadDetail();
+        return;
+      }
+      const updated = body.data;
+      setPayload((current) =>
+        current?.success === true
+          ? { success: true, data: { ...current.data, entry: updated, notesHtml: body.notesHtml ?? null } }
+          : current);
+      setEditingField(null);
+      setEditValue("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSavingField(false);
+    }
+  };
+
+  const editDisabled = savingField || busyAction !== null;
+  const renderEditActions = (saveDisabled: boolean) => (
+    <div className="mt-2 flex items-center gap-2">
+      <button
+        type="submit"
+        disabled={saveDisabled}
+        className="cursor-pointer rounded-[10px] border border-teal-line px-2 py-1 text-xs font-medium text-accent-collaboration disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {savingField ? "Saving…" : "Save"}
+      </button>
+      <button
+        type="button"
+        onClick={cancelEditField}
+        disabled={savingField}
+        className="cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+
   const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
 
   return (
@@ -328,7 +455,43 @@ export default function ScheduleDetail({
 
       {entry && (
         <section className="mt-5 rounded-[16px] border border-border bg-surface p-4">
-          <h1 className="text-2xl font-semibold font-display text-text-primary">{entry.whatToDo}</h1>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h1 className="text-2xl font-semibold font-display text-text-primary">{entry.whatToDo}</h1>
+            {canEdit && editingField !== "whatToDo" && (
+              <button
+                type="button"
+                onClick={() => startEditField("whatToDo")}
+                aria-label="Edit what to do"
+                disabled={editDisabled}
+                className="cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Edit
+              </button>
+            )}
+          </div>
+          {editingField === "whatToDo" && (
+            <form
+              onSubmit={handleSaveField}
+              aria-label="Edit what to do"
+              className="mt-3 rounded-[12px] border border-border bg-shell p-3"
+            >
+              <label
+                htmlFor="schedule-detail-whatToDo"
+                className="block text-xs font-medium uppercase tracking-[0.08em] text-text-muted"
+              >
+                What to do
+              </label>
+              <AutoGrowTextarea
+                id="schedule-detail-whatToDo"
+                value={editValue}
+                onInput={(event) => setEditValue(event.currentTarget.value)}
+                disabled={savingField}
+                autoFocus
+                className="mt-1 w-full rounded-[8px] border border-border bg-surface px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              {renderEditActions(savingField || editValue.trim() === "")}
+            </form>
+          )}
           {!isTrashed && (
             <div className="mt-4 flex items-center justify-between rounded-[12px] border border-border bg-shell px-3 py-2">
               <span id="schedule-detail-enabled-label" className="text-sm font-medium text-text-primary">Enabled</span>
@@ -348,6 +511,44 @@ export default function ScheduleDetail({
                 <dd className="min-w-0 break-words text-text-primary">{value}</dd>
               </React.Fragment>
             ))}
+            <dt className="font-medium uppercase tracking-[0.08em] text-text-muted">Notes</dt>
+            <dd className="min-w-0 break-words text-text-primary">
+              {editingField === "notes" ? (
+                <form onSubmit={handleSaveField} aria-label="Edit notes" className="space-y-2">
+                  <label htmlFor="schedule-detail-notes" className="sr-only">Notes</label>
+                  <textarea
+                    id="schedule-detail-notes"
+                    value={editValue}
+                    onInput={(event) => setEditValue(event.currentTarget.value)}
+                    disabled={savingField}
+                    rows={3}
+                    autoFocus
+                    className="w-full rounded-[8px] border border-border bg-surface px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  {renderEditActions(savingField)}
+                </form>
+              ) : (
+                <div className="flex flex-wrap items-start gap-2">
+                  <div
+                    data-testid="schedule-detail-notes-value"
+                    className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word]"
+                  >
+                    {notesHtml ? <MdContent html={notesHtml} /> : dash(entry.notes)}
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => startEditField("notes")}
+                      aria-label="Edit notes"
+                      disabled={editDisabled}
+                      className="cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Edit
+                    </button>
+                  )}
+                </div>
+              )}
+            </dd>
           </dl>
           <div className="mt-5 flex flex-wrap items-center gap-3">
             {isTrashed ? (
@@ -372,6 +573,14 @@ export default function ScheduleDetail({
               </>
             ) : (
               <>
+                <button
+                  type="button"
+                  onClick={() => { void handleTest(); }}
+                  disabled={busyAction !== null || Boolean(recovery?.writesPaused)}
+                  className="cursor-pointer rounded-[12px] border border-teal-line px-3 py-2 text-sm font-medium text-accent-collaboration disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {busyAction === "test" ? "Testing…" : "Test"}
+                </button>
                 <button
                   type="button"
                   onClick={() => { void handleDeleteWithConfirm(); }}

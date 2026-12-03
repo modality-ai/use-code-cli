@@ -14,6 +14,7 @@ import {
 import { deliver, liveSessions, type LiveSession } from "../../lib/peer";
 import { findRepliesForTarget, removeReply } from "../../lib/reply-ledger";
 import { withLock } from "../../lib/file-lock";
+import { createTickLogger } from "../../lib/tick-logger";
 
 // Declared as a 6-field (seconds) cron expression for documentation/simulation
 // purposes; Bun.cron is minute-level (5 fields).
@@ -93,6 +94,7 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
   const deliverFn = deps?.deliver ?? deliver;
   const findRepliesFn = deps?.findRepliesForTarget ?? findRepliesForTarget;
   const removeReplyFn = deps?.removeReply ?? removeReply;
+  const tickLog = createTickLogger("session-status");
 
   const lockPath = join(stateDir(), "session-status.lock");
   try {
@@ -119,16 +121,12 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
         // Reload from shared persisted state on every run so concurrent
         // processes cannot act on stale in-memory snapshots.
         lastStatuses = loadPersisted();
-        console.log(
-          `[${new Date().toISOString()}] session-status: ${current.size} session(s) tracked${lastStatuses ? "" : " (baseline)"}`
-        );
+        tickLog(`${current.size} session(s) tracked${lastStatuses ? "" : " (baseline)"}`);
         if (lastStatuses) {
           for (const [id, status] of current) {
             const prev = lastStatuses.get(id);
             if (prev !== undefined && prev !== status) {
-              console.log(
-                `[${new Date().toISOString()}] session-status: ${id} ${prev} -> ${status}`
-              );
+              tickLog(`${id} ${prev} -> ${status}`);
             }
             if (prev === "busy" && status === "idle") {
               try {
@@ -140,6 +138,7 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
                   const r: any = await aiToolFn.execute({
                     command: "session",
                     target: id,
+                    json: true,
                   });
                   if (r && typeof r.message === "string" && r.message.trim())
                     agentOutput = r.message;
@@ -202,7 +201,7 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
           }
           for (const id of lastStatuses.keys()) {
             if (!current.has(id)) {
-              console.log(`[${new Date().toISOString()}] session-status: ${id} removed`);
+              tickLog(`${id} removed`);
             }
           }
         }

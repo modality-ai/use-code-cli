@@ -55,7 +55,7 @@
     "clean": "find ./dist -name '*.*' | xargs rm -rf",
     "build:types": "bun tsc -p ./",
     "build:commands": "modality-cli generate-commands",
-    "build:cli": "bun build ./src/runner/cli.ts ./src/index.ts --target=bun --outdir=./dist --root=./src --external @modality-counter/core",
+    "build:cli": "bun build ./src/runner/cli.ts ./src/index.ts --target=bun --outdir=./dist --root=./src --external @modality-counter/core --banner='#!/usr/bin/env bun'",
     "build:css": "bun tools/build-css.ts",
     "build:client": "bun tools/build-client.ts",
     "build:client:dev": "bun tools/build-client.ts --dev",

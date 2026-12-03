@@ -12,7 +12,7 @@ export default function SessionsPage(props: SessionsPageProps) {
 }
 
 export async function loadData(): Promise<SessionsPageProps> {
-  const result = (await aiTool.execute({ command: "sessions" })) as { success?: boolean; data?: unknown[] };
+  const result = (await aiTool.execute({ command: "sessions", json: true })) as { success?: boolean; data?: unknown[] };
   const sessions = Array.isArray(result?.data)
     ? result.data.map((s: any) => {
         if (s && typeof s.lastPrompt === "string") {

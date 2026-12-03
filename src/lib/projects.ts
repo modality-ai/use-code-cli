@@ -1,6 +1,6 @@
 import { basename, join } from "node:path";
 import { readdir, stat } from "node:fs/promises";
-import { PROJECTS_DIR, readTranscriptCwd } from "./sessions";
+import { projectsDir, readTranscriptCwd } from "./sessions";
 
 /** One project directory under ~/.claude/projects. */
 export interface ProjectInfo {
@@ -18,14 +18,14 @@ export interface ProjectInfo {
 export async function readProjects(): Promise<ProjectInfo[]> {
   let dirs: string[];
   try {
-    dirs = await readdir(PROJECTS_DIR);
+    dirs = await readdir(projectsDir());
   } catch {
     return [];
   }
 
   const projects: ProjectInfo[] = [];
   for (const dir of dirs) {
-    const path = join(PROJECTS_DIR, dir);
+    const path = join(projectsDir(), dir);
     let files: string[];
     try {
       files = (await readdir(path)).filter((f) => f.endsWith(".jsonl"));

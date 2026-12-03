@@ -6,7 +6,7 @@ import { formatTime, plural } from "../../lib/output/format";
 import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
 import { getProjectPo, setProjectPoAsync } from "../../lib/project-store";
 import { resolveProjectAgentBin } from "../../lib/agent-bin";
-import { encodeProjectDir, PROJECTS_DIR, readSessions } from "../../lib/sessions";
+import { encodeProjectDir, projectsDir, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
 
 const ProjectArgsSchema = z.object({
@@ -119,7 +119,7 @@ async function project(args: ProjectArgs) {
     };
   }
 
-  const path = join(PROJECTS_DIR, proj.dir);
+  const path = join(projectsDir(), proj.dir);
   const live = await readSessions(false);
   const active = live.filter((s) => s.cwd === proj!.cwd).length;
   const agentBin = resolveProjectAgentBin(proj.dir);

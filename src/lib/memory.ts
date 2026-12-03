@@ -2,7 +2,7 @@ import { join, relative } from "node:path";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { oneLine } from "./output/format";
 import { readProjects } from "./projects";
-import { PROJECTS_DIR } from "./sessions";
+import { projectsDir } from "./sessions";
 
 /** The directory Claude Code keeps agent memory in, inside each project dir. */
 export const MEMORY_DIR_NAME = "memory";
@@ -74,14 +74,14 @@ async function walk(dir: string, base: string, out: FoundFile[]): Promise<void> 
 export async function readMemoryFiles(): Promise<MemoryFile[]> {
   let projects: string[];
   try {
-    projects = await readdir(PROJECTS_DIR);
+    projects = await readdir(projectsDir());
   } catch {
     return [];
   }
 
   const found: { project: string; files: FoundFile[] }[] = [];
   for (const project of projects) {
-    const base = join(PROJECTS_DIR, project, MEMORY_DIR_NAME);
+    const base = join(projectsDir(), project, MEMORY_DIR_NAME);
     const files: FoundFile[] = [];
     await walk(base, base, files);
     if (files.length > 0) found.push({ project, files });

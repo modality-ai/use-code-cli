@@ -1,6 +1,6 @@
 import { sseResponse } from "../../../../../lib/sse";
 import { fetchSessions } from "../../../../../lib/live";
-import { PROJECTS_DIR, SESSIONS_DIR } from "../../../../../lib/sessions";
+import { projectsDir, sessionsDir } from "../../../../../lib/sessions";
 
 /**
  * SSE stream of the live sessions list.
@@ -9,7 +9,7 @@ import { PROJECTS_DIR, SESSIONS_DIR } from "../../../../../lib/sessions";
  */
 export async function GET(request: Request): Promise<Response> {
   return sseResponse(request, {
-    watchDirs: [PROJECTS_DIR, SESSIONS_DIR],
+    watchDirs: [projectsDir(), sessionsDir()],
     minIntervalMs: 1000,
     pollIntervalMs: 2000,
     payload: async () => {

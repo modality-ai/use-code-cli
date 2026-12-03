@@ -8,9 +8,15 @@ import { aiTool } from "../../../../../scripts/index";
 import { fetchSessionData, fetchSessionStatus, resolveSessionTarget, stripToolResults, stripThinking, type SessionData } from "../../../session/[name]/session-data";
 
 const TOOL_MARKER = /"type"\s*:\s*"(?:tool_use|tool_result)"/;
+const THINK_CLOSE_MARKER = /<\/think/;
 
-/** Check raw bytes appended since the last read for cross-line tool pairing markers. */
-function appendedHasToolMarkers(path: string, state: TranscriptTailState): boolean {
+/**
+ * Check raw bytes appended since the last read for markers that force a full
+ * re-parse. Tool uses pair with results across lines, and a think block can be
+ * split across tail batches — in both cases only a whole-file parse sees the
+ * complete picture that parseTranscript's per-message coalescing needs.
+ */
+function appendedNeedsResync(path: string, state: TranscriptTailState): boolean {
   const start = state.offset + state.pending.length;
   try {
     const size = statSync(path).size;
@@ -19,7 +25,8 @@ function appendedHasToolMarkers(path: string, state: TranscriptTailState): boole
     try {
       const buf = Buffer.alloc(size - start);
       const read = readSync(fd, buf, 0, buf.length, start);
-      return TOOL_MARKER.test(buf.toString("utf8", 0, read));
+      const text = buf.toString("utf8", 0, read);
+      return TOOL_MARKER.test(text) || THINK_CLOSE_MARKER.test(text);
     } finally {
       closeSync(fd);
     }
@@ -41,7 +48,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const target = (await resolveSessionTarget(name)) ?? name;
-  const result = (await aiTool.execute({ command: "session", target })) as {
+  const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
     data?: { transcriptPath?: string | null; name?: string | null };
     message?: string;
@@ -144,8 +151,10 @@ export async function GET(request: Request): Promise<Response> {
       let appended: TranscriptEntry[] = [];
       try {
         let tail = readTranscriptTail(transcriptPath, tailState);
-        if (tail.append && tailState && appendedHasToolMarkers(transcriptPath, tailState)) {
-          // parseTranscript pairs tool_use/tool_result only within one batch.
+        if (tail.append && tailState && appendedNeedsResync(transcriptPath, tailState)) {
+          // parseTranscript pairs tool uses and coalesces think blocks only
+          // within one batch, so re-read the whole file when a batch can only
+          // be interpreted alongside earlier lines.
           tail = readTranscriptTail(transcriptPath);
         }
         tailState = tail.state;

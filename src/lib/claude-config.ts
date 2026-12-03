@@ -32,7 +32,7 @@ interface GlobalConfig {
 
 /** The directory Claude Code treats as its config home. */
 function configHome(): string {
-  return process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+  return process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME || homedir(), ".claude");
 }
 
 /** The suffix Claude Code adds for non-production OAuth configs. */
@@ -52,7 +52,7 @@ function oauthSuffix(): string {
  * CLAUDE_CONFIG_DIR and the OAuth suffix.
  */
 function globalConfigPath(): string {
-  const base = process.env.CLAUDE_CONFIG_DIR ?? homedir();
+  const base = process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME || homedir());
   return join(base, `.claude${oauthSuffix()}.json`);
 }
 

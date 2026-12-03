@@ -57,6 +57,16 @@ function makeEntry(id = "add-1", whatToDo = "Test"): ScheduleEntry {
   return entryFromDraft(draftPayload(id, whatToDo));
 }
 
+function writeRawStore(entries: unknown[], version = 2) {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(storePath, JSON.stringify({
+    version,
+    generator: "use-code-cli",
+    updatedAt: "2026-12-03T00:00:00.000Z",
+    entries,
+  }, null, 2));
+}
+
 beforeEach(() => {
   rmSync(stateDir, { recursive: true, force: true });
 });
@@ -142,6 +152,61 @@ describe("schedule store v1", () => {
     const missingEndsOn = makeEntry("timing-no-end");
     missingEndsOn.endsOn = null;
     expect(isScheduleEntry(missingEndsOn)).toBe(false);
+  });
+
+  it("accepts string or null notes and normalizes notes from a draft", () => {
+    const entry = makeEntry("notes-null");
+    expect(entry.notes).toBeNull();
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.notes = "  Bring shoes  ";
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.notes = null;
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.notes = 42 as unknown as ScheduleEntry["notes"];
+    expect(isScheduleEntry(entry)).toBe(false);
+
+    const withNotes = entryFromDraft({ ...draftPayload("notes-draft"), notes: "  Bring shoes " });
+    expect(withNotes.notes).toBe("Bring shoes");
+    expect(isScheduleEntry(withNotes)).toBe(true);
+
+    const blank = entryFromDraft({ ...draftPayload("notes-blank"), notes: "   " });
+    expect(blank.notes).toBeNull();
+  });
+
+  it("defaults a missing sessionId to null and validates resolved ids", async () => {
+    const entry = makeEntry("session-field");
+    expect(entry.sessionId).toBeNull();
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.sessionId = "live-session-1";
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.sessionId = "";
+    expect(isScheduleEntry(entry)).toBe(false);
+    entry.sessionId = 42 as unknown as ScheduleEntry["sessionId"];
+    expect(isScheduleEntry(entry)).toBe(false);
+
+    const legacy = makeEntry("session-legacy") as unknown as Record<string, unknown>;
+    delete legacy.sessionId;
+    writeRawStore([legacy]);
+    const read = await readActiveScheduleStore();
+    expect(read.recovery).toEqual({ state: "ok", writesPaused: false });
+    expect(read.entries[0]?.sessionId).toBeNull();
+
+    const invalid = makeEntry("session-invalid") as unknown as Record<string, unknown>;
+    invalid.sessionId = 7;
+    writeRawStore([invalid]);
+    expect((await readActiveScheduleStore()).recovery).toEqual({ state: "corrupt", writesPaused: true });
+  });
+
+  it("persists and reads notes through the active store", async () => {
+    const entry = makeEntry("notes-persist");
+    entry.notes = "Bring shoes";
+    await mutateActiveScheduleStore((entries) => { entries.push(entry); });
+    expect((await readActiveScheduleStore()).entries[0]?.notes).toBe("Bring shoes");
   });
 
   it("preserves per-occurrence completions", async () => {
@@ -251,7 +316,10 @@ describe("schedule store v1", () => {
     const active = makeEntry("keep");
     trashed.deletedAt = trashed.updatedAt;
     await mutateScheduleStore((entries) => { entries.push(trashed, active); });
-    const token = readScheduleStore().entries[0]?.updatedAt ?? "";
+    // The write splits trashed into the trash store, so the active store's
+    // first entry is "keep" — the token must come from the trashed entry
+    // itself, not from whichever entry happens to be first.
+    const token = trashed.updatedAt;
 
     const stale = await mutateScheduleStore((entries) => deleteTrashedEntryPermanently(entries, trashed.id, "stale"));
     expect(stale.type).toBe("conflict");
@@ -278,6 +346,116 @@ describe("schedule store v1", () => {
     const trashBak = JSON.parse(readFileSync(`${trashPath}.bak`, "utf8")) as { entries: Array<{ clientId: string }> };
     expect(activeBak.entries.map((entry) => entry.clientId)).toEqual(["keep"]);
     expect(trashBak.entries.map((entry) => entry.clientId).sort()).toEqual(["t1", "t2"]);
+  });
+});
+
+describe("schedule store v3 dispatches", () => {
+  it("initializes dispatch markers on new entries", () => {
+    const entry = entryFromDraft(draftPayload("dispatch-new"));
+    expect(entry.dispatches).toEqual({});
+    expect(isScheduleEntry(entry)).toBe(true);
+  });
+
+  it("defaults missing dispatches on v2 entries and persists version 3 on the next write", async () => {
+    const v2Entry = makeEntry("v2-entry", "Legacy v2");
+    delete (v2Entry as Partial<ScheduleEntry>).dispatches;
+    writeRawStore([v2Entry], 2);
+
+    const read = await readActiveScheduleStore();
+    expect(read.recovery).toEqual({ state: "ok", writesPaused: false });
+    expect(read.entries).toHaveLength(1);
+    expect(read.entries[0]?.dispatches).toEqual({});
+
+    await mutateActiveScheduleStore((entries) => { entries.push(makeEntry("v3-entry", "Current v3")); });
+    const raw = JSON.parse(readFileSync(storePath, "utf8")) as {
+      version: number;
+      entries: Array<{ clientId: string | null; dispatches?: unknown }>;
+    };
+    expect(raw.version).toBe(3);
+    expect(raw.entries.map((entry) => entry.clientId).sort()).toEqual(["v2-entry", "v3-entry"]);
+    expect(raw.entries.every((entry) => entry.dispatches !== undefined)).toBe(true);
+  });
+
+  it("round-trips pending, sent, and failed markers", async () => {
+    const entry = makeEntry("dispatch-roundtrip");
+    entry.dispatches = {
+      "2026-12-03T09:00": {
+        state: "pending",
+        at: "2026-12-03T09:00:00.000Z",
+        sessionId: "session-1",
+        attempts: 1,
+      },
+      "2026-12-03T09:05": {
+        state: "sent",
+        at: "2026-12-03T09:05:02.000Z",
+        sessionId: "session-1",
+        msgId: "msg-1",
+        attempts: 2,
+      },
+      "2026-12-03T09:10": {
+        state: "failed",
+        at: "2026-12-03T09:10:03.000Z",
+        sessionId: "session-1",
+        attempts: 3,
+        lastError: "talk failed",
+      },
+    };
+    await mutateActiveScheduleStore((entries) => { entries.push(entry); });
+
+    const read = await readActiveScheduleStore();
+    expect(read.entries[0]?.dispatches).toEqual(entry.dispatches);
+    expect(isScheduleEntry(read.entries[0])).toBe(true);
+  });
+
+  it("quarantines invalid dispatch data and leaves the file intact", async () => {
+    const at = "2026-12-03T09:00:00.000Z";
+    const cases: Array<[string, string, Record<string, unknown>]> = [
+      ["bad occurrence key", "2026-12-03 09:00", {
+        state: "pending", at, sessionId: "session-1", attempts: 1,
+      }],
+      ["impossible occurrence key", "2026-13-40T99:99", {
+        state: "pending", at, sessionId: "session-1", attempts: 1,
+      }],
+      ["bad state", "2026-12-03T09:00", {
+        state: "queued", at, sessionId: "session-1", attempts: 1,
+      }],
+      ["zero attempts", "2026-12-03T09:00", {
+        state: "pending", at, sessionId: "session-1", attempts: 0,
+      }],
+      ["fractional attempts", "2026-12-03T09:00", {
+        state: "pending", at, sessionId: "session-1", attempts: 1.5,
+      }],
+      ["non-ISO at", "2026-12-03T09:00", {
+        state: "pending", at: "not-a-date", sessionId: "session-1", attempts: 1,
+      }],
+    ];
+
+    mkdirSync(stateDir, { recursive: true });
+    for (const [name, key, marker] of cases) {
+      const entry = makeEntry(`invalid-${name.replace(/\W+/g, "-")}`);
+      entry.dispatches[key] = marker;
+      const raw = JSON.stringify({
+        version: 3,
+        generator: "use-code-cli",
+        updatedAt: "2026-12-03T00:00:00.000Z",
+        entries: [entry],
+      });
+      writeFileSync(storePath, raw);
+
+      const read = await readActiveScheduleStore();
+      expect(read.recovery, name).toEqual({ state: "corrupt", writesPaused: true });
+      expect(readFileSync(storePath, "utf8"), name).toBe(raw);
+    }
+  });
+
+  it("rejects malformed dispatch maps", () => {
+    const entry = makeEntry("bad-map");
+    expect(isScheduleEntry(entry)).toBe(true);
+
+    entry.dispatches = [] as unknown as ScheduleEntry["dispatches"];
+    expect(isScheduleEntry(entry)).toBe(false);
+    entry.dispatches = null as unknown as ScheduleEntry["dispatches"];
+    expect(isScheduleEntry(entry)).toBe(false);
   });
 });
 

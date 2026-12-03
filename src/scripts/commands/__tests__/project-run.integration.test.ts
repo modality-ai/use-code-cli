@@ -9,7 +9,7 @@ const home = mkdtempSync(join(tmpdir(), "use-code-cli-cli-inproc-"));
 
 const actualOs = await import("node:os");
 
-// Installed before sessions/cliConfig import so PROJECTS_DIR points at temp HOME.
+// Installed before sessions/cliConfig import so projectsDir() points at temp HOME.
 const resetOs = await bunMockModule("node:os", () => ({ ...actualOs, homedir: () => home }), import.meta.dir);
 
 const actualPty = await import("../../../lib/pty");
@@ -35,7 +35,7 @@ const resetPty = await bunMockModule("../../../lib/pty", () => ({ ...actualPty, 
 const realProjects = await import("../../../lib/projects.ts?perf-integration=1");
 const resetProjects = await bunMockModule("../../../lib/projects", () => ({ ...realProjects, readProjects: realProjects.readProjects }), import.meta.dir);
 
-const { PROJECTS_DIR } = await import("../../../lib/sessions");
+const { projectsDir } = await import("../../../lib/sessions");
 const { setPtyJobPersistenceEnabled } = actualPty;
 const { createCliRunner } = await import("modality-cli-kit");
 const { cliConfig } = await import("../../../config/cliConfig");
@@ -123,7 +123,7 @@ describe("project run CLI wiring (in-process)", () => {
   });
 
   it("preserves project command behavior", async () => {
-    const dir = join(PROJECTS_DIR, "w-proj");
+    const dir = join(projectsDir(), "w-proj");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "a.jsonl"), JSON.stringify({ cwd: "/tmp", type: "summary" }) + "\n");
     const res = await invoke("project", "/tmp");
