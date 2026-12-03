@@ -12,8 +12,8 @@ describe("cleanPrompt", () => {
     expect(cleanPrompt("  hello  ")).toBe("hello");
   });
 
-  it("strips cross-session-message tags", () => {
-    expect(cleanPrompt("<cross-session-message>x</cross-session-message>hi")).toBe("hi");
+  it("strips cross-session-message tags but keeps the body", () => {
+    expect(cleanPrompt("<cross-session-message>x</cross-session-message>hi")).toBe("xhi");
     expect(cleanPrompt("a<cross-session-message foo=\"bar\"/>b")).toBe("ab");
   });
 
