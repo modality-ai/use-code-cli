@@ -7,6 +7,7 @@ import { liveSessionStatus, liveSessionWaitingFor } from "./status";
 import { prettyJsonFile } from "./output/json";
 import { matchesProjectFolder, splitFilterProjectTerms } from "./filterProject";
 import { claudeDir } from "./state-paths";
+import { isProcessStopped } from "./process-info";
 
 export function sessionsDir(): string {
   return join(claudeDir(), "sessions");
@@ -453,14 +454,7 @@ function isAlive(pid: number): boolean {
 }
 
 export function isStopped(pid: number): boolean {
-  try {
-    // Read process state via ps; "T" means stopped (e.g. SIGSTOP).
-    const out = Bun.spawnSync(["ps", "-o", "state=", "-p", String(pid)]);
-    const state = new TextDecoder().decode(out.stdout).trim();
-    return state.startsWith("T");
-  } catch {
-    return false;
-  }
+  return isProcessStopped(pid);
 }
 
 /** How much of a transcript's head and tail to read when only a cwd is needed. */

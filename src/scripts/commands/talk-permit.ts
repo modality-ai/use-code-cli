@@ -1,24 +1,28 @@
 import { z } from "zod";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import type { CLICommand } from "modality-cli-kit";
 import { prettyJsonFile } from "../../lib/output/json";
+import {
+  CROSS_SESSION_INBOUND as KEY,
+  decidedLabel,
+  formatGate,
+  gatePaths,
+  resolveInboundGate,
+} from "../../lib/inbound-gate";
 
-const KEY = "crossSessionInbound";
 const VALUES = ["accept", "hold", "refuse", "unset"] as const;
 
 const InboundArgsSchema = z.object({
   value: z
     .enum(VALUES)
     .optional()
-    .describe("accept | hold | refuse | unset (omit to show the current value)"),
+    .describe("accept | hold | refuse | unset (omit to show the effective gate)"),
 });
 
 type InboundArgs = z.infer<typeof InboundArgsSchema>;
 
 function settingsPath(): string {
-  return join(process.env.HOME || homedir(), ".claude", "settings.json");
+  return gatePaths().user;
 }
 
 async function readSettings(): Promise<Record<string, unknown>> {
@@ -47,10 +51,18 @@ async function inbound(args: InboundArgs) {
 
   const current = settings[KEY];
   if (args.value === undefined) {
+    const resolution = await resolveInboundGate();
     return {
       success: true,
-      message: `${KEY}: ${current === undefined ? "(unset)" : String(current)}`,
-      data: { value: current ?? null },
+      message: formatGate(resolution),
+      data: {
+        setting: KEY,
+        value: resolution.value,
+        decidedBy: resolution.decidedBy,
+        user: current ?? null,
+        sources: resolution.sources,
+        notes: resolution.notes,
+      },
     };
   }
 
@@ -62,16 +74,30 @@ async function inbound(args: InboundArgs) {
   await writeFile(tmp, prettyJsonFile(settings));
   await rename(tmp, settingsPath());
 
+  // Re-resolve: a managed or repository setting may keep the user's value from
+  // taking effect, and the user should see that immediately.
+  const resolution = await resolveInboundGate();
+  const written = args.value === "unset" ? "removed" : `set to "${args.value}"`;
+  const summary =
+    `${KEY} ${written} in ${settingsPath()}. Effective: ${resolution.value ?? "unset"} — decided by ${decidedLabel(resolution)}.`;
   return {
     success: true,
-    message: `${KEY} ${args.value === "unset" ? "removed" : `set to "${args.value}"`} in ${settingsPath()}. Applies to sessions started afterwards.`,
-    data: { previous: current ?? null, value: args.value === "unset" ? null : args.value },
+    message: resolution.notes.length > 0 ? `${summary}\n${formatGate(resolution)}` : summary,
+    data: {
+      previous: current ?? null,
+      value: args.value === "unset" ? null : args.value,
+      effective: resolution.value,
+      decidedBy: resolution.decidedBy,
+      sources: resolution.sources,
+      notes: resolution.notes,
+    },
   };
 }
 
 export const talkPermitCommand: CLICommand = {
   name: "talk-permit",
-  description: "Show or set crossSessionInbound in ~/.claude/settings.json (accept | hold | refuse | unset)",
+  description:
+    "Show the effective crossSessionInbound gate across managed/user/repo settings, or set it in ~/.claude/settings.json (accept | hold | refuse | unset)",
   inputSchema: InboundArgsSchema,
   positionalKeys: ["value"],
   execute: inbound,

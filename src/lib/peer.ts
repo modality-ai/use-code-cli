@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createConnection } from "node:net";
-import { execFileSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
+import { parentPid } from "./process-info";
 import {
   readSessionsLive,
   sessionsDir,
@@ -24,6 +24,16 @@ export interface LiveSession {
   stopped?: boolean;
 }
 
+/** Who a message is attributed to on the wire. */
+export interface SenderIdentity {
+  /** The sender's messaging socket path; its `uds:` address becomes `from`. */
+  socketPath?: string;
+  /** Sender session id, for the `from-session` envelope attribute. */
+  sessionId?: string;
+  /** Sender display name, for the `from-name` envelope attribute. */
+  name?: string;
+}
+
 /** Cap on the ancestor walk — the chain is short in practice. */
 const MAX_ANCESTOR_DEPTH = 16;
 
@@ -39,16 +49,9 @@ export function ancestorPids(): Set<number> {
   let pid = process.ppid;
   while (pid > 1 && !pids.has(pid) && pids.size < MAX_ANCESTOR_DEPTH) {
     pids.add(pid);
-    try {
-      const out = execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      pid = Number.parseInt(out, 10);
-    } catch {
-      // `ps` is unavailable (e.g. Windows); the collected pids are all we get.
-      break;
-    }
+    const parent = parentPid(pid);
+    if (parent === undefined || parent === pid) break;
+    pid = parent;
   }
   return pids;
 }
@@ -279,6 +282,71 @@ export async function unpauseSession(
   }
 }
 
+/** Envelope tag Claude Code uses for cross-session messages. */
+const PEER_ENVELOPE_TAG = "cross-session-message";
+/** Characters stripped from a peer display name (control, format, bidi, quotes). */
+const PEER_NAME_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}"<>]/gu;
+/** Session names are local and unbounded; cap the attribute by code point. */
+const PEER_NAME_MAX = 100;
+/** `from-session` must be a short, id-safe string. */
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+/** Everything outside this set is percent-encoded in a peer address. */
+const PEER_ADDRESS_UNSAFE = /[^A-Za-z0-9:_/.\-]/gu;
+/** Claude Code rejects a longer peer address, so it cannot attribute the message. */
+const PEER_ADDRESS_MAX = 300;
+
+/**
+ * Encode a messaging socket path the way Claude Code addresses a peer:
+ * `uds:` followed by the path, with only `[A-Za-z0-9:_/.-]` left bare and
+ * every other byte percent-encoded.
+ */
+export function encodePeerAddress(socketPath: string): string {
+  const encoder = new TextEncoder();
+  const encoded = socketPath.replace(PEER_ADDRESS_UNSAFE, (ch) =>
+    Array.from(encoder.encode(ch), (byte) =>
+      `%${byte.toString(16).toUpperCase().padStart(2, "0")}`,
+    ).join(""),
+  );
+  return `uds:${encoded}`;
+}
+
+/** Strip characters that would break the envelope or spoof its attributes. */
+export function sanitizePeerName(name: string): string | undefined {
+  const cleaned = [...name.replace(PEER_NAME_FORBIDDEN, "").trim()].slice(0, PEER_NAME_MAX).join("").trim();
+  return cleaned === "" ? undefined : cleaned;
+}
+
+/**
+ * Who this CLI is sending as. The env vars are exported into tool
+ * subprocesses; the launching session supplies the display name and is the
+ * fallback for the other two. The receiver authenticates the connection with
+ * kernel credentials (SO_PEERCRED / LOCAL_PEERPID), so this is attribution
+ * for display and reply routing, never authentication.
+ */
+export async function resolveSender(): Promise<SenderIdentity | undefined> {
+  const session = await currentSession().catch(() => undefined);
+  const socketPath = process.env.CLAUDE_CODE_MESSAGING_SOCKET ?? session?.messagingSocketPath;
+  const sessionId = process.env.CLAUDE_CODE_SESSION_ID ?? session?.sessionId;
+  const name = session ? sessionLabel(session) : undefined;
+  if (!socketPath && !sessionId && !name) return undefined;
+  return { socketPath, sessionId, name };
+}
+
+/**
+ * Wrap the body in Claude Code's cross-session envelope. Without a sender
+ * address the body stays plain: a half-attributed envelope would route a
+ * reply to nobody.
+ */
+function wrapPeerMessage(body: string, sender: SenderIdentity, address: string): string {
+  const attrs = [`from="${address}"`];
+  if (sender.sessionId && SESSION_ID_RE.test(sender.sessionId)) {
+    attrs.push(`from-session="${sender.sessionId}"`);
+  }
+  const name = sender.name === undefined ? undefined : sanitizePeerName(sender.name);
+  if (name) attrs.push(`from-name="${name}"`);
+  return `<${PEER_ENVELOPE_TAG} ${attrs.join(" ")}>\n${body}\n</${PEER_ENVELOPE_TAG}>`;
+}
+
 /**
  * Deliver one message to one live session. Throws on failure.
  *
@@ -289,7 +357,12 @@ export async function deliver(
   s: LiveSession,
   message: string,
   msgId: string = randomUUID(),
-  deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; timeoutMs?: number },
+  deps?: {
+    kill?: (pid: number, signal: NodeJS.Signals) => void;
+    timeoutMs?: number;
+    /** Attribution override; `null` forces a plain, unattributed message. */
+    sender?: SenderIdentity | null;
+  },
 ): Promise<string> {
   const kill = deps?.kill ?? ((pid, signal) => process.kill(pid, signal));
   const timeoutMs = deps?.timeoutMs ?? DELIVER_TIMEOUT_MS;
@@ -300,14 +373,26 @@ export async function deliver(
   const token = await peerToken(s.pid);
   if (!token) throw new Error(`No peer token found for pid ${s.pid}.`);
 
-  // Claude Code wraps a cross-session message in its own
-  // <cross-session-message from-name=... from-mode=...> envelope on arrival,
-  // taken from the sender's socket. Wrapping again here would nest a second,
-  // hardcoded name inside the real one — receivers then attribute the message
-  // to this CLI instead of to the session that actually sent it. Send plain
-  // text, stripping any envelope the caller included.
-  const body = message.replace(/<\/?cross-session-message[^>]*>/g, "").trim();
-  const msg = { msgV: 1, msg_id: msgId, type: "user", message: { role: "user", content: body }, priority: "next" };
+  const override = deps?.sender;
+  const sender = override === null ? undefined : override ?? (await resolveSender());
+
+  // Strip any envelope the caller supplied — attribution must come from the
+  // resolved sender, never from text a caller can forge — then rebuild it.
+  const stripped = message.replace(/<\/?cross-session-message[^>]*>/g, "").trim();
+  const encodedAddress = sender?.socketPath ? encodePeerAddress(sender.socketPath) : undefined;
+  // An over-long address would make the envelope unparseable; send it plain.
+  const from = encodedAddress !== undefined && encodedAddress.length <= PEER_ADDRESS_MAX
+    ? encodedAddress
+    : undefined;
+  const content = sender && from !== undefined ? wrapPeerMessage(stripped, sender, from) : stripped;
+  const msg = {
+    msgV: 1,
+    msg_id: msgId,
+    type: "user",
+    message: { role: "user", content },
+    priority: "next",
+    ...(from !== undefined && { from }),
+  };
   const payload = JSON.stringify({ type: "auth", token }) + "\n" + JSON.stringify(msg) + "\n";
   await writeLine(s.messagingSocketPath, payload, timeoutMs);
   return msgId;

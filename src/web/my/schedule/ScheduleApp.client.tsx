@@ -539,7 +539,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                   shownView === "all" ? "bg-surface text-text-primary shadow-sm" : "text-text-muted hover:text-text-primary"
                 }`}
               >
-                All
+                Timeline
               </button>
             </div>
             {shownView === "day" && (

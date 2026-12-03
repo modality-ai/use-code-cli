@@ -179,4 +179,32 @@ describe("sendWithReply", () => {
     expect(res.success).toBe(true);
     expect(cleaned).toHaveLength(0);
   });
+
+  it("forwards the sender identity so receivers can attribute and reply", async () => {
+    const calls: unknown[] = [];
+    const deliver = async (_s: LiveSession, _b: string, msgId: string, opts?: unknown) => {
+      calls.push(opts);
+      return msgId;
+    };
+
+    const withSender = makeDeps({
+      deliver,
+      currentSession: async () => ({
+        pid: 7,
+        sessionId: "sender-session",
+        name: "sender",
+        cwd: "/tmp/proj",
+        messagingSocketPath: "/tmp/sender.sock",
+      } as LiveSession),
+    });
+    await sendWithReply({ session, message: "hi", oneWay: true, deps: withSender.deps });
+
+    const withoutSender = makeDeps({ deliver, currentSession: async () => undefined });
+    await sendWithReply({ session, message: "hi", oneWay: true, deps: withoutSender.deps });
+
+    expect(calls).toEqual([
+      { sender: { socketPath: "/tmp/sender.sock", sessionId: "sender-session", name: "sender" } },
+      { sender: undefined },
+    ]);
+  });
 });

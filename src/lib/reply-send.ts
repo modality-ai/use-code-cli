@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { currentSession, deliver, interrupt, liveSessions, type LiveSession } from "./peer";
+import {
+  currentSession,
+  deliver,
+  interrupt,
+  liveSessions,
+  type LiveSession,
+  type SenderIdentity,
+} from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
 import { sessionLabel as label } from "./sessions";
@@ -29,7 +36,12 @@ export interface SendWithReplyDeps {
   cleanRepliesForSender?: (senderSessionId: string) => Promise<number>;
   currentSession?: (sessions?: LiveSession[]) => Promise<LiveSession | undefined>;
   liveSessions?: () => Promise<LiveSession[]>;
-  deliver?: (session: LiveSession, body: string, msgId?: string, deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void }) => Promise<string>;
+  deliver?: (
+    session: LiveSession,
+    body: string,
+    msgId?: string,
+    deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; sender?: SenderIdentity | null },
+  ) => Promise<string>;
   interrupt?: (session: LiveSession, reason?: string, deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void }) => Promise<string>;
   label?: (session: LiveSession) => string;
 }
@@ -105,8 +117,15 @@ export async function sendWithReply({
     }
   }
 
+  // Attribute the message to the sending session so receivers display the
+  // right name and route replies back to it. Without a socket deliver cannot
+  // address the envelope, so leave it undefined and let env fallback apply.
+  const senderIdentity: SenderIdentity | undefined = sender?.messagingSocketPath
+    ? { socketPath: sender.messagingSocketPath, sessionId: sender.sessionId, name: senderName }
+    : undefined;
+
   try {
-    await deliverFn(session, body, msgId);
+    await deliverFn(session, body, msgId, { sender: senderIdentity });
   } catch (err) {
     return { success: false, message: (err as Error).message };
   }

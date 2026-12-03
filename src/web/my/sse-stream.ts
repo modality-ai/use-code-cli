@@ -18,7 +18,15 @@ export interface SseStreamHandlers {
 
 const MAX_RETRY_MS = 30_000;
 const INITIAL_RETRY_MS = 1_000;
+const RETRY_JITTER_MS = 250;
 const FRAME_END = /\r?\n\r?\n/;
+
+/** Overrides for the reconnect backoff; tests use them to avoid real delays. */
+export interface SseRetryOptions {
+  initialMs?: number;
+  maxMs?: number;
+  jitterMs?: number;
+}
 
 const toError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(String(value));
@@ -37,18 +45,25 @@ function framePayload(frame: string): unknown | undefined {
  * Open a POST SSE stream. Returns a close function that aborts the in-flight
  * request and cancels any reconnect timer.
  */
-export function connectSseStream(url: string, handlers: SseStreamHandlers): () => void {
+export function connectSseStream(
+  url: string,
+  handlers: SseStreamHandlers,
+  retry: SseRetryOptions = {},
+): () => void {
   let closed = false;
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryDelay = INITIAL_RETRY_MS;
+  const initialRetryMs = retry.initialMs ?? INITIAL_RETRY_MS;
+  let retryDelay = initialRetryMs;
+  const maxRetryMs = retry.maxMs ?? MAX_RETRY_MS;
+  const jitterMs = retry.jitterMs ?? RETRY_JITTER_MS;
 
   const scheduleReconnect = () => {
     if (closed) return;
     if (retryTimer) clearTimeout(retryTimer);
-    const delay = retryDelay + Math.floor(Math.random() * 250);
+    const delay = retryDelay + Math.floor(Math.random() * jitterMs);
     retryTimer = setTimeout(connect, delay);
-    retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
+    retryDelay = Math.min(retryDelay * 2, maxRetryMs);
   };
 
   const handleFrame = (frame: string) => {
@@ -61,7 +76,7 @@ export function connectSseStream(url: string, handlers: SseStreamHandlers): () =
     }
     if (payload === undefined) return;
     // A live message proves the stream works; reset the backoff immediately.
-    retryDelay = INITIAL_RETRY_MS;
+    retryDelay = initialRetryMs;
     try {
       handlers.onMessage(payload);
     } catch {

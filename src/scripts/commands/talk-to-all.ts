@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
-import { ancestorPids, deliver, liveSessions } from "../../lib/peer";
+import { ancestorPids, deliver, liveSessions, resolveSender } from "../../lib/peer";
 import { filterStatusField } from "../../lib/flags";
 import {
   describeSessionFilter,
@@ -38,7 +38,12 @@ export type TalkToAllArgs = z.infer<typeof TalkToAllArgsSchema>;
 export interface TalkToAllDeps {
   liveSessions?: () => Promise<import("../../lib/peer").LiveSession[]>;
   ancestorPids?: () => Set<number>;
-  deliver?: (session: import("../../lib/peer").LiveSession, message: string) => Promise<string>;
+  deliver?: (
+    session: import("../../lib/peer").LiveSession,
+    message: string,
+    msgId?: string,
+    deps?: { sender?: import("../../lib/peer").SenderIdentity | null },
+  ) => Promise<string>;
   readTranscriptMeta?: (s: import("../../lib/peer").LiveSession) => Promise<{ hero?: string | null }>;
 }
 
@@ -76,11 +81,14 @@ async function talkToAll(args: TalkToAllArgs, deps?: TalkToAllDeps) {
     };
   }
 
+  // Resolve once: deliver() would otherwise re-scan live sessions per target.
+  const sender = (await resolveSender()) ?? null;
+
   const results = await Promise.all(
     targets.map(async (s) => {
       const label = s.name ?? s.sessionId;
       try {
-        const msgId = await deliverFn(s, args.message);
+        const msgId = await deliverFn(s, args.message, undefined, { sender });
         return { ok: true, pid: s.pid, name: label, msgId, error: "" };
       } catch (err) {
         return { ok: false, pid: s.pid, name: label, msgId: "", error: (err as Error).message };

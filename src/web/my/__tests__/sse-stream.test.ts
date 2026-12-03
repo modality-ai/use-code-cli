@@ -12,7 +12,14 @@ const nextStream = () => {
   return stream;
 };
 
-const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Poll until the observable effect appears; avoids fixed real-time sleeps. */
+const waitFor = async (label: string, condition: () => boolean): Promise<void> => {
+  const deadline = Date.now() + 2_000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+};
 
 beforeEach(() => {
   streams = [];
@@ -34,7 +41,7 @@ describe("connectSseStream", () => {
     }) as any;
 
     closes.push(connectSseStream("/events", { onMessage: () => {} }));
-    await wait();
+    await waitFor("fetch call", () => calls.length === 1);
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.init?.method).toBe("POST");
@@ -51,12 +58,12 @@ describe("connectSseStream", () => {
     closes.push(
       connectSseStream("/events", { onMessage: (data) => messages.push(data) }),
     );
-    await wait();
+    await waitFor("stream open", () => streams.length === 1);
 
     streams[0]!.pushRaw('data: {"n":1}\n\ndata: {"n":2}\n\ndata: {"n"');
-    await wait();
+    await waitFor("two frames parsed", () => messages.length === 2);
     streams[0]!.pushRaw(':3}\n\n');
-    await wait();
+    await waitFor("split frame parsed", () => messages.length === 3);
 
     expect(messages).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
   });
@@ -72,12 +79,12 @@ describe("connectSseStream", () => {
         onParseError: (error) => errors.push(error),
       }),
     );
-    await wait();
+    await waitFor("stream open", () => streams.length === 1);
 
     streams[0]!.pushRaw(": keep-alive\n\n");
     streams[0]!.pushRaw("data: not-json\n\n");
     streams[0]!.pushRaw('data: {"ok":true}\n\n');
-    await wait();
+    await waitFor("frames handled", () => messages.length === 1 && errors.length === 1);
 
     expect(messages).toEqual([{ ok: true }]);
     expect(errors).toHaveLength(1);
@@ -85,6 +92,7 @@ describe("connectSseStream", () => {
 
   it("stops on HTTP 204 without reconnecting", async () => {
     let calls = 0;
+    let noContent = 0;
     globalThis.fetch = mock(async () => {
       calls++;
       return new Response(null, { status: 204 });
@@ -93,10 +101,10 @@ describe("connectSseStream", () => {
     closes.push(
       connectSseStream("/events", {
         onMessage: () => {},
-        onNoContent: () => {},
+        onNoContent: () => { noContent++; },
       }),
     );
-    await wait(50);
+    await waitFor("204 handled", () => noContent === 1);
 
     expect(calls).toBe(1);
   });
@@ -115,7 +123,7 @@ describe("connectSseStream", () => {
         onHttpError: (error) => errors.push(error),
       }),
     );
-    await wait(50);
+    await waitFor("401 handled", () => errors.length === 1);
 
     expect(calls).toBe(1);
     expect(errors[0]?.message).toBe("HTTP 401");
@@ -126,17 +134,43 @@ describe("connectSseStream", () => {
     const disconnects: Error[] = [];
 
     closes.push(
-      connectSseStream("/events", {
-        onMessage: () => {},
-        onDisconnect: (error) => disconnects.push(error),
-      }),
+      connectSseStream(
+        "/events",
+        {
+          onMessage: () => {},
+          onDisconnect: (error) => disconnects.push(error),
+        },
+        { initialMs: 1, jitterMs: 0 },
+      ),
     );
-    await wait();
+    await waitFor("stream open", () => streams.length === 1);
     streams[0]!.fail();
-    await wait(1400);
+    await waitFor("reconnect", () => disconnects.length === 1 && streams.length > 1);
 
     expect(disconnects).toHaveLength(1);
     expect(streams.length).toBeGreaterThan(1);
+  });
+
+  it("resets backoff to the configured initial delay after a message", async () => {
+    globalThis.fetch = mock(async () => nextStream().response) as any;
+    const messages: unknown[] = [];
+
+    closes.push(
+      connectSseStream(
+        "/events",
+        { onMessage: (data) => messages.push(data) },
+        { initialMs: 1, jitterMs: 0 },
+      ),
+    );
+    await waitFor("stream open", () => streams.length === 1);
+    streams[0]!.pushRaw('data: {"n":1}\n\n');
+    await waitFor("message parsed", () => messages.length === 1);
+
+    // A reset to the default 1000ms backoff would blow this deadline.
+    const failedAt = Date.now();
+    streams[0]!.fail();
+    await waitFor("reconnect", () => streams.length > 1);
+    expect(Date.now() - failedAt).toBeLessThan(500);
   });
 
   it("aborts the in-flight request when closed", async () => {
@@ -147,7 +181,7 @@ describe("connectSseStream", () => {
     }) as any;
 
     const close = connectSseStream("/events", { onMessage: () => {} });
-    await wait();
+    await waitFor("request started", () => signal !== undefined);
     expect(signal?.aborted).toBe(false);
 
     close();

@@ -54,7 +54,7 @@ describe("project-run-stream (existing pass-through)", () => {
       let onDataCb: ((data: Uint8Array) => void) | undefined;
       let resolveExited!: (code: number) => void;
       const result = await projectRunStream(
-        { target: dir, cmd: "printf pre; sleep 0.1; printf post" },
+        { target: dir, cmd: "x" },
         {
           spawnPtyImpl: (_cmd, _cwd, onData) => {
             onDataCb = onData;
@@ -114,7 +114,6 @@ describe("project-run-stream JSONL done signal", () => {
     await h.spawned;
     await emit(h);
     await runPromise;
-    await new Promise((r) => setTimeout(r, 20));
     cap.restore();
     const raw = cap.writes.join("");
     const lines = raw.split("\n").filter((l) => l.trim() !== "");
@@ -234,7 +233,6 @@ describe("project-run-stream JSONL done signal", () => {
       h.onData(Buffer.from([0xa9]));
       h.resolveExited(0);
       await runPromise;
-      await new Promise((r) => setTimeout(r, 20));
       cap.restore();
       const raw = cap.writes.join("");
       const lines = raw.split("\n").filter((l) => l.trim() !== "");
@@ -260,11 +258,11 @@ describe("project-run-stream JSONL done signal", () => {
         { target: dir, cmd: "x" },
         { spawnPtyImpl: h.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
+      await h.spawned;
       h.onData("one");
       h.onData("two");
       h.resolveExited(0);
       await runPromise;
-      await new Promise((r) => setTimeout(r, 20));
       cap.restore();
       const jsonlRaw = cap.writes.join("");
       const jsonlLines = jsonlRaw.split("\n").filter((l) => l.trim() !== "");
@@ -278,13 +276,14 @@ describe("project-run-stream JSONL done signal", () => {
         { target: dir, cmd: "x" },
         { spawnPtyImpl: h2.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
+      await h2.spawned;
       h2.onData("one");
       h2.onData("two");
       h2.resolveExited(0);
       await runPromise2;
-      await new Promise((r) => setTimeout(r, 20));
       cap2.restore();
       const rawOut = cap2.writes.join("");
+      expect(joined).toContain("onetwo");
       expect(joined).toBe(rawOut);
     } finally {
       setProjectRunStreamMode("none");
@@ -306,7 +305,6 @@ describe("project-run-stream JSONL done signal", () => {
       h.onData("hi");
       h.resolveExited(0);
       await runPromise;
-      await new Promise((r) => setTimeout(r, 20));
       cap.restore();
       const lines = cap.writes.join("").split("\n").filter((l) => l.trim() !== "");
       expect(lines.length).toBe(2);

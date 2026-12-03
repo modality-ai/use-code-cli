@@ -8,7 +8,7 @@ Claude Code's built-in tooling only ever delivers a message to a single peer. `u
 
 - **`talk`** — deliver a message to one session (with reply instructions, `---` literal mode, `--one-way`, `--in-reply-to`).
 - **`talk-to-all`** — deliver one message to **every** matching session in a single shot. Filter by name, status, or hero. This is the killer feature: one command, N agents.
-- **`talk-permit`** — gate inbound cross-session messages: show or set `crossSessionInbound` (`accept` | `hold` | `refuse` | `unset`) in `~/.claude/settings.json`, so a session controls whether — and how — other sessions can reach it.
+- **`talk-permit`** — gate inbound cross-session messages: show or set `crossSessionInbound` (`accept` | `hold` | `refuse` | `unset`) in `~/.claude/settings.json`, so a session controls whether — and how — other sessions can reach it. Browsing also resolves the **effective** value the way Claude Code does: managed (organization) → `--settings` → user, with repository settings allowed only to tighten. Both the deciding source and any override are printed, so a user value that a repo or managed policy overrides is never mistaken for the live gate.
 - **`sessions --waiting` / `approve`** — see which sessions are waiting, then approve a permission prompt in a use-code-cli PTY job (blind keystrokes; see the limitation below).
 
 ## Usage
@@ -28,6 +28,10 @@ use-code-cli talk [target] "message" [--one-way] [--in-reply-to <msg_id>]
 ```
 
 `target` is a session name, pid, or sessionId; omit it when exactly one other session is active.
+
+### Sender attribution
+
+Messages carry the sender's real identity, resolved automatically: `from` is the sending session's `uds:` socket address, `from-session` its session id, and `from-name` its display name. Claude Code exports the socket and id to tool subprocesses (`CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_SESSION_ID`); the name comes from the live session and is the same label the reply instruction uses. Attribution is for display and reply routing only — receivers authenticate the connection with kernel credentials, never the payload. `from-mode` is deliberately omitted because this CLI cannot attest a permission class truthfully.
 
 ### Reply instructions
 
