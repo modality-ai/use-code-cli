@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GET, POST } from "../route";
-import { registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
+import { DELETE, GET, POST } from "../route";
+import { getTunnelStatus, registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
 
 // Keep the two-probe retry deterministic and fast in route tests.
 const ORIGINAL_PROBE_DELAY = process.env.TUNNEL_PROBE_DELAY_MS;
@@ -28,6 +28,7 @@ beforeEach(async () => {
   // checkCloudflared spawns its binary to report a version; a nonexistent bin
   // keeps that out of the test without depending on what is installed here.
   process.env.CLOUDFLARED_BIN = "/nonexistent-cloudflared-for-tests";
+  delete process.env.TUNNEL_HOST_NAME;
   registerLocalServer({ hostname: "127.0.0.1", port: 3000 });
   // Reset module state (tunnelUrl, manualStop): another test file exercising
   // the tunnel lib with the real $HOME can leave a live URL in memory, which
@@ -38,6 +39,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await stopTunnel();
+  delete process.env.TUNNEL_HOST_NAME;
   registerLocalServer(null);
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
@@ -45,6 +47,66 @@ afterEach(async () => {
   else process.env.CLOUDFLARED_BIN = originalBin;
   rmSync(tmpHome, { recursive: true, force: true });
 });
+
+function fakeProc(pid: number) {
+  return {
+    pid,
+    exitCode: null as number | null,
+    exited: new Promise<number>(() => {}),
+    kill: () => true,
+    unref: () => {},
+  };
+}
+
+function createCert(home: string) {
+  mkdirSync(join(home, ".cloudflared"), { recursive: true });
+  writeFileSync(join(home, ".cloudflared", "cert.pem"), "test cert");
+}
+
+function quickDeps() {
+  const spawnCalls: string[][] = [];
+  const proc = fakeProc(12345);
+  const url = `https://api-${Date.now()}.trycloudflare.com`;
+  const deps: any = {
+    spawn: (args: string[], opts: { stdout?: number }) => {
+      spawnCalls.push(args);
+      if (typeof opts.stdout === "number") writeSync(opts.stdout, `your url is ${url}\n`);
+      return proc;
+    },
+    which: () => "/fake/cloudflared",
+    tailIntervalMs: 1,
+    setInterval: (fn: () => void) => { fn(); return 0; },
+    execFileSync: () => "cloudflared",
+    kill: () => true,
+  };
+  return { deps, spawnCalls, url };
+}
+
+function namedDeps() {
+  const commands: string[][] = [];
+  const spawnCalls: string[][] = [];
+  const proc = fakeProc(22345);
+  const deps: any = {
+    spawn: (args: string[], opts: { stdout?: number }) => {
+      spawnCalls.push(args);
+      if (typeof opts.stdout === "number") writeSync(opts.stdout, "Registered tunnel connection\n");
+      return proc;
+    },
+    spawnSync: (_bin: string, args: string[]) => {
+      commands.push(args);
+      if (args[1] === "list") return { status: 0, stdout: "[]", stderr: "" };
+      if (args[1] === "create") return { status: 0, stdout: '{"id":"tid-api"}', stderr: "" };
+      if (args[1] === "route") return { status: 0, stdout: "Created DNS record", stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    which: () => "/fake/cloudflared",
+    tailIntervalMs: 1,
+    setInterval: (fn: () => void) => { fn(); return 0; },
+    execFileSync: () => "",
+    kill: () => true,
+  };
+  return { deps, commands, spawnCalls };
+}
 
 describe("GET /my/api/tunnel", () => {
   it("passes getTunnelStatus()'s guarded lastAliveAt through — a fresh persisted marker with no running tunnel reads as null", async () => {
@@ -97,6 +159,91 @@ describe("GET /my/api/tunnel", () => {
     const res = await GET(new Request("http://localhost/my/api/tunnel"));
     expect((await res.json()).tunnelError).toContain("rate-limiting new quick tunnels");
   });
+
+  it("redacts tokens from the GET stream body while keeping the hostname", async () => {
+    delete process.env.TUNNEL_HOST_NAME;
+    const proc = {
+      pid: 12346,
+      exitCode: null as number | null,
+      exited: new Promise<number>(() => {}),
+      kill: () => true,
+      unref: () => {},
+    };
+    const deps = {
+      spawn: (_args: unknown[], opts: { stdout?: number }) => {
+        if (typeof opts.stdout === "number") {
+          writeSync(
+            opts.stdout,
+            "TUNNEL_TOKEN=streamsecret Authorization: Bearer bearer-secret https://app.example.com\n",
+          );
+        }
+        return proc;
+      },
+      which: () => "/fake/cloudflared",
+      tailIntervalMs: 1,
+      setInterval: (fn: () => void) => { fn(); return 0; },
+      execFileSync: () => "cloudflared",
+    };
+    const started = await startTunnel(deps as any, { forceNew: true });
+    expect(started).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const controller = new AbortController();
+    const res = await GET(new Request(`http://localhost/my/api/tunnel?stream=${started!.id}`, {
+      signal: controller.signal,
+    }));
+    const reader = res.body!.getReader();
+    const chunk = new TextDecoder().decode((await reader.read()).value);
+    controller.abort();
+
+    expect(chunk).not.toContain("streamsecret");
+    expect(chunk).not.toContain("bearer-secret");
+    expect(chunk).toContain("https://app.example.com");
+  });
+
+  it("includes non-secret named fields and redacts token-shaped values", async () => {
+    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    createCert(tmpHome);
+    mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
+    writeFileSync(
+      join(tmpHome, ".use-code-cli", "tunnel.json"),
+      JSON.stringify({ url: "https://app.example.com", tunnelId: "TUNNEL_TOKEN=supersecret" }),
+      "utf8",
+    );
+
+    const res = await GET(new Request("http://localhost/my/api/tunnel"));
+    const text = await res.text();
+    const d = JSON.parse(text);
+    expect(d.mode).toBe("named");
+    expect(d.hostname).toBe("app.example.com");
+    expect(d.tunnelName).toBe("ucc-app-example-com");
+    expect(d.tunnelId).toContain("<redacted>");
+    expect(d.hasCert).toBe(true);
+    expect(d.configPath).toBe(join(tmpHome, ".use-code-cli", "tunnel-3000.yml"));
+    expect(Object.hasOwn(d, "tunnelError")).toBe(true);
+    expect(Object.hasOwn(d, "lastAliveAt")).toBe(true);
+    expect(Object.hasOwn(d, "tunnelAlive")).toBe(true);
+
+    // Never leak a token shape through any field, including the new ones.
+    expect(text).not.toContain("supersecret");
+    expect(text).not.toMatch(/TUNNEL_TOKEN=(?!<redacted>)/);
+    expect(text).not.toMatch(/Bearer\s+[A-Za-z0-9._-]{8,}/);
+  });
+
+  it("hides a persisted tunnelId that belongs to a different hostname", async () => {
+    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
+    writeFileSync(
+      join(tmpHome, ".use-code-cli", "tunnel.json"),
+      JSON.stringify({ url: "https://old.example.com", tunnelId: "tid-old" }),
+      "utf8",
+    );
+
+    const res = await GET(new Request("http://localhost/my/api/tunnel"));
+    const d = await res.json();
+    expect(d.mode).toBe("named");
+    expect(d.tunnelId).toBeNull();
+  });
 });
 
 describe("POST /my/api/tunnel", () => {
@@ -125,5 +272,146 @@ describe("POST /my/api/tunnel", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("keeps an empty-body POST on the quick path with the unchanged response shape", async () => {
+    const { deps, spawnCalls } = quickDeps();
+    const res = await POST(new Request("http://localhost/my/api/tunnel", { method: "POST" }), deps);
+    const d = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(d.success).toBe(true);
+    expect(d.reused).toBe(false);
+    expect(Object.keys(d).sort()).toEqual([
+      "projectUrl", "reused", "sessionId", "success", "tunnelError", "url",
+    ]);
+    expect(spawnCalls[0]).toContain("--url");
+    await stopTunnel(deps);
+  });
+
+  it("launches named mode from the env hostname and ignores any body hostname", async () => {
+    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    createCert(tmpHome);
+    const { deps, commands, spawnCalls } = namedDeps();
+
+    const res = await POST(
+      new Request("http://localhost/my/api/tunnel", {
+        method: "POST",
+        body: JSON.stringify({ mode: "named", hostname: "evil.example.net" }),
+      }),
+      deps,
+    );
+    const d = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(d.success).toBe(true);
+    expect(d.reused).toBe(false);
+    expect(d.mode).toBe("named");
+    expect(d.hostname).toBe("app.example.com");
+    expect(d.tunnelName).toBe("ucc-app-example-com");
+    expect(d.hasCert).toBe(true);
+    expect(d.configPath).toBe(join(tmpHome, ".use-code-cli", "tunnel-3000.yml"));
+    expect(commands.map((args) => args[1])).toEqual(["list", "create", "route"]);
+    expect(spawnCalls[0]).toEqual([
+      "/nonexistent-cloudflared-for-tests",
+      "tunnel",
+      "--config",
+      d.configPath,
+      "run",
+    ]);
+    await stopTunnel(deps);
+  });
+
+  it("returns 409 when named mode is requested while a tunnel runs", async () => {
+    const quick = quickDeps();
+    expect(await startTunnel(quick.deps, { forceNew: true })).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(getTunnelStatus().isTunnelAlive).toBe(true);
+
+    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    const named = namedDeps();
+    const res = await POST(
+      new Request("http://localhost/my/api/tunnel", {
+        method: "POST",
+        body: JSON.stringify({ mode: "named" }),
+      }),
+      named.deps,
+    );
+    const d = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(d.success).toBe(false);
+    expect(d.error).toContain("Unlink");
+    expect(named.spawnCalls).toHaveLength(0);
+    expect(named.commands).toHaveLength(0);
+    await stopTunnel(quick.deps);
+  });
+
+  it("returns 400 with the validator reason and no spawn for a malformed env hostname", async () => {
+    process.env.TUNNEL_HOST_NAME = "not a host!";
+    const named = namedDeps();
+
+    const res = await POST(
+      new Request("http://localhost/my/api/tunnel", {
+        method: "POST",
+        body: JSON.stringify({ mode: "named" }),
+      }),
+      named.deps,
+    );
+    const d = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(d.success).toBe(false);
+    expect(d.error).toContain("whitespace");
+    expect(named.spawnCalls).toHaveLength(0);
+    expect(named.commands).toHaveLength(0);
+  });
+
+  it("surfaces a redacted pre-flight failure as the existing error field", async () => {
+    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    createCert(tmpHome);
+    const named = namedDeps();
+    named.deps.spawnSync = (_bin: string, args: string[]) => {
+      named.commands.push(args);
+      if (args[1] === "list") return { status: 0, stdout: "[]", stderr: "" };
+      if (args[1] === "create") return { status: 0, stdout: '{"id":"tid-api"}', stderr: "" };
+      return {
+        status: 1,
+        stdout: "",
+        stderr: "TUNNEL_TOKEN=supersecret route dns failed: permission denied",
+      };
+    };
+
+    const res = await POST(
+      new Request("http://localhost/my/api/tunnel", {
+        method: "POST",
+        body: JSON.stringify({ mode: "named" }),
+      }),
+      named.deps,
+    );
+    const text = await res.text();
+
+    expect(res.status).toBe(500);
+    expect(JSON.parse(text).error).toContain("route dns failed");
+    expect(text).not.toContain("supersecret");
+    expect(named.spawnCalls).toHaveLength(0);
+  });
+});
+
+describe("DELETE /my/api/tunnel", () => {
+  it("stops the tunnel and clears runtime state while keeping a successful surface", async () => {
+    const quick = quickDeps();
+    expect(await startTunnel(quick.deps, { forceNew: true })).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(getTunnelStatus().isTunnelAlive).toBe(true);
+
+    const res = await DELETE(
+      new Request("http://localhost/my/api/tunnel", { method: "DELETE" }),
+      quick.deps,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    expect(getTunnelStatus().tunnelUrl).toBeNull();
+    expect(getTunnelStatus().isTunnelAlive).toBe(false);
   });
 });

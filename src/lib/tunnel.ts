@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   readFileSync,
   writeFileSync,
@@ -12,15 +12,31 @@ import {
   statSync,
 } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { useCodeCliDir } from "./state-paths";
 import scheduler from "../scripts/scheduler-second/auto-connect";
 import { startScheduler as startCronScheduler } from "../runner/scheduler";
 import { TUNNEL_ALIVE_GRACE_MS } from "../config/constants";
+import {
+  applyListResult,
+  classifyRouteDnsResult,
+  generateTunnelConfig,
+  hasTunnelCredentials,
+  isSafeTunnelId,
+  localTunnelCredentialsPath,
+  namedProcessSignature,
+  resolveNamedSpec,
+  resolveTunnelCollision,
+  resolveTunnelMode,
+  type NamedTunnelSpec,
+} from "./tunnel-named";
+import { redactTunnelText } from "./tunnel-redact";
 const watchdogAction = scheduler.watchdogAction;
 
 function tunnelStateDir(): string {
-  return join(process.env.HOME || homedir(), ".use-code-cli");
+  // Shared with tunnel-named.ts, whose config path/process signature must
+  // resolve to the same directory or adoption can never match.
+  return useCodeCliDir();
 }
 function tunnelStateFile(): string {
   return join(tunnelStateDir(), "tunnel.json");
@@ -35,9 +51,7 @@ function tunnelLogFile(): string {
 // otherwise be picked up as a live tunnel and resurrect tunnel.json. Keep the
 // subdomain readable, mangle the domain so TRYCLOUDFLARE_URL_RE cannot match.
 export function redactTunnelUrl(text: string): string {
-  // Case-insensitive to match TRYCLOUDFLARE_URL_RE exactly: an uppercase URL
-  // in a diagnostic must be mangled too, or the extractor still finds it.
-  return text.replace(/\.trycloudflare\.com/gi, ".trycloudflare<redacted>");
+  return redactTunnelText(text);
 }
 
 /** Append one timestamped, pid-attributed diagnostics line to tunnel.log.
@@ -56,6 +70,7 @@ function tunnelEvent(message: string, logFile: string = tunnelLogFile()): void {
 
 const PROBE_TIMEOUT_MS = 3_000;
 const PROBE_RETRY_DELAY_MS = 5_000;
+const CLOUDFLARED_COMMAND_TIMEOUT_MS = 30_000;
 const fallbackInstanceId = randomUUID();
 
 /** Deterministic test seam; production defaults to probes 5s apart. */
@@ -135,6 +150,8 @@ export interface PersistedTunnelState {
   owner?: TunnelOwner;
   /** Set by the periodic probe when the URL stopped answering; never reused blindly. */
   stale?: boolean;
+  /** Named-mode tunnel id, so a restart can skip list/create. */
+  tunnelId?: string;
 }
 
 interface TunnelSession {
@@ -162,7 +179,13 @@ export function extractTunnelUrl(chunk: string): string | null {
   return m ? m[0] : null;
 }
 
-export type ProvisioningFailureKind = "rate-limited" | "rejected" | "unreachable";
+export type ProvisioningFailureKind =
+  | "rate-limited"
+  | "rejected"
+  | "unreachable"
+  | "invalid-credentials"
+  | "missing-credentials"
+  | "config-invalid";
 
 export interface ProvisioningFailure {
   kind: ProvisioningFailureKind;
@@ -176,7 +199,41 @@ export interface ProvisioningFailure {
  * 200-in-flight-request limit of an already-running tunnel; the wording must
  * not send the reader looking for a traffic spike on their own server.
  */
+function lineMatching(chunk: string, pattern: RegExp): string {
+  const line = chunk.split("\n").find((entry) => pattern.test(entry)) ?? "";
+  return redactTunnelUrl(line.trim()).slice(0, 300);
+}
+
 export function classifyProvisioningFailure(chunk: string): ProvisioningFailure | null {
+  // Named-mode pre-flight/spawn failures. Classified before quick parsing so a
+  // bad credential/config never masquerades as a transient provisioning error.
+  if (/\binvalid tunnel secret\b|\bunauthorized\b/i.test(chunk)) {
+    const detail = lineMatching(chunk, /invalid tunnel secret|unauthorized/i);
+    return {
+      kind: "invalid-credentials",
+      message: `Cloudflare rejected the tunnel credentials.${detail ? ` ${detail}` : ""}`,
+    };
+  }
+  if (
+    /(?:credentials?[\s-]*file|credentials?)[^\n]*(?:not found|no such file|does not exist|missing)/i.test(chunk) ||
+    /no credentials file/i.test(chunk)
+  ) {
+    const detail = lineMatching(chunk, /credentials?[\s-]*file|credentials?/i);
+    return {
+      kind: "missing-credentials",
+      message: `cloudflared could not find the tunnel credentials file.${detail ? ` ${detail}` : ""}`,
+    };
+  }
+  if (
+    /(?:failed to (?:parse|unmarshal|load|read)[^\n]*config|invalid (?:tunnel )?config|error (?:parsing|loading)[^\n]*config|yaml: )/i.test(chunk)
+  ) {
+    const detail = lineMatching(chunk, /config|yaml:/i);
+    return {
+      kind: "config-invalid",
+      message: `cloudflared could not load the tunnel config.${detail ? ` ${detail}` : ""}`,
+    };
+  }
+
   const statusLine = chunk.match(/quick tunnel provisioning failed with status (\d+)(?::\s*([^\n]*))?/i);
   if (statusLine) {
     const status = Number.parseInt(statusLine[1] ?? "", 10);
@@ -251,11 +308,20 @@ const MAX_RECONNECT_ATTEMPTS = scheduler.MAX_RECONNECT_ATTEMPTS;
 // When the current launch started (0 = none). A process that stays alive but
 // never produces a URL is hung: the watchdog kills and relaunches it after
 // this deadline instead of waiting forever.
-const LAUNCH_URL_TIMEOUT_MS = scheduler.LAUNCH_URL_TIMEOUT_MS;
+let launchUrlTimeoutMs = scheduler.LAUNCH_URL_TIMEOUT_MS;
+
+/** Test seam so the hung-launch watchdog can be exercised without 60s waits. */
+export function setLaunchTimeoutForTests(ms: number | undefined): void {
+  launchUrlTimeoutMs = ms ?? scheduler.LAUNCH_URL_TIMEOUT_MS;
+}
+
+export function runWatchdogTickForTests(): void {
+  runWatchdogTick();
+}
 let lastLaunchAt = 0;
 
 /** The canonical persisted state for a tunnel this instance runs or adopts. */
-function writeCurrentState(url: string, deps?: TunnelDeps) {
+function writeCurrentState(url: string, deps?: TunnelDeps, tunnelId?: string) {
   tunnelEvent(`persisting tunnel.json (url ${url}, port ${localServer?.port ?? "unknown"}, autoReconnect ${autoReconnectEnabled})`);
   writePersistedState({
     url,
@@ -265,6 +331,7 @@ function writeCurrentState(url: string, deps?: TunnelDeps) {
     port: typeof localServer?.port === "number" ? String(localServer.port) : undefined,
     owner: currentOwner(deps),
     lastAliveAt: new Date().toISOString(),
+    tunnelId,
   });
 }
 
@@ -368,12 +435,12 @@ function runWatchdogTick() {
       return;
     }
     reconnectPending = false;
-    void launchTunnel().catch(() => {});
+    void launchTunnel(supervisorDeps).catch(() => {});
     return;
   }
     const launchTimedOut =
       !tunnelUrl && isTunnelAlive() && lastLaunchAt > 0 &&
-      Date.now() - lastLaunchAt > LAUNCH_URL_TIMEOUT_MS;
+      Date.now() - lastLaunchAt > launchUrlTimeoutMs;
     const action = watchdogAction({
       manualStop,
       processAlive: isTunnelAlive(),
@@ -388,14 +455,14 @@ function runWatchdogTick() {
     else if (action === "relaunch") {
       if (launchTimedOut) {
         tunnelEvent(
-          `watchdog: launch produced no URL within ${LAUNCH_URL_TIMEOUT_MS / 1000}s — ` +
+          `watchdog: launch produced no URL within ${launchUrlTimeoutMs / 1000}s — ` +
           `killing the hung process and relaunching (attempt ${reconnectAttempts + 1}/${MAX_RECONNECT_ATTEMPTS})`,
         );
         if (activeProc && activeProc.exitCode === null) {
           try { activeProc.kill(); } catch {}
         }
         reconnectAttempts += 1;
-        void launchTunnel().catch(() => {});
+        void launchTunnel(supervisorDeps).catch(() => {});
       } else {
         void (async () => {
           const url = tunnelUrl ?? readPersistedState()?.url ?? null;
@@ -443,11 +510,12 @@ export function readPersistedState(): PersistedTunnelState | null {
         }
         : undefined,
       stale: typeof v.stale === "boolean" ? v.stale : undefined,
+      tunnelId: typeof v.tunnelId === "string" ? v.tunnelId : undefined,
     };
   } catch { return null; }
 }
 
-function writePersistedUrl(url: string, deps?: TunnelDeps) {
+function writePersistedUrl(url: string, deps?: TunnelDeps, tunnelId?: string) {
   // Serialize with the other persisted-state writers (touch/reconcile) so a
   // write for a newer URL can't be clobbered by an in-flight reconcile of an
   // older one.
@@ -462,7 +530,7 @@ function writePersistedUrl(url: string, deps?: TunnelDeps) {
       );
       return;
     }
-    writeCurrentState(url, deps);
+    writeCurrentState(url, deps, tunnelId);
   });
 }
 export function writePersistedState(state: PersistedTunnelState) {
@@ -520,11 +588,15 @@ export function shouldReplacePersistedUrl(existing: PersistedTunnelState | null,
   return !isRecentlyAlive(existing.lastAliveAt);
 }
 
-// Only trycloudflare quick-tunnel URLs are ever persisted; anything else in
-// the state file is corrupt or tampered and must not be probed (that would
-// make the server fetch an arbitrary host). Must be *exactly* a trycloudflare
-// URL — no path, no extra text.
-function isPersistableTunnelUrl(url: string): boolean {
+// A persisted URL may only be probed when it is a known-safe shape. In quick
+// mode that is *exactly* a trycloudflare URL; in named mode it is *exactly*
+// https:// plus the validated TUNNEL_HOST_NAME. Anything else in the state file
+// is corrupt or tampered and must not be probed (that would make the server
+// fetch an arbitrary host). No path, port, query, userinfo, or trailing slash.
+export function isPersistableTunnelUrl(url: string): boolean {
+  const resolved = resolveTunnelMode();
+  if (resolved.mode === "named") return url === `https://${resolved.hostname}`;
+  if (resolved.mode === "named-error") return false;
   const m = url.match(TRYCLOUDFLARE_URL_RE);
   return !!m && m[0] === url;
 }
@@ -563,6 +635,7 @@ async function reconcilePersistedUrl(
         port: base?.port,
         owner: currentOwner(deps),
         lastAliveAt: new Date().toISOString(),
+        tunnelId: base?.tunnelId,
       });
     });
     return { alive: true, removed: false };
@@ -644,6 +717,19 @@ export function isCloudflaredSpawnSignature(cmd: string): boolean {
   return cmd.includes("cloudflared") && LOCAL_TARGET_RE.test(cmd);
 }
 
+/** True for a named launch carrying our stateDir config path. */
+export function isNamedCloudflaredSpawnSignature(
+  cmd: string,
+  stateDir: string = tunnelStateDir(),
+): boolean {
+  if (!cmd.includes("cloudflared")) return false;
+  try {
+    return new RegExp(namedProcessSignature(stateDir)).test(cmd);
+  } catch {
+    return false;
+  }
+}
+
 // Bound the per-session replay history: a late stream connection gets the
 // recent tail only, but memory no longer grows with a long-running tunnel's
 // log.
@@ -717,10 +803,18 @@ export async function killStaleCloudflared(
   try {
     const keep = new Set(keepPids);
     keep.add(process.pid);
-    const out = (deps?.execFileSync ?? execFileSync)("pgrep", ["-f", "cloudflared.*tunnel --url"], { encoding: "utf8" });
-    const candidates = out.split("\n")
+    const outputs: string[] = [];
+    for (const pattern of [
+      "cloudflared.*tunnel --url",
+      "cloudflared.*--config .*tunnel-.*\\.yml",
+    ]) {
+      try {
+        outputs.push((deps?.execFileSync ?? execFileSync)("pgrep", ["-f", pattern], { encoding: "utf8" }));
+      } catch {}
+    }
+    const candidates = [...new Set(outputs.join("\n").split("\n")
       .map((line: string) => Number.parseInt(line.trim(), 10))
-      .filter((pid: number) => Number.isInteger(pid) && pid > 1 && !keep.has(pid));
+      .filter((pid: number) => Number.isInteger(pid) && pid > 1 && !keep.has(pid)))];
 
     // Before any SIGTERM, probe the URL the pid file owns. An answer proves
     // this is a live adopted tunnel, not an orphan to sweep; claiming it also
@@ -738,11 +832,30 @@ export async function killStaleCloudflared(
         recordedPid !== null && candidates.includes(recordedPid) &&
         !hasForeignOwner(state, deps)
       ) {
-        const probe = await isUrlAlive(state.url, deps);
-        if (probe.ok) {
-          tunnelEvent(`launchTunnel: pid-file URL still answers (${probe.detail}) — adopting pid ${recordedPid} and skipping the stale sweep`);
-          adoptPersistedState(state, deps);
-          return { killed: 0, adoptedUrl: state.url };
+        // Named adoption is stricter: the process must carry OUR config path,
+        // not merely be some cloudflared that happens to answer the URL.
+        let signatureOk = true;
+        if (resolveTunnelMode().mode === "named") {
+          let recordedCmd = "";
+          try {
+            recordedCmd = (deps?.execFileSync ?? execFileSync)(
+              "ps", ["-o", "command=", "-p", String(recordedPid)], { encoding: "utf8" },
+            );
+          } catch {}
+          signatureOk = isNamedCloudflaredSpawnSignature(recordedCmd);
+          if (!signatureOk) {
+            tunnelEvent(
+              `launchTunnel: pid ${recordedPid} answers but does not carry our named config signature — not adopting`,
+            );
+          }
+        }
+        if (signatureOk) {
+          const probe = await isUrlAlive(state.url, deps);
+          if (probe.ok) {
+            tunnelEvent(`launchTunnel: pid-file URL still answers (${probe.detail}) — adopting pid ${recordedPid} and skipping the stale sweep`);
+            adoptPersistedState(state, deps);
+            return { killed: 0, adoptedUrl: state.url };
+          }
         }
       }
     }
@@ -757,7 +870,7 @@ export async function killStaleCloudflared(
         if (!m) continue;
         const ppid = Number.parseInt(m[1] ?? "", 10);
         const cmd = m[2] ?? "";
-        if (!isCloudflaredSpawnSignature(cmd)) continue;
+        if (!isCloudflaredSpawnSignature(cmd) && !isNamedCloudflaredSpawnSignature(cmd)) continue;
         if (Number.isInteger(ppid) && ppid > 1) continue;
         try { (deps?.kill ?? process.kill)(pid, "SIGTERM"); killed += 1; } catch {}
         tunnelEvent(`launchTunnel: killed stale untracked cloudflared pid ${pid} (${cmd.trim()})`);
@@ -766,6 +879,11 @@ export async function killStaleCloudflared(
   } catch {}
   return { killed, adoptedUrl: null };
 }
+
+// Keep the most recent supervisor deps so watchdog/backoff relaunches keep
+// using the same spawn/runner seams as the original launch (production passes
+// nothing; tests inject fakes).
+let supervisorDeps: TunnelDeps | undefined;
 
 // Shared by the exit handler and the watchdog so both reconnect paths follow
 // the same backoff schedule with the same guards.
@@ -777,7 +895,7 @@ function scheduleReconnect() {
     setPending: (v: boolean) => { reconnectPending = v; },
     isManualStop: () => manualStop,
     isAutoReconnectEnabled: () => autoReconnectEnabled,
-    launch: () => { void launchTunnel(); },
+    launch: () => { void launchTunnel(supervisorDeps); },
     tunnelEvent,
   });
 }
@@ -801,6 +919,8 @@ export interface TunnelDeps {
   setInterval?: (...args: any[]) => any;
   tailIntervalMs?: number;
   execFileSync?: (...args: any[]) => any;
+  /** Provisioning runner (list/create/route); tests inject a fake. */
+  spawnSync?: (...args: any[]) => any;
   /** Test seam for the retry gap; production keeps PROBE_RETRY_DELAY_MS. */
   probeDelayMs?: number;
   /** Explicit owner for tests/workers; production uses process env or a per-process uuid. */
@@ -809,15 +929,169 @@ export interface TunnelDeps {
   forceNew?: boolean;
 }
 
+interface CloudflaredCommandResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+function runCloudflaredCommand(args: string[], deps?: TunnelDeps): CloudflaredCommandResult {
+  const bin = process.env.CLOUDFLARED_BIN || "cloudflared";
+  try {
+    // spawnSync blocks the whole server event loop, so a wedged cloudflared
+    // call must not be allowed to hang it forever.
+    const result = (deps?.spawnSync ?? spawnSync)(bin, args, {
+      encoding: "utf8",
+      timeout: CLOUDFLARED_COMMAND_TIMEOUT_MS,
+    });
+    return {
+      status: typeof result?.status === "number" ? result.status : 1,
+      stdout: String(result?.stdout ?? ""),
+      stderr: String(result?.stderr ?? result?.error ?? ""),
+    };
+  } catch (error) {
+    return { status: 1, stdout: "", stderr: String(error) };
+  }
+}
+
+function parseCreatedTunnelId(output: string): string | null {
+  const trimmed = output.trim();
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed.id === "string" && parsed.id) return parsed.id;
+  } catch {}
+  const match = trimmed.match(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+  );
+  return match ? match[0] : null;
+}
+
+type NamedPreparation =
+  | { ok: true; tunnelId: string }
+  | { ok: false; error: string };
+
+/**
+ * Pre-flight for named mode: reuse a persisted tunnel+credentials pair, or
+ * list/create and route DNS; then regenerate the config for the CURRENT port.
+ * Any failure is terminal for this launch — never fall back to quick.
+ */
+function prepareNamedTunnel(spec: NamedTunnelSpec, deps?: TunnelDeps): NamedPreparation {
+  const persisted = readPersistedState();
+  let tunnelId: string | null = null;
+  let tunnelReused = false;
+
+  // Only reuse the persisted tunnel for the hostname it was created for: a
+  // changed TUNNEL_HOST_NAME must re-run list/create so the derived name and
+  // DNS route match, instead of silently running the old tunnel.
+  const persistedMatchesHost = persisted?.url === spec.expectedUrl;
+  if (
+    persistedMatchesHost &&
+    persisted?.tunnelId &&
+    isSafeTunnelId(persisted.tunnelId) &&
+    hasTunnelCredentials(persisted.tunnelId)
+  ) {
+    tunnelId = persisted.tunnelId;
+    tunnelReused = true;
+    tunnelEvent(`named preflight: reusing persisted tunnel ${tunnelId} — skipping list/create`);
+  } else {
+    if (!spec.credentials.certReadable) {
+      return {
+        ok: false,
+        error: `missing-credentials: ${spec.credentials.certPath} is missing or unreadable`,
+      };
+    }
+    const listed = runCloudflaredCommand(["tunnel", "list", "--output", "json"], deps);
+    if (listed.status !== 0) {
+      const detail = redactTunnelUrl((listed.stderr || listed.stdout).trim()).slice(0, 300);
+      return { ok: false, error: `cloudflared tunnel list failed${detail ? `: ${detail}` : ""}` };
+    }
+    const parsed = applyListResult(listed.stdout, spec.tunnelName);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+
+    const localCredentials = parsed.found && parsed.tunnelId
+      ? hasTunnelCredentials(parsed.tunnelId)
+      : false;
+    const collision = resolveTunnelCollision(parsed.found, localCredentials);
+    if (collision.action === "CREATE") {
+      const created = runCloudflaredCommand(["tunnel", "create", spec.tunnelName], deps);
+      if (created.status !== 0) {
+        const detail = redactTunnelUrl((created.stderr || created.stdout).trim()).slice(0, 300);
+        return { ok: false, error: `cloudflared tunnel create failed${detail ? `: ${detail}` : ""}` };
+      }
+      tunnelId = parseCreatedTunnelId(created.stdout);
+      if (!tunnelId) {
+        return { ok: false, error: "cloudflared tunnel create did not return a tunnel id" };
+      }
+    } else {
+      tunnelId = parsed.tunnelId;
+      if (!tunnelId) return { ok: false, error: "cloudflared list returned no tunnel id to reuse" };
+      tunnelReused = true;
+      if (collision.message) tunnelEvent(`named preflight: ${collision.message}`);
+    }
+  }
+
+  const port = localServer?.port;
+  if (typeof port !== "number" || !Number.isFinite(port)) {
+    return { ok: false, error: "no registered local server port for the named tunnel config" };
+  }
+
+  if (spec.credentials.certReadable) {
+    const route = runCloudflaredCommand(
+      ["tunnel", "route", "dns", spec.tunnelName, spec.hostname], deps,
+    );
+    const classified = classifyRouteDnsResult(route);
+    if (classified.level === "error") {
+      // An existing tunnel usually already has its DNS record; a transient
+      // route-dns failure must not stop a tunnel that can still serve.
+      if (!tunnelReused) return { ok: false, error: `route dns failed: ${classified.message}` };
+      tunnelEvent(
+        `named preflight: route dns failed while reusing tunnel — continuing (${classified.message})`,
+      );
+    }
+    if (classified.level === "warning") {
+      tunnelEvent(`named preflight: ${classified.message}`);
+    }
+  } else {
+    tunnelEvent("named preflight: cert.pem missing — skipping route-dns (using existing credentials)");
+  }
+
+  const credentialsFile = localTunnelCredentialsPath(tunnelId);
+  const config = generateTunnelConfig({
+    tunnelId,
+    credentialsFile,
+    hostname: spec.hostname,
+    port,
+  });
+  try {
+    mkdirSync(dirname(spec.configPath), { recursive: true });
+    writeFileSync(spec.configPath, config, "utf8");
+  } catch (error) {
+    return {
+      ok: false,
+      error: `could not write tunnel config ${spec.configPath}: ${String(error)}`,
+    };
+  }
+  return { ok: true, tunnelId };
+}
+
 export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult | null> {
+  if (deps) supervisorDeps = deps;
   // An explicit stop can race the watchdog's hung-launch relaunch: spawning
   // after the stop would leave an unadopted orphan cloudflared nobody stops.
   if (manualStop) return null;
+  const mode = resolveTunnelMode();
+  if (mode.mode === "named-error") {
+    // A malformed TUNNEL_HOST_NAME must never spawn, and never fall back to a
+    // surprise quick URL.
+    lastTunnelError = `named-error: ${mode.reason}`;
+    tunnelEvent(`launch aborted: named-error — ${mode.reason}`);
+    return null;
+  }
   const projectUrl = getLocalProjectUrl();
   // CLOUDFLARED_BIN overrides the binary (tests point it at a fake — Bun.which
   // and Bun.spawn do not see a runtime-modified PATH).
   const cloudflaredBin = process.env.CLOUDFLARED_BIN || "cloudflared";
-  const args = [cloudflaredBin, "tunnel", "--url", projectUrl];
+  let args = [cloudflaredBin, "tunnel", "--url", projectUrl];
 
   // Sweep untracked stale processes first, keeping every tracked live proc
   // (the sessions map holds each launch's proc) so the explicit kill below is
@@ -838,6 +1112,32 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   if (activeProc && activeProc.exitCode === null) {
     try { activeProc.kill(); } catch {}
     activeProc = null;
+  }
+
+  let namedSpec: NamedTunnelSpec | null = null;
+  let namedTunnelId: string | null = null;
+  if (mode.mode === "named") {
+    const port = localServer?.port;
+    if (typeof port !== "number" || !Number.isFinite(port)) {
+      lastTunnelError = "named-error: no registered local server port";
+      tunnelEvent("launch aborted: named mode has no local server port");
+      return null;
+    }
+    const resolved = resolveNamedSpec(port, mode);
+    if (resolved.mode !== "named") {
+      lastTunnelError = `named-error: ${resolved.mode === "named-error" ? resolved.reason : "not a named spec"}`;
+      tunnelEvent(`launch aborted: ${lastTunnelError}`);
+      return null;
+    }
+    const prepared = prepareNamedTunnel(resolved, deps);
+    if (!prepared.ok) {
+      lastTunnelError = `named-error: ${prepared.error}`;
+      tunnelEvent(`launch aborted: ${lastTunnelError}`);
+      return null;
+    }
+    namedSpec = resolved;
+    namedTunnelId = prepared.tunnelId;
+    args = [cloudflaredBin, ...resolved.args];
   }
 
   // Bun.spawn fails asynchronously (the 'error' event), so probe the binary
@@ -884,7 +1184,11 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   closeSync(logFd);
   activeProc = proc;
   lastLaunchAt = Date.now();
-  tunnelEvent(`launched cloudflared pid ${proc.pid} → ${projectUrl}`);
+  tunnelEvent(
+    namedSpec
+      ? `launched named cloudflared pid ${proc.pid} → ${namedSpec.configPath}`
+      : `launched cloudflared pid ${proc.pid} → ${projectUrl}`,
+  );
   try { writeFileSync(cloudflaredPidFile(), String(proc.pid)); } catch {}
   const s: TunnelSession = { id, proc, output: [], done: false, exitCode: null, listeners: new Set() };
   pruneSessions();
@@ -939,20 +1243,33 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
             }
           }
           extractWindow = (extractWindow + chunk).slice(-EXTRACT_WINDOW_CHARS);
-          // Prefer this chunk itself: a burst longer than the window could
-          // otherwise carry the URL out of its reach. The window still catches
-          // a URL split across two reads.
-          const m = extractTunnelUrl(chunk) ?? extractTunnelUrl(extractWindow);
-          // manualStop: between stopTunnel's state removal and the exit
-          // event. procExited: the exit path already pruned or re-scheduled
-          // the state. A late tail read of a dead/dying session (its timer
-          // outlives the kill) must not resurrect tunnel.json.
-          if (m && !manualStop && !procExited) {
-            tunnelUrl = m;
-            lastTunnelError = null;
-            autoReconnectEnabled = true;
-            reconnectAttempts = 0;
-            writePersistedUrl(m, deps);
+          // Named readiness is explicit: only cloudflared's registration line
+          // promotes the expected hostname to the live URL. A quick URL found
+          // in named output must never be trusted.
+          if (namedSpec && !manualStop && !procExited) {
+            if (!tunnelUrl && /Registered tunnel connection/i.test(extractWindow)) {
+              tunnelUrl = namedSpec.expectedUrl;
+              lastTunnelError = null;
+              autoReconnectEnabled = true;
+              reconnectAttempts = 0;
+              writePersistedUrl(namedSpec.expectedUrl, deps, namedTunnelId ?? undefined);
+            }
+          } else {
+            // Prefer this chunk itself: a burst longer than the window could
+            // otherwise carry the URL out of its reach. The window still catches
+            // a URL split across two reads.
+            const m = extractTunnelUrl(chunk) ?? extractTunnelUrl(extractWindow);
+            // manualStop: between stopTunnel's state removal and the exit
+            // event. procExited: the exit path already pruned or re-scheduled
+            // the state. A late tail read of a dead/dying session (its timer
+            // outlives the kill) must not resurrect tunnel.json.
+            if (m && !manualStop && !procExited) {
+              tunnelUrl = m;
+              lastTunnelError = null;
+              autoReconnectEnabled = true;
+              reconnectAttempts = 0;
+              writePersistedUrl(m, deps);
+            }
           }
         } finally {
           await fh.close();
@@ -1051,6 +1368,28 @@ async function restoreTunnel(deps?: TunnelDeps): Promise<PersistedTunnelState | 
   if (tunnelUrl) return state;
   const persisted = state?.url ?? null;
   if (!state || !persisted || state.stale || hasForeignOwner(state, deps)) return state;
+  if (resolveTunnelMode().mode === "named") {
+    // Named adoption requires the recorded cloudflared to carry OUR config
+    // path; a matching URL alone could belong to a foreign process.
+    let recordedPid: number | null = null;
+    try {
+      recordedPid = Number.parseInt(
+        (deps?.readFileSync ?? readFileSync)(cloudflaredPidFile(), "utf8").trim(), 10,
+      );
+    } catch {}
+    let recordedCmd = "";
+    if (recordedPid !== null && Number.isInteger(recordedPid) && recordedPid > 1) {
+      try {
+        recordedCmd = (deps?.execFileSync ?? execFileSync)(
+          "ps", ["-o", "command=", "-p", String(recordedPid)], { encoding: "utf8" },
+        );
+      } catch {}
+    }
+    if (!isNamedCloudflaredSpawnSignature(recordedCmd)) {
+      tunnelEvent("restoreTunnel: not adopting named URL — recorded process lacks our config signature");
+      return state;
+    }
+  }
   const { alive } = await reconcilePersistedUrl(persisted, state, deps);
   if (alive) {
     tunnelEvent("recovered persisted tunnel URL from tunnel.json — adopting the still-running tunnel");
@@ -1095,6 +1434,7 @@ export async function stopTunnel(deps?: TunnelDeps) {
   // that gap (a concurrent test or restart flipping it would otherwise land
   // this stop's deletion — and its log lines — on another state dir).
   const pidPath = cloudflaredPidFile();
+  supervisorDeps = undefined;
   const stateFile = tunnelStateFile();
   const logFile = tunnelLogFile();
   tunnelEvent("stopTunnel: explicit stop requested", logFile);
@@ -1149,19 +1489,38 @@ export async function stopTunnel(deps?: TunnelDeps) {
 
 // Server-side bootstrap entry: ensure module loaded and recover any persisted
 // tunnel URL so status is accurate without requiring a web request.
-export async function initTunnel(server?: { hostname?: string; port?: number } | null) {
+export async function initTunnel(
+  server?: { hostname?: string; port?: number } | null,
+  deps?: TunnelDeps,
+) {
   if (server) registerLocalServer(server);
   watchdogDisabled = false;
   scheduler.setWatchdogTick(runWatchdogTick);
   void startCronScheduler();
-  const state = await restoreTunnel();
+  const mode = resolveTunnelMode();
+  if (mode.mode === "named-error") {
+    lastTunnelError = `named-error: ${mode.reason}`;
+    tunnelEvent(`initTunnel: named-error — ${mode.reason}; not spawning`);
+    return;
+  }
+  if (mode.mode === "named") {
+    // Mode B: a configured named host force-connects on every restart; there
+    // is no "connected once" gate. launchTunnel handles adoption (with the
+    // named process signature), pre-flight, config regeneration, and spawn.
+    if (!isTunnelAlive() && !manualStop) {
+      tunnelEvent("initTunnel: named mode configured — connecting automatically");
+      await launchTunnel(deps);
+    }
+    return;
+  }
+  const state = await restoreTunnel(deps);
   // The detached cloudflared often outlives the server — restoreTunnel adopts
   // it when its URL still answers. Only when no URL survived (nothing to
   // adopt) relaunch automatically instead of leaving the tunnel down until a
   // manual click.
   if (state?.active && !tunnelUrl && !isTunnelAlive() && !manualStop) {
     tunnelEvent("initTunnel: nothing to adopt — relaunching the tunnel");
-    await launchTunnel();
+    await launchTunnel(deps);
   }
 }
 

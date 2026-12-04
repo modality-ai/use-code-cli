@@ -16,4 +16,5 @@ describe("HelpPage", () => {
     expect(screen().getByText(/GET \/my\/sessions/i)).toBeTruthy();
     expect(screen().getByText(/GET \/design/i)).toBeTruthy();
   });
+
 });

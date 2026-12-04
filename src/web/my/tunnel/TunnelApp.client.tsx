@@ -1,17 +1,54 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { TUNNEL_BTN, TUNNEL_OUTPUT, TUNNEL_STATUS, TUNNEL_URL, TUNNEL_WARNING, UNLINK_BTN, COPY_BTN } from "./dom-ids";
+import {
+  COPY_BTN,
+  NAMED_TUNNEL_CERT_HINT,
+  NAMED_TUNNEL_CONNECT,
+  NAMED_TUNNEL_ERROR,
+  NAMED_TUNNEL_HINT,
+  NAMED_TUNNEL_HOSTNAME,
+  NAMED_TUNNEL_NAME,
+  NAMED_TUNNEL_SECTION,
+  NAMED_TUNNEL_STATUS,
+  NAMED_TUNNEL_UNLINK,
+  TUNNEL_BTN,
+  TUNNEL_MODE_BADGE,
+  TUNNEL_OUTPUT,
+  TUNNEL_STATUS,
+  TUNNEL_URL,
+  TUNNEL_WARNING,
+  UNLINK_BTN,
+} from "./dom-ids";
 
 export interface TunnelPageProps {
   url?: string | null;
   pollMs?: number;
 }
 
+type NamedError = { status: number; message: string } | null;
+type TunnelMode = "quick" | "named" | "named-error" | "none" | "unknown";
+
+function readText(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function readBool(value: unknown): boolean {
+  return value === true;
+}
+
 export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) {
   const [hasUrl, setHasUrl] = useState<boolean>(!!url);
   const [lastAliveAt, setLastAliveAt] = useState<string | null>(null);
+  const [mode, setMode] = useState<TunnelMode>("unknown");
+  const [namedHostname, setNamedHostname] = useState<string | null>(null);
+  const [namedTunnelName, setNamedTunnelName] = useState<string | null>(null);
+  const [hasCert, setHasCert] = useState<boolean>(false);
+  const [namedError, setNamedError] = useState<NamedError>(null);
+  const [namedBusy, setNamedBusy] = useState<boolean>(false);
+  const [tunnelAlive, setTunnelAlive] = useState<boolean>(false);
   const redirectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   function updateActionButtons(u: boolean) {
     setHasUrl(u);
     const createBtn = document.getElementById(TUNNEL_BTN) as HTMLButtonElement | null;
@@ -30,6 +67,50 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
     const el = document.getElementById(TUNNEL_OUTPUT);
     if (el) { el.textContent += text; el.scrollTop = el.scrollHeight; }
   }
+  function applyStatusData(d: any) {
+    const nextMode = readText(d?.mode);
+    if (nextMode === "quick" || nextMode === "named" || nextMode === "named-error" || nextMode === "none") {
+      setMode(nextMode);
+    }
+    setNamedHostname(readText(d?.hostname));
+    setNamedTunnelName(readText(d?.tunnelName));
+    setHasCert(readBool(d?.hasCert));
+    setTunnelAlive(readBool(d?.tunnelAlive));
+    if (typeof d?.lastAliveAt === "string") setLastAliveAt(d.lastAliveAt);
+    else setLastAliveAt(null);
+    if (d?.url) setUrlSection(d.url);
+    else setUrlSection(null);
+    const apiError = readText(d?.tunnelError) ?? readText(d?.error);
+    if (nextMode === "named-error") {
+      setNamedError(apiError ? { status: 400, message: apiError } : null);
+    } else if (nextMode === "named") {
+      setNamedError((prev) => {
+        if (prev?.status === 409) return prev;
+        // A valid hostname can still fail pre-flight (credentials, route dns);
+        // surface that launch error instead of showing an unexplained "Idle".
+        if (apiError && !d?.url) return { status: 500, message: apiError };
+        return null;
+      });
+    }
+  }
+  function streamSession(sessionId: string, onChunk?: (chunk: string) => void) {
+    return fetch("/my/api/tunnel?stream=" + encodeURIComponent(sessionId))
+      .then(async (res) => {
+        if (!res.body) return;
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        while (true) {
+          const x = await reader.read();
+          if (x.done) break;
+          if (x.value) {
+            const chunk = dec.decode(x.value, { stream: true });
+            appendOutput(chunk);
+            onChunk?.(chunk);
+          }
+        }
+      })
+      .catch((e) => appendOutput("\nStream error: " + String(e) + "\n"));
+  }
   async function createAndLink() {
     const btn = document.getElementById(TUNNEL_BTN) as HTMLButtonElement | null;
     const out = document.getElementById(TUNNEL_OUTPUT);
@@ -41,23 +122,10 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       const d = await r.json();
       if (!d.success || !d.sessionId) { appendOutput("Failed to start: " + (d.error || "unknown") + "\n"); return; }
       if (d.url) setUrlSection(d.url);
-      fetch("/my/api/tunnel?stream=" + encodeURIComponent(d.sessionId))
-        .then(async (res) => {
-          if (!res.body) return;
-          const reader = res.body.getReader();
-          const dec = new TextDecoder();
-          while (true) {
-            const x = await reader.read();
-            if (x.done) break;
-            if (x.value) {
-              const chunk = dec.decode(x.value, { stream: true });
-              appendOutput(chunk);
-              const m = chunk.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-              if (m) setUrlSection(m[0]);
-            }
-          }
-        })
-        .catch((e) => appendOutput("\nStream error: " + String(e) + "\n"));
+      void streamSession(d.sessionId, (chunk) => {
+        const m = chunk.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+        if (m) setUrlSection(m[0]);
+      });
     } catch (e) {
       appendOutput("\nError: " + String(e) + "\n");
     } finally {
@@ -66,18 +134,51 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       if (b) b.disabled = !!currentUrl && currentUrl !== "—";
     }
   }
-  async function unlink() {
+  async function connectNamed() {
+    const out = document.getElementById(TUNNEL_OUTPUT);
+    if (out) out.textContent = "";
+    setNamedBusy(true);
+    setNamedError(null);
+    appendOutput("Connecting named tunnel...\n");
+    try {
+      const r = await fetch("/my/api/tunnel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "named" }),
+      });
+      const d = await r.json();
+      if (!r.ok || !d.success) {
+        const message = readText(d?.error) ?? readText(d?.tunnelError) ?? "unknown";
+        setNamedError({ status: r.status, message });
+        appendOutput("Failed to connect named tunnel: " + message + "\n");
+        return;
+      }
+      applyStatusData(d);
+      if (d.url) setUrlSection(d.url);
+      if (d.sessionId) void streamSession(d.sessionId);
+    } catch (e) {
+      setNamedError({ status: 0, message: String(e) });
+      appendOutput("\nError: " + String(e) + "\n");
+    } finally {
+      setNamedBusy(false);
+    }
+  }
+  async function unlinkTunnel() {
     const btn = document.getElementById(UNLINK_BTN) as HTMLButtonElement | null;
     if (btn) btn.disabled = true;
+    setNamedBusy(true);
+    setNamedError(null);
     try {
       await fetch("/my/api/tunnel", { method: "DELETE" });
       setUrlSection(null);
+      setTunnelAlive(false);
       const out = document.getElementById(TUNNEL_OUTPUT);
       if (out) out.textContent = "";
       appendOutput("Unlinked.\n");
     } catch (e) {
       appendOutput("\nUnlink error: " + String(e) + "\n");
     } finally {
+      setNamedBusy(false);
       const b = document.getElementById(UNLINK_BTN) as HTMLButtonElement | null;
       if (b) b.disabled = false;
     }
@@ -131,10 +232,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
             redirectTimer.current = undefined;
           }
           if (statusEl) statusEl.textContent = d.success ? "cloudflared: " + (d.version || "ready") : "cloudflared not found — install first";
-          if (d.url) setUrlSection(d.url);
-          else setUrlSection(null);
-          if (typeof d.lastAliveAt === "string") setLastAliveAt(d.lastAliveAt);
-          else setLastAliveAt(null);
+          applyStatusData(d);
         })
         .catch((e) => { if (statusEl) statusEl.textContent = "status error: " + String(e); });
     }
@@ -146,6 +244,14 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       clearTimeout(redirectTimer.current);
     };
   }, []);
+
+  const namedConfigured = mode === "named";
+  // Named mode never falls back to a Quick Tunnel, so the quick action must not
+  // be offered while it is configured (or misconfigured).
+  const quickAllowed = mode === "quick" || mode === "unknown";
+  const modeBadge = !hasUrl ? "None" : mode === "named" ? "Named" : "Quick";
+  const showNamedConnect = namedConfigured && !hasUrl && !tunnelAlive;
+  const showNamedUnlink = namedConfigured && hasUrl;
 
   return (
     <div className="max-w-3xl mx-auto my-6 p-4">
@@ -160,16 +266,67 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       <p>Install cloudflared with Homebrew:</p>
       <pre className="bg-surface border border-border rounded-sm p-3 text-accent-collaboration font-bold">brew install cloudflared</pre>
       <p>Status: <span id={TUNNEL_STATUS}>checking…</span></p>
-      <h2>2. Create tunnel &amp; link to this project web url</h2>
-      <p>One click creates the tunnel and links it to this project web url.</p>
-      {!hasUrl && <p id={TUNNEL_WARNING} className="text-xs text-text-muted mb-1">Creating a new tunnel changes the URL — Quick Tunnel cannot keep the current hostname.</p>}
-      <button id={TUNNEL_BTN} onClick={createAndLink} disabled={hasUrl} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Create &amp; Link tunnel</button>
+      {quickAllowed && (
+        <>
+          <h2>2. Create tunnel &amp; link to this project web url</h2>
+          <p>One click creates the tunnel and links it to this project web url.</p>
+          {!hasUrl && <p id={TUNNEL_WARNING} className="text-xs text-text-muted mb-1">Creating a new tunnel changes the URL — Quick Tunnel cannot keep the current hostname.</p>}
+          <button id={TUNNEL_BTN} onClick={createAndLink} disabled={hasUrl} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Create &amp; Link tunnel</button>
+        </>
+      )}
+
+      <section id={NAMED_TUNNEL_SECTION} className="mt-6 border border-border rounded-sm p-4 bg-surface">
+        <h2 className="mt-0">Named Tunnel</h2>
+        <p className="text-sm text-text-muted mb-3">Read-only configuration from <code>.env</code>. The hostname is not editable here.</p>
+        {namedConfigured ? (
+          <>
+            <div className="text-sm mb-1">Hostname <span id={NAMED_TUNNEL_HOSTNAME} className="font-code">{namedHostname ?? "—"}</span> <span className="text-text-muted">(from TUNNEL_HOST_NAME)</span></div>
+            <div className="text-sm mb-3">Tunnel <span id={NAMED_TUNNEL_NAME} className="font-code">{namedTunnelName ?? "—"}</span> <span className="text-text-muted">(auto)</span></div>
+            <p id={NAMED_TUNNEL_STATUS} className="text-xs text-text-muted mb-2">{hasUrl ? "Connected" : tunnelAlive ? "Connecting…" : "Idle"}</p>
+            {!hasCert && !hasUrl && (
+              <p id={NAMED_TUNNEL_CERT_HINT} className="text-xs text-text-muted mb-2">
+                One-time setup: run <code>cloudflared tunnel login</code> (in a session you can type <code>! cloudflared tunnel login</code>). This UI does not run it for you.
+              </p>
+            )}
+            {namedError && (
+              <p id={NAMED_TUNNEL_ERROR} role="alert" className="text-xs text-orange mb-2">
+                {namedError.status === 409
+                  ? `Already running: ${namedError.message}`
+                  : namedError.status === 400
+                    ? `Configuration problem: ${namedError.message}`
+                    : namedError.status === 500
+                      ? `Tunnel error: ${namedError.message}`
+                      : `Error: ${namedError.message}`}
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              {showNamedConnect && (
+                <button id={NAMED_TUNNEL_CONNECT} onClick={connectNamed} disabled={namedBusy} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Connect</button>
+              )}
+              {showNamedUnlink && (
+                <button id={NAMED_TUNNEL_UNLINK} onClick={unlinkTunnel} disabled={namedBusy} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
+              )}
+            </div>
+          </>
+        ) : mode === "named-error" ? (
+          <>
+            <p id={NAMED_TUNNEL_HINT} className="text-sm text-text-muted mb-2">Named tunnel configuration needs attention. Fix <code>TUNNEL_HOST_NAME</code> in <code>.env</code>, then refresh.</p>
+            <p id={NAMED_TUNNEL_ERROR} role="alert" className="text-xs text-orange mb-2">Configuration problem: {namedError?.message ?? "Invalid TUNNEL_HOST_NAME"}</p>
+          </>
+        ) : (
+          <p id={NAMED_TUNNEL_HINT} className="text-sm text-text-muted">
+            Set <code>TUNNEL_HOST_NAME</code> in <code>.env</code> to enable a named tunnel. Example: <code>TUNNEL_HOST_NAME=app.example.com</code>
+          </p>
+        )}
+      </section>
+
       <h2>Tunnel URL</h2>
+      <p className="text-xs text-text-muted mb-1">Mode: <span id={TUNNEL_MODE_BADGE}>{modeBadge}</span></p>
       <p className="text-xs text-text-muted mb-1">Last alive: <span id="tunnel-last-alive">{lastAliveAt || "—"}</span></p>
       <div className="flex items-center gap-2">
         <div id={TUNNEL_URL} className="flex-1 border border-border rounded-sm p-3 bg-surface font-code text-sm break-all">{url || "—"}</div>
         <button id={COPY_BTN} onClick={copy} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Copy</button>
-        <button id={UNLINK_BTN} onClick={unlink} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
+        <button id={UNLINK_BTN} onClick={unlinkTunnel} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
       </div>
       <div className="border border-border rounded-sm p-3 bg-surface mt-4">
         <div className="font-semibold mb-1">Output</div>
@@ -178,5 +335,3 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
     </div>
   );
 }
-
-

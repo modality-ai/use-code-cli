@@ -1,3 +1,4 @@
+import { beforeEach } from "bun:test";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,13 @@ import { join } from "node:path";
 // default is never the real home.
 const testHome = mkdtempSync(join(tmpdir(), "use-code-cli-test-home-"));
 process.env.HOME = testHome;
+// A real .env hostname must not switch every test into named-tunnel mode;
+// tests that need it set it explicitly. Also clear it before EVERY test: Bun
+// can (re)load .env after this preload runs, so a one-time delete is not enough.
+delete process.env.TUNNEL_HOST_NAME;
+beforeEach(() => {
+  delete process.env.TUNNEL_HOST_NAME;
+});
 // Keep CLAUDE_CONFIG_DIR from leaking the real config into tests unless a test
 // sets it explicitly. Do not force-set it here; individual tests that need a
 // claude dir create it under HOME.
