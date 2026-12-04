@@ -1,0 +1,171 @@
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bunMockModule } from "modality-bun-kit";
+import { isUploaded } from "../uploads";
+import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
+import { readStore } from "../push-inbox";
+
+// Keep VAPID key generation off the real state dir; web-push itself is mocked
+// below so no notification can reach a network endpoint from this suite.
+const originalEnv = {
+  HOME: process.env.HOME,
+  VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
+  VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
+  VAPID_SUBJECT: process.env.VAPID_SUBJECT,
+};
+const tmpHome = mkdtempSync(join(tmpdir(), "push-notify-"));
+process.env.HOME = tmpHome;
+process.env.VAPID_PUBLIC_KEY = "test-public";
+process.env.VAPID_PRIVATE_KEY = "test-private";
+process.env.VAPID_SUBJECT = "mailto:test@example.com";
+
+interface SendCall {
+  sub: { endpoint: string };
+  payload: any;
+  inboxCountAtSend: number;
+}
+
+const sendCalls: SendCall[] = [];
+let sendImpl: (sub: any) => Promise<void> = async () => {};
+let vapidCalls = 0;
+
+const resetWebPush = await bunMockModule("web-push", () => ({
+  setVapidDetails: () => { vapidCalls += 1; },
+  sendNotification: async (sub: any, payload: string) => {
+    sendCalls.push({
+      sub,
+      payload: JSON.parse(payload),
+      inboxCountAtSend: (await readStore()).entries.length,
+    });
+    await sendImpl(sub);
+  },
+  generateVAPIDKeys: () => ({ publicKey: "test-public", privateKey: "test-private" }),
+}));
+
+const { notifyAll, notifyOne } = await import("../push-notify");
+
+afterAll(() => {
+  resetWebPush();
+  for (const [key, value] of Object.entries(originalEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(tmpHome, { recursive: true, force: true });
+});
+
+function sub(endpoint: string): PushSubscriptionRecord {
+  return {
+    endpoint,
+    keys: { p256dh: `${endpoint}-p`, auth: `${endpoint}-a` },
+    createdAt: 1,
+  };
+}
+
+function seedSubscriptions(records: PushSubscriptionRecord[]): void {
+  const dir = join(tmpHome, ".use-code-cli");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "push-subscriptions.json"), JSON.stringify(records));
+}
+
+beforeEach(() => {
+  process.env.HOME = tmpHome;
+  sendCalls.length = 0;
+  vapidCalls = 0;
+  sendImpl = async () => {};
+  seedSubscriptions([]);
+  rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json"), { force: true });
+  rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json.bak"), { force: true });
+});
+
+describe("push-notify inbox wiring", () => {
+  it("creates one inbox record before dispatch in notifyAll", async () => {
+    seedSubscriptions([sub("https://e/one"), sub("https://e/two")]);
+    await notifyAll("hello", "body");
+
+    const store = await readStore();
+    expect(store.entries).toHaveLength(1);
+    expect(store.entries[0]).toMatchObject({
+      title: "hello", body: "body", source: "unknown", payloadVersion: 1,
+    });
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls.every((call) => call.inboxCountAtSend === 1)).toBe(true);
+    expect(vapidCalls).toBe(2);
+  });
+
+  it("creates a record with zero subscribers and skips dispatch", async () => {
+    await notifyAll("missed", "nobody subscribed");
+    expect((await readStore()).entries).toHaveLength(1);
+    expect(sendCalls).toHaveLength(0);
+  });
+
+  it("creates a record before notifyOne even when send fails", async () => {
+    sendImpl = async () => { throw new Error("send failed"); };
+    await expect(notifyOne(sub("https://e/one"), "one", "body")).rejects.toThrow("send failed");
+    expect((await readStore()).entries).toHaveLength(1);
+    expect(sendCalls[0]!.inboxCountAtSend).toBe(1);
+  });
+
+  it("still delivers when the inbox store cannot be written", async () => {
+    seedSubscriptions([sub("https://e/one")]);
+    const storePath = join(tmpHome, ".use-code-cli", "push-inbox.json");
+    mkdirSync(storePath, { recursive: true });
+    try {
+      await notifyAll("still sends", "body");
+    } finally {
+      rmSync(storePath, { recursive: true, force: true });
+    }
+
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]!.payload.title).toBe("still sends");
+  });
+
+  it("still removes 410/404 subscriptions after recording the inbox item", async () => {
+    seedSubscriptions([sub("https://e/gone"), sub("https://e/live")]);
+    sendImpl = async (s: any) => {
+      if (s.endpoint === "https://e/gone") throw Object.assign(new Error("gone"), { statusCode: 410 });
+    };
+    await notifyAll("cleanup", "body");
+
+    expect((await readStore()).entries).toHaveLength(1);
+    expect((await listSubscriptions()).map((record) => record.endpoint)).toEqual(["https://e/live"]);
+  });
+
+  it("swallows partial per-sub failures and still creates one inbox item", async () => {
+    seedSubscriptions([sub("https://e/a"), sub("https://e/b")]);
+    sendImpl = async (s: any) => {
+      if (s.endpoint === "https://e/a") throw new Error("partial");
+    };
+    await expect(notifyAll("partial", "body")).resolves.toBeUndefined();
+    expect(sendCalls).toHaveLength(2);
+    expect((await readStore()).entries).toHaveLength(1);
+  });
+
+  it("keeps uploaded-image payload behavior and stores validated images only", async () => {
+    const uploads = join(tmpHome, ".use-code-cli", "uploads");
+    mkdirSync(uploads, { recursive: true });
+    const image = join(uploads, "pic.png");
+    writeFileSync(image, "x");
+    expect(isUploaded(image)).toBe(true);
+
+    await notifyOne(sub("https://e/one"), "pic", "caption", image);
+    expect(sendCalls[0]!.payload).toEqual({
+      title: "pic", body: `caption\n[image: ${image}]`, image,
+    });
+    expect((await readStore()).entries[0]!.image).toBe(image);
+
+    sendCalls.length = 0;
+    await notifyOne(sub("https://e/one"), "bad", "caption", "/etc/passwd");
+    expect(sendCalls[0]!.payload.image).toBeUndefined();
+    expect(sendCalls[0]!.payload.body).toBe("caption");
+    expect((await readStore()).entries[1]!.image).toBeUndefined();
+  });
+
+  it("forwards optional source and url to the stored record", async () => {
+    await notifyAll("linked", "body", undefined, { source: "push-web", url: "/my/trash" });
+    expect((await readStore()).entries[0]).toMatchObject({
+      source: "push-web", url: "/my/trash",
+    });
+  });
+});

@@ -9,7 +9,12 @@ import {
   redactTunnelUrl,
   writePersistedState,
 } from "../tunnel";
-import { deriveTunnelName, resolveTunnelMode, validateTunnelHostname } from "../tunnel-named";
+import {
+  deriveTunnelName,
+  resolveTunnelMode,
+  resolveTunnelTransportProtocol,
+  validateTunnelHostname,
+} from "../tunnel-named";
 import { redactSecrets } from "../tunnel-redact";
 
 beforeEach(() => {
@@ -169,6 +174,47 @@ describe("resolveTunnelMode", () => {
     const first = resolveTunnelMode();
     expect(first).toEqual({ mode: "named", hostname: "app.example.com" });
     expect(resolveTunnelMode()).toEqual(first);
+  });
+});
+
+describe("resolveTunnelTransportProtocol", () => {
+  it("defaults unset, empty, and whitespace-only to http2", () => {
+    for (const value of [undefined, "", "   ", "\t\n"]) {
+      expect(resolveTunnelTransportProtocol(value)).toEqual({ ok: true, value: "http2" });
+    }
+  });
+
+  it("accepts auto, quic, and http2 case-insensitively and trimmed", () => {
+    const cases: Array<[string, "auto" | "quic" | "http2"]> = [
+      ["auto", "auto"],
+      ["AUTO", "auto"],
+      ["Quic", "quic"],
+      ["  http2  ", "http2"],
+      ["HTTP2", "http2"],
+    ];
+    for (const [input, value] of cases) {
+      expect(resolveTunnelTransportProtocol(input)).toEqual({ ok: true, value });
+    }
+  });
+
+  it("rejects anything else with a clear reason", () => {
+    for (const value of ["bogus", "h2mux", "http", "http/2"]) {
+      const result = resolveTunnelTransportProtocol(value);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toContain("TUNNEL_TRANSPORT_PROTOCOL");
+        expect(result.reason).toContain("auto, quic, or http2");
+      }
+    }
+  });
+
+  it("reads process.env.TUNNEL_TRANSPORT_PROTOCOL, defaulting to http2", () => {
+    delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
+    expect(resolveTunnelTransportProtocol()).toEqual({ ok: true, value: "http2" });
+
+    process.env.TUNNEL_TRANSPORT_PROTOCOL = "QUIC";
+    expect(resolveTunnelTransportProtocol()).toEqual({ ok: true, value: "quic" });
+    delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
   });
 });
 

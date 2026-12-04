@@ -559,7 +559,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
             className="fixed bottom-[calc(20px+env(safe-area-inset-bottom))] right-[calc(20px+env(safe-area-inset-right))] z-20 flex items-center gap-2 md:static md:ml-auto md:z-auto"
           >
             <a
-              href="/my/schedule/trash"
+              href="/my/trash"
               aria-label="Open Trash"
               className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-primary transition-colors hover:bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >

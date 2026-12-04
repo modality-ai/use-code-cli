@@ -45,7 +45,12 @@ function trackRedirectTimers() {
   }) as any;
 }
 
+let originalFetch: typeof fetch;
+let originalGetComputedStyle: unknown;
+
 beforeEach(() => {
+  originalFetch = globalThis.fetch;
+  originalGetComputedStyle = (globalThis as any).getComputedStyle;
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
@@ -66,6 +71,9 @@ afterEach(() => {
   globalThis.setTimeout = ORIG_SET_TIMEOUT;
   globalThis.clearTimeout = ORIG_CLEAR_TIMEOUT;
   cleanup();
+  globalThis.fetch = originalFetch;
+  if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
+  else (globalThis as any).getComputedStyle = originalGetComputedStyle;
 });
 
 describe("PasskeyApp client", () => {

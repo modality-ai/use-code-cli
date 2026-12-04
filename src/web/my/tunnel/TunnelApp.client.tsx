@@ -266,6 +266,9 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       <p>Install cloudflared with Homebrew:</p>
       <pre className="bg-surface border border-border rounded-sm p-3 text-accent-collaboration font-bold">brew install cloudflared</pre>
       <p>Status: <span id={TUNNEL_STATUS}>checking…</span></p>
+      <p className="text-xs text-text-muted">
+        Transport: <code>TUNNEL_TRANSPORT_PROTOCOL</code> = <code>http2</code> (default), <code>auto</code>, or <code>quic</code>. HTTP/2 works when UDP/7844 is blocked; set <code>auto</code> to let cloudflared choose. This is the cloudflared↔Cloudflare edge transport, not end-to-end QUIC to the origin.
+      </p>
       {quickAllowed && (
         <>
           <h2>2. Create tunnel &amp; link to this project web url</h2>

@@ -8,9 +8,13 @@ import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 let bootInitial: any = defaultInitial;
 const sse = createSseTestSession();
+let originalFetch: typeof fetch;
+let originalGetComputedStyle: unknown;
 
 beforeEach(() => {
   bootInitial = defaultInitial;
+  originalFetch = globalThis.fetch;
+  originalGetComputedStyle = (globalThis as any).getComputedStyle;
   sse.reset();
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
@@ -30,7 +34,12 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
+  else (globalThis as any).getComputedStyle = originalGetComputedStyle;
+});
 
 describe("SessionView client", () => {
   it("renders the chat input and send button", async () => {

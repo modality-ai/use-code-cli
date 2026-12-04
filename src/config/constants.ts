@@ -37,4 +37,5 @@ export const REDIRECTS: Record<string, string> = {
   "/": "/help",
   "/my": "/help",
   "/login": "/passkey",
+  "/my/schedule/trash": "/my/trash",
 };

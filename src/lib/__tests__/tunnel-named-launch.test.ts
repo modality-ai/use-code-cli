@@ -103,7 +103,10 @@ describe("resolveNamedSpec", () => {
       expect(named.expectedUrl).toBe(EXPECTED_URL);
       expect(named.tunnelName).toBe(TUNNEL_NAME);
       expect(named.configPath).toBe(join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`));
-      expect(named.args).toEqual(["tunnel", "--config", named.configPath, "run"]);
+      // Unset TUNNEL_TRANSPORT_PROTOCOL defaults to http2.
+      expect(named.args).toEqual([
+        "tunnel", "--protocol", "http2", "--config", named.configPath, "run",
+      ]);
       expect(
         new RegExp(named.processSignature).test(`cloudflared --config ${named.configPath} tunnel run`),
       ).toBe(true);
@@ -112,6 +115,53 @@ describe("resolveNamedSpec", () => {
 
     const bad = resolveNamedSpec(PORT, { mode: "named-error", hostname: null, reason: "bad host" });
     expect(bad).toEqual({ mode: "named-error", reason: "bad host" });
+  });
+
+  it("honors an explicit null transport by omitting the flag", () => {
+    const unset = resolveNamedSpec(
+      PORT,
+      { mode: "named", hostname: HOST },
+      { ok: true, value: null },
+    );
+    expect(unset.mode).toBe("named");
+    if (unset.mode === "named") {
+      expect(unset.args).toEqual(["tunnel", "--config", unset.configPath, "run"]);
+    }
+  });
+
+  it("inserts the resolved --protocol into the named args", () => {
+    const http2 = resolveNamedSpec(
+      PORT,
+      { mode: "named", hostname: HOST },
+      { ok: true, value: "http2" },
+    );
+    expect(http2.mode).toBe("named");
+    if (http2.mode === "named") {
+      expect(http2.args).toEqual([
+        "tunnel", "--protocol", "http2", "--config", http2.configPath, "run",
+      ]);
+      // The named config signature still matches the launched command.
+      expect(
+        new RegExp(http2.processSignature).test(
+          `cloudflared tunnel --protocol http2 --config ${http2.configPath} run`,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("fails closed with named-error when the transport value is invalid", () => {
+    expect(
+      resolveNamedSpec(PORT, { mode: "named", hostname: HOST }, {
+        ok: false,
+        reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
+      }),
+    ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
+    expect(
+      resolveNamedSpec(PORT, { mode: "quick", hostname: null }, {
+        ok: false,
+        reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
+      }),
+    ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
   });
 });
 
@@ -163,7 +213,7 @@ describe("named launch readiness", () => {
     expect(config).toContain(`service: http://127.0.0.1:${PORT}`);
 
     expect(spawnCalls[0].args).toEqual([
-      "cloudflared", "tunnel", "--config", configPath, "run",
+      "cloudflared", "tunnel", "--protocol", "http2", "--config", configPath, "run",
     ]);
     expect(commands.map((args) => args[1])).toEqual(["list", "create", "route"]);
 
@@ -387,6 +437,37 @@ describe("named restart force-reconnect", () => {
     expect(error).toContain("missing-credentials");
 
     await stopTunnel(deps);
+  }, 10000);
+
+  it("refuses to spawn in named mode when TUNNEL_TRANSPORT_PROTOCOL is invalid", async () => {
+    process.env.TUNNEL_HOST_NAME = HOST;
+    process.env.TUNNEL_TRANSPORT_PROTOCOL = "bogus";
+    const spawnCalls: string[][] = [];
+    const runnerCalls: string[][] = [];
+    const deps: any = {
+      spawn: (args: string[]) => {
+        spawnCalls.push(args);
+        return makeFakeProc().proc;
+      },
+      spawnSync: (_bin: string, args: string[]) => {
+        runnerCalls.push(args);
+        return { status: 0, stdout: "[]", stderr: "" };
+      },
+      which: () => "/fake/cloudflared",
+      execFileSync: () => "",
+      kill: () => true,
+      tailIntervalMs: 5,
+    };
+
+    try {
+      const started = await startTunnel(deps);
+      expect(started).toBeNull();
+      expect(spawnCalls).toHaveLength(0);
+      expect(runnerCalls).toHaveLength(0);
+      expect(getTunnelStatus().tunnelError).toContain("TUNNEL_TRANSPORT_PROTOCOL");
+    } finally {
+      delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
+    }
   }, 10000);
 
   it("rejects a foreign cloudflared for adoption instead of reusing its URL", async () => {

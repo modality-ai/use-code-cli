@@ -11,9 +11,15 @@ const defaultInitial = {
   data: { name: "x", entries: [], online: true, status: "idle" },
 } as any;
 let bootInitial: any = defaultInitial;
+let originalFetch: typeof fetch;
+let originalEventSource: unknown;
+let originalGetComputedStyle: unknown;
 
 beforeEach(() => {
   bootInitial = defaultInitial;
+  originalFetch = globalThis.fetch;
+  originalEventSource = (globalThis as any).EventSource;
+  originalGetComputedStyle = (globalThis as any).getComputedStyle;
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   // @ts-ignore
@@ -36,7 +42,14 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  if (originalEventSource === undefined) delete (globalThis as any).EventSource;
+  else (globalThis as any).EventSource = originalEventSource;
+  if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
+  else (globalThis as any).getComputedStyle = originalGetComputedStyle;
+});
 
 const summaryFor = (container: HTMLElement, label: string): HTMLElement =>
   Array.from(container.querySelectorAll("summary")).find(

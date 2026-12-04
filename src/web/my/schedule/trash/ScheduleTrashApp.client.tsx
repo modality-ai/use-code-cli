@@ -9,14 +9,23 @@ import { dash, formatDeletedAt } from "../schedule-model";
 
 type ScheduleRecovery = { state: "ok" | "recovered" | "corrupt"; writesPaused: boolean };
 
-export type ScheduleTrashPayload =
+type ScheduleTrashPayload =
   | { success: true; data: { entries: ScheduleEntry[]; count: number; recovery: ScheduleRecovery } }
   | { success?: false; error?: string; data?: { recovery?: ScheduleRecovery } };
+
+export interface ScheduleTrashSummary {
+  count: number;
+  loading: boolean;
+  writesPaused: boolean;
+}
 
 interface ScheduleTrashProps {
   initial?: ScheduleTrashPayload | null;
   navigate?: (href: string) => void;
   confirmAction?: (message: string) => boolean;
+  showEmptyTrash?: boolean;
+  onSummary?: (summary: ScheduleTrashSummary) => void;
+  reloadToken?: number;
 }
 
 interface RequestResult {
@@ -52,7 +61,14 @@ function recoveryMessage(recovery: ScheduleRecovery | null): string | null {
   return "Schedule storage was recovered from a backup. Review trashed items before making changes.";
 }
 
-export default function ScheduleTrashApp({ initial = null, navigate, confirmAction }: ScheduleTrashProps) {
+export default function ScheduleTrashApp({
+  initial = null,
+  navigate,
+  confirmAction,
+  showEmptyTrash = true,
+  onSummary,
+  reloadToken = 0,
+}: ScheduleTrashProps) {
   const [entries, setEntries] = useState<ScheduleEntry[]>(() =>
     initial?.success === true && Array.isArray(initial.data.entries) ? initial.data.entries : [],
   );
@@ -100,9 +116,9 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
   }, []);
 
   useEffect(() => {
-    if (initial) return;
+    if (initial && reload === 0 && reloadToken === 0) return;
     void loadTrash();
-  }, [initial, loadTrash, reload]);
+  }, [initial, loadTrash, reload, reloadToken]);
 
   useEffect(() => {
     if (loading) return;
@@ -118,6 +134,10 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
 
   const writesPaused = recovery?.writesPaused === true;
   const banner = recoveryMessage(recovery);
+
+  useEffect(() => {
+    onSummary?.({ count, loading, writesPaused });
+  }, [count, loading, writesPaused, onSummary]);
 
   const restore = async (entry: ScheduleEntry) => {
     setBusyId(entry.id);
@@ -250,14 +270,10 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
   };
 
   return (
-    <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[880px]" data-testid="schedule-trash">
-      <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-2">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
-        <span className="text-text-muted" aria-hidden="true">/</span>
-        <a href="/my/schedule" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Schedule</a>
-        <span className="text-text-muted" aria-hidden="true">/</span>
-        <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary">Trash</h1>
-      </nav>
+    <section className="schedule-page" data-testid="schedule-trash">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <h2 className="text-[22px] font-semibold leading-7 tracking-[-0.01em] font-display text-balance text-text-primary">Schedule Trash</h2>
+      </div>
 
       {banner && (
         <p className="mt-3 rounded-[12px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert" data-testid="trash-recovery">{banner}</p>
@@ -275,14 +291,16 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
         </p>
         <div className="flex items-center gap-3">
           <span className="text-xs font-medium tabular-nums text-text-muted" aria-live="polite">{count} in trash</span>
-          <button
-            type="button"
-            onClick={emptyTrash}
-            disabled={writesPaused || emptying || entries.length === 0}
-            className="shrink-0 cursor-pointer rounded-[12px] border border-orange px-3 py-2 text-sm font-medium text-orange disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            {emptying ? "Emptying…" : "Empty trash"}
-          </button>
+          {showEmptyTrash && (
+            <button
+              type="button"
+              onClick={emptyTrash}
+              disabled={writesPaused || emptying || entries.length === 0}
+              className="shrink-0 cursor-pointer rounded-[12px] border border-orange px-3 py-2 text-sm font-medium text-orange disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              {emptying ? "Emptying…" : "Empty trash"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -348,12 +366,6 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
         </section>
       )}
 
-      <p className="mt-6 text-sm">
-        <a href="/my/schedule" className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-          Back to Schedule
-        </a>
-      </p>
-
       <ConfirmDialog
         open={confirmDialog !== null}
         title={confirmDialog?.title ?? ""}
@@ -366,6 +378,6 @@ export default function ScheduleTrashApp({ initial = null, navigate, confirmActi
         }}
         onCancel={() => setConfirmDialog(null)}
       />
-    </main>
+    </section>
   );
 }

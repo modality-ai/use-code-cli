@@ -612,11 +612,11 @@ describe("Revision 2 domain separation", () => {
     await waitFor(() => (container.textContent ?? "").includes("Watch build"));
 
     const breadcrumb = query(container, 'nav[aria-label="Breadcrumb"]');
-    expect(breadcrumb?.querySelector('a[href="/my/schedule/trash"]')).toBeNull();
+    expect(breadcrumb?.querySelector('a[href="/my/trash"]')).toBeNull();
 
     const actions = query(container, '[data-testid="schedule-actions"]') as HTMLElement | null;
     expect(actions).not.toBeNull();
-    const trash = actions?.querySelector('a[href="/my/schedule/trash"]') as HTMLAnchorElement | null;
+    const trash = actions?.querySelector('a[href="/my/trash"]') as HTMLAnchorElement | null;
     expect(trash?.textContent).toBe("Trash");
     expect(trash?.getAttribute("aria-label")).toBe("Open Trash");
     expect(trash?.nextElementSibling?.getAttribute("data-testid")).toBe("schedule-add");
@@ -626,7 +626,7 @@ describe("Revision 2 domain separation", () => {
     const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
     for (const section of [loopSection, monitorSection]) {
       expect(section.textContent).not.toContain("Trash");
-      expect(section.querySelector('a[href="/my/schedule/trash"]')).toBeNull();
+      expect(section.querySelector('a[href="/my/trash"]')).toBeNull();
     }
   });
 

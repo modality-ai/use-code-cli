@@ -315,6 +315,8 @@ describe("POST /my/api/tunnel", () => {
     expect(spawnCalls[0]).toEqual([
       "/nonexistent-cloudflared-for-tests",
       "tunnel",
+      "--protocol",
+      "http2",
       "--config",
       d.configPath,
       "run",

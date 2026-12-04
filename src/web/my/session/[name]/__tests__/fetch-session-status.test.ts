@@ -1,37 +1,41 @@
-import { afterAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import { bunMockModule } from "modality-bun-kit";
 
 const calls = { live: 0, full: 0, offlinePath: 0 };
 
-mock.module(new URL("../../../../../lib/sessions", import.meta.url).pathname, () => ({
-  readSessionsLive: async () => {
-    calls.live++;
-    return [
-      {
-        sessionId: "s1",
-        name: "alpha",
-        online: true,
-        status: "busy",
-        waitingFor: "permission",
-        stopped: false,
-      },
-    ];
-  },
-  readSessions: async () => {
-    calls.full++;
-    return [];
-  },
-  findSessionsFuzzy: (all: any[], name: string) =>
-    all.filter((s) => s.name === name),
-  findOfflineTranscriptPath: async () => {
-    calls.offlinePath++;
-    return null;
-  },
-}));
+const resetSessions = await bunMockModule(
+  new URL("../../../../../lib/sessions", import.meta.url).pathname,
+  () => ({
+    readSessionsLive: async () => {
+      calls.live++;
+      return [
+        {
+          sessionId: "s1",
+          name: "alpha",
+          online: true,
+          status: "busy",
+          waitingFor: "permission",
+          stopped: false,
+        },
+      ];
+    },
+    readSessions: async () => {
+      calls.full++;
+      return [];
+    },
+    findSessionsFuzzy: (all: any[], name: string) =>
+      all.filter((s) => s.name === name),
+    findOfflineTranscriptPath: async () => {
+      calls.offlinePath++;
+      return null;
+    },
+  }),
+);
 
 const { fetchSessionStatus } = await import("../session-data");
 
 afterAll(() => {
-  mock.restore();
+  resetSessions();
 });
 
 describe("fetchSessionStatus", () => {

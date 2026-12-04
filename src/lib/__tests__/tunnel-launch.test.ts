@@ -8,6 +8,7 @@ import {
   extractTunnelUrl,
   classifyProvisioningFailure,
   getTunnelStatus,
+  isCloudflaredSpawnSignature,
   probeLiveTunnelUrl,
   readPersistedState,
   writePersistedState,
@@ -356,7 +357,42 @@ describe("launchTunnel (detached)", () => {
       "forwarded log line",
     );
     expect(log).toContain(`tunnel --url http://${LOCAL_HOST}:${LOCAL_PORT}`);
+    // Unset TUNNEL_TRANSPORT_PROTOCOL defaults to http2.
+    expect(spawnCalls[0].args).toEqual([
+      "cloudflared", "tunnel", "--url", `http://${LOCAL_HOST}:${LOCAL_PORT}`,
+      "--protocol", "http2",
+    ]);
     await stopTunnel(deps);
+  }, 10000);
+
+  it("uses the explicit --protocol value, keeping the --url signature", async () => {
+    const { deps, spawnCalls } = makeDeps();
+    process.env.TUNNEL_TRANSPORT_PROTOCOL = "quic";
+    try {
+      const res = await startTunnel(deps, { forceNew: true });
+      expect(res).not.toBeNull();
+      expect(spawnCalls[0].args).toEqual([
+        "cloudflared", "tunnel", "--url", `http://${LOCAL_HOST}:${LOCAL_PORT}`,
+        "--protocol", "quic",
+      ]);
+      expect(isCloudflaredSpawnSignature(spawnCalls[0].args.join(" "))).toBe(true);
+      await stopTunnel(deps);
+    } finally {
+      delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
+    }
+  }, 10000);
+
+  it("refuses to spawn in quick mode when TUNNEL_TRANSPORT_PROTOCOL is invalid", async () => {
+    const { deps, spawnCalls } = makeDeps();
+    process.env.TUNNEL_TRANSPORT_PROTOCOL = "bogus";
+    try {
+      const res = await startTunnel(deps, { forceNew: true });
+      expect(res).toBeNull();
+      expect(spawnCalls).toHaveLength(0);
+      expect(getTunnelStatus().tunnelError).toContain("TUNNEL_TRANSPORT_PROTOCOL");
+    } finally {
+      delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
+    }
   }, 10000);
 
   it("reuses an alive tunnel on a second start without spawning again", async () => {

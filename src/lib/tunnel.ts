@@ -28,6 +28,7 @@ import {
   resolveNamedSpec,
   resolveTunnelCollision,
   resolveTunnelMode,
+  resolveTunnelTransportProtocol,
   type NamedTunnelSpec,
 } from "./tunnel-named";
 import { redactTunnelText } from "./tunnel-redact";
@@ -1079,6 +1080,14 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   // An explicit stop can race the watchdog's hung-launch relaunch: spawning
   // after the stop would leave an unadopted orphan cloudflared nobody stops.
   if (manualStop) return null;
+  // Resolve the transport before mode handling so an invalid value blocks both
+  // quick and named paths with no spawn and no silent fallback.
+  const transport = resolveTunnelTransportProtocol();
+  if (!transport.ok) {
+    lastTunnelError = `transport-error: ${transport.reason}`;
+    tunnelEvent(`launch aborted: ${lastTunnelError}`);
+    return null;
+  }
   const mode = resolveTunnelMode();
   if (mode.mode === "named-error") {
     // A malformed TUNNEL_HOST_NAME must never spawn, and never fall back to a
@@ -1092,6 +1101,9 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   // and Bun.spawn do not see a runtime-modified PATH).
   const cloudflaredBin = process.env.CLOUDFLARED_BIN || "cloudflared";
   let args = [cloudflaredBin, "tunnel", "--url", projectUrl];
+  // Flags remain valid after --url, and keeping "--url" adjacent preserves the
+  // `cloudflared.*tunnel --url` orphan/stop signature used to adopt or kill us.
+  if (transport.value !== null) args.push("--protocol", transport.value);
 
   // Sweep untracked stale processes first, keeping every tracked live proc
   // (the sessions map holds each launch's proc) so the explicit kill below is
@@ -1123,7 +1135,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
       tunnelEvent("launch aborted: named mode has no local server port");
       return null;
     }
-    const resolved = resolveNamedSpec(port, mode);
+    const resolved = resolveNamedSpec(port, mode, transport);
     if (resolved.mode !== "named") {
       lastTunnelError = `named-error: ${resolved.mode === "named-error" ? resolved.reason : "not a named spec"}`;
       tunnelEvent(`launch aborted: ${lastTunnelError}`);

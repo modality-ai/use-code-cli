@@ -44,7 +44,10 @@ function expectBreadcrumb(container: HTMLElement) {
   expect(nav.querySelector("h1")?.textContent).toBe("Sessions");
 }
 
+let originalFetch: typeof fetch;
+
 beforeEach(() => {
+  originalFetch = globalThis.fetch;
   sse.reset();
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
@@ -52,7 +55,10 @@ beforeEach(() => {
   globalThis.fetch = sse.fetchMock();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
 
 describe("SessionsApp client", () => {
   it("connects to the renamed sessions events endpoint over POST", async () => {
@@ -100,12 +106,76 @@ describe("SessionsApp client", () => {
     expect(container.textContent).toContain("waiting — permission prompt");
   });
 
-  it("omits the waiting reason when the status is not waiting", () => {
+  it("omits the waiting reason when the status is not waiting", async () => {
     const { container } = render(<SessionsApp initial={[
       { name: "alpha", sessionId: "sid-1", status: "busy", waitingFor: "permission prompt" },
     ]} />);
-    act();
+    await act();
     expect(container.textContent).toContain("busy");
     expect(container.textContent).not.toContain("permission prompt");
+  });
+});
+
+describe("SessionsApp grid layout", () => {
+  it("renders a responsive grid container with list semantics", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+    ]} />);
+    const list = container.querySelector('[role="list"]') as HTMLElement | null;
+    expect(list).not.toBeNull();
+    expect(list?.className).toContain("grid");
+    expect(list?.className).toContain("grid-cols-1");
+    expect(list?.className).toContain("sm:grid-cols-2");
+    expect(list?.className).toContain("lg:grid-cols-3");
+  });
+
+  it("renders one fixed-size clipped list item per session", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+      { name: "beta", sessionId: "sid-2", status: "idle" },
+      { name: "gamma", sessionId: "sid-3", status: "busy" },
+    ]} />);
+    const cards = [...container.querySelectorAll('[role="listitem"]')] as HTMLElement[];
+    expect(cards.length).toBe(3);
+    for (const card of cards) {
+      expect(card.className).toContain("h-48");
+      expect(card.className).toContain("overflow-hidden");
+    }
+  });
+
+  it("clamps the prompt preview and exposes the full text via title and DOM", () => {
+    const lastPrompt = "some prompt " + "word ".repeat(200);
+    const cleaned = lastPrompt.trim();
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", lastPrompt },
+    ]} />);
+    const preview = [...container.querySelectorAll("[title]")].find(
+      (el) => el.textContent?.includes("some prompt"),
+    ) as HTMLElement | undefined;
+    expect(preview).toBeDefined();
+    expect(preview?.className).toContain("line-clamp-3");
+    expect(preview?.getAttribute("title")).toBe(cleaned);
+    // line-clamp is visual only: the full text stays in the DOM.
+    expect(container.textContent).toContain(cleaned);
+  });
+
+  it("truncates the name link and exposes the full name via title", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+    ]} />);
+    const link = container.querySelector('a[href^="/my/session/"]') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.className).toContain("truncate");
+    expect(link?.getAttribute("title")).toBe("alpha");
+  });
+
+  it("keeps stop button semantics with a per-session aria-label", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+    ]} />);
+    const btn = container.querySelector('button[aria-label^="Stop session"]') as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    expect(btn?.getAttribute("aria-busy")).toBe("false");
+    expect(btn?.getAttribute("aria-label")).toBe("Stop session alpha");
   });
 });

@@ -59,6 +59,7 @@ let fetchCalls: FetchCall[];
 let confirmMessages: string[];
 let approved: boolean;
 let navigated: string | null;
+let lastRender: ReturnType<typeof render> | null = null;
 
 beforeEach(() => {
   originalFetch = globalThis.fetch;
@@ -66,11 +67,19 @@ beforeEach(() => {
   confirmMessages = [];
   approved = true;
   navigated = null;
+  lastRender = null;
 });
 
-afterEach(() => {
-  cleanup();
-  globalThis.fetch = originalFetch;
+afterEach(async () => {
+  if (lastRender) {
+    await act(() => { lastRender!.unmount(); });
+    lastRender = null;
+  }
+  try {
+    cleanup();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 function installRoutes(
@@ -84,18 +93,24 @@ function installRoutes(
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
     const route = routes[url];
-    if (!route) throw new Error(`Unexpected fetch: ${url}`);
-    const response = typeof route === "function" ? route(init) : route;
+    if (route) {
+      const response = typeof route === "function" ? route(init) : route;
+      return {
+        ok: response.ok ?? (response.status ?? 200) < 400,
+        status: response.status ?? 200,
+        json: async () => response.body,
+      };
+    }
     return {
-      ok: response.ok ?? (response.status ?? 200) < 400,
-      status: response.status ?? 200,
-      json: async () => response.body,
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, error: `unexpected fetch: ${url}` }),
     };
   }) as unknown as typeof fetch;
 }
 
 const mount = async () => {
-  let result: ReturnType<typeof render>;
+  let result!: ReturnType<typeof render>;
   await act(() => {
     result = render(
       <ScheduleTrashApp
@@ -104,11 +119,12 @@ const mount = async () => {
       />,
     );
   });
-  return result!;
+  lastRender = result;
+  return result;
 };
 
 describe("ScheduleTrashApp.client", () => {
-  it("loads and lists trashed domain-1 entries with breadcrumb and detail links", async () => {
+  it("loads and lists trashed domain-1 entries with heading and detail links", async () => {
     const first = makeEntry();
     const second = makeEntry({
       id: "trashed_routine",
@@ -123,11 +139,7 @@ describe("ScheduleTrashApp.client", () => {
     const { container } = await mount();
     await waitFor(() => (container.textContent ?? "").includes("Morning stretch"));
 
-    const breadcrumb = query(container, 'nav[aria-label="Breadcrumb"]');
-    expect(breadcrumb?.textContent).toContain("Home");
-    expect(breadcrumb?.textContent).toContain("Schedule");
-    expect(breadcrumb?.textContent).toContain("Trash");
-    expect(breadcrumb?.querySelector('a[href="/my/schedule"]')).not.toBeNull();
+    expect(container.textContent).toContain("Schedule Trash");
 
     expect(fetchCalls[0]?.url).toBe(trashUrl);
     const rows = [...container.querySelectorAll('[data-testid="trash-entry"]')];
@@ -273,11 +285,12 @@ describe("ScheduleTrashApp.client", () => {
 
   it("shows a styled confirm dialog with pointer cursors", async () => {
     installRoutes({ [trashUrl]: { body: payload([makeEntry()]) } });
-    let result: ReturnType<typeof render>;
+    let result!: ReturnType<typeof render>;
     await act(() => {
       result = render(<ScheduleTrashApp navigate={(href) => { navigated = href; }} />);
     });
-    const container = result!.container;
+    lastRender = result;
+    const container = result.container;
     await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
 
     await clickButton(container, "Delete permanently");

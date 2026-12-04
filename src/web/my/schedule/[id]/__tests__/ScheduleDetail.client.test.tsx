@@ -558,7 +558,7 @@ describe("ScheduleDetail.client", () => {
     expect(text).toContain("Delete permanently");
     expect(text).not.toContain("Move to trash");
     expect(container.querySelector('[data-testid="schedule-detail-enabled-switch"]')).toBeNull();
-    expect(container.querySelector('a[href="/my/schedule/trash"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/my/trash"]')).not.toBeNull();
     const labels = [...container.querySelectorAll("button")].map((button) => button.textContent?.trim());
     expect(labels).not.toContain("Test");
   });
@@ -611,7 +611,7 @@ describe("ScheduleDetail.client", () => {
     await waitFor(() => (container.textContent ?? "").includes("In Trash"));
 
     await clickButton(container, "Delete permanently");
-    await waitFor(() => navigated === "/my/schedule/trash");
+    await waitFor(() => navigated === "/my/trash");
     expect(fetchCalls.some((call) => call.url === permanentUrl(entry) && call.method === "DELETE")).toBe(true);
   });
 

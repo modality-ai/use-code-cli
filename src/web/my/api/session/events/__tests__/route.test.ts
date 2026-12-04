@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it, mock } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import { bunMockModule } from "modality-bun-kit";
 import { SESSION_EVENTS_POLL_INTERVAL_MS } from "../../../../../../config/constants";
 import {
   appendFileSync,
@@ -38,7 +39,7 @@ let liveStatusStage = 1;
 let throwLiveStatus = false;
 const statusOptions: any[] = [];
 
-mock.module(
+const resetSse = await bunMockModule(
   new URL("../../../../../../lib/sse", import.meta.url).pathname,
   () => ({
     sseResponse: (_request: Request, options: CapturedSseOptions) => {
@@ -48,9 +49,9 @@ mock.module(
         headers: { "Content-Type": "text/event-stream" },
       });
     },
-  })
+  }),
 );
-mock.module(
+const resetScripts = await bunMockModule(
   new URL("../../../../../../scripts/index", import.meta.url).pathname,
   () => ({
     aiTool: {
@@ -59,9 +60,9 @@ mock.module(
         return { success: true, data: { transcriptPath, name: "demo" } };
       },
     },
-  })
+  }),
 );
-mock.module(
+const resetSessionData = await bunMockModule(
   new URL("../../../../session/[name]/session-data", import.meta.url).pathname,
   () => ({
     fetchSessionData: async () => {
@@ -100,14 +101,16 @@ mock.module(
     },
     stripToolResults: () => {},
     stripThinking: () => {},
-  })
+  }),
 );
 
 const { GET, POST } = await import("../route");
 await GET(new Request("http://localhost/api/session/events?name=demo"));
 
 afterAll(() => {
-  mock.restore();
+  resetSessionData();
+  resetScripts();
+  resetSse();
   rmSync(dir, { recursive: true, force: true });
 });
 

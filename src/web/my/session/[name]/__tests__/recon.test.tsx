@@ -12,6 +12,8 @@ const entryTexts = (container: HTMLElement) =>
     (el) => el.textContent || ""
   );
 const sse = createSseTestSession();
+let originalFetch: typeof fetch;
+let originalGetComputedStyle: unknown;
 const setup = (entries: any[]) => {
   sse.reset();
   const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } } as any;
@@ -26,6 +28,8 @@ const push = (payload: unknown) =>
   act(() => { sse.current().push(payload); }, 10);
 
 beforeEach(() => {
+  originalFetch = globalThis.fetch;
+  originalGetComputedStyle = (globalThis as any).getComputedStyle;
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
   if (!(globalThis as any).getComputedStyle) (globalThis as any).getComputedStyle = () => ({ getPropertyValue: () => "" });
   sse.reset();
@@ -40,7 +44,12 @@ beforeEach(() => {
     return { json: async () => ({}) } as any;
   });
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
+  else (globalThis as any).getComputedStyle = originalGetComputedStyle;
+});
 
 describe("recon", () => {
   it("shows optimistic after submit", async () => {

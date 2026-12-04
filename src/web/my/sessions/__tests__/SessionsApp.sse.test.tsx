@@ -7,7 +7,10 @@ import { createSseTestSession } from "../../__tests__/sse-test-stream";
 
 const sse = createSseTestSession();
 
+let originalFetch: typeof fetch;
+
 beforeEach(() => {
+  originalFetch = globalThis.fetch;
   sse.reset();
   // @ts-ignore
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
@@ -15,7 +18,10 @@ beforeEach(() => {
   globalThis.fetch = sse.fetchMock();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+});
 
 describe("SessionsApp SSE transport", () => {
   it("stops without reconnecting on HTTP 204", async () => {

@@ -45,12 +45,12 @@ async function pushWeb(args: PushWebArgs) {
         return { success: false, message: JSON.stringify(out) };
       }
       const sub = subs[idx]!;
-      await notifyOne(sub, title, body);
+      await notifyOne(sub, title, body, undefined, { source: "push-web" });
       const out = { ok: true, to: idx, endpoint: sub.endpoint };
       console.log(JSON.stringify(out));
       return { success: true, message: JSON.stringify(out), data: out };
     }
-    await notifyAll(title, body);
+    await notifyAll(title, body, undefined, { source: "push-web" });
     const out = { ok: true };
     console.log(JSON.stringify(out));
     return { success: true, message: JSON.stringify(out), data: out };

@@ -1,6 +1,21 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import {
+  formatCreatedAt,
+  inboxImageUrl,
+  truncateBody,
+  type InboxItem,
+  type InboxListResponse,
+} from "../inbox-model";
+
+interface InboxCounts {
+  unreadCount: number;
+  totalActive: number;
+  totalTrash: number;
+}
+
+const EMPTY_COUNTS: InboxCounts = { unreadCount: 0, totalActive: 0, totalTrash: 0 };
 
 const urlBase64ToUint8Array = (base64String: string) => {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -11,44 +26,147 @@ const urlBase64ToUint8Array = (base64String: string) => {
   return outputArray;
 };
 
+const readError = async (res: Response, fallback: string): Promise<string> => {
+  try {
+    const data = await res.json();
+    if (typeof data?.error === "string" && data.error) return data.error;
+  } catch {}
+  return fallback;
+};
+
 export default function NotificationsApp() {
   const [status, setStatus] = useState<string>("");
   const [subscribed, setSubscribed] = useState(false);
   const [checking, setChecking] = useState(true);
 
-  const checkStatus = async () => {
-    try {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-        setChecking(false);
-        return;
-      }
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        setSubscribed(false);
-        setChecking(false);
-        return;
-      }
-      const res = await fetch(`/my/api/push/is-subscribed?endpoint=${encodeURIComponent(sub.endpoint)}`);
-      if (!res.ok) throw new Error(`is-subscribed failed: ${res.status}`);
-      const data = await res.json();
-      setSubscribed(Boolean(data?.subscribed));
-    } catch (e) {
-      setStatus(String(e));
-    } finally {
-      setChecking(false);
-    }
-  };
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [inboxCounts, setInboxCounts] = useState<InboxCounts>(EMPTY_COUNTS);
+  const [inboxLoading, setInboxLoading] = useState(true);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").then(() => checkStatus()).catch((e) => {
-        setStatus(String(e));
-        setChecking(false);
+    let cancelled = false;
+    const checkStatus = async () => {
+      try {
+        if (!("serviceWorker" in navigator) || !navigator.serviceWorker || !("PushManager" in window)) {
+          if (!cancelled) setChecking(false);
+          return;
+        }
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (cancelled) return;
+        if (!sub) {
+          if (!cancelled) {
+            setSubscribed(false);
+            setChecking(false);
+          }
+          return;
+        }
+        const res = await fetch(`/my/api/push/is-subscribed?endpoint=${encodeURIComponent(sub.endpoint)}`);
+        if (!res.ok) throw new Error(`is-subscribed failed: ${res.status}`);
+        const data = await res.json();
+        if (!cancelled) setSubscribed(Boolean(data?.subscribed));
+      } catch (e) {
+        if (!cancelled) setStatus(String(e));
+      } finally {
+        if (!cancelled) setChecking(false);
+      }
+    };
+
+    if ("serviceWorker" in navigator && navigator.serviceWorker) {
+      navigator.serviceWorker.register("/sw.js").then(() => {
+        if (!cancelled) void checkStatus();
+      }).catch((e) => {
+        if (!cancelled) {
+          setStatus(String(e));
+          setChecking(false);
+        }
       });
     } else {
       setChecking(false);
     }
+    return () => { cancelled = true; };
+  }, []);
+
+  const fetchInbox = async (cursor?: string | null): Promise<InboxListResponse> => {
+    const url = cursor
+      ? `/my/api/push/inbox?status=active&limit=50&cursor=${encodeURIComponent(cursor)}`
+      : "/my/api/push/inbox?status=active&limit=50";
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(typeof data?.error === "string" ? data.error : `Inbox request failed: ${res.status}`);
+    }
+    return (data.data ?? {}) as InboxListResponse;
+  };
+
+  const applyCounts = (payload: Partial<InboxListResponse>) => {
+    setInboxCounts({
+      unreadCount: Number(payload.unreadCount ?? 0),
+      totalActive: Number(payload.totalActive ?? 0),
+      totalTrash: Number(payload.totalTrash ?? 0),
+    });
+  };
+
+  const applyInbox = (payload: Partial<InboxListResponse>) => {
+    setInboxItems(Array.isArray(payload.items) ? payload.items : []);
+    setNextCursor(payload.nextCursor ?? null);
+    applyCounts(payload);
+  };
+
+  const loadInbox = async (showLoading = false) => {
+    if (showLoading) setInboxLoading(true);
+    setInboxError(null);
+    try {
+      applyInbox(await fetchInbox());
+    } catch (e) {
+      setInboxError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInboxLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setInboxError(null);
+    try {
+      const payload = await fetchInbox(nextCursor);
+      setInboxItems((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        const page = Array.isArray(payload.items) ? payload.items : [];
+        return [...current, ...page.filter((item) => !seen.has(item.id))];
+      });
+      setNextCursor(payload.nextCursor ?? null);
+      applyCounts(payload);
+    } catch (e) {
+      setInboxError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setInboxLoading(true);
+      setInboxError(null);
+      try {
+        const payload = await fetchInbox();
+        if (cancelled) return;
+        applyInbox(payload);
+      } catch (e) {
+        if (!cancelled) setInboxError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!cancelled) setInboxLoading(false);
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
   }, []);
 
   const subscribe = async () => {
@@ -104,33 +222,225 @@ export default function NotificationsApp() {
     }
   };
 
+  const runInboxAction = async (
+    pendingKey: string,
+    body: { action: "read" | "unread" | "delete"; ids?: string[]; all?: boolean },
+  ) => {
+    setPendingAction(pendingKey);
+    setInboxError(null);
+    try {
+      const res = await fetch("/my/api/push/inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        throw new Error(await readError(res, `Inbox action failed: ${res.status}`));
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!data?.success) {
+        throw new Error(typeof data?.error === "string" ? data.error : "Inbox action failed");
+      }
+      await loadInbox(false);
+    } catch (e) {
+      setInboxError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((current) => ({ ...current, [id]: !current[id] }));
+  };
+
+  const inboxBusy = pendingAction !== null;
+
   return (
     <div>
       <h1 className="text-2xl font-semibold font-display">Notifications</h1>
-      <p className="mt-2 text-text-muted">
-        {checking
-          ? "Checking subscription status…"
-          : subscribed
-          ? "This device is subscribed."
-          : "This device is not subscribed."}
-      </p>
-      <div className="flex gap-2 mt-4">
-        <button
-          onClick={subscribe}
-          disabled={subscribed}
-          className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
-        >
-          Subscribe
-        </button>
-        <button
-          onClick={unsubscribe}
-          disabled={!subscribed}
-          className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
-        >
-          Unsubscribe
-        </button>
-      </div>
-      {status && <p className="mt-2 text-text-muted">{status}</p>}
+
+      <section aria-labelledby="push-subscription-heading" className="mt-4">
+        <h2 id="push-subscription-heading" className="text-lg font-semibold">Push Subscription</h2>
+        <p className="mt-2 text-text-muted">
+          {checking
+            ? "Checking subscription status…"
+            : subscribed
+            ? "This device is subscribed."
+            : "This device is not subscribed."}
+        </p>
+        <div className="flex gap-2 mt-4">
+          <button
+            onClick={subscribe}
+            disabled={subscribed}
+            className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+          >
+            Subscribe
+          </button>
+          <button
+            onClick={unsubscribe}
+            disabled={!subscribed}
+            className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+          >
+            Unsubscribe
+          </button>
+        </div>
+        {status && <p className="mt-2 text-text-muted">{status}</p>}
+      </section>
+
+      <section aria-labelledby="inbox-heading" className="mt-8">
+        <div className="flex items-center gap-3 flex-wrap">
+          <h2 id="inbox-heading" className="text-lg font-semibold">Inbox</h2>
+          <span className="text-sm text-text-muted" aria-label={`Unread count ${inboxCounts.unreadCount}`}>
+            {inboxCounts.unreadCount} unread
+          </span>
+          <button
+            onClick={() => { void runInboxAction("mark-all-read", { action: "read", all: true }); }}
+            disabled={inboxBusy || inboxCounts.unreadCount === 0}
+            className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+          >
+            Mark all read
+          </button>
+          <a href="/my/trash" className="text-sm text-accent underline underline-offset-2">
+            View trash
+          </a>
+        </div>
+
+        {inboxLoading && <p className="mt-3 text-text-muted">Loading inbox…</p>}
+
+        {!inboxLoading && inboxError && (
+          <div className="mt-3">
+            <p className="text-danger" role="alert">
+              {inboxItems.length > 0 ? `Inbox update failed: ${inboxError}` : `Could not load inbox: ${inboxError}`}
+            </p>
+            <button
+              onClick={() => { void loadInbox(true); }}
+              disabled={inboxBusy}
+              className="mt-2 px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {!inboxLoading && !inboxError && inboxItems.length === 0 && (
+          <p className="mt-3 text-text-muted">No notifications yet.</p>
+        )}
+
+        {inboxItems.length > 0 && (
+          <ul className="mt-4 space-y-3" aria-label="Notification inbox">
+            {inboxItems.map((item) => {
+              const isUnread = item.readAt == null;
+              const expanded = Boolean(expandedIds[item.id]);
+              const body = item.body ?? "";
+              const showToggle = body.length > 140;
+              const shownBody = !body ? "" : expanded ? body : truncateBody(body);
+              const readAction = isUnread ? "read" : "unread";
+              const readLabel = isUnread ? "Mark read" : "Mark unread";
+              const readPending = pendingAction === `${readAction}:${item.id}`;
+              const deletePending = pendingAction === `delete:${item.id}`;
+              return (
+                <li
+                  key={item.id}
+                  data-testid="inbox-item"
+                  className="border border-border rounded-sm bg-surface p-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-medium">
+                          {isUnread ? "● Unread" : "○ Read"}
+                        </span>
+                        {item.source && (
+                          <span className="text-xs text-text-muted border border-border rounded-sm px-1.5 py-0.5">
+                            {item.source}
+                          </span>
+                        )}
+                      </div>
+                      <p className={`mt-1 ${isUnread ? "font-semibold" : "font-medium"}`}>
+                        {item.title || "Notification"}
+                      </p>
+                      {body && (
+                        <div className="mt-1">
+                          <p className="text-sm text-text-muted whitespace-pre-wrap break-words">{shownBody}</p>
+                          {showToggle && (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpanded(item.id)}
+                              className="mt-1 text-xs underline underline-offset-2 text-accent cursor-pointer"
+                            >
+                              {expanded ? "Show less" : "Show more"}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {item.image && (
+                        <p className="mt-2 text-sm">
+                          <a
+                            href={inboxImageUrl(item.image)}
+                            className="text-accent underline underline-offset-2 break-all"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Image attachment
+                          </a>
+                        </p>
+                      )}
+                      {item.url && (
+                        <p className="mt-2 text-sm">
+                          <a
+                            href={item.url}
+                            className="text-accent underline underline-offset-2 break-all"
+                            rel="noreferrer"
+                          >
+                            Open notification
+                          </a>
+                        </p>
+                      )}
+                      <p className="mt-2 text-xs text-text-muted">
+                        <time dateTime={new Date(item.createdAt).toISOString()} title={formatCreatedAt(item.createdAt)}>
+                          {formatCreatedAt(item.createdAt)}
+                        </time>
+                      </p>
+                    </div>
+                    <div className="flex gap-2 shrink-0 flex-wrap justify-end">
+                      <button
+                        onClick={() => { void runInboxAction(`${readAction}:${item.id}`, { action: readAction, ids: [item.id] }); }}
+                        disabled={inboxBusy}
+                        aria-label={`${readLabel} ${item.title || "notification"}`}
+                        className="px-2 py-1 text-sm rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+                      >
+                        {readPending ? "Saving…" : readLabel}
+                      </button>
+                      <button
+                        onClick={() => { void runInboxAction(`delete:${item.id}`, { action: "delete", ids: [item.id] }); }}
+                        disabled={inboxBusy}
+                        aria-label={`Delete ${item.title || "notification"}`}
+                        className="px-2 py-1 text-sm rounded-sm border border-border bg-surface text-danger cursor-pointer disabled:opacity-50"
+                      >
+                        {deletePending ? "Deleting…" : "Delete"}
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {nextCursor && (
+          <div className="mt-4">
+            <button
+              type="button"
+              onClick={() => { void loadMore(); }}
+              disabled={loadingMore || inboxBusy}
+              className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
+            >
+              {loadingMore ? "Loading…" : "Load more"}
+            </button>
+          </div>
+        )}
+
+      </section>
     </div>
   );
 }

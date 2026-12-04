@@ -176,7 +176,7 @@ export default function ScheduleDetail({
         setError(typeof body?.error === "string" && body.error ? body.error : "Could not delete this schedule item.");
         return;
       }
-      navigateTo(isTrashed ? "/my/schedule/trash" : "/my/schedule");
+      navigateTo(isTrashed ? "/my/trash" : "/my/schedule");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -407,7 +407,7 @@ export default function ScheduleDetail({
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2">
         <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
         <span className="text-text-muted" aria-hidden="true">/</span>
-        <a href="/my/schedule" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Schedule</a>
+        <a href={isTrashed ? "/my/trash" : "/my/schedule"} className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">{isTrashed ? "Trash" : "Schedule"}</a>
         <span className="text-text-muted" aria-hidden="true">/</span>
         <span className="truncate text-xs font-medium text-text-muted">{breadcrumbTitle}</span>
       </nav>
@@ -569,7 +569,7 @@ export default function ScheduleDetail({
                 >
                   {busyAction === "delete" ? "Deleting…" : "Delete permanently"}
                 </button>
-                <a href="/my/schedule/trash" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Trash</a>
+                <a href="/my/trash" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Trash</a>
               </>
             ) : (
               <>

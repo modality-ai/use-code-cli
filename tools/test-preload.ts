@@ -15,8 +15,10 @@ process.env.HOME = testHome;
 // tests that need it set it explicitly. Also clear it before EVERY test: Bun
 // can (re)load .env after this preload runs, so a one-time delete is not enough.
 delete process.env.TUNNEL_HOST_NAME;
+delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
 beforeEach(() => {
   delete process.env.TUNNEL_HOST_NAME;
+  delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
 });
 // Keep CLAUDE_CONFIG_DIR from leaking the real config into tests unless a test
 // sets it explicitly. Do not force-set it here; individual tests that need a

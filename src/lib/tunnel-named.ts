@@ -79,6 +79,39 @@ export function resolveTunnelMode(
   return { mode: "named-error", hostname: null, reason: validated.reason };
 }
 
+export type TunnelTransportProtocol = "auto" | "quic" | "http2";
+
+/** Default transport when TUNNEL_TRANSPORT_PROTOCOL is unset. HTTP/2 over TCP
+ * is reliable where UDP/7844 is blocked; users can opt back into `auto`/`quic`. */
+export const DEFAULT_TUNNEL_TRANSPORT_PROTOCOL: TunnelTransportProtocol = "http2";
+
+export type TunnelTransportResolution =
+  | { ok: true; value: TunnelTransportProtocol | null }
+  | { ok: false; reason: string };
+
+/**
+ * Resolve TUNNEL_TRANSPORT_PROTOCOL into a cloudflared `--protocol` value.
+ *
+ * Unset, empty, and whitespace-only fall back to the default (`http2`).
+ * Values are case-insensitive and trimmed. Anything else is an error: unlike a
+ * bad hostname, there is no safe fallback — a typo must never silently launch
+ * over the transport the user explicitly tried to avoid.
+ */
+export function resolveTunnelTransportProtocol(
+  env: string | undefined = process.env.TUNNEL_TRANSPORT_PROTOCOL,
+): TunnelTransportResolution {
+  const raw = env ?? "";
+  const value = raw.trim().toLowerCase();
+  if (value === "") return { ok: true, value: DEFAULT_TUNNEL_TRANSPORT_PROTOCOL };
+  if (value === "auto" || value === "quic" || value === "http2") {
+    return { ok: true, value };
+  }
+  return {
+    ok: false,
+    reason: `invalid TUNNEL_TRANSPORT_PROTOCOL "${raw.trim()}" (expected auto, quic, or http2)`,
+  };
+}
+
 /** FNV-1a 32-bit, hex, stable across runs and platforms. */
 function fnv1aHex(value: string): string {
   let hash = 0x811c9dc5;
@@ -205,7 +238,11 @@ export type TunnelSpec =
 export function resolveNamedSpec(
   port: number,
   mode: TunnelMode = resolveTunnelMode(),
+  transport: TunnelTransportResolution = resolveTunnelTransportProtocol(),
 ): TunnelSpec {
+  // A bad transport value fails closed for every mode: never spawn over a
+  // transport the user did not choose.
+  if (!transport.ok) return { mode: "named-error", reason: transport.reason };
   if (mode.mode === "quick") {
     return {
       mode: "quick",
@@ -216,12 +253,13 @@ export function resolveNamedSpec(
   }
   if (mode.mode === "named-error") return { mode: "named-error", reason: mode.reason };
   const configPath = tunnelConfigPath(port);
+  const protocolArgs = transport.value ? ["--protocol", transport.value] : [];
   return {
     mode: "named",
     hostname: mode.hostname,
     tunnelName: deriveTunnelName(mode.hostname),
     expectedUrl: `https://${mode.hostname}`,
-    args: ["tunnel", "--config", configPath, "run"],
+    args: ["tunnel", ...protocolArgs, "--config", configPath, "run"],
     processSignature: namedProcessSignature(),
     configPath,
     credentials: resolveCredentialsDir(),

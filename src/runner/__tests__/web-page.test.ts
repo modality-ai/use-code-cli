@@ -86,7 +86,7 @@ describe("web page SSR + client bundle injection", () => {
       ["/my/projects", "/dist/my/projects/ProjectsApp.client.js"],
       ["/my/schedule", "/dist/my/schedule/ScheduleApp.client.js"],
       ["/my/schedule/add", "/dist/my/schedule/add/ScheduleAddPage.client.js"],
-      ["/my/schedule/trash", "/dist/my/schedule/trash/ScheduleTrashApp.client.js"],
+      ["/my/trash", "/dist/my/trash/TrashPage.client.js"],
       ["/my/session/foo", "/dist/my/session/[name]/SessionView.client.js"],
       ["/my/sessions", "/dist/my/sessions/SessionsApp.client.js"],
       ["/my/tunnel", "/dist/my/tunnel/TunnelApp.client.js"],

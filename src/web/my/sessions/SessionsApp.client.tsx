@@ -106,34 +106,48 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
   return (
     <div>
       {breadcrumb}
-      {rows.map((s, i) => (
-        <div className="border border-border rounded-sm p-3 mb-2 bg-surface" key={i}>
-          <a
-            href={"/my/session/" + encodeURIComponent(s.sessionId || s.name || "")}
-            className="font-semibold text-accent-collaboration hover:underline"
-          >
-            {s.name || s.sessionId}
-          </a>
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-code text-sm text-text-muted">
-              {(s.hero || "-") + " · " + (s.status || "-") + (s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : "")}
-            </span>
-            <button
-              type="button"
-              className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              onClick={() => stopSession(s)}
-              disabled={stopping === (s.sessionId || s.name)}
-              aria-label="Stop the session"
-              aria-busy={stopping === (s.sessionId || s.name)}
+      <div role="list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
+        {rows.map((s, i) => {
+          const prompt = cleanPrompt(s.lastPrompt || "");
+          const name = s.name || s.sessionId || "";
+          return (
+            <div
+              role="listitem"
+              key={s.sessionId || s.name || i}
+              className="flex h-48 flex-col gap-2 overflow-hidden rounded-sm border border-border bg-surface p-3"
             >
-              {stopping === (s.sessionId || s.name) ? "Stopping…" : "Stop"}
-              {stopping === (s.sessionId || s.name) && <span className="sr-only">Stop...</span>}
-            </button>
-          </div>
-          <div className="text-text-muted">{s.cwd || "-"}</div>
-          <div>{cleanPrompt(s.lastPrompt || "")}</div>
-        </div>
-      ))}
+              <div className="flex items-start justify-between gap-2">
+                <a
+                  href={"/my/session/" + encodeURIComponent(s.sessionId || s.name || "")}
+                  className="min-w-0 flex-1 truncate rounded-sm font-semibold text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+                  title={name}
+                >
+                  {name}
+                </a>
+                <button
+                  type="button"
+                  className="shrink-0 cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-text-primary hover:bg-border/30 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+                  onClick={() => stopSession(s)}
+                  disabled={stopping === (s.sessionId || s.name)}
+                  aria-label={"Stop session " + name}
+                  aria-busy={stopping === (s.sessionId || s.name)}
+                >
+                  {stopping === (s.sessionId || s.name) ? "Stopping…" : "Stop"}
+                </button>
+              </div>
+              <div className="truncate font-code text-sm text-text-muted">
+                {(s.hero || "-") + " · " + (s.status || "-") + (s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : "")}
+              </div>
+              <div className="truncate font-code text-xs text-text-muted" title={s.cwd || ""}>
+                {s.cwd || "-"}
+              </div>
+              <div className="mt-auto line-clamp-3 break-words text-sm text-text-primary" title={prompt}>
+                {prompt}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
