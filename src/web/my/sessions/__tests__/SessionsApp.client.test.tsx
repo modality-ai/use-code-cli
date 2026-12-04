@@ -169,6 +169,21 @@ describe("SessionsApp grid layout", () => {
     expect(link?.getAttribute("title")).toBe("alpha");
   });
 
+  it("prefixes the busy status with an aria-hidden hourglass emoji", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+      { name: "beta", sessionId: "sid-2", status: "idle" },
+    ]} />);
+    const cards = [...container.querySelectorAll('[role="listitem"]')] as HTMLElement[];
+    const busy = cards.find((card) => card.textContent?.includes("alpha")) as HTMLElement;
+    const idle = cards.find((card) => card.textContent?.includes("beta")) as HTMLElement;
+    expect(busy.textContent).toContain("⏳ busy");
+    expect(idle.textContent).not.toContain("⏳");
+    const emoji = busy.querySelector('[aria-hidden="true"]') as HTMLElement | null;
+    expect(emoji).not.toBeNull();
+    expect(emoji?.textContent).toContain("⏳");
+  });
+
   it("keeps stop button semantics with a per-session aria-label", () => {
     const { container } = render(<SessionsApp initial={[
       { name: "alpha", sessionId: "sid-1", status: "busy" },

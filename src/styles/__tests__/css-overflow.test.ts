@@ -5,7 +5,7 @@ import { jsdom } from "reshow-unit-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import MdContent from "../../lib/web/MdContent";
+import MdContent from "../../lib/ui/molecules/MdContent";
 
 describe("long English overflow (css)", () => {
   beforeEach(() => {

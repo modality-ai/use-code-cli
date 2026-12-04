@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
@@ -76,16 +77,20 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
 
   const rows = Array.isArray(sessions) ? sessions : [];
   const breadcrumb = (
-    <nav aria-label="Breadcrumb" className="flex items-center gap-2 mb-4">
-      <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
-      <span className="text-text-muted" aria-hidden="true">/</span>
-      <h1 className="text-2xl font-semibold font-display">Sessions</h1>
+    <Breadcrumb
+      className="flex items-center gap-2 mb-4"
+      currentClassName="text-2xl font-semibold font-display"
+      items={[
+        { label: "Home", href: "/" },
+        { label: "Sessions" },
+      ]}
+    >
       {!error && lastUpdated > 0 && (
         <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
           Live · updated {new Date(lastUpdated).toLocaleTimeString()}
         </span>
       )}
-    </nav>
+    </Breadcrumb>
   );
   if (error) {
     return (
@@ -136,7 +141,9 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                 </button>
               </div>
               <div className="truncate font-code text-sm text-text-muted">
-                {(s.hero || "-") + " · " + (s.status || "-") + (s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : "")}
+                {(s.hero || "-") + " · "}
+                {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
+                {(s.status || "-") + (s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : "")}
               </div>
               <div className="truncate font-code text-xs text-text-muted" title={s.cwd || ""}>
                 {s.cwd || "-"}

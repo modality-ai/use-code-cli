@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import { cronTime, cronWeekdays } from "../../../lib/cron";
 import { cadenceForDays } from "../../../lib/schedule";
 import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
@@ -494,14 +495,17 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   return (
     <>
       <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-28 pt-5 md:max-w-[880px] md:pb-8 xl:max-w-[1120px]">
-        <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-2">
-          <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
-          <span className="text-text-muted" aria-hidden="true">/</span>
-          <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary">Schedule</h1>
+        <Breadcrumb
+          className="mb-4 flex flex-wrap items-center gap-2"
+          items={[
+            { label: "Home", href: "/" },
+            { label: "Schedule" },
+          ]}
+        >
           <span className="ml-auto text-xs font-medium tabular-nums text-text-muted" aria-live="polite">
             {shownView === "all" ? allEntries.length : schedule.countToday} scheduled
           </span>
-        </nav>
+        </Breadcrumb>
         {recovery && recovery.state !== "ok" && (
           <div className="mt-3 rounded-[16px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
             {recovery.state === "recovered"

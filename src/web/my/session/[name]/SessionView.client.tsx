@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import { normalizeText } from "../../../../lib/output/format";
-import MdContent from "../../../../lib/web/MdContent";
+import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import ChatInput from "./ChatInput.client";

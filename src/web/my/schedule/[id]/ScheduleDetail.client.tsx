@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { cronTime, cronWeekdays } from "../../../../lib/cron";
 import AutoGrowTextarea from "../AutoGrowTextarea";
-import MdContent from "../../../../lib/web/MdContent";
+import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import MdContent from "../../../../lib/ui/molecules/MdContent";
 import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
 import { WEEKDAYS } from "../../../../lib/schedule-date";
@@ -404,13 +405,15 @@ export default function ScheduleDetail({
 
   return (
     <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[720px]" data-testid="schedule-detail">
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
-        <span className="text-text-muted" aria-hidden="true">/</span>
-        <a href={isTrashed ? "/my/trash" : "/my/schedule"} className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">{isTrashed ? "Trash" : "Schedule"}</a>
-        <span className="text-text-muted" aria-hidden="true">/</span>
-        <span className="truncate text-xs font-medium text-text-muted">{breadcrumbTitle}</span>
-      </nav>
+      <Breadcrumb
+        className="flex flex-wrap items-center gap-2"
+        currentAs="span"
+        items={[
+          { label: "Home", href: "/" },
+          { label: isTrashed ? "Trash" : "Schedule", href: isTrashed ? "/my/trash" : "/my/schedule" },
+          { label: breadcrumbTitle },
+        ]}
+      />
 
       {loading && !entry && (
         <p className="mt-6 text-sm text-text-muted" role="status">Loading schedule item…</p>

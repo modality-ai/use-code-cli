@@ -347,6 +347,18 @@ describe("NotificationsApp.client", () => {
     });
   });
 
+  it("renders the page heading inside the shared breadcrumb nav", async () => {
+    installRoutes({ [inboxUrl]: { body: inboxPayload([]) } });
+    const { container } = await mount();
+
+    const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement | null;
+    expect(nav).not.toBeNull();
+    const home = nav?.querySelector('a[href="/"]') as HTMLAnchorElement | null;
+    expect(home).not.toBeNull();
+    expect(home?.textContent).toBe("Home");
+    expect(nav?.querySelector("h1")?.textContent).toBe("Notifications");
+  });
+
   it("keeps inbox visible when push is unsupported", async () => {
     Object.defineProperty(navigator, "serviceWorker", { configurable: true, writable: true, value: undefined });
     delete (window as any).PushManager;

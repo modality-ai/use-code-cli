@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import ConfirmDialog from "../schedule/ConfirmDialog";
 import ScheduleTrashApp, { type ScheduleTrashSummary } from "../schedule/trash/ScheduleTrashApp.client";
 import {
@@ -151,11 +152,13 @@ export default function TrashPageClient() {
 
   return (
     <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[880px]" data-testid="trash-page">
-      <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-2">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Home</a>
-        <span className="text-text-muted" aria-hidden="true">/</span>
-        <h1 className="text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary">Trash</h1>
-      </nav>
+      <Breadcrumb
+        className="mb-4 flex flex-wrap items-center gap-2"
+        items={[
+          { label: "Home", href: "/" },
+          { label: "Trash" },
+        ]}
+      />
 
       <p className="text-sm text-text-muted">
         Deleted schedule items and notifications can be restored from here. Empty trash permanently removes both trash stores and does not affect active inbox notifications.

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import {
   formatCreatedAt,
   inboxImageUrl,
@@ -257,7 +258,14 @@ export default function NotificationsApp() {
 
   return (
     <div>
-      <h1 className="text-2xl font-semibold font-display">Notifications</h1>
+      <Breadcrumb
+        className="flex items-center gap-2"
+        currentClassName="text-2xl font-semibold font-display"
+        items={[
+          { label: "Home", href: "/" },
+          { label: "Notifications" },
+        ]}
+      />
 
       <section aria-labelledby="push-subscription-heading" className="mt-4">
         <h2 id="push-subscription-heading" className="text-lg font-semibold">Push Subscription</h2>
