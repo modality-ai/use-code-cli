@@ -1,10 +1,73 @@
 import React from "react";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
-import { render, screen } from "reshow-unit";
+import { act, render, screen, waitFor } from "reshow-unit";
 import ProjectExec from "../ProjectExec.client";
 
-afterEach(() => cleanup());
+let originalFetch: typeof fetch;
+let calls: string[] = [];
+const realSetInterval = globalThis.setInterval;
+const realClearInterval = globalThis.clearInterval;
+let activeIntervals = new Set<ReturnType<typeof setInterval>>();
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function installFetch(handler: (url: string) => Promise<Response> | Response): void {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    return handler(url);
+  }) as typeof fetch;
+}
+
+async function setCommand(container: HTMLElement, value: string): Promise<void> {
+  const field = container.querySelector("#bash-command") as HTMLInputElement;
+  // Use the element's own window: reshow-unit renders into its own jsdom.
+  // The native prototype setter bypasses React's value tracker so the input event fires.
+  const win = field.ownerDocument.defaultView as any;
+  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set;
+  await act(() => {
+    setter?.call(field, value);
+    field.dispatchEvent(new win.Event("input", { bubbles: true }));
+  });
+}
+
+async function enableBackground(container: HTMLElement): Promise<void> {
+  const toggle = container.querySelector("#bash-background") as HTMLInputElement;
+  await act(() => { toggle.click(); });
+}
+
+async function clickRun(container: HTMLElement): Promise<void> {
+  const button = container.querySelector("#bash-run") as HTMLButtonElement;
+  await act(() => { button.click(); });
+}
+
+beforeEach(() => {
+  originalFetch = globalThis.fetch;
+  calls = [];
+  // Track polling intervals so "stopped polling" is asserted without sleeping.
+  activeIntervals = new Set();
+  globalThis.setInterval = ((...args: any[]) => {
+    const id = (realSetInterval as any)(...args);
+    activeIntervals.add(id);
+    return id;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: any) => {
+    activeIntervals.delete(id);
+    (realClearInterval as any)(id);
+  }) as typeof clearInterval;
+});
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  globalThis.setInterval = realSetInterval;
+  globalThis.clearInterval = realClearInterval;
+});
 
 describe("ProjectExec header", () => {
   it("renders a gear link to the project config page", () => {
@@ -31,5 +94,272 @@ describe("ProjectExec header", () => {
     expect(heading.getAttribute("title")).toBe("Project: foo");
     expect(heading.className).toContain("min-w-0");
     expect(heading.className).toContain("truncate");
+  });
+});
+
+describe("ProjectExec live PTY screen", () => {
+  it("polls the rendered screen for a background job and stops when it exits", async () => {
+    let screenCalls = 0;
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-1", pid: 100, log: "/tmp/bg.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        screenCalls += 1;
+        return jsonResponse({ success: true, screen: `frame-${screenCalls}`, live: screenCalls < 2 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "watch date");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("frame-2");
+    });
+    expect(container.textContent).toContain("Final screen");
+    expect(calls.some((url) => url.includes("jobId=bg-1"))).toBe(true);
+
+    // `live: false` cleared the polling interval: nothing keeps fetching.
+    expect(activeIntervals.size).toBe(0);
+    expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("frame-2");
+  });
+
+  it("renders the PTY screen with terminal line height and preformatted whitespace", async () => {
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-cls", pid: 101, log: "/tmp/cls.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return jsonResponse({ success: true, screen: "┌─┐\n│ │\n└─┘", live: false });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "watch date");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')).not.toBeNull();
+    });
+    const pre = container.querySelector('[data-testid="pty-screen"]') as HTMLElement;
+    expect(pre.className).toContain("leading-none");
+    expect(pre.className).toContain("whitespace-pre");
+  });
+
+  it("wraps wide terminal characters in 2ch cells so columns stay aligned", async () => {
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-wide", pid: 102, log: "/tmp/wide.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return jsonResponse({ success: true, screen: "時間 A\n│", live: false });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "watch date");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')).not.toBeNull();
+    });
+    const pre = container.querySelector('[data-testid="pty-screen"]') as HTMLElement;
+    const wideSpans = [...pre.querySelectorAll("span")].filter(
+      (node) => node.className.includes("w-[2ch]"),
+    );
+    expect(wideSpans).toHaveLength(2);
+    expect(wideSpans.map((node) => node.textContent).join("")).toBe("時間");
+    // Text content (including newlines) is preserved around the wide spans.
+    expect(pre.textContent).toBe("時間 A\n│");
+  });
+
+  it("keeps emoji ZWJ sequences and flags in a single 2ch cell", async () => {
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-emoji", pid: 103, log: "/tmp/emoji.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return jsonResponse({ success: true, screen: "👨‍👩‍👧 🇯🇵", live: false });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "watch date");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')).not.toBeNull();
+    });
+    const pre = container.querySelector('[data-testid="pty-screen"]') as HTMLElement;
+    const wideSpans = [...pre.querySelectorAll("span")].filter(
+      (node) => node.className.includes("w-[2ch]"),
+    );
+    expect(wideSpans).toHaveLength(2);
+    expect(wideSpans.map((node) => node.textContent)).toEqual(["👨‍👩‍👧", "🇯🇵"]);
+    expect(pre.textContent).toBe("👨‍👩‍👧 🇯🇵");
+  });
+
+  it("renders the live screen for a foreground job, keeps the final frame, and preserves the raw log", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let streamClosed = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/plain", "X-Job-Id": "fg-1", "X-Cwd": "/tmp/fg" },
+        });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return streamClosed
+          ? jsonResponse({ success: true, screen: "final-frame", live: false })
+          : jsonResponse({ success: true, screen: "live-frame", live: true });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "spinner");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("live-frame");
+    });
+    expect(container.textContent).toContain("Live screen");
+
+    await act(() => {
+      streamController!.enqueue(new TextEncoder().encode("raw spinner line\n"));
+    });
+    streamClosed = true;
+    await act(() => {
+      streamController!.close();
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("final-frame");
+    });
+    expect(container.textContent).toContain("Final screen");
+
+    const toggle = container.querySelector("#toggle-raw-log") as HTMLButtonElement;
+    await act(() => { toggle.click(); });
+    expect(container.querySelector('[data-testid="pty-raw-log"]')?.textContent).toContain("raw spinner line");
+  });
+
+  it("falls back to the raw stream when the screen endpoint is unavailable", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/plain", "X-Job-Id": "fg-old" },
+        });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return new Response(JSON.stringify({ success: false, error: "not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "echo hi");
+    await clickRun(container);
+
+    await act(() => {
+      streamController!.enqueue(new TextEncoder().encode("時間 15:59\n│"));
+      streamController!.close();
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-raw-fallback"]')?.textContent).toContain("時間 15:59");
+    });
+    const fallback = container.querySelector('[data-testid="pty-raw-fallback"]') as HTMLElement;
+    expect(fallback.className).toContain("leading-none");
+    expect(fallback.className).toContain("whitespace-pre");
+    expect(fallback.className).not.toContain("whitespace-pre-wrap");
+    const wideSpans = [...fallback.querySelectorAll("span")].filter(
+      (node) => node.className.includes("w-[2ch]"),
+    );
+    expect(wideSpans).toHaveLength(2);
+    expect(wideSpans.map((node) => node.textContent).join("")).toBe("時間");
+    expect(fallback.textContent).toBe("時間 15:59\n│");
+    expect(container.querySelector('[data-testid="pty-screen"]')).toBeNull();
+  });
+
+  it("retries a transient screen error instead of freezing the live view", async () => {
+    let screenCalls = 0;
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-3", pid: 102, log: "/tmp/bg3.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        screenCalls += 1;
+        if (screenCalls === 1) return new Response("boom", { status: 500 });
+        return jsonResponse({ success: true, screen: "recovered-frame", live: false });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "flaky");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("recovered-frame");
+    });
+    expect(container.textContent).toContain("Final screen");
+  });
+
+  it("clears screen polling on unmount", async () => {
+    let screenCalls = 0;
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-2", pid: 101, log: "/tmp/bg2.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        screenCalls += 1;
+        return jsonResponse({ success: true, screen: `frame-${screenCalls}`, live: true });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "long-running");
+    await clickRun(container);
+    await waitFor(() => { expect(screenCalls).toBeGreaterThan(0); });
+
+    cleanup();
+    // Unmount ran the effect cleanup, which cleared the polling interval.
+    expect(activeIntervals.size).toBe(0);
   });
 });

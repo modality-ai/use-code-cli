@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   cleanEnv,
+  clearFinalScreensForTests,
   getControlTarget,
+  getFinalScreen,
   getJob,
   getPtyPerfStats,
   getScreen,
@@ -50,6 +52,7 @@ afterAll(() => {
 afterEach(() => {
   setBunSpawnForTests(undefined);
   setTerminalConstructorForTests(undefined);
+  clearFinalScreensForTests();
 });
 
 // ---------- fake infrastructure ----------
@@ -115,7 +118,14 @@ function makeFakeTerminal() {
   const term = {
     cols: 120,
     rows: 40,
-    buffer: { active: { viewportY: 0, getLine: (_y: number) => ({ translateToString: () => "" }) } },
+    buffer: {
+      active: {
+        type: "normal" as const,
+        length: 40,
+        viewportY: 0,
+        getLine: (_y: number) => ({ translateToString: () => "" }),
+      },
+    },
     write(data: Uint8Array | string, cb?: () => void) {
       writes.push(typeof data === "string" ? new TextEncoder().encode(data) : data);
       cb?.();
@@ -148,6 +158,10 @@ function makeDeferredTerminal() {
     rows: 40,
     buffer: {
       active: {
+        type: "normal" as const,
+        get length() {
+          return content.replace(/\r\n/g, "\n").split("\n").length;
+        },
         viewportY: 0,
         getLine: (y: number) => {
           const lines = content.replace(/\r\n/g, "\n").split("\n");
@@ -184,6 +198,31 @@ function makeContentTerminal() {
     content += typeof data === "string" ? data : new TextDecoder().decode(data);
     const lines = content.split("\r\n").filter(Boolean);
     t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
+    cb?.();
+  };
+  return t;
+}
+
+// Fake xterm with scrollback: lines accumulate, viewportY tracks the bottom.
+function makePagedTerminal(rows = 40, type: "normal" | "alternate" = "normal") {
+  const t = makeFakeTerminal();
+  t.rows = rows;
+  const lines: string[] = [];
+  const active = t.buffer.active as {
+    type: "normal" | "alternate";
+    length: number;
+    viewportY: number;
+    getLine: (y: number) => { translateToString: () => string };
+  };
+  active.type = type;
+  active.length = rows;
+  active.viewportY = 0;
+  t.write = (data: Uint8Array | string, cb?: () => void) => {
+    const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+    lines.push(...text.split("\r\n").filter(Boolean));
+    active.length = Math.max(rows, lines.length);
+    active.viewportY = Math.max(0, lines.length - rows);
+    active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
     cb?.();
   };
   return t;
@@ -520,6 +559,60 @@ describe("getScreen", () => {
     await proc.exited;
   });
 
+  it("renders the whole page for a finished job instead of just the viewport", async () => {
+    installFakeTerminal(() => makePagedTerminal(40, "normal"));
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    try {
+      const output =
+        Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\r\n") + "\r\n";
+      procs[0]._emit(new TextEncoder().encode(output));
+
+      const viewport = getScreen(jobId)!;
+      expect(viewport).not.toContain("line 1\n");
+      expect(viewport).toContain("line 60");
+
+      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+      expect(full.split("\n")[0]).toBe("line 1");
+      expect(full).toContain("line 60");
+      expect(full.split("\n").length).toBe(60);
+
+      procs[0]._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+      const retained = getFinalScreen(jobId)!;
+      expect(retained.split("\n")[0]).toBe("line 1");
+      expect(retained.split("\n").length).toBe(60);
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+    }
+  });
+
+  it("keeps alternate-screen apps viewport-only even when asked for a full frame", async () => {
+    installFakeTerminal(() => makePagedTerminal(40, "alternate"));
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    try {
+      const output =
+        Array.from({ length: 60 }, (_, i) => `tui ${i + 1}`).join("\r\n") + "\r\n";
+      procs[0]._emit(new TextEncoder().encode(output));
+
+      const viewport = getScreen(jobId)!;
+      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+      expect(full).toBe(viewport);
+      expect(full).not.toContain("tui 1\n");
+      expect(full).toContain("tui 60");
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+    }
+  });
+
   it("bounds replay without shifting chunks", async () => {
     const previousReplayCap = setMaxScreenReplayBytesForTests(16 * 1024);
     const terms = installFakeTerminal(() => {
@@ -626,6 +719,33 @@ describe("getScreen", () => {
     await proc.exited;
     await flushMicrotasks();
     expect(terms[0]?._disposed).toBe(true);
+  });
+
+  it("retains the final frame after the job leaves the registry", async () => {
+    installFakeTerminal(makeContentTerminal);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    procs[0]._emit(new TextEncoder().encode("final-output\r\n"));
+    expect(getScreen(jobId)).toContain("final-output");
+    procs[0]._resolveExit(0);
+    await proc.exited;
+    await flushMicrotasks();
+    expect(getJob(jobId)).toBeUndefined();
+    expect(getFinalScreen(jobId)).toContain("final-output");
+  });
+
+  it("does not materialize a screen just to snapshot an unwatched job", async () => {
+    const terms = installFakeTerminal(makeContentTerminal);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    procs[0]._emit(new TextEncoder().encode("unseen\r\n"));
+    procs[0]._resolveExit(0);
+    await proc.exited;
+    await flushMicrotasks();
+    expect(getFinalScreen(jobId)).toBeNull();
+    expect(terms.length).toBe(0);
   });
 });
 

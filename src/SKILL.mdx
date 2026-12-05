@@ -1,40 +1,38 @@
 ---
 name: "*use-code-cli"
-description: "Supervise other Claude Code sessions from a Monitor tick: read state, detect progress, nudge, escalate, and stop."
+description: "Dispatch jobs to the best-fit agent hero and let the built-in session-status watcher report busy -> idle automatically: send full briefs, verify results, and act only on a real condition."
 ---
 
-> **Rule:** Always arm exactly one Monitor before any supervision work. No exceptions.
-> **Rule:** Auto-assign each job to the hero whose skills best fit the work.
-
+> **Rule:** Dispatch each job to the hero whose skills best fit the work with `use-code-cli talk-hero`.
 
 ```yaml
 method:
   name: "*use-code-cli"
   icon: 🛠️
   category: cli
-  introduce: "Drive use-code-cli from a Monitor tick to supervise agent sessions: read state, detect progress, nudge, escalate, and stop."
+  introduce: "Dispatch work to other agent sessions by role and let the built-in session-status watcher report completion: send full briefs, read state, verify results, and act only on a real condition."
   usage:
     method: "*use-code-cli [task]"
     parameters:
       task:
-        description: Natural-language task to turn into use-code-cli commands (often a supervision tick).
+        description: Natural-language task to turn into use-code-cli commands (usually a dispatch or a follow-up check).
         type: string
         required: false
     examples:
-      - "*use-code-cli watch three agents → build the tick commands and run one tick"
+      - "*use-code-cli hand off the render fix → brief the best-fit hero and let the watcher report back"
       - "*use-code-cli who is stuck → list sessions, classify busy/waiting/idle, and report blockers"
   agent_compatibility:
     - "✅ JAMES (Full Stack Developer) - CLI orchestration"
-    - "✅ SARAH (Product Owner) - multi-agent supervision and escalation"
+    - "✅ SARAH (Product Owner) - multi-agent dispatch and escalation"
 
 methodology:
-  purpose: "Turn a Monitor tick into disciplined supervision of other Claude Code sessions by reading their state, diffing their work, and acting only on a real condition."
+  purpose: "Dispatch work to other agent sessions by role."
   expected_output:
-    - "The exact use-code-cli commands run this tick, in a fenced block, with flags spelled out."
-    - "Per-session state read from sessions: name, hero, status (busy, waiting, or idle), and last prompt."
-    - "Objective evidence of progress since the previous tick, such as git status or key file mtimes."
-    - "Every nudge sent, with its msg_id, or an explicit statement that no nudge was warranted."
-    - "The stop condition met this tick, or a one-line reason the loop should keep running."
+    - "The exact use-code-cli commands run, in a fenced block, with flags spelled out."
+    - "The hero chosen for each job and one line on why that hero owns it."
+    - "The full brief for each dispatched job: goal, constraints, deliverable path, and acceptance criteria."
+    - "Every follow-up action after a completion report, or an explicit reason none was needed."
+    - "The condition that ends this dispatch, or a one-line reason work continues."
 
 usage_modes:
   decide-without-asking:
@@ -54,50 +52,45 @@ usage_modes:
     usage_example:
       - "*use-code-cli keep going after the QA report → decide the open defects, record them, and dispatch the next verification"
 
-  supervise-agents:
-    purpose: "Run one supervision tick via a Monitor: read sessions, classify each target, nudge or escalate, then decide whether to stop."
+  dispatch-jobs:
+    purpose: "Send a job to the best-fit hero with a complete brief and rely on the built-in session-status watcher for completion instead of arming a separate background watch."
     when_to_trigger:
-      - "The owner asks to watch, tick, poll, or supervise other agent sessions on an interval."
-      - "A delegated task needs a supervisor that nudges idle agents without re-assigning the work."
+      - "The owner asks to assign, dispatch, or hand off work to another agent session."
+      - "A task needs a specialist rather than the current agent's own lane."
     execution_flow:
-      - "Arm one Monitor first: check `use-code-cli session <self> --json` → `monitor`; if none, arm one. Never fall back to one-off ticks."
-      - "Read state: `use-code-cli sessions --json` (name, hero, status, cwd, lastPrompt). Add --filter-* flags when scoping. Use --filter-project to find same-project peers."
-      - "Check background watches: `use-code-cli monitors --json`; stop stale ones with `monitors <id> --stop`."
-      - "Diff: git status in each cwd + key file mtimes vs previous tick."
-      - "For one target, `use-code-cli session <name> --json` gives transcript path, branch, cron jobs, monitors, talk command."
-      - "Classify: new/changed files since last tick → leave alone. Zero changes → nudge once."
-      - "Idle with no new files: increment idle counter; apply escalation ladder (1st: nudge with deliverable, 2nd: ask blocker + supply input, 3rd: report to owner)."
-      - "Nudge: `use-code-cli talk <session> --- <message>` (default mode for reply). Answer an existing message with `use-code-cli talk <session> '<answer>' --in-reply-to <msg_id> --one-way`; one msg_id gets one answer. --one-way otherwise only when no reply wanted. Retrieve reply or fall back to transcript."
-      - "Preferred peer message: `use-code-cli talk-hero <hero> '<full brief>'` — the first active session in this project whose deployed hero matches the keyword. No need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name, or when the message is a reply (`--in-reply-to <msg_id>`) or carries `--image`. Example: `use-code-cli talk-hero JAMES \"do the task\"`. For literal `$VAR`, backticks or `!`, put `---` before the message or pipe a quoted heredoc — put `---` before literal text when shell expansion is a concern; the separator protects CLI flags. Default mode appends a reply instruction; add `--one-way` only when no reply is wanted. Messaging, not deploying."
-      - "Escalate to owner after 3 consecutive idle ticks; never reassign. Stop monitor when work finishes (TaskStop or timeout)."
+      - "Pick the hero whose skills fit the work; state in one line why that hero owns it."
+      - "Put the whole assignment in the first message: goal and reference, constraints, deliverable path, acceptance criteria."
+      - "Send it with `use-code-cli talk-hero <HERO> '<full brief>'` — the first active session in this project whose deployed hero matches the keyword. No need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name, or when the message is a reply (`--in-reply-to <msg_id>`) or carries `--image`. Example: `use-code-cli talk-hero JAMES \"do the task\"`. For literal `$VAR`, backticks or `!`, put `---` before the message or pipe a quoted heredoc — put `---` before literal text when shell expansion is a concern; the separator protects CLI flags. Default mode appends a reply instruction; add `--one-way` only when no reply is wanted. Messaging, not deploying."
+      - "Completion is automatic: `src/scripts/scheduler-second/session-status.ts` polls sessions every 30s, detects busy -> idle, and delivers the agent's output back to the requester, falling back to the project PO. Do not add a background watch."
+      - "Read the completion report and take the concrete follow-up: verify the result, dispatch the next step, or tell the owner why none is needed. Never just acknowledge."
+      - "If a session looks stuck, read `use-code-cli session <name> --json` and the transcript before nudging; classify busy, waiting, or idle."
+      - "Escalate to the owner after three consecutive no-progress checks; keep the same agent instead of reassigning."
     fallback:
       - "If talk-hero reports no matching active session, say so plainly and check `use-code-cli sessions --filter-hero <hero> --filter-project <cwd>`; do not deploy a hero or assume the session is idle."
-      - "If talk fails to deliver, report the exact error and keep the previous idle count."
+      - "If talk fails to deliver, report the exact error and keep the previous progress state."
       - "If a session is missing entirely, say so plainly instead of treating it as idle."
     usage_example:
-      - "Monitor: use-code-cli sessions --json every 5m; diff each cwd and nudge idle agents with no new files"
+      - "Dispatch: brief JAMES on the pty render fix; the watcher reports idle, then verify the page and relay the result"
 
 tactical_notes:
   action_checklists:
     escalation:
-      - "First idle tick: nudge with the missing deliverable named explicitly."
-      - "Second idle tick: ask what blocks it and supply the missing input, approval or spec."
-      - "Third idle tick: report the blocker and the handling to the owner, keeping the same agent."
+      - "First no-progress check: nudge with the missing deliverable named explicitly."
+      - "Second no-progress check: ask what blocks it and supply the missing input, approval or spec."
+      - "Third no-progress check: report the blocker and the handling to the owner, keeping the same agent."
     stop:
-      - "Stop the Monitor (TaskStop) once the deliverable passes its acceptance checks."
-      - "Stop the monitor when the owner cancels, or when the same blocker stands for three consecutive ticks."
+      - "Close the dispatch once the deliverable passes its acceptance checks and the watcher reports idle."
+      - "Report when the owner cancels, or when the same blocker stands for three consecutive checks."
     decide:
       - "Decide reversible, in-scope questions alone and record the decision with its evidence."
       - "Ask only when the action is irreversible, costs money, changes product scope, or publishes externally."
       - "Never end a turn with a question when an existing rule already covers the case."
   mission_critical:
-    - "Monitor Discipline: Always arm exactly one Monitor before any supervision work. Check `monitor` field first; stop any active one before arming a new. Never a second, and never run multiple monitors for the same purpose."
+    - "Dispatch Discipline: send one complete brief to the best-fit hero; completion reports arrive from the built-in session-status watcher, so never add a separate background watch."
     - "Peer messaging: prefer `use-code-cli talk-hero <hero> \"<message>\"` — the first active session in this project whose deployed hero matches the keyword; no need to run sessions or session discovery first. Use `use-code-cli talk <session>` only when you already have an exact session id or name. Never MCP `SendMessage`. 'counter deploy' only changes THIS session's persona; it never reaches a peer. A session's `hero` field is historical, not a live deploy. Default mode (no --one-way) so peers reply; use transcript as fallback. --one-way is fire-and-forget only."
-    - "A tick that changes nothing should say so in one line; long status prose burns the owner's attention."
+    - "A check that changes nothing should say so in one line; long status prose burns the owner's attention."
     - "Nudge only on a real condition; repeating the same message because the state did not change is noise."
     - "Before calling an agent idle, search transcripts for API/auth errors (`sessions --all --search \"API Error\"`); silence is not always laziness. Read prompts with `use-code-cli prompts <name> --limit 5`."
-    - "Never run a Monitor inside a supervised session; recursive watches multiply costs without adding information."
-    - "Keep monitor intervals at 60s or more, prefer 270s to stay in the prompt cache, and use 1200s+ when nothing is moving."
-    - "End the monitor as soon as the work is done; an idle watch spends tokens to report that nothing happened."
+    - "Do not run nested supervision loops inside a dispatched session; the watcher already covers completion."
     - "A question to the owner costs a round trip; when the rules already answer it, decide and state the rollback."
 ```

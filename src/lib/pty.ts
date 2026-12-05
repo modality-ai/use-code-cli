@@ -27,8 +27,17 @@ import { withLock } from "./file-lock";
 
 // Live PTY jobs: jobId -> { proc, log? }. Both foreground (streamed) and
 // background (logged) jobs register here so the browser can send keystrokes
-// via /my/api/pty/input. Exited jobs are evicted automatically.
+// via /my/api/pty/input. A job leaves the registry once its final frame is
+// captured and its screen is disposed.
 const jobs = new Map<string, PtyJob>();
+
+// The last rendered frame survives briefly after exit so the screen route can
+// report a true final frame instead of a 404.
+const FINAL_SCREEN_TTL_MS = 30_000;
+
+const MAX_FINAL_SCREENS = 32;
+
+const finalScreens = new Map<string, { screen: string; at: number }>();
 
 const terminals = new WeakMap<object, ScreenBuffer>();
 
@@ -70,6 +79,11 @@ let maxScreenReplayBytes = DEFAULT_MAX_SCREEN_REPLAY_BYTES;
 const REPLAY_COMPACT_HEAD = 1024;
 
 const SCREEN_IDLE_TTL_MS = 30_000;
+
+// Headless scrollback: keeps a finished command's whole page in the buffer so
+// the post-exit frame is not truncated to the 40-row viewport. 16 live jobs max
+// keeps the worst-case memory bounded.
+const SCREEN_SCROLLBACK = 1000;
 
 let jobSeq = 0;
 
@@ -159,10 +173,14 @@ interface ControlSocket {
 // parsing every PTY chunk for jobs nobody inspects.
 interface ScreenBuffer {
   ensure(): Terminal;
-  getRenderedScreen(): string;
+  getRenderedScreen(full?: boolean): string;
   // Bounded wait for writes queued before the call, then renders. A first read
   // must not return an empty frame; on timeout the last complete frame wins.
-  getRenderedScreenAsync(timeoutMs: number): Promise<string>;
+  // `full` reads the whole normal buffer (finished jobs), not the viewport.
+  getRenderedScreenAsync(timeoutMs: number, full?: boolean): Promise<string>;
+  // True once a reader has forced the xterm buffer into existence. Exit only
+  // snapshots jobs somebody was actually watching.
+  materialized(): boolean;
   replayBytes(): number;
   renderCount: number;
   dispose(): void;
@@ -986,11 +1004,16 @@ function buildPtyEnv(opts?: SpawnPtyOptions): Record<string, string> {
   return env;
 }
 
-function renderTerminalFrame(term: Terminal): string {
+function renderTerminalFrame(term: Terminal, full = false): string {
   const buffer = term.buffer.active;
   const lines: string[] = [];
-  for (let y = 0; y < term.rows; y++) {
-    lines.push(buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? "");
+  // A full frame reads scrollback (finished commands); live TUIs on the
+  // alternate screen stay viewport-only because their buffer has no history.
+  const wholePage = full && buffer.type === "normal";
+  const start = wholePage ? 0 : buffer.viewportY;
+  const end = wholePage ? buffer.length : buffer.viewportY + term.rows;
+  for (let y = start; y < end; y++) {
+    lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
   }
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines.join("\n");
@@ -1110,7 +1133,7 @@ export function spawnPty(
         term = new TerminalCtor({
           cols,
           rows,
-          scrollback: 0,
+          scrollback: SCREEN_SCROLLBACK,
           allowProposedApi: true,
         });
         for (let i = replayHead; i < replay.length; i++) {
@@ -1124,8 +1147,11 @@ export function spawnPty(
       }
       return term;
     },
-    getRenderedScreen() {
+    getRenderedScreen(full = false) {
       const currentTerm = this.ensure();
+      // The whole page bypasses the viewport cache; it is only read on exit or
+      // for a finished job, never on the live poll path.
+      if (full) return renderTerminalFrame(currentTerm, true);
       if (pendingWrites > 0) return renderedScreenCache ?? "";
       if (screenDirty || renderedScreenCache === undefined) {
         renderedScreenCache = renderTerminalFrame(currentTerm);
@@ -1134,14 +1160,18 @@ export function spawnPty(
       }
       return renderedScreenCache ?? "";
     },
-    async getRenderedScreenAsync(timeoutMs: number) {
+    async getRenderedScreenAsync(timeoutMs: number, full = false) {
       const currentTerm = this.ensure();
       await waitForPendingWrites(timeoutMs);
+      if (full) return renderTerminalFrame(currentTerm, true);
       if (pendingWrites === 0) return this.getRenderedScreen();
       // Newer writes are still parsing; prefer the last complete frame, or
       // render what has landed so far rather than returning "".
       if (renderedScreenCache) return renderedScreenCache;
       return renderTerminalFrame(currentTerm);
+    },
+    materialized() {
+      return term !== undefined;
     },
     replayBytes() {
       return replayBytes;
@@ -1746,10 +1776,22 @@ export async function registerJob(
   if (meta?.background) await flushPersistedUpdates();
   jobs.set(jobId, { proc, log, control, screen });
   const finish = (code: number | null) => {
-    jobs.delete(jobId);
     closeControlSocket(control);
-    screen?.dispose();
-    void markPersistedJobExited(jobId, code);
+    // Keep the job in the registry while the final frame is captured. Its
+    // exitCode is already set, so a poll during this window replies live=false
+    // with the frame instead of racing a 404.
+    const finalize = async () => {
+      if (screen) {
+        try {
+          await captureFinalScreen(jobId, screen);
+        } finally {
+          screen.dispose();
+        }
+      }
+      if (jobs.get(jobId)?.screen === screen) jobs.delete(jobId);
+      void markPersistedJobExited(jobId, code);
+    };
+    void finalize();
   };
   proc.exited.then(
     (code) => finish(code ?? null),
@@ -1801,6 +1843,56 @@ function pruneExpiredJobs(
   });
 }
 
+// Snapshot the exit frame for a job somebody was reading. An unwatched job
+// has no xterm buffer to read, so this never materializes one.
+async function captureFinalScreen(jobId: string, screen: ScreenBuffer): Promise<void> {
+  if (!screen.materialized()) return;
+  try {
+    rememberFinalScreen(
+      jobId,
+      await screen.getRenderedScreenAsync(SCREEN_READY_TIMEOUT_MS, true)
+    );
+  } catch {
+    // The idle timer can dispose the screen while we wait; only a buffer that
+    // still exists has a frame to fall back to.
+    if (!screen.materialized()) return;
+    try {
+      rememberFinalScreen(jobId, screen.getRenderedScreen(true));
+    } catch {}
+  }
+}
+
+function rememberFinalScreen(jobId: string, screen: string): void {
+  const now = Date.now();
+  finalScreens.delete(jobId);
+  finalScreens.set(jobId, { screen, at: now });
+  for (const [id, entry] of finalScreens) {
+    if (now - entry.at > FINAL_SCREEN_TTL_MS) finalScreens.delete(id);
+  }
+  while (finalScreens.size > MAX_FINAL_SCREENS) {
+    const oldest = finalScreens.keys().next().value;
+    if (oldest === undefined) break;
+    finalScreens.delete(oldest);
+  }
+}
+
+// Frame of a job that has already left the live registry, or null once the
+// retention window has passed.
+export function getFinalScreen(jobId: string): string | null {
+  const entry = finalScreens.get(jobId);
+  if (!entry) return null;
+  if (Date.now() - entry.at > FINAL_SCREEN_TTL_MS) {
+    finalScreens.delete(jobId);
+    return null;
+  }
+  return entry.screen;
+}
+
+// Test-only: isolate retained final frames between test cases.
+export function clearFinalScreensForTests(): void {
+  finalScreens.clear();
+}
+
 export function getJob(jobId: string): PtyJob | undefined {
   return jobs.get(jobId);
 }
@@ -1818,10 +1910,11 @@ export function getScreen(jobId: string): string | null {
 export async function getScreenAsync(
   jobId: string,
   timeoutMs = CONTROL_TIMEOUT_MS,
+  opts?: { full?: boolean },
 ): Promise<string | null> {
   const screen = jobs.get(jobId)?.screen;
   if (!screen) return null;
-  return screen.getRenderedScreenAsync(timeoutMs);
+  return screen.getRenderedScreenAsync(timeoutMs, opts?.full === true);
 }
 
 export function liveJobCount(): number {
