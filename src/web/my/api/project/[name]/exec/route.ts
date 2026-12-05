@@ -1,12 +1,40 @@
 import { aiTool } from "../../../../../../scripts/index";
 import { readJsonBody } from "../../../../../../lib/web/request";
 import { projectRunErrorStatus } from "../../../../../../lib/project-run";
+import { PTY_STREAM_SENTINEL } from "../../../../../../lib/pty-stream";
 
 function commandErrorResponse(message: string, statusCode?: number): Response {
   return Response.json(
     { success: false, error: message },
     { status: statusCode ?? projectRunErrorStatus(message) },
   );
+}
+
+// Prefix one sentinel chunk so Bun.serve flushes the header block (and
+// X-Job-Id) immediately, even when the command is silent for seconds. The
+// client strips the byte from the raw stream.
+function withHeaderFlush(
+  stream: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([PTY_STREAM_SENTINEL]));
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (err) {
+        controller.error(err);
+        void reader.cancel(err).catch(() => {});
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -24,6 +52,7 @@ export async function POST(request: Request): Promise<Response> {
       cmd: command,
       detach: true,
       keepAlive: true,
+      watchScreen: true,
     })) as {
       success?: boolean;
       message?: string;
@@ -50,6 +79,7 @@ export async function POST(request: Request): Promise<Response> {
     project: name,
     cmd: command,
     detach: false,
+    watchScreen: true,
   })) as {
     success?: boolean;
     message?: string;
@@ -67,7 +97,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ success: false, error: "no stream" }, { status: 500 });
   }
 
-  return new Response(stream, {
+  return new Response(withHeaderFlush(stream), {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-cache",

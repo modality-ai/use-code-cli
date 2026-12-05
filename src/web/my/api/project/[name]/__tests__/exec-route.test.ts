@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
+import { stripPtyStreamSentinel } from "../../../../../../lib/pty-stream";
 
 type ToolResult = {
   success?: boolean;
@@ -29,7 +30,9 @@ const resetScripts = await bunMockModule("../../../../../../scripts/index", () =
 
 const { POST } = await import("../exec/route");
 
-afterAll(() => resetScripts());
+afterAll(() => {
+  resetScripts();
+});
 
 function request(body: unknown): Request {
   return new Request("http://localhost/my/api/project/proj/exec", {
@@ -57,9 +60,15 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     expect(res.headers.get("cache-control")).toBe("no-cache");
     expect(res.headers.get("x-cwd")).toBe(encodeURIComponent("/tmp/proj"));
     expect(res.headers.get("x-job-id")).toBe("job-1");
-    const text = await res.text();
+    const text = stripPtyStreamSentinel(await res.text());
     expect(text).toContain("[exit code: 0]");
-    expect(calls[0]).toEqual({ command: "project-run-stream", project: "proj", cmd: "echo hi", detach: false });
+    expect(calls[0]).toEqual({
+      command: "project-run-stream",
+      project: "proj",
+      cmd: "echo hi",
+      detach: false,
+      watchScreen: true,
+    });
   });
 
   it("Run in background calls project-run with detach true and maps JSON", async () => {
@@ -78,7 +87,14 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     expect(body.jobId).toBe("job-2");
     expect(body.pid).toBe(123);
     expect(body.log).toBe("/tmp/log");
-    expect(calls[0]).toEqual({ command: "project-run", project: "proj", cmd: "sleep 2", detach: true, keepAlive: true });
+    expect(calls[0]).toEqual({
+      command: "project-run",
+      project: "proj",
+      cmd: "sleep 2",
+      detach: true,
+      keepAlive: true,
+      watchScreen: true,
+    });
   });
 
   it("maps too many live jobs to 429", async () => {
@@ -116,10 +132,28 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     const res = await POST(request({ name: "proj", command: "echo START; sleep 5; echo DONE", background: false }));
     expect(res.status).toBe(200);
     const reader = res.body!.getReader();
+    // The first chunk is the header-flush sentinel, not command output.
     const first = await reader.read();
-    const text = new TextDecoder().decode(first.value);
-    expect(text).toBe("START\n");
+    expect(Array.from(first.value ?? [])).toEqual([0]);
+    const second = await reader.read();
+    expect(new TextDecoder().decode(second.value)).toBe("START\n");
     await reader.cancel();
+  });
+
+  it("propagates upstream stream errors to the response body", async () => {
+    calls.length = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("upstream boom"));
+      },
+    });
+    mockResult = { success: true, message: "started", data: { cwd: "/tmp/proj", jobId: "job-err", stream } };
+    const res = await POST(request({ name: "proj", command: "boom", background: false }));
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    // The header-flush sentinel arrives first; the upstream error follows.
+    await reader.read();
+    await expect(reader.read()).rejects.toThrow("upstream boom");
   });
 
   it("prefers a structured statusCode from the command result", async () => {

@@ -1753,6 +1753,9 @@ export async function registerJob(
     command?: string;
     background?: boolean;
     spawnMode?: "fast" | "shell";
+    // Materialize the xterm buffer now so a command that exits before the
+    // first screen poll still has a frame for captureFinalScreen to retain.
+    watchScreen?: boolean;
   }
 ): Promise<string> {
   const jobId = `pty-${++jobSeq}-${proc.pid}`;
@@ -1775,6 +1778,15 @@ export async function registerJob(
   // Detached CLI jobs exit before the batched 50 ms timer can fire.
   if (meta?.background) await flushPersistedUpdates();
   jobs.set(jobId, { proc, log, control, screen });
+  // Do this before attaching the exit handler: ensure() runs synchronously, so
+  // the buffer exists even if the process has already exited.
+  if (meta?.watchScreen && screen) {
+    try {
+      screen.ensure();
+    } catch {
+      // A missing screen must not fail job registration.
+    }
+  }
   const finish = (code: number | null) => {
     closeControlSocket(control);
     // Keep the job in the registry while the final frame is captured. Its

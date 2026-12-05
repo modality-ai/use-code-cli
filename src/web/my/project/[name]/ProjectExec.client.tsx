@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { stripAnsi } from "modality-cli-kit/strip-ansi";
 import { isWideChar } from "../../../../lib/wide-char";
+import { stripPtyStreamSentinel } from "../../../../lib/pty-stream";
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -96,6 +97,9 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
   const pollGenRef = useRef(0);
   const screenInFlightRef = useRef(false);
   const runSeqRef = useRef(0);
+  // Last frame a poll delivered, so the exit read can be skipped when it was
+  // already the final frame (avoids a redundant request and its 404).
+  const lastScreenRef = useRef<{ screen: string; live: boolean } | null>(null);
 
   function stopPolling(): void {
     pollGenRef.current += 1;
@@ -168,6 +172,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
         }
         gotFrame = true;
         consecutiveErrors = 0;
+        lastScreenRef.current = { screen: result.screen, live: result.live };
         setScreen(result.screen);
         setScreenFailed(false);
         setScreenLive(result.live);
@@ -182,11 +187,19 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
   async function finishPolling(id: string, runToken: number): Promise<void> {
     stopPolling();
+    if (!mountedRef.current || runSeqRef.current !== runToken) return;
+    // A poll that already saw live:false holds the final frame; re-reading can
+    // only race eviction and add a redundant 404.
+    if (lastScreenRef.current !== null && lastScreenRef.current.live === false) {
+      setScreenLive(false);
+      return;
+    }
     const result = await readScreen(id);
     if (!mountedRef.current || runSeqRef.current !== runToken) return;
     // A finished job may already be evicted server-side; the last polled frame
     // stays on screen in that case.
     if (result.kind === "frame") {
+      lastScreenRef.current = { screen: result.screen, live: result.live };
       setScreen(result.screen);
       setScreenFailed(false);
     } else {
@@ -219,6 +232,7 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
     setScreenFailed(false);
     setShowRawLog(false);
     setJobId(null);
+    lastScreenRef.current = null;
     stopPolling();
     const runToken = ++runSeqRef.current;
     // Track the id locally: `jobId` state is stale inside this async closure.
@@ -276,10 +290,19 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
       }
       const decoder = new TextDecoder();
       let accumulated = "";
+      // The server prefixes one sentinel byte so headers flush before silent
+      // output; drop it from the first chunk so it never reaches the raw log.
+      let sentinelHandled = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         accumulated += decoder.decode(value, { stream: true });
+        // Skip empty reads so a zero-length first chunk cannot consume the
+        // one-shot strip before the sentinel arrives.
+        if (!sentinelHandled && accumulated.length > 0) {
+          accumulated = stripPtyStreamSentinel(accumulated);
+          sentinelHandled = true;
+        }
         setOutput(accumulated);
       }
     } catch (e) {

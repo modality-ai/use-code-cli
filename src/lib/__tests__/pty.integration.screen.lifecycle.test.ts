@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  getFinalScreen,
   getScreen,
   getScreenAsync,
   getScreenReplayBytesForTests,
@@ -105,6 +106,22 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
       proc.kill();
       await proc.exited;
     }
+  });
+
+  it("retains the final frame for a watchScreen job nobody read (real PTY)", async () => {
+    const proc = spawnPty("unused", tmpdir(), undefined, {
+      fast: true,
+      argv: ["sh", "-c", "printf 'instant\\r\\n'"],
+    });
+    const jobId = await registerJob(proc, undefined, { watchScreen: true });
+    await proc.exited;
+    let screen: string | null = null;
+    for (let i = 0; i < 200; i++) {
+      screen = getFinalScreen(jobId);
+      if (screen !== null) break;
+      await Bun.sleep(10);
+    }
+    expect(screen).toContain("instant");
   });
 
   it("disposes the terminal on exit (real PTY)", async () => {

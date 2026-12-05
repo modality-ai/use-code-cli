@@ -245,6 +245,15 @@ describe("ProjectExec live PTY screen", () => {
     });
     expect(container.textContent).toContain("Live screen");
 
+    // The server prefixes a sentinel byte so headers flush early; it must not
+    // leak into the raw log. A zero-length read must not consume the one-shot
+    // strip before the sentinel arrives.
+    await act(() => {
+      streamController!.enqueue(new Uint8Array([]));
+    });
+    await act(() => {
+      streamController!.enqueue(new Uint8Array([0]));
+    });
     await act(() => {
       streamController!.enqueue(new TextEncoder().encode("raw spinner line\n"));
     });
@@ -260,7 +269,53 @@ describe("ProjectExec live PTY screen", () => {
 
     const toggle = container.querySelector("#toggle-raw-log") as HTMLButtonElement;
     await act(() => { toggle.click(); });
-    expect(container.querySelector('[data-testid="pty-raw-log"]')?.textContent).toContain("raw spinner line");
+    const raw = container.querySelector('[data-testid="pty-raw-log"]')?.textContent ?? "";
+    expect(raw).toBe("raw spinner line\n");
+  });
+
+  it("skips the exit re-read when a poll already delivered the final frame", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let screenCalls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/plain", "X-Job-Id": "fg-final" },
+        });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        screenCalls += 1;
+        return jsonResponse({ success: true, screen: "already-final", live: false });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "quick");
+    await clickRun(container);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("already-final");
+    });
+    expect(screenCalls).toBe(1);
+    expect(activeIntervals.size).toBe(0);
+
+    await act(() => {
+      streamController!.enqueue(new Uint8Array([0]));
+    });
+    await act(() => {
+      streamController!.close();
+    });
+
+    // finishPolling reuses the final frame instead of issuing another request.
+    expect(screenCalls).toBe(1);
+    expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("already-final");
   });
 
   it("falls back to the raw stream when the screen endpoint is unavailable", async () => {

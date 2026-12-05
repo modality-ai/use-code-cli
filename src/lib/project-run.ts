@@ -43,6 +43,10 @@ export const ProjectRunArgsSchema = z.object({
     .string()
     .optional()
     .describe("Who owns the detach: 'server'/'web'/'keepalive' keeps spawnPty; 'cli' (default) uses script recorder"),
+  watchScreen: z
+    .boolean()
+    .optional()
+    .describe("Materialize the xterm buffer at registration so the final frame survives an early exit (web screen polling)"),
 });
 
 export type ProjectRunArgs = z.infer<typeof ProjectRunArgsSchema>;
@@ -175,7 +179,12 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         }
       });
 
-      const jobId = await register(proc, logPath, { cwd: proj.cwd, command, background: true });
+      const jobId = await register(proc, logPath, {
+        cwd: proj.cwd,
+        command,
+        background: true,
+        watchScreen: args.watchScreen === true,
+      });
 
       const header =
         `Command: ${command}\n` +

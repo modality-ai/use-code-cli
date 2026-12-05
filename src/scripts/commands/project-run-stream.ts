@@ -66,7 +66,12 @@ async function projectRunStream(args: ProjectRunArgs, deps?: ProjectRunStreamDep
     } else pending.push(data);
     pushEvent({ kind: "chunk", data });
   });
-  const jobId = await register(proc, undefined, { cwd: proj.cwd, command, background: false });
+  const jobId = await register(proc, undefined, {
+    cwd: proj.cwd,
+    command,
+    background: false,
+    watchScreen: args.watchScreen === true,
+  });
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
