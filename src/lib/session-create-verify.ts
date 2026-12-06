@@ -37,8 +37,8 @@ export async function waitForSpawnedSession(
   while (iterations < 10000) {
     iterations += 1;
     const sessions = await read(true);
-    // Some agent CLIs ignore --session-id with --bg and choose their own id;
-    // the freshly spawned session is still identifiable by name in this project.
+    // Some agent CLIs ignore --session-id and choose their own id; the freshly
+    // spawned session is still identifiable by name in this project.
     const spawned = (s: SessionInfo): boolean =>
       s.sessionId === input.expectedId ||
       (input.expectedName !== undefined && s.name === input.expectedName);

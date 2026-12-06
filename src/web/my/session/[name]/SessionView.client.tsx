@@ -6,6 +6,7 @@ import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import ChatInput from "./ChatInput.client";
+import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
@@ -46,9 +47,6 @@ interface BootProps {
   name: string;
   initial?: SessionData | null;
 }
-
-/** Pinned context indicator: most recent user entry fully scrolled past. */
-type BarState = { index: number; teaser: string } | null;
 
 export function label(e: Entry, hero?: string | null): string {
   if (e.role === "user") return "❯ You";
@@ -700,51 +698,23 @@ export default function SessionView(props: BootProps) {
           {(initial?.data?.name as string | undefined) || name || "Session"}
         </h1>
       </div>
-      <div
-        id="context-bar"
-        role="button"
-        tabIndex={bar ? 0 : -1}
-        aria-expanded={barOpen === bar?.index}
-        aria-label={bar ? `Pinned message: ${bar.teaser}` : "Pinned message"}
-        className="bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
-        style={{ visibility: bar ? "visible" : "hidden" }}
-        onClick={() =>
+      <ContextBar
+        bar={bar}
+        open={barOpen === bar?.index}
+        onToggle={() =>
           setBarOpen((i) =>
             bar && i === bar.index ? null : (bar?.index ?? null)
           )
         }
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setBarOpen((i) =>
-              bar && i === bar.index ? null : (bar?.index ?? null)
-            );
-          }
-        }}
       >
-        <span className="text-accent-collaboration shrink-0 font-semibold">
-          ❯ You
-        </span>
-        <span className="text-text-muted min-w-0 flex-1 truncate font-normal">
-          {bar ? bar.teaser : " "}
-        </span>
         {barEntry && (
-          <div
-            className="border-border bg-surface absolute top-full right-0 left-0 z-30 mt-1 overflow-auto rounded-sm border p-3 shadow-md"
-            style={{ maxHeight: "50vh" }}
-            onClick={(ev) => ev.stopPropagation()}
-          >
-            <div className="text-text-muted mb-1 text-xs tracking-wide uppercase">
-              pinned message
-            </div>
-            <EntryBody
-              e={barEntry}
-              sessionName={name}
-              entryId={barEntry?.id ?? bar?.index}
-            />
-          </div>
+          <EntryBody
+            e={barEntry}
+            sessionName={name}
+            entryId={barEntry?.id ?? bar?.index}
+          />
         )}
-      </div>
+      </ContextBar>
       {entries.length === 0 && optimistic.length === 0 ? (
         <p className="text-text-muted">Loading session transcript...</p>
       ) : (

@@ -622,6 +622,11 @@ describe("prompts — target", () => {
     expect(result.message).toContain("ambiguous");
     expect(result.message).toContain("use-design-05");
     expect(result.message).toContain("use-design-06");
+    // Candidates are addressed by their stable sessionId, never a pid.
+    expect(result.message).toContain("id=s1");
+    expect(result.message).toContain("id=s2");
+    expect(result.message).not.toContain("pid=");
+    expect(result.message).toContain("use a full name or sessionId");
   });
 
   it("reports no prompt match within the named session", async () => {

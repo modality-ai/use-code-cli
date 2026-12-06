@@ -24,18 +24,24 @@ describe.skipIf(!supported)("isProcessStopped", () => {
 
   it("detects SIGSTOP and clears on SIGCONT", async () => {
     const child = Bun.spawn(["sleep", "30"]);
+    // Poll until a condition holds instead of sleeping fixed amounts: the
+    // signal takes effect almost immediately, so this usually settles in a
+    // few ms rather than the ~400ms of fixed waits it replaces.
+    const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error("condition not met before timeout");
+        await Bun.sleep(2);
+      }
+    };
     try {
-      // Give the child a moment to exec into `sleep`.
-      await Bun.sleep(100);
       expect(isProcessStopped(child.pid)).toBe(false);
 
       process.kill(child.pid, "SIGSTOP");
-      await Bun.sleep(150);
-      expect(isProcessStopped(child.pid)).toBe(true);
+      await waitFor(() => isProcessStopped(child.pid));
 
       process.kill(child.pid, "SIGCONT");
-      await Bun.sleep(150);
-      expect(isProcessStopped(child.pid)).toBe(false);
+      await waitFor(() => !isProcessStopped(child.pid));
     } finally {
       // SIGKILL also reaps a child left frozen between SIGSTOP and SIGCONT.
       child.kill("SIGKILL");

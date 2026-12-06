@@ -7,10 +7,16 @@ import * as scripts from "../../scripts/index";
 import { issueSession, SESSION_COOKIE } from "../../lib/web/auth";
 import { renderDocument } from "../../web/layout";
 
-spyOn(sessions, "readSessions").mockResolvedValue([{ name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any]);
-spyOn(scripts.aiTool, "execute").mockImplementation(async (props: any) => {
+const readSessionsSpy = spyOn(sessions, "readSessions").mockResolvedValue([{ name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any]);
+const executeSpy = spyOn(scripts.aiTool, "execute").mockImplementation(async (props: any) => {
   if (props?.command === "projects") return { success: true, data: [{ dir: "demo", cwd: "/tmp/demo", sessions: 1, active: 1 }] } as any;
   return { success: true, data: { name: "use-code-cli-51", transcriptPath: null, online: true, status: "active" } } as any;
+});
+
+// Module-level spies leak into every later test file in the same worker unless restored.
+afterAll(() => {
+  readSessionsSpy.mockRestore();
+  executeSpy.mockRestore();
 });
 
 const app = createApp();

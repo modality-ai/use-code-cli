@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,22 +40,27 @@ describe("sseResponse", () => {
   });
 
   it("passes initial and poll sources to unchanged", async () => {
-    const sources: string[] = [];
-    const ac = new AbortController();
-    const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
-      payload: () => ({ ok: true }),
-      unchanged: (source) => { sources.push(source ?? "none"); return false; },
-      pollIntervalMs: 15,
-      debounceMs: 5,
-      minIntervalMs: 0,
-    });
-    const reader = res.body!.getReader();
-    await reader.read();
-    await new Promise((r) => setTimeout(r, 80));
-    ac.abort();
-    reader.cancel();
-    expect(sources[0]).toBe("initial");
-    expect(sources).toContain("poll");
+    jest.useFakeTimers();
+    try {
+      const sources: string[] = [];
+      const ac = new AbortController();
+      const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+        payload: () => ({ ok: true }),
+        unchanged: (source) => { sources.push(source ?? "none"); return false; },
+        pollIntervalMs: 15,
+        debounceMs: 5,
+        minIntervalMs: 0,
+      });
+      const reader = res.body!.getReader();
+      await reader.read();
+      jest.advanceTimersByTime(80);
+      ac.abort();
+      reader.cancel();
+      expect(sources[0]).toBe("initial");
+      expect(sources).toContain("poll");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("passes the watch source to unchanged", async () => {
@@ -67,7 +72,7 @@ describe("sseResponse", () => {
         payload: () => ({ ok: true }),
         unchanged: (source) => { sources.push(source ?? "none"); return false; },
         watchDirs: [dir],
-        debounceMs: 10,
+        debounceMs: 1,
       });
       const reader = res.body!.getReader();
       await reader.read();
@@ -77,7 +82,7 @@ describe("sseResponse", () => {
       let touch = 0;
       while (!sources.includes("watch") && Date.now() < deadline) {
         writeFileSync(join(dir, "touch"), String(++touch));
-        await new Promise((r) => setTimeout(r, 25));
+        await new Promise((r) => setTimeout(r, 1));
       }
       ac.abort();
       reader.cancel();
@@ -104,36 +109,46 @@ describe("sseResponse", () => {
   });
 
   it("stops poll pushes after reader.cancel()", async () => {
-    let payloadCalls = 0;
-    const res = sseResponse(new Request("http://localhost/x"), {
-      payload: () => { payloadCalls++; return { n: payloadCalls }; },
-      pollIntervalMs: 20,
-      debounceMs: 5,
-      minIntervalMs: 0,
-    });
-    const reader = res.body!.getReader();
-    await reader.read();
-    expect(payloadCalls).toBe(1);
-    await reader.cancel();
-    await new Promise((r) => setTimeout(r, 80));
-    expect(payloadCalls).toBe(1);
+    jest.useFakeTimers();
+    try {
+      let payloadCalls = 0;
+      const res = sseResponse(new Request("http://localhost/x"), {
+        payload: () => { payloadCalls++; return { n: payloadCalls }; },
+        pollIntervalMs: 20,
+        debounceMs: 5,
+        minIntervalMs: 0,
+      });
+      const reader = res.body!.getReader();
+      await reader.read();
+      expect(payloadCalls).toBe(1);
+      await reader.cancel();
+      jest.advanceTimersByTime(80);
+      expect(payloadCalls).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("cleans up on abort so later polls do not push", async () => {
-    let payloadCalls = 0;
-    const ac = new AbortController();
-    const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
-      payload: () => { payloadCalls++; return { n: payloadCalls }; },
-      pollIntervalMs: 20,
-      debounceMs: 5,
-      minIntervalMs: 0,
-    });
-    const reader = res.body!.getReader();
-    await reader.read();
-    expect(payloadCalls).toBe(1);
-    ac.abort();
-    await new Promise((r) => setTimeout(r, 80));
-    expect(payloadCalls).toBe(1);
-    reader.cancel();
+    jest.useFakeTimers();
+    try {
+      let payloadCalls = 0;
+      const ac = new AbortController();
+      const res = sseResponse(new Request("http://localhost/x", { signal: ac.signal }), {
+        payload: () => { payloadCalls++; return { n: payloadCalls }; },
+        pollIntervalMs: 20,
+        debounceMs: 5,
+        minIntervalMs: 0,
+      });
+      const reader = res.body!.getReader();
+      await reader.read();
+      expect(payloadCalls).toBe(1);
+      ac.abort();
+      jest.advanceTimersByTime(80);
+      expect(payloadCalls).toBe(1);
+      reader.cancel();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

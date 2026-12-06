@@ -44,7 +44,9 @@ export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
   const commandWord = SAFE_COMMAND_WORD_RE.test(bin) ? bin : quote(input.claudeBin);
   const sessionIdFlag = input.resume ? "" : ` --session-id ${quote(input.id)}`;
   const resumeFlag = input.resume ? ` --resume ${quote(input.id)}` : "";
-  return `${commandWord} --bg --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}`;
+  // No --bg: the session must run in the foreground PTY so the job stays live
+  // (visible in `ps`, attachable, and linked to its session pid).
+  return `${commandWord} --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}`;
 }
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {
@@ -69,6 +71,7 @@ export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessi
     detach: true,
     detachOwner: "cli",
     keepAlive: false,
+    kind: input.resume ? "session-resume" : "session",
   });
 
   if (!res?.success) {

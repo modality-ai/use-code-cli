@@ -2,6 +2,7 @@ import { type CLICommand } from "modality-cli-kit";
 import { z } from "zod";
 import { ancestorPids, liveSessions, type LiveSession } from "../../lib/peer";
 import { sendWithReply } from "../../lib/reply-send";
+import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
 import { readStdinMessageOrUndefined } from "../../lib/talk-argv";
 import { sessionLabel as label } from "../../lib/sessions";
 import { isUploaded } from "../../lib/uploads";
@@ -67,10 +68,6 @@ function findTargets(sessions: LiveSession[], target: string): LiveSession[] {
   );
 }
 
-function describeAll(sessions: LiveSession[], labelFn: (s: LiveSession) => string): string {
-  return sessions.map((s) => `  ${s.pid} ${labelFn(s)} ${s.cwd}`).join("\n");
-}
-
 /** Every live session except the one that launched this CLI. */
 function autoTargets(sessions: LiveSession[], ancestors: Set<number>): LiveSession[] {
   return sessions.filter((s) => !ancestors.has(s.pid));
@@ -105,7 +102,7 @@ async function talk(args: TalkArgs, deps?: TalkDeps) {
     if (matches.length > 1) {
       return {
         success: false,
-        message: `"${target}" is ambiguous; use a pid:\n${describeAll(matches, labelFn)}`,
+        message: ambiguousSessionMessage(target, matches, labelFn),
       };
     }
     session = matches[0];
@@ -121,7 +118,11 @@ async function talk(args: TalkArgs, deps?: TalkDeps) {
     if (candidates.length > 1) {
       return {
         success: false,
-        message: `${candidates.length} active sessions — add a target:\n${describeAll(candidates, labelFn)}`,
+        message: chooseSessionMessage(
+          `${candidates.length} active sessions — add a target`,
+          candidates,
+          labelFn,
+        ),
       };
     }
     session = candidates[0];

@@ -119,6 +119,12 @@ use-code-cli session <target>
 
 `use-code-cli session <target> --rename <name>` pins a name on the session. The name is written to `~/.claude/sessions/names.json` keyed by the session id, so it survives the session ending and wins over Claude Code's derived name. `use-code-cli session <target> --cwd <dir>` moves the transcript into the project directory for `<dir>`.
 
+### Deleting
+
+`use-code-cli session <target> --delete` removes the session's transcript and its pinned name. An online session is refused unless you pass `--force` (which implies `--delete`) or stop it first with `--stop`.
+
+`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped.
+
 ### Compacting
 
 `use-code-cli compact <target>` rewrites the session's transcript in place, trimming bulky tool results and payloads down to a bounded size while keeping every line valid JSON, so Claude Code can still resume the session. It reports the byte reduction. Pass `--summary "..."` to replace the transcript with a compacted summary (like `/compact`), letting an LLM agent supply the recap text.
@@ -138,8 +144,9 @@ use-code-cli session-create [project] --name <name> [--id <uuid>] [--timeout <ms
 - When `--id` is supplied but no session has that id, an existing same-name session under a different id returns a 409 conflict instead of being reused.
 - `--timeout` defaults to 15000ms and controls spawn verification.
 - If a matching session is online, returns `created:false`, `resumed:false` and reuses it.
-- If the matching session is offline, it is relaunched with its stored name via `claude --bg --name <stored-name> --resume <session-id>` and the result includes `resumed:true`; failure to become live returns status 500.
-- Otherwise spawns `claude --bg --name <name> --session-id <id>` via the project-run detach path and verifies the session appears.
+- The agent runs in the foreground of a detached PTY (no `--bg`), so the job stays live: it appears in `use-code-cli ps`, can be attached with `ps <jobId> --attach`, and its pid matches the session pid.
+- If the matching session is offline, it is relaunched with its stored name via `claude --name <stored-name> --resume <session-id>` and the result includes `resumed:true`; failure to become live returns status 500.
+- Otherwise spawns `claude --name <name> --session-id <id>` via the project-run detach path and verifies the session appears.
 - Uses the resolved project cwd/directory name for matching; offline sessions count as existing.
 
 ---
@@ -213,8 +220,11 @@ Print the current terminal screen of a registered PTY job:
 
 ```bash
 use-code-cli pty-screen <jobId>
-use-code-cli pty-input <jobId> 'y\r'
+use-code-cli pty-input <jobId> $'\r'     # Enter
+use-code-cli pty-input <jobId> $'y\r'    # "y" + Enter
 ```
+
+Input is written to the terminal verbatim, so use `$'...'` (ANSI-C quoting) for control bytes such as `\r` (Enter) or `\x03` (Ctrl-C); plain single quotes send the literal backslash sequence instead.
 
 Attach to a detached PTY job and drive it from the current terminal:
 

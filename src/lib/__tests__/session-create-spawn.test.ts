@@ -30,27 +30,27 @@ afterEach(() => {
 describe("buildSpawnCommand", () => {
   it("builds equivalent command with safe quoting", () => {
     const cmd = buildSpawnCommand({ name: "a'b", id: "id-1", claudeBin: "claude" });
-    expect(cmd).toBe("claude --bg --name 'a'\\''b' --session-id 'id-1'");
+    expect(cmd).toBe("claude --name 'a'\\''b' --session-id 'id-1'");
   });
 
   it("quotes a claude binary path containing spaces", () => {
     const cmd = buildSpawnCommand({ name: "demo", id: "id-1", claudeBin: "/w/my tools/claude" });
-    expect(cmd).toBe("'/w/my tools/claude' --bg --name 'demo' --session-id 'id-1'");
+    expect(cmd).toBe("'/w/my tools/claude' --name 'demo' --session-id 'id-1'");
   });
 
   it("leaves a safe agent name unquoted so login-shell aliases expand", () => {
     const cmd = buildSpawnCommand({ name: "demo", id: "id-1", claudeBin: "open-yolo" });
-    expect(cmd).toBe("open-yolo --bg --name 'demo' --session-id 'id-1'");
+    expect(cmd).toBe("open-yolo --name 'demo' --session-id 'id-1'");
   });
 
   it("still quotes an agent name containing shell metacharacters", () => {
     const cmd = buildSpawnCommand({ name: "demo", id: "id-1", claudeBin: "open-yolo; echo pwned" });
-    expect(cmd).toBe("'open-yolo; echo pwned' --bg --name 'demo' --session-id 'id-1'");
+    expect(cmd).toBe("'open-yolo; echo pwned' --name 'demo' --session-id 'id-1'");
   });
 
   it("appends a quoted --resume using the session id", () => {
     const cmd = buildSpawnCommand({ name: "demo", id: "id'x", claudeBin: "claude", resume: true });
-    expect(cmd).toBe("claude --bg --name 'demo' --resume 'id'\\''x'");
+    expect(cmd).toBe("claude --name 'demo' --resume 'id'\\''x'");
   });
 });
 
@@ -86,7 +86,7 @@ describe("spawnSession", () => {
     });
 
     expect(res.success).toBe(true);
-    expect(seen!.cmd).toBe("/custom/claude --bg --name 'demo' --session-id 'id-1'");
+    expect(seen!.cmd).toBe("/custom/claude --name 'demo' --session-id 'id-1'");
   });
 
   it("uses GLOBAL_AGENT_BIN when the stored agentBin is blank", async () => {
@@ -104,7 +104,7 @@ describe("spawnSession", () => {
       },
     });
 
-    expect(seen!.cmd).toContain("/tmp/global-agent --bg");
+    expect(seen!.cmd).toContain("/tmp/global-agent --name");
   });
 
   it("falls back to which when neither stored nor global agentBin is usable", async () => {
@@ -123,7 +123,7 @@ describe("spawnSession", () => {
       },
     });
 
-    expect(seen!.cmd).toContain("/opt/bin/claude --bg");
+    expect(seen!.cmd).toContain("/opt/bin/claude --name");
   });
 
   it("maps project-run detach result", async () => {
@@ -144,7 +144,8 @@ describe("spawnSession", () => {
     expect(res.logPath).toBe("/tmp/log");
     expect(res.jobId).toBe("job-1");
     expect(res.pid).toBe(123);
-    expect(res.command).toContain("--bg");
+    expect(res.command).toContain("--name");
+    expect(res.command).not.toContain("--bg");
   });
 
   it("passes resume through to the launched command", async () => {
@@ -164,7 +165,7 @@ describe("spawnSession", () => {
     });
 
     expect(res.success).toBe(true);
-    expect(seen!.cmd).toBe("claude --bg --name 'demo' --resume 'existing-id'");
+    expect(seen!.cmd).toBe("claude --name 'demo' --resume 'existing-id'");
   });
 
   it("safe quoting in launched command", async () => {
@@ -186,5 +187,42 @@ describe("spawnSession", () => {
     expect(seen!.cmd).toContain("'id'\\''x'");
     expect(seen!.detach).toBe(true);
     expect(seen!.detachOwner).toBe("cli");
+  });
+
+  it("tags the detached job as a session so it is exempt from the live cap", async () => {
+    setupProjectConfig("claude");
+    delete process.env.GLOBAL_AGENT_BIN;
+    let seen: ProjectRunArgs;
+
+    await spawnSession({
+      projectTarget,
+      name: "demo",
+      id: "id-1",
+      projectRun: async (args) => {
+        seen = args;
+        return { success: true, data: { log: "/tmp/log" } };
+      },
+    });
+
+    expect(seen!.kind).toBe("session");
+  });
+
+  it("tags a resumed session as session-resume", async () => {
+    setupProjectConfig("claude");
+    delete process.env.GLOBAL_AGENT_BIN;
+    let seen: ProjectRunArgs;
+
+    await spawnSession({
+      projectTarget,
+      name: "demo",
+      id: "id-1",
+      resume: true,
+      projectRun: async (args) => {
+        seen = args;
+        return { success: true, data: { log: "/tmp/log" } };
+      },
+    });
+
+    expect(seen!.kind).toBe("session-resume");
   });
 });

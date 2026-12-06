@@ -178,6 +178,10 @@ interface ScreenBuffer {
   // must not return an empty frame; on timeout the last complete frame wins.
   // `full` reads the whole normal buffer (finished jobs), not the viewport.
   getRenderedScreenAsync(timeoutMs: number, full?: boolean): Promise<string>;
+  // Track the PTY size. A not-yet-materialized screen keeps the dims for the
+  // next ensure(); a materialized one resizes xterm so redraws parse at the
+  // new width (attach resizes the PTY but not this buffer otherwise).
+  resize(cols: number, rows: number): void;
   // True once a reader has forced the xterm buffer into existence. Exit only
   // snapshots jobs somebody was actually watching.
   materialized(): boolean;
@@ -224,6 +228,7 @@ interface PtyJob {
   log?: string;
   control?: ControlSocket;
   screen?: ScreenBuffer;
+  kind?: string;
 }
 
 interface PtyJobRecord {
@@ -237,6 +242,9 @@ interface PtyJobRecord {
   exitCode?: number | null;
   background?: boolean;
   spawnMode?: "fast" | "shell";
+  // "session" and "session-resume" mark agent jobs that stay live for the
+  // whole session; they do not count against MAX_LIVE_JOBS.
+  kind?: string;
   controlPath?: string;
 }
 
@@ -1004,19 +1012,36 @@ function buildPtyEnv(opts?: SpawnPtyOptions): Record<string, string> {
   return env;
 }
 
-function renderTerminalFrame(term: Terminal, full = false): string {
+function renderTerminalFrame(
+  term: Terminal,
+  full = false,
+  pageStart?: number
+): string {
   const buffer = term.buffer.active;
   const lines: string[] = [];
   // A full frame reads scrollback (finished commands); live TUIs on the
   // alternate screen stay viewport-only because their buffer has no history.
   const wholePage = full && buffer.type === "normal";
-  const start = wholePage ? 0 : buffer.viewportY;
+  // A redrawing program begins a new page at its last full clear, so a full
+  // frame starts there instead of concatenating stale frames kept in scrollback.
+  // A pageStart past the buffer means a reset (RIS) rebuilt it; start over.
+  const start = wholePage
+    ? pageStart !== undefined && pageStart <= buffer.length
+      ? pageStart
+      : 0
+    : buffer.viewportY;
   const end = wholePage ? buffer.length : buffer.viewportY + term.rows;
   for (let y = start; y < end; y++) {
     lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
   }
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines.join("\n");
+  // A clear without home leaves the rows above the cursor blank; drop them so
+  // the redrawn page starts at the first line of real output.
+  let firstLine = 0;
+  if (wholePage && pageStart !== undefined) {
+    while (firstLine < lines.length && lines[firstLine] === "") firstLine++;
+  }
+  return lines.slice(firstLine).join("\n");
 }
 
 // -lic loads the profile (PATH) and interactive aliases used by web-terminal commands.
@@ -1031,14 +1056,18 @@ export function spawnPty(
   if (!argv || argv.length === 0) {
     throw new Error("spawnPty: fast mode requires a non-empty argv");
   }
-  const cols = opts?.cols ?? 120;
-  const rows = opts?.rows ?? 40;
+  let termCols = opts?.cols ?? 120;
+  let termRows = opts?.rows ?? 40;
   const env = buildPtyEnv(opts);
   const batchOutput = opts?.batchOutput !== false;
   let term: Terminal | undefined;
   let replay: Uint8Array[] = [];
   let renderedScreenCache: string | undefined;
   let screenDirty = true;
+  // Absolute buffer line where the current page begins (last full clear or
+  // scrollback erase). A full frame starts here so a redrawing program does
+  // not concatenate stale frames retained in scrollback.
+  let pageStart: number | undefined;
   let pendingWrites = 0;
   let replayHead = 0;
   let replayBytes = 0;
@@ -1116,6 +1145,8 @@ export function spawnPty(
     pendingWrites = 0;
     renderedScreenCache = undefined;
     screenDirty = true;
+    // The rebuilt terminal replays the retained tail and re-detects its page.
+    pageStart = undefined;
     // The buffered writes are gone; a waiting read must not burn its full budget.
     for (const waiter of writeWaiters) waiter.wake();
   }
@@ -1131,10 +1162,19 @@ export function spawnPty(
         const TerminalCtor = loadTerminalConstructor();
         // buffer.active is a proposed xterm API; pty-screen needs it to read the frame.
         term = new TerminalCtor({
-          cols,
-          rows,
+          cols: termCols,
+          rows: termRows,
           scrollback: SCREEN_SCROLLBACK,
           allowProposedApi: true,
+        });
+        // Treat a full clear (CSI 2J) or scrollback erase (CSI 3J) as the start
+        // of a new page. 2J keeps scrollback (so baseY is stable); 3J drops it,
+        // leaving the page at line 0. Returning false keeps xterm's clearing.
+        const terminal = term;
+        terminal.parser?.registerCsiHandler({ final: "J" }, (params) => {
+          if (params[0] === 2) pageStart = terminal.buffer.active.baseY;
+          else if (params[0] === 3) pageStart = 0;
+          return false;
         });
         for (let i = replayHead; i < replay.length; i++) {
           writeToTerm(term, replay[i]!);
@@ -1151,7 +1191,7 @@ export function spawnPty(
       const currentTerm = this.ensure();
       // The whole page bypasses the viewport cache; it is only read on exit or
       // for a finished job, never on the live poll path.
-      if (full) return renderTerminalFrame(currentTerm, true);
+      if (full) return renderTerminalFrame(currentTerm, true, pageStart);
       if (pendingWrites > 0) return renderedScreenCache ?? "";
       if (screenDirty || renderedScreenCache === undefined) {
         renderedScreenCache = renderTerminalFrame(currentTerm);
@@ -1163,12 +1203,27 @@ export function spawnPty(
     async getRenderedScreenAsync(timeoutMs: number, full = false) {
       const currentTerm = this.ensure();
       await waitForPendingWrites(timeoutMs);
-      if (full) return renderTerminalFrame(currentTerm, true);
+      if (full) return renderTerminalFrame(currentTerm, true, pageStart);
       if (pendingWrites === 0) return this.getRenderedScreen();
       // Newer writes are still parsing; prefer the last complete frame, or
       // render what has landed so far rather than returning "".
       if (renderedScreenCache) return renderedScreenCache;
       return renderTerminalFrame(currentTerm);
+    },
+    resize(cols: number, rows: number) {
+      termCols = cols;
+      termRows = rows;
+      // Reflow invalidates absolute line indices and the cached viewport frame.
+      pageStart = undefined;
+      renderedScreenCache = undefined;
+      screenDirty = true;
+      if (term) {
+        try {
+          term.resize(cols, rows);
+        } catch {
+          // A resize failure must not corrupt the screen state.
+        }
+      }
     },
     materialized() {
       return term !== undefined;
@@ -1200,8 +1255,8 @@ export function spawnPty(
     cwd,
     env,
     terminal: {
-      cols,
-      rows,
+      cols: termCols,
+      rows: termRows,
       data: (_terminal: unknown, data: Uint8Array) => {
         if (perfStatsEnabled) {
           perfStats.dataChunks++;
@@ -1266,7 +1321,8 @@ function reply(socket: Socket, payload: unknown): void {
 
 async function startControlSocket(
   jobId: string,
-  proc: PtyProc | Bun.Subprocess
+  proc: PtyProc | Bun.Subprocess,
+  screen?: ScreenBuffer
 ): Promise<ControlSocket | undefined> {
   if (!proc.terminal) return undefined;
   const dir = join(stateDir(), "pty-control");
@@ -1367,6 +1423,9 @@ async function startControlSocket(
               return reply(socket, { ok: false, reason: "unsupported" });
             }
             try {
+              // Resize the headless terminal before the PTY so its SIGWINCH-driven
+              // redraw is parsed at the new width, not the stale grid.
+              screen?.resize(cols, rows);
               terminal.resize(cols, rows);
               return reply(socket, { ok: true });
             } catch {
@@ -1753,14 +1812,16 @@ export async function registerJob(
     command?: string;
     background?: boolean;
     spawnMode?: "fast" | "shell";
+    // "session" / "session-resume": agent jobs kept alive for the whole session.
+    kind?: string;
     // Materialize the xterm buffer now so a command that exits before the
     // first screen poll still has a frame for captureFinalScreen to retain.
     watchScreen?: boolean;
   }
 ): Promise<string> {
   const jobId = `pty-${++jobSeq}-${proc.pid}`;
-  const control = await startControlSocket(jobId, proc);
   const screen = terminals.get(proc);
+  const control = await startControlSocket(jobId, proc, screen);
   const record: PtyJobRecord = {
     jobId,
     pid: proc.pid,
@@ -1770,6 +1831,7 @@ export async function registerJob(
     startedAt: Date.now(),
     background: meta?.background,
     spawnMode: meta?.spawnMode,
+    kind: meta?.kind,
     controlPath: control?.path,
   };
   queuePersistedUpdate((records) => {
@@ -1777,7 +1839,7 @@ export async function registerJob(
   });
   // Detached CLI jobs exit before the batched 50 ms timer can fire.
   if (meta?.background) await flushPersistedUpdates();
-  jobs.set(jobId, { proc, log, control, screen });
+  jobs.set(jobId, { proc, log, control, screen, kind: meta?.kind });
   // Do this before attaching the exit handler: ensure() runs synchronously, so
   // the buffer exists even if the process has already exited.
   if (meta?.watchScreen && screen) {
@@ -1929,10 +1991,12 @@ export async function getScreenAsync(
   return screen.getRenderedScreenAsync(timeoutMs, opts?.full === true);
 }
 
+// Session jobs run an agent for the life of the session, so they must not count
+// against MAX_LIVE_JOBS — otherwise every long-lived session starves new jobs.
 export function liveJobCount(): number {
   let live = 0;
   for (const job of jobs.values()) {
-    if (job.proc.exitCode === null) live++;
+    if (job.proc.exitCode === null && !job.kind?.startsWith("session")) live++;
   }
   return live;
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import { Readable } from "node:stream";
 import {
   MESSAGE_SEPARATOR,
@@ -14,11 +14,16 @@ describe("readStdinMessage", () => {
   });
 
   it("fails fast when the piped stdin never closes", async () => {
-    const neverEnding = new Readable({ read() {} });
-    neverEnding.push("partial message");
-    await expect(readStdinMessage(neverEnding, 100)).rejects.toThrow(
-      "stdin did not close within 100ms.",
-    );
+    jest.useFakeTimers();
+    try {
+      const neverEnding = new Readable({ read() {} });
+      neverEnding.push("partial message");
+      const pending = readStdinMessage(neverEnding, 100);
+      jest.advanceTimersByTime(100);
+      await expect(pending).rejects.toThrow("stdin did not close within 100ms.");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -38,9 +43,16 @@ describe("readStdinMessageOrUndefined", () => {
   });
 
   it("reports a held-open stdin as no message instead of hanging forever", async () => {
-    const neverEnding = new Readable({ read() {} });
-    neverEnding.push("x");
-    expect(await readStdinMessageOrUndefined(neverEnding, 50)).toBeUndefined();
+    jest.useFakeTimers();
+    try {
+      const neverEnding = new Readable({ read() {} });
+      neverEnding.push("x");
+      const pending = readStdinMessageOrUndefined(neverEnding, 50);
+      jest.advanceTimersByTime(50);
+      expect(await pending).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -82,11 +94,15 @@ describe("preprocessTalkArgv", () => {
       value: Object.assign(neverEnding, { isTTY: false }),
       configurable: true,
     });
+    jest.useFakeTimers();
     try {
-      const { error } = await preprocessTalkArgv(["talk", "james", MESSAGE_SEPARATOR], 100);
+      const pending = preprocessTalkArgv(["talk", "james", MESSAGE_SEPARATOR], 100);
+      jest.advanceTimersByTime(100);
+      const { error } = await pending;
       expect(error).toContain("Could not read the message from stdin");
       expect(error).toContain("stdin did not close within");
     } finally {
+      jest.useRealTimers();
       Object.defineProperty(process, "stdin", {
         value: originalStdin,
         configurable: true,

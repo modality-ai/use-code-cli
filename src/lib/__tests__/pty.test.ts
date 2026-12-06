@@ -115,6 +115,7 @@ function installFakeSpawn(getProc: (argv: string[], options: any) => FakeProc): 
 function makeFakeTerminal() {
   const writes: Uint8Array[] = [];
   let disposed = false;
+  const resizeCalls: Array<{ cols: number; rows: number }> = [];
   const term = {
     cols: 120,
     rows: 40,
@@ -126,21 +127,29 @@ function makeFakeTerminal() {
         getLine: (_y: number) => ({ translateToString: () => "" }),
       },
     },
+    resize(cols: number, rows: number) {
+      term.cols = cols;
+      term.rows = rows;
+      resizeCalls.push({ cols, rows });
+    },
     write(data: Uint8Array | string, cb?: () => void) {
       writes.push(typeof data === "string" ? new TextEncoder().encode(data) : data);
       cb?.();
     },
     dispose() { disposed = true; },
     _writes: writes,
+    _resizeCalls: resizeCalls,
     get _disposed() { return disposed; },
   };
   return term;
 }
 
-function installFakeTerminal(factory?: () => ReturnType<typeof makeFakeTerminal>) {
+function installFakeTerminal(factory?: (opts?: any) => ReturnType<typeof makeFakeTerminal>) {
   const terms: ReturnType<typeof makeFakeTerminal>[] = [];
-  const Ctor = function (this: any) {
-    const t = (factory ?? makeFakeTerminal)();
+  const Ctor = function (this: any, opts?: any) {
+    const t = (factory ?? makeFakeTerminal)(opts);
+    if (opts && typeof opts.cols === "number") t.cols = opts.cols;
+    if (opts && typeof opts.rows === "number") t.rows = opts.rows;
     terms.push(t);
     return t;
   } as any;
@@ -150,12 +159,12 @@ function installFakeTerminal(factory?: () => ReturnType<typeof makeFakeTerminal>
 
 // Fake xterm that applies text only when a queued write is flushed, mirroring
 // real xterm: the buffer is stale until the write callback fires.
-function makeDeferredTerminal() {
+function makeDeferredTerminal(opts?: { cols?: number; rows?: number }) {
   const queue: Array<{ data: string; cb?: () => void }> = [];
   let content = "";
   const term = {
-    cols: 120,
-    rows: 40,
+    cols: opts?.cols ?? 120,
+    rows: opts?.rows ?? 40,
     buffer: {
       active: {
         type: "normal" as const,
@@ -183,6 +192,10 @@ function makeDeferredTerminal() {
       while (term.flushNext());
     },
     dispose() {},
+    resize(cols: number, rows: number) {
+      term.cols = cols;
+      term.rows = rows;
+    },
     get _pending() {
       return queue.length;
     },
@@ -228,8 +241,45 @@ function makePagedTerminal(rows = 40, type: "normal" | "alternate" = "normal") {
   return t;
 }
 
+// Fake xterm that honors CSI 2J and leaves the rows above the cursor blank, so
+// full-frame page slicing and leading-blank trimming can be exercised.
+function makeClearTerminal(rows = 40, cursorRow = 2) {
+  const t = makeFakeTerminal();
+  t.rows = rows;
+  let lines: string[] = [];
+  const csiHandlers: Array<(params: (number | number[])[]) => boolean> = [];
+  const active = t.buffer.active as any;
+  active.baseY = 0;
+  Object.assign(t as any, {
+    parser: {
+      registerCsiHandler: (
+        _id: unknown,
+        cb: (params: (number | number[])[]) => boolean
+      ) => {
+        csiHandlers.push(cb);
+        return { dispose() {} };
+      },
+    },
+  });
+  t.write = (data: Uint8Array | string, cb?: () => void) => {
+    const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+    for (const clear of text.matchAll(/\x1b\[(\d*)J/g)) {
+      for (const handler of csiHandlers) handler([clear[1] ? Number(clear[1]) : 0]);
+    }
+    if (text.includes("\x1b[2J")) lines = Array.from({ length: cursorRow }, () => "");
+    const rest = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    if (rest) lines.push(...rest.split("\r\n").filter(Boolean));
+    active.length = Math.max(rows, lines.length);
+    active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
+    cb?.();
+  };
+  return t;
+}
+
+// The batched flush runs as `setTimeout(..., 0)` then a microtask; a 0ms timer
+// yields through the same macrotask boundary without the fixed 5ms wait.
 async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
 // ---------- tests ----------
@@ -497,6 +547,77 @@ describe("getScreen", () => {
     }
   });
 
+  it("resize before first ensure materializes the terminal at the new dimensions", async () => {
+    const terms: Array<{ cols: number; rows: number; _resizeCalls: Array<{ cols: number; rows: number }> }> = [];
+    const Ctor = function (this: any, opts?: any) {
+      const t = makeFakeTerminal();
+      if (opts && typeof opts.cols === "number") t.cols = opts.cols;
+      if (opts && typeof opts.rows === "number") t.rows = opts.rows;
+      terms.push(t as any);
+      return t;
+    } as any;
+    setTerminalConstructorForTests(Ctor);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      const control = (await getControlTarget(jobId))!;
+      const resized = await resizeJobTerminal(control.controlPath, 80, 24);
+      expect(resized).toEqual({ ok: true, statusCode: 200 });
+
+      // The screen was never read before resize, so no terminal existed yet.
+      expect(terms).toHaveLength(0);
+      expect(getScreen(jobId)).toBe("");
+      expect(terms).toHaveLength(1);
+      expect(terms[0]!.cols).toBe(80);
+      expect(terms[0]!.rows).toBe(24);
+      expect(terms[0]!._resizeCalls).toEqual([]);
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
+  it("resize updates an existing terminal and survives idle disposal replay", async () => {
+    const previousTtl = setScreenIdleTtlMs(10);
+    const terms: ReturnType<typeof makeFakeTerminal>[] = [];
+    const Ctor = function (this: any, opts?: any) {
+      const t = makeFakeTerminal();
+      if (opts && typeof opts.cols === "number") t.cols = opts.cols;
+      if (opts && typeof opts.rows === "number") t.rows = opts.rows;
+      terms.push(t);
+      return t;
+    } as any;
+    setTerminalConstructorForTests(Ctor);
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    try {
+      const jobId = await registerJob(proc);
+      procs[0]._emit(new TextEncoder().encode("hello\r\n"));
+      expect(getScreen(jobId)).toContain("");
+
+      const control = (await getControlTarget(jobId))!;
+      const resized = await resizeJobTerminal(control.controlPath, 80, 24);
+      expect(resized).toEqual({ ok: true, statusCode: 200 });
+      expect(terms[0]!.cols).toBe(80);
+      expect(terms[0]!.rows).toBe(24);
+      expect(terms[0]!._resizeCalls).toEqual([{ cols: 80, rows: 24 }]);
+
+      // Let the idle timer dispose the terminal, then force a rebuild.
+      for (let i = 0; i < 200 && !terms[0]!._disposed; i++) await Bun.sleep(1);
+      expect(terms[0]!._disposed).toBe(true);
+      expect(getScreen(jobId)).toBe("");
+      expect(terms).toHaveLength(2);
+      // Recreated terminal must use the resized dimensions, not the initial 120x40.
+      expect(terms[1]!.cols).toBe(80);
+      expect(terms[1]!.rows).toBe(24);
+    } finally {
+      setScreenIdleTtlMs(previousTtl);
+      procs[0]._resolveExit(0);
+      await proc.exited;
+    }
+  });
+
   it("ignores a stale write callback from a disposed terminal", async () => {
     const previousTtl = setScreenIdleTtlMs(5);
     const terms: ReturnType<typeof makeDeferredTerminal>[] = [];
@@ -584,6 +705,22 @@ describe("getScreen", () => {
       const retained = getFinalScreen(jobId)!;
       expect(retained.split("\n")[0]).toBe("line 1");
       expect(retained.split("\n").length).toBe(60);
+    } finally {
+      procs[0]._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+    }
+  });
+
+  it("starts a full frame at the last clear and trims the blank rows above (fake)", async () => {
+    installFakeTerminal(() => makeClearTerminal(40, 2));
+    const procs = installFakeSpawn(() => makeFakeProc());
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+    const jobId = await registerJob(proc);
+    try {
+      procs[0]._emit(new TextEncoder().encode("\x1b[2Jtail\r\n"));
+      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+      expect(full).toBe("tail");
     } finally {
       procs[0]._resolveExit(0);
       await proc.exited;
@@ -1427,7 +1564,7 @@ describe("raw stream and resize control", () => {
         const chunks: string[] = [];
         slow.on("data", (chunk) => chunks.push(chunk.toString("utf8")));
         slow.resume();
-        await Bun.sleep(50);
+        await Bun.sleep(10);
         const frames = chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line));
         expect(frames.some((frame) => frame.reset === true)).toBe(true);
         expect(frames.at(-1)!.cursor).toBe(200_000);

@@ -3,6 +3,7 @@ import { optionalValueFlag, renderTable, type CLICommand } from "modality-cli-ki
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { matchesProjectFolder, splitFilterProjectTerms } from "../../lib/filterProject";
+import { ambiguousSessionMessage } from "../../lib/session-candidates";
 import {
   describeSessionFilter,
   findSessions,
@@ -149,8 +150,7 @@ async function monitors(args: MonitorsArgs) {
     }
     if (matches.length > 0) {
       if (matches.length > 1) {
-        const rows = matches.map((s) => `  ${sessionLabel(s)}  pid=${s.pid}  ${s.cwd}`).join("\n");
-        return { success: false, message: `"${args.target}" is ambiguous; use a full name or pid:\n${rows}` };
+        return { success: false, message: ambiguousSessionMessage(args.target, matches) };
       }
       list = [matches[0] as SessionInfo];
     } else {

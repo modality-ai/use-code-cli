@@ -43,6 +43,10 @@ export const ProjectRunArgsSchema = z.object({
     .string()
     .optional()
     .describe("Who owns the detach: 'server'/'web'/'keepalive' keeps spawnPty; 'cli' (default) uses script recorder"),
+  kind: z
+    .string()
+    .optional()
+    .describe("Job kind (e.g. 'session'); session jobs stay live and are exempt from MAX_LIVE_JOBS"),
   watchScreen: z
     .boolean()
     .optional()
@@ -56,6 +60,7 @@ interface DetachedHostInput {
   cwd: string;
   command: string;
   resultPath: string;
+  kind?: string;
 }
 
 export interface ProjectRunDeps {
@@ -84,7 +89,15 @@ async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: str
   // A result left by an earlier run would be read as this run's startup signal.
   try { unlinkSync(input.resultPath); } catch { /* no stale result */ }
   const proc = Bun.spawn(
-    [process.execPath, ptyHostEntry(), input.logPath, input.cwd, input.command, input.resultPath],
+    [
+      process.execPath,
+      ptyHostEntry(),
+      input.logPath,
+      input.cwd,
+      input.command,
+      input.resultPath,
+      input.kind ?? "",
+    ],
     {
       cwd: input.cwd,
       env: cleanEnv(),
@@ -183,6 +196,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         cwd: proj.cwd,
         command,
         background: true,
+        kind: args.kind,
         watchScreen: args.watchScreen === true,
       });
 
@@ -214,6 +228,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         cwd: proj.cwd,
         command,
         resultPath,
+        kind: args.kind,
       });
       return detachedResult(proj.cwd, started.jobId, started.pid, logPath);
     } catch (e) {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { optionalValueFlag, type CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
+import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
 import {
   describeSessionFilter,
   findSessions,
@@ -115,8 +116,6 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
   // --add records a prompt into a session's transcript so it appears in this
   // command's listings.
   if (args.add !== undefined) {
-    const rows = (list: SessionInfo[]) =>
-      list.map((s) => `  ${sessionLabel(s)}  pid=${s.pid}  ${s.cwd}`).join("\n");
     const all = await readSessionsFn(true);
     let matches: SessionInfo[] = [];
     if (args.target !== undefined) {
@@ -128,7 +127,7 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
       else {
         return {
           success: false,
-          message: `Multiple sessions match; specify a target:\n${rows(filtered)}`,
+          message: chooseSessionMessage("Multiple sessions match; specify a target", filtered),
         };
       }
     }
@@ -144,7 +143,7 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
     if (matches.length > 1) {
       return {
         success: false,
-        message: `"${args.target}" is ambiguous; use a full name, sessionId, or pid:\n${rows(matches)}`,
+        message: ambiguousSessionMessage(args.target!, matches),
       };
     }
     const s = matches[0]!;
@@ -186,12 +185,9 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
     const only = matches.length === 1 ? matches[0] : undefined;
     if (!only) {
       if (matches.length > 1) {
-        const rows = matches
-          .map((s) => `  ${sessionLabel(s)}  pid=${s.pid}  ${s.cwd}`)
-          .join("\n");
         return {
           success: false,
-          message: `"${args.target}" is ambiguous; use a full name, sessionId, or pid:\n${rows}`,
+          message: ambiguousSessionMessage(args.target, matches),
         };
       }
       return {

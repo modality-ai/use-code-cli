@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
+import { ambiguousSessionMessage } from "../../lib/session-candidates";
 import {
   appendSessionTitle,
   findSessions,
@@ -66,6 +67,18 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Delete the session's transcript and pinned name (offline sessions only unless --force)"),
+  all: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "With --delete: delete every session matching the target (implies --delete). Without it, an ambiguous target is refused",
+    ),
+  "delete-all": z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Alias for --all: delete every session matching the target (implies --delete)"),
   "stop-all-monitor": z
     .boolean()
     .optional()
@@ -194,6 +207,43 @@ async function performSessionUpdate(
   };
 }
 
+/** Delete every matching session (--delete-all); refuses online ones unless forced. */
+async function deleteMatchingSessions(matches: SessionInfo[], force: boolean) {
+  const deleted: string[] = [];
+  const skipped: { name: string; reason: string }[] = [];
+  const lines: string[] = [];
+
+  for (const s of matches) {
+    if (s.online && !force) {
+      skipped.push({ name: label(s), reason: `still active (pid ${s.pid})` });
+      continue;
+    }
+    const { transcriptRemoved } = await deleteSession(s);
+    deleted.push(s.sessionId);
+    lines.push(
+      `Deleted ${label(s)} (${s.sessionId})${transcriptRemoved ? "" : " — no transcript found"}.`,
+    );
+  }
+
+  if (skipped.length > 0) {
+    lines.push(
+      `${plural(skipped.length, "session")} still active and skipped (pass --force to delete anyway):`,
+    );
+    for (const k of skipped) lines.push(`  ${k.name} — ${k.reason}`);
+  }
+  if (deleted.length > 0) {
+    lines.push("Pinned names cleared from the registry (if present).");
+  } else if (skipped.length === 0) {
+    lines.push("Nothing to delete.");
+  }
+
+  return {
+    success: deleted.length > 0 || skipped.length === 0,
+    message: lines.join("\n"),
+    data: { deleted, skipped },
+  };
+}
+
 async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
@@ -217,13 +267,16 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     };
   }
 
+  // Delete-everything mode: resolve the target once, then delete every match.
+  // Checked before the ambiguity guard because matching many is the point.
+  if (args.all || args["delete-all"]) {
+    return deleteMatchingSessions(matches, args.force);
+  }
+
   if (matches.length > 1) {
-    const rows = matches
-      .map((s) => `  ${label(s)}  pid=${s.pid}  ${s.cwd}`)
-      .join("\n");
     return {
       success: false,
-      message: `"${args.target}" is ambiguous; use a full name or pid:\n${rows}`,
+      message: ambiguousSessionMessage(args.target, matches, label),
     };
   }
 
@@ -439,7 +492,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --pause freezes (SIGSTOP), --unpause wakes (SIGCONT); paused sessions auto-resume on inbound messages; --stop kills the session. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --pause freezes (SIGSTOP), --unpause wakes (SIGCONT); paused sessions auto-resume on inbound messages; --stop kills the session; --delete removes its transcript, and --delete-all (or --all) deletes every session matching the target. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
@@ -450,5 +503,7 @@ export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
     "use-code-cli session po-my-project --cwd /home/user/workspace/my-project",
     "use-code-cli session design-tool-05 --stop",
     "use-code-cli session 123e4567-e89b-42d3-a456-426614174000 --pause",
+    "use-code-cli session po-mcp-qdrant --delete",
+    "use-code-cli session po-mcp-qdrant --delete-all",
   ],
 };

@@ -1,7 +1,7 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { registerJob, spawnPty } from "../lib/pty";
 
-const [logPath, cwd, command, resultPath] = process.argv.slice(2);
+const [logPath, cwd, command, resultPath, kind] = process.argv.slice(2);
 if (!logPath || !cwd || !command || !resultPath) {
   console.error("pty-host: expected <log> <cwd> <command> <result>");
   process.exit(1);
@@ -42,6 +42,7 @@ const jobId = await registerJob(proc, logPath, {
   command,
   background: true,
   spawnMode: "shell",
+  kind: kind || undefined,
 });
 
 writeFileSync(logPath,

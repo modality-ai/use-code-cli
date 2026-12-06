@@ -164,4 +164,13 @@ describe("liveJobCount", () => {
   it("exposes a positive cap for the 429 gate", () => {
     expect(MAX_LIVE_JOBS).toBeGreaterThan(0);
   });
+
+  it("does not count live session jobs against the cap", async () => {
+    const before = liveJobCount();
+    const session = mockProc(7004);
+    const regular = mockProc(7005);
+    await registerJob(session.proc, undefined, { kind: "session" });
+    await registerJob(regular.proc);
+    expect(liveJobCount() - before).toBe(1);
+  });
 });

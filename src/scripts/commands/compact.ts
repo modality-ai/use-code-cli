@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
+import { ambiguousSessionMessage } from "../../lib/session-candidates";
 import {
   findSessions,
   readSessions,
   transcriptPath,
   compressTranscript,
-  type SessionInfo,
+  sessionLabel as label,
 } from "../../lib/sessions";
 
 const CompactArgsSchema = z.object({
@@ -22,10 +23,6 @@ const CompactArgsSchema = z.object({
 
 type CompactArgs = z.infer<typeof CompactArgsSchema>;
 
-function label(s: SessionInfo): string {
-  return (s as any).name ?? s.sessionId;
-}
-
 async function compact(args: CompactArgs) {
   const live = await readSessions(false);
   let matches = findSessions(live, args.target);
@@ -36,8 +33,7 @@ async function compact(args: CompactArgs) {
     return { success: false, message: `No session matches "${args.target}". Try: use-code-cli sessions --all` };
   }
   if (matches.length > 1) {
-    const rows = matches.map((s) => `  ${label(s)}  pid=${s.pid}  ${s.cwd}`).join("\n");
-    return { success: false, message: `"${args.target}" is ambiguous; use a full name or pid:\n${rows}` };
+    return { success: false, message: ambiguousSessionMessage(args.target, matches) };
   }
   const s = matches[0]!;
   const path = await transcriptPath(s);
