@@ -5,6 +5,7 @@ import { sessionStatusRank } from "../../../../lib/status";
 import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
+import { isPtyLaunched } from "../../../../lib/pty-launch";
 
 /**
  * When a name is ambiguous (multiple sessions share it), pick the best candidate
@@ -119,6 +120,11 @@ export interface SessionData {
     waitingFor?: string | null;
     stopped?: boolean;
     hero?: string | null;
+    /** Session identity, used to reopen a session after a failed resume. */
+    sessionId?: string | null;
+    cwd?: string | null;
+    /** "pty" when the session's process was launched by our pty host. */
+    launchedBy?: "pty" | null;
   };
   message?: string;
 }
@@ -138,6 +144,11 @@ async function sessionHero(
   } catch {
     return fallback;
   }
+}
+
+/** "pty" when the session's process tree belongs to a pty job, else null. */
+async function launchedByForPid(pid: number | null | undefined): Promise<"pty" | null> {
+  return (await isPtyLaunched(pid)) ? "pty" : null;
 }
 
 /** Live-only status refresh for SSE pushes; reads transcript hero metadata
@@ -166,6 +177,9 @@ export async function fetchSessionStatus(
         options?.includeHero === false
           ? undefined
           : await sessionHero(s, libs.readTranscriptMeta),
+      sessionId: s.sessionId ?? null,
+      cwd: s.cwd ?? null,
+      launchedBy: await launchedByForPid(s.pid),
     },
   };
 }
@@ -198,6 +212,9 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
             waitingFor: null,
             stopped: false,
             hero: null,
+            sessionId: null,
+            cwd: null,
+            launchedBy: null,
           },
         };
       }
@@ -217,6 +234,9 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         waitingFor: s.waitingFor ?? null,
         stopped: s.stopped ?? false,
         hero: await sessionHero(s, libs.readTranscriptMeta),
+        sessionId: s.sessionId ?? null,
+        cwd: s.cwd ?? null,
+        launchedBy: await launchedByForPid(s.pid),
       },
     };
   }
@@ -224,7 +244,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
   const target = (await resolveSessionTarget(name)) ?? name;
   const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
-    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean; hero?: string | null };
+    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean; hero?: string | null; sessionId?: string | null; cwd?: string | null; pid?: number };
     message?: string;
   };
 
@@ -247,6 +267,9 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         waitingFor: result.data?.waitingFor ?? null,
         stopped: result.data?.stopped ?? false,
         hero: result.data?.hero ?? null,
+        sessionId: result.data?.sessionId ?? null,
+        cwd: result.data?.cwd ?? null,
+        launchedBy: await launchedByForPid(result.data?.pid),
       },
     };
   }
@@ -270,6 +293,9 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         waitingFor: result.data?.waitingFor ?? null,
         stopped: result.data?.stopped ?? false,
         hero: result.data?.hero ?? null,
+        sessionId: result.data?.sessionId ?? null,
+        cwd: result.data?.cwd ?? null,
+        launchedBy: await launchedByForPid(result.data?.pid),
       },
     };
   } catch {

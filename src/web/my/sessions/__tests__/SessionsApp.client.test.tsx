@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, act } from "reshow-unit";
 import SessionsApp from "../SessionsApp.client";
+import { measureCharWidth } from "../PathTail.client";
 import { createSseTestSession } from "../../__tests__/sse-test-stream";
 
 const sse = createSseTestSession();
@@ -99,11 +100,20 @@ describe("SessionsApp client", () => {
     expect(container.textContent).toContain("Live · updated");
   });
 
-  it("shows the waiting reason next to a waiting session", () => {
+  it("uses the transcript's waiting wording for a permission prompt", () => {
     const { container } = render(<SessionsApp initial={[
       { name: "alpha", sessionId: "sid-1", status: "waiting", waitingFor: "permission prompt" },
     ]} />);
-    expect(container.textContent).toContain("waiting — permission prompt");
+    // Same vocabulary as RunningIndicator: approval happens in the terminal.
+    expect(container.textContent).toContain("Waiting for approval in the terminal · permission prompt");
+    expect(container.textContent).not.toContain("waiting —");
+  });
+
+  it("says Waiting for you for a non-permission wait", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "waiting", waitingFor: "your reply" },
+    ]} />);
+    expect(container.textContent).toContain("Waiting for you · your reply");
   });
 
   it("omits the waiting reason when the status is not waiting", async () => {
@@ -192,5 +202,225 @@ describe("SessionsApp grid layout", () => {
     expect(btn).not.toBeNull();
     expect(btn?.getAttribute("aria-busy")).toBe("false");
     expect(btn?.getAttribute("aria-label")).toBe("Stop session alpha");
+  });
+});
+
+describe("SessionsApp cwd path", () => {
+  const cwd = "/Volumes/GoldenSnake/git/use-code-cli";
+
+  it("keeps the full cwd in title and in the DOM", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", cwd },
+    ]} />);
+    const el = [...container.querySelectorAll("[title]")].find(
+      (node) => node.getAttribute("title") === cwd,
+    ) as HTMLElement | undefined;
+    expect(el).toBeDefined();
+    expect(el?.textContent).toContain(cwd);
+  });
+
+  it("elides the cwd from the start, keeping the tail visible", () => {
+    // Seed a measured width so the elision path runs (no ResizeObserver needed:
+    // the mount effect reads clientWidth once).
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 150 });
+    try {
+      const { container } = render(<SessionsApp initial={[
+        { name: "alpha", sessionId: "sid-1", status: "busy", cwd },
+      ]} />);
+      const el = [...container.querySelectorAll("[title]")].find(
+        (node) => node.getAttribute("title") === cwd,
+      ) as HTMLElement | undefined;
+      expect(el).toBeDefined();
+      const visible = (el?.querySelector('[aria-hidden="true"]') as HTMLElement | null)?.textContent || "";
+      expect(visible.startsWith("…")).toBe(true);
+      expect(visible.endsWith("use-code-cli")).toBe(true);
+    } finally {
+      if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+      else delete (HTMLElement.prototype as any).clientWidth;
+    }
+  });
+
+  it("keeps the elision visible in the narrow fallback", () => {
+    // Under MIN_TAIL_CHARS only the last segment fits: it must still read as
+    // elided ("…/use-code-cli"), never as the whole path.
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 20 });
+    try {
+      const { container } = render(<SessionsApp initial={[
+        { name: "alpha", sessionId: "sid-1", status: "busy", cwd },
+      ]} />);
+      const el = [...container.querySelectorAll("[title]")].find(
+        (node) => node.getAttribute("title") === cwd,
+      ) as HTMLElement | undefined;
+      expect(el).toBeDefined();
+      const visible = (el?.querySelector('[aria-hidden="true"]') as HTMLElement | null)?.textContent || "";
+      expect(visible).toBe("…/use-code-cli");
+      expect(visible).not.toBe("use-code-cli");
+    } finally {
+      if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+      else delete (HTMLElement.prototype as any).clientWidth;
+    }
+  });
+
+  const withClientWidth = async <T,>(px: number, run: () => Promise<T> | T): Promise<T> => {
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => px });
+    try {
+      return await run();
+    } finally {
+      if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+      else delete (HTMLElement.prototype as any).clientWidth;
+    }
+  };
+
+  const withCanvasCharWidth = async <T,>(px: number, run: () => Promise<T> | T): Promise<T> => {
+    const proto = window.HTMLCanvasElement.prototype;
+    const saved = Object.getOwnPropertyDescriptor(proto, "getContext");
+    Object.defineProperty(proto, "getContext", {
+      configurable: true,
+      value: () => ({ font: "", measureText: (t: string) => ({ width: t.length * px }) }),
+    });
+    try {
+      return await run();
+    } finally {
+      if (saved) Object.defineProperty(proto, "getContext", saved);
+      else delete (proto as any).getContext;
+    }
+  };
+
+  const visiblePath = (container: HTMLElement) => {
+    const el = [...container.querySelectorAll("[title]")].find(
+      (node) => node.getAttribute("title") === cwd,
+    ) as HTMLElement | undefined;
+    return (el?.querySelector('[aria-hidden="true"]') as HTMLElement | null)?.textContent || "";
+  };
+
+  const renderTail = async () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", cwd },
+    ]} />);
+    await act();
+    const visible = visiblePath(container);
+    await act(async () => { cleanup(); });
+    return visible;
+  };
+
+  it("derives maxChars from the measured glyph width, falling back to the estimate", async () => {
+    // Same 150px box, two fonts: the measured 5px glyph fits far more of the
+    // path than the 7.2px estimate (150/7.2 = 20 chars).
+    const measured = await withClientWidth(150, () => withCanvasCharWidth(5, renderTail));
+    const estimated = await withClientWidth(150, () => withCanvasCharWidth(0, renderTail));
+    // Both still elide from the start and keep the tail readable...
+    for (const v of [measured, estimated]) {
+      expect(v.startsWith("…")).toBe(true);
+      expect(v.endsWith("use-code-cli")).toBe(true);
+    }
+    // ...but the measured font is narrower, so more of the path survives.
+    expect(measured.length).toBeGreaterThan(estimated.length);
+  });
+
+  it("measureCharWidth returns 0 without an element or without canvas", () => {
+    expect(measureCharWidth(null)).toBe(0);
+    const el = document.createElement("span");
+    const proto = window.HTMLCanvasElement.prototype;
+    const saved = Object.getOwnPropertyDescriptor(proto, "getContext");
+    Object.defineProperty(proto, "getContext", { configurable: true, value: () => null });
+    try {
+      expect(measureCharWidth(el)).toBe(0);
+    } finally {
+      if (saved) Object.defineProperty(proto, "getContext", saved);
+      else delete (proto as any).getContext;
+    }
+  });
+
+  it("renders a dash when no cwd is set", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+    ]} />);
+    const el = [...container.querySelectorAll("[title]")].find(
+      (node) => node.getAttribute("title") === "",
+    ) as HTMLElement | undefined;
+    expect(el).toBeDefined();
+    expect(el?.textContent).toContain("-");
+  });
+
+  const pathTail = (container: HTMLElement) =>
+    container.querySelector("[aria-label='/repo/a/b/c']") as HTMLButtonElement | null;
+
+  const renderTailButton = async () => {
+    const view = render(
+      <SessionsApp initial={[{ name: "alpha", sessionId: "s1", cwd: "/repo/a/b/c", status: "idle" }]} />,
+    );
+    await act();
+    return view;
+  };
+
+  it("PathTail is a real button that shows the full path and exposes it once", async () => {
+    const { container } = await renderTailButton();
+    const tail = pathTail(container);
+    expect(tail).not.toBeNull();
+    // A native button: one tab stop that does something, not an inert div.
+    expect(tail?.tagName).toBe("BUTTON");
+    expect(tail?.getAttribute("type")).toBe("button");
+    expect(tail?.getAttribute("aria-label")).toBe("/repo/a/b/c");
+    expect(tail?.getAttribute("title")).toBe("/repo/a/b/c");
+    expect(tail?.querySelector(".sr-only")).toBeNull();
+    const visible = tail?.querySelector("span");
+    expect(visible?.getAttribute("aria-hidden")).toBe("true");
+    expect(visible?.className).toContain("select-none");
+    // jsdom reports no layout width, so the full path is shown (no SSR flash).
+    expect(visible?.textContent).toBe("/repo/a/b/c");
+  });
+
+  it("PathTail has the app focus-visible ring", async () => {
+    const { container } = await renderTailButton();
+    const cls = pathTail(container)?.className ?? "";
+    for (const c of [
+      "focus-visible:outline-none",
+      "focus-visible:ring-2",
+      "focus-visible:ring-accent-collaboration",
+      "focus-visible:ring-offset-2",
+      "focus-visible:ring-offset-surface",
+    ]) expect(cls).toContain(c);
+  });
+
+  it("PathTail copies the full path on click and gives brief feedback", async () => {
+    const written: string[] = [];
+    const saved = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (t: string) => { written.push(t); } },
+    });
+    try {
+      const { container } = await renderTailButton();
+      const tail = pathTail(container)!;
+      await act(async () => { tail.click(); });
+      expect(written).toEqual(["/repo/a/b/c"]);
+      // The visible copy stays shortened/select-none; the feedback is on the
+      // accessible name and title, not extra visible text.
+      expect(tail.getAttribute("data-copied")).toBe("true");
+      expect(tail.getAttribute("title")).toBe("Copied");
+      expect(tail.getAttribute("aria-label")).toBe("/repo/a/b/c (copied)");
+    } finally {
+      if (saved) Object.defineProperty(navigator, "clipboard", saved);
+      else delete (navigator as any).clipboard;
+    }
+  });
+
+  it("PathTail does not throw when the clipboard is unavailable", async () => {
+    const saved = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    try {
+      const { container } = await renderTailButton();
+      const tail = pathTail(container)!;
+      await act(async () => { tail.click(); });
+      expect(tail.getAttribute("data-copied")).toBeNull();
+      expect(tail.getAttribute("aria-label")).toBe("/repo/a/b/c");
+      expect(tail.textContent).toContain("/repo/a/b/c");
+    } finally {
+      if (saved) Object.defineProperty(navigator, "clipboard", saved);
+      else delete (navigator as any).clipboard;
+    }
   });
 });

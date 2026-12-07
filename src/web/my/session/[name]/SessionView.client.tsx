@@ -4,8 +4,11 @@ import { memo, useEffect, useRef, useState } from "react";
 import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
-import { onlineEmoji, statusEmoji } from "./store";
+import { onlineEmoji } from "./store";
+import { errorStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
+import RunningIndicator from "./RunningIndicator.client";
+import OptimisticEntryRow, { type OptimisticEntry } from "./OptimisticEntry.client";
 import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
@@ -34,13 +37,6 @@ interface Entry {
   thinking?: string;
   hasThinking?: boolean;
   id?: number;
-}
-
-interface OptimisticEntry {
-  localId: string;
-  text: string;
-  baseCount: number;
-  status: "sending" | "sent" | "failed";
 }
 
 interface BootProps {
@@ -151,7 +147,7 @@ const Entry = memo(function Entry({
  * fully scrolled past the container's padding edge feeds the sticky indicator
  * React state. Guarded set — the post-paint effect runs every render.
  */
-export const BAR_BAND = 34; // px — reserved layout space, matches the bar's height
+const BAR_BAND = 34; // px — reserved layout space, matches the bar's height
 
 export function updateBar(
   root: HTMLElement | null,
@@ -246,6 +242,18 @@ export default function SessionView(props: BootProps) {
     () => initial?.data?.hero ?? null
   );
   const [chatStatus, setChatStatus] = useState("");
+  // Resume failed: offer a Re-create recovery action until it succeeds.
+  const [canReopen, setCanReopen] = useState(false);
+  const [reopening, setReopening] = useState(false);
+  // Identity needed by Re-create (session-create --project/--name/--id).
+  const [identity, setIdentity] = useState<{ sessionId: string | null; cwd: string | null }>({
+    sessionId: initial?.data?.sessionId ?? null,
+    cwd: initial?.data?.cwd ?? null,
+  });
+  // Set when the session was launched by our pty host (terminal-started).
+  const [launchedBy, setLaunchedBy] = useState<"pty" | null>(
+    initial?.data?.launchedBy ?? null
+  );
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
   const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
@@ -300,6 +308,14 @@ export default function SessionView(props: BootProps) {
     a.waitingFor === b.waitingFor;
 
   const applyMeta = (d: any) => {
+    // Identity (session id + project cwd) may arrive with any meta refresh.
+    if (d.data?.launchedBy !== undefined) setLaunchedBy(d.data?.launchedBy ?? null);
+    if (d.data?.sessionId || d.data?.cwd) {
+      setIdentity((prev) => ({
+        sessionId: d.data?.sessionId ? String(d.data.sessionId) : prev.sessionId,
+        cwd: d.data?.cwd ? String(d.data.cwd) : prev.cwd,
+      }));
+    }
     // Only the session API carries `stopped`; SSE pushes omit it, so leave the
     // paused flag alone when the field is absent.
     if (typeof d.data?.stopped === "boolean") setPaused(d.data.stopped);
@@ -383,7 +399,7 @@ export default function SessionView(props: BootProps) {
             data?: { entries?: Entry[]; [key: string]: unknown };
           };
           if (d.error) {
-            setChatStatus("Error: " + d.error);
+            setChatStatus(errorStatus(d.error));
             setReconnecting(false);
           } else {
             if (d.append === true) {
@@ -503,11 +519,14 @@ export default function SessionView(props: BootProps) {
     }
   }, [entries]);
 
+  // The header carries only reachability: busy/waiting/idle already live in the
+  // transcript indicator and the chat status row, so repeating them here is
+  // noise. Offline stays explicit - the indicator may not show it at all.
   const stateText = reconnecting
     ? "🔄 reconnecting…"
     : !meta.success
       ? "⚠️ unavailable"
-      : `${statusEmoji(meta.status || "idle")} ${meta.status || "idle"}${meta.status === "waiting" && meta.waitingFor ? " — " + meta.waitingFor : ""} · ${onlineEmoji(meta.online)} ${meta.online ? "active" : "offline"}`;
+      : `${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
   const chatOpen = meta.success && meta.online;
 
   // A session that becomes busy/waiting again is no longer in the paused state.
@@ -577,7 +596,7 @@ export default function SessionView(props: BootProps) {
         }, 30000);
         optimisticTimers.current.set(localId, timer);
       } else {
-        setChatStatus("error: " + (inner?.message || d.error || "failed"));
+        setChatStatus(errorStatus(inner?.message || d.error || "failed"));
         setOptimistic((prev) =>
           prev.map((o) =>
             o.localId === localId ? { ...o, status: "failed" } : o
@@ -585,7 +604,7 @@ export default function SessionView(props: BootProps) {
         );
       }
     } catch (e) {
-      setChatStatus("error: " + String(e));
+      setChatStatus(errorStatus(String(e)));
       setOptimistic((prev) =>
         prev.map((o) =>
           o.localId === localId ? { ...o, status: "failed" } : o
@@ -649,10 +668,10 @@ export default function SessionView(props: BootProps) {
           }
         } catch {}
       } else {
-        setChatStatus("error: " + (d?.error || "failed"));
+        setChatStatus(errorStatus(d?.error || "failed"));
       }
     } catch (e) {
-      setChatStatus("error: " + String(e));
+      setChatStatus(errorStatus(String(e)));
     } finally {
       setPausing(false);
     }
@@ -669,16 +688,61 @@ export default function SessionView(props: BootProps) {
         body: JSON.stringify({ name }),
       });
       const d = await r.json();
-      if (d?.success) {
+      if (r.ok && d?.success) {
         setPaused(false);
+        setCanReopen(false);
         setChatStatus("resumed");
       } else {
-        setChatStatus("error: " + (d?.error || "failed"));
+        setCanReopen(true);
+        setChatStatus(errorStatus(d?.error || "failed"));
       }
     } catch (e) {
-      setChatStatus("error: " + String(e));
+      setCanReopen(true);
+      setChatStatus(errorStatus(String(e)));
     } finally {
       setResuming(false);
+    }
+  };
+
+  // Recovery for a failed resume: reopen the session via session-create with
+  // its project, name and id, then refresh the session meta.
+  const reopen = async () => {
+    if (reopening) return;
+    const { sessionId, cwd } = identity;
+    if (!sessionId || !cwd) return;
+    setReopening(true);
+    setChatStatus("re-creating…");
+    try {
+      const r = await fetch("/my/api/session/reopen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, id: sessionId, project: cwd }),
+      });
+      const d = await r.json();
+      if (r.ok && d?.success) {
+        setCanReopen(false);
+        // Only clear `paused` when the server actually says the session is
+        // running again: the reopen response carries the real status now, and
+        // an unknown status must not be read as "idle".
+        if (d.status === "busy" || d.status === "waiting" || d.online === false) {
+          setPaused(false);
+        }
+        // The server may hand back a new id; keep identity in sync so a later
+        // Re-create targets the live session, not the stale one.
+        if (d.sessionId) setIdentity((prev) => ({ ...prev, sessionId: String(d.sessionId) }));
+        setChatStatus("re-created");
+        const metaRes = await fetch(
+          "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
+        );
+        const metaJson = await metaRes.json();
+        if (metaJson?.success) applyMeta(metaJson);
+      } else {
+        setChatStatus(errorStatus(d?.error || "failed"));
+      }
+    } catch (e) {
+      setChatStatus(errorStatus(String(e)));
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -729,40 +793,23 @@ export default function SessionView(props: BootProps) {
             />
           ))}
           {optimistic.map((o) => (
-            <div
+            <OptimisticEntryRow
               key={o.localId}
-              className={
-                "mb-2 entry " +
-                (o.status === "failed" ? "opacity-100" : "opacity-60")
-              }
-              data-role="user"
-              data-optimistic={o.localId}
-            >
-              <div className="text-accent-collaboration relative font-semibold">
-                ❯ You{" "}
-                <span className="text-text-muted ml-2 text-xs">
-                  {o.status === "sending"
-                    ? "sending…"
-                    : o.status === "sent"
-                      ? "sent"
-                      : "failed"}
-                </span>
-              </div>
-              <div className="entry-body pl-4 whitespace-pre-wrap">
-                {o.text}
-              </div>
-              {o.status === "failed" && (
-                <button
-                  type="button"
-                  className="text-accent-collaboration border-border mt-1 ml-4 cursor-pointer rounded-sm border px-2 py-0.5 text-xs"
-                  onClick={() => retryOptimistic(o.localId)}
-                >
-                  retry
-                </button>
-              )}
-            </div>
+              entry={o}
+              onRetry={retryOptimistic}
+            />
           ))}
         </>
+      )}
+      {/* Outside the transcript branch so it also shows while empty, and with
+          a stable key so optimistic reconciliation never remounts it. */}
+      {(meta.status === "busy" || meta.status === "waiting") && (
+        <RunningIndicator
+          key="chat-running"
+          phase={meta.status === "waiting" ? "waiting" : "busy"}
+          reason={meta.waitingFor}
+          className="entry mb-2 text-xs"
+        />
       )}
       <div
         ref={bottomBarRef}
@@ -834,6 +881,18 @@ export default function SessionView(props: BootProps) {
           paused={paused}
           onResume={resume}
           pausePending={pausing || resuming}
+          canReopen={canReopen}
+          reopening={reopening}
+          onReopen={reopen}
+          launchedBy={launchedBy}
+          waiting={meta.status === "waiting"}
+          reopenDisabledReason={
+            !identity.sessionId
+              ? "No session id available"
+              : !identity.cwd
+                ? "No project path available"
+                : undefined
+          }
           resetSignal={sendCount}
         />
       </div>

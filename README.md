@@ -11,6 +11,14 @@ Claude Code's built-in tooling only ever delivers a message to a single peer. `u
 - **`talk-permit`** — gate inbound cross-session messages: show or set `crossSessionInbound` (`accept` | `hold` | `refuse` | `unset`) in `~/.claude/settings.json`, so a session controls whether — and how — other sessions can reach it. Browsing also resolves the **effective** value the way Claude Code does: managed (organization) → `--settings` → user, with repository settings allowed only to tighten. Both the deciding source and any override are printed, so a user value that a repo or managed policy overrides is never mistaken for the live gate.
 - **`sessions --waiting` / `approve`** — see which sessions are waiting, then approve a permission prompt in a use-code-cli PTY job (blind keystrokes; see the limitation below).
 
+## Tech Stack
+
+- **Bun** — runtime and tooling.
+- **Hono + React** — server-rendered pages with Next.js-style client hydration and file-system routing (`page.tsx`, `[name]` segments), handled by Hono.
+- **web-push** — push notifications for iPhone.
+- **Passkey** (`@simplewebauthn`) — passkey authentication.
+- **Terminal** (`@xterm/headless`) — fast PTY terminal emulation.
+
 ## Usage
 
 ```bash
@@ -196,7 +204,7 @@ List background monitors recovered from session transcripts (read-only).
 use-code-cli monitors [target] [--all] [--search <text>] [--filter-name <names>] [--filter-status <statuses>] [--filter-hero <names>] [--limit <n>]
 ```
 
-Monitors are session-only (they live in the Claude Code process), so this command can only *report* them — it cannot create, update, or delete them. Create/stop monitors from inside the session with Claude Code's `Monitor` / `TaskStop` tools.
+Monitors are session-only (they live in the Claude Code process), so this command can only _report_ them — it cannot create, update, or delete them. Create/stop monitors from inside the session with Claude Code's `Monitor` / `TaskStop` tools.
 
 ---
 
@@ -230,8 +238,8 @@ Attach to a detached PTY job and drive it from the current terminal:
 
 ```bash
 use-code-cli ps <jobId> --attach
-use-code-cli project-ps <jobId> --attach   # deprecated alias
-use-code-cli project ps <jobId> --attach    # deprecated alias (argv-normalized)
+use-code-cli project-ps <jobId> --attach # deprecated alias
+use-code-cli project ps <jobId> --attach # deprecated alias (argv-normalized)
 ```
 
 Attach is an **ANSI-preserving, push-based raw stream**: escape sequences, colors, cursor movement, and full-screen redraws are written verbatim to stdout, so full-screen TUIs such as Vim work. A long-lived `subscribe` request on the existing per-job control socket delivers newline-delimited JSON byte frames as soon as PTY data arrives, so the raw path has no 500 ms poll timer. The one-shot `stream` request remains the capability probe and compatibility path. The local stdout size is sent to the job before streaming and again on every `SIGWINCH`, using Bun's `proc.terminal.resize(cols, rows)`. Press **double Ctrl-]** (two `0x1d` taps within 400 ms) to detach locally; a single Ctrl-] is forwarded to the job, so Vim tag jumps still work. The job keeps running after detach. When the job exits, the attach loop ends with a short message. `--attach` requires an interactive TTY on stdin and cannot be combined with `--stop`. If the runtime cannot resize the PTY, attach fails with a clear error instead of streaming at the wrong size.
@@ -266,5 +274,5 @@ That run reports aggregate MB/s (decoded bytes delivered across all subscribers 
 
 ## Repository
 
--   `GIT` — https://github.com/use-code-cli
--   `NPM` — https://www.npmjs.com/package/use-code-cli
+- `GIT` — https://github.com/use-code-cli
+- `NPM` — https://www.npmjs.com/package/use-code-cli

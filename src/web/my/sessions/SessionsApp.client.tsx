@@ -3,6 +3,9 @@
 import React, { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+// Same waiting vocabulary as the transcript indicator: one source of truth.
+import { indicatorText } from "../../../lib/waiting-text";
+import PathTail from "./PathTail.client";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
@@ -143,11 +146,11 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
               <div className="truncate font-code text-sm text-text-muted">
                 {(s.hero || "-") + " · "}
                 {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
-                {(s.status || "-") + (s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : "")}
+                {s.status === "waiting"
+                  ? indicatorText("waiting", s.waitingFor)
+                  : s.status || "-"}
               </div>
-              <div className="truncate font-code text-xs text-text-muted" title={s.cwd || ""}>
-                {s.cwd || "-"}
-              </div>
+              <PathTail path={s.cwd || ""} className="font-code text-xs text-text-muted" />
               <div className="mt-auto line-clamp-3 break-words text-sm text-text-primary" title={prompt}>
                 {prompt}
               </div>

@@ -1,0 +1,98 @@
+import React, { useEffect, useState } from "react";
+import {
+  indicatorText,
+  waitingWhere,
+  type IndicatorPhase,
+} from "../../../../lib/waiting-text";
+
+/** Compact elapsed time: "0s", "12s", "1m 5s", "1h 2m". */
+export function formatElapsed(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  if (m < 60) return rest ? `${m}m ${rest}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+/**
+ * Coarse time buckets for screen readers: the live region must not announce
+ * every tick. Changes at 0s/30s, then once per minute, and once per minute with
+ * the hour and its minute remainder after that ("1h 5m"), so the announcement
+ * keeps matching the visible time for the whole run.
+ */
+export function announceElapsed(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  if (s < 60) return `${Math.floor(s / 30) * 30}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+/** Live elapsed-seconds counter that only runs while `active`. */
+function useElapsedSeconds(active: boolean): number {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    setSeconds(0);
+    const startedAt = Date.now();
+    const id = setInterval(() => {
+      setSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return active ? seconds : 0;
+}
+
+/**
+ * One-line session indicator: pulsing dots, a phase label, and the elapsed
+ * time. The visible content is aria-hidden; a visually hidden node inside the
+ * status region carries the (coarse) announcement.
+ */
+export default function RunningIndicator({
+  phase = "busy",
+  reason,
+  className = "",
+}: {
+  phase?: IndicatorPhase;
+  reason?: string | null;
+  className?: string;
+}) {
+  const seconds = useElapsedSeconds(true);
+  const elapsed = formatElapsed(seconds);
+  const visible = indicatorText(phase, reason);
+  // Screen readers get the full reason, never the truncated line.
+  const full = (reason || "").replace(/\s+/g, " ").trim();
+  const spoken =
+    phase === "waiting" && full
+      ? `${waitingWhere(reason)}: ${full}`
+      : visible;
+  const announcement = `${spoken}, ${announceElapsed(seconds)} elapsed`;
+  return (
+    <span
+      id="chat-running"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      title={phase === "waiting" && full ? full : undefined}
+      className={"flex min-w-0 items-center gap-1.5 " + className}
+    >
+      <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5">
+        <span className="chat-running-dot" />
+        <span className="chat-running-dot" />
+        <span className="chat-running-dot" />
+      </span>
+      <span aria-hidden="true" className="min-w-0 truncate text-text-muted">
+        {visible}
+      </span>
+      <span aria-hidden="true" className="shrink-0 tabular-nums text-text-muted">
+        {elapsed}
+      </span>
+      <span className="sr-only">{announcement}</span>
+    </span>
+  );
+}

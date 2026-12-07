@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
+import { parseStatus } from "../../../../lib/chat-status";
 
 const MAX_INPUT_HEIGHT = 160;
 
@@ -15,13 +16,26 @@ interface ChatInputProps {
   paused: boolean;
   onResume: () => void;
   pausePending?: boolean;
+  /** A failed resume offers a Re-create recovery action. */
+  canReopen?: boolean;
+  reopening?: boolean;
+  onReopen?: () => void;
+  /** Why Re-create is unavailable (missing session id or project path). */
+  reopenDisabledReason?: string;
+  /** "pty" when the session was launched by our pty host. */
+  launchedBy?: "pty" | null;
+  /** The session is waiting on the user; Pause must not read as the action. */
+  waiting?: boolean;
   /** Bump after the parent clears the textarea so its height resets too. */
   resetSignal?: number;
 }
 
-function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, paused, onResume, pausePending = false, resetSignal = 0 }: ChatInputProps) {
+function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, paused, onResume, pausePending = false, canReopen = false, reopening = false, onReopen, reopenDisabledReason, launchedBy, waiting = false, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  // Errors get the same orange + warning glyph as a failed optimistic entry;
+  // the text after the prefix stays, so the glyph is never the only signal.
+  const { isError: statusIsError, message: statusMessage } = parseStatus(chatStatus);
 
   const autoGrow = () => {
     const el = chatRef.current;
@@ -55,7 +69,27 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
   return (
     <>
       <div className={(chatOpen ? "block" : "hidden") + " w-full"} role="group" aria-label="Chat input">
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm transition-colors focus-within:border-accent-collaboration focus-within:ring-2 focus-within:ring-accent-collaboration/25">
+        <div
+          id="chat-input-box"
+          data-launched-by={launchedBy ?? undefined}
+          aria-label={launchedBy === "pty" ? "Chat input, launched from the terminal" : undefined}
+          className={
+            // The pty cue is a neutral dashed border plus a visible chip, never
+            // the accent hue: accent is reserved for focus (the ring + border
+            // on focus-within), so the permanent state cannot read as focus.
+            "flex flex-col gap-2 rounded-2xl border bg-surface p-3 shadow-sm transition-colors focus-within:ring-2 focus-within:ring-accent-collaboration/25 focus-within:border-accent-collaboration " +
+            (launchedBy === "pty" ? "border-dashed border-text-muted/60" : "border-border")
+          }
+        >
+          {launchedBy === "pty" && (
+            <span
+              id="chat-pty-chip"
+              title="This session's process was started from a terminal"
+              className="self-start inline-flex items-center gap-1 rounded-full border border-border bg-border/20 px-2 py-0.5 text-xs text-text-muted"
+            >
+              ⌨ terminal
+            </span>
+          )}
           {uploadedImage && (
             <div className="flex items-center gap-2 px-1">
               <img
@@ -129,9 +163,14 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
         id="chat-status"
         role="status"
         aria-live="polite"
-        className={(chatOpen ? "flex" : "hidden") + " text-xs text-text-muted mt-1 items-center gap-2 min-h-4"}
+        // Wraps on narrow screens so the error text and the buttons never
+        // overflow; with room to spare it stays a single centered row.
+        // Re-create is the last child, so it wraps adjacent to the error.
+        className={(chatOpen ? "flex" : "hidden") + " flex-wrap text-xs text-text-muted mt-1 items-center gap-x-2 gap-y-1 min-h-4"}
       >
-        <span>{chatStatus}</span>
+        <span id="chat-status-text" className={statusIsError ? "text-orange" : undefined}>
+          {statusIsError ? `⚠ ${statusMessage}` : chatStatus}
+        </span>
         {(busy || paused || pausePending) && (
           <button
             id="chat-pause"
@@ -139,10 +178,41 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
             className="shrink-0 min-h-10 px-3 rounded-lg border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             onClick={paused ? onResume : onPause}
             disabled={sending || pausePending}
-            aria-label={paused ? "Resume the session" : "Pause the session (freeze its process)"}
-          >{paused ? "▶️ Resume" : "⏸️ Pause"}</button>
+            aria-label={
+              paused
+                ? "Resume the session"
+                : waiting
+                  ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
+                  : "Pause the session (freeze its process)"
+            }
+            title={waiting && !paused ? "Pause anyway" : undefined}
+          >{paused ? "▶️ Resume" : waiting ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
+        )}
+        {canReopen && (
+          <button
+            id="chat-reopen"
+            type="button"
+            // Emphasized recovery action (same filled accent as send); the
+            // secondary Pause/Resume stays outlined. text-white on the accent
+            // token meets AA, and a disabled Re-create drops to 50% opacity
+            // and a not-allowed cursor so it stays distinguishable.
+            className="shrink-0 min-h-10 px-3 rounded-lg border border-accent-collaboration bg-accent-collaboration text-white font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            onClick={onReopen}
+            disabled={reopening || !!reopenDisabledReason}
+            aria-busy={reopening}
+            title={reopenDisabledReason || "Re-create this session from its project, name and id"}
+            aria-label={reopenDisabledReason ? `Re-create session unavailable: ${reopenDisabledReason}` : "Re-create this session"}
+            aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
+          >{reopening ? "Re-creating…" : "Re-create"}</button>
         )}
       </div>
+      {/* A disabled Re-create must explain itself: title never shows on focus
+          or touch, so the reason is also visible text. */}
+      {canReopen && reopenDisabledReason && (
+        <p id="chat-reopen-reason" className="text-xs text-text-muted mt-1">
+          Re-create unavailable: {reopenDisabledReason}
+        </p>
+      )}
     </>
   );
 }

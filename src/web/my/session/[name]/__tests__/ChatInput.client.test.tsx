@@ -76,3 +76,173 @@ describe("ChatInput pause/resume toggle", () => {
     expect([button()?.textContent, onPause.mock.calls.length, onResume.mock.calls.length]).toEqual(["▶️ Resume", 0, 1]);
   });
 });
+
+describe("ChatInput pty style", () => {
+  const box = (container: HTMLElement) => container.querySelector("#chat-input-box") as HTMLElement;
+
+  it("uses the default border and no chip for a non-pty session", async () => {
+    const { container } = renderToggle();
+    await act();
+    expect(box(container).className).toContain("border-border");
+    expect(box(container).className).not.toContain("border-dashed");
+    expect(container.querySelector("#chat-pty-chip")).toBeNull();
+    expect(box(container).getAttribute("aria-label")).toBeNull();
+  });
+
+  it("marks a pty session with a neutral dashed border and a visible chip", async () => {
+    const { container } = renderToggle({ launchedBy: "pty" });
+    await act();
+    const el = box(container);
+    const cls = el.className;
+    // The cue is neutral, never the accent hue (that means focus).
+    expect(cls).toContain("border-dashed");
+    expect(cls).toContain("border-text-muted/60");
+    // No standalone accent border class (only the focus-within: variant).
+    const classes = cls.split(/\s+/);
+    expect(classes.filter((c) => c.startsWith("border-accent-collaboration"))).toEqual([]);
+    // Visible chip, not just a title.
+    const chip = container.querySelector("#chat-pty-chip") as HTMLElement;
+    expect(chip.textContent).toContain("terminal");
+    expect(chip.className).toContain("text-xs");
+    expect(el.getAttribute("data-launched-by")).toBe("pty");
+    expect(el.getAttribute("aria-label")).toContain("terminal");
+  });
+
+  it("keeps the focus ring distinguishable from the pty cue", async () => {
+    const { container } = renderToggle({ launchedBy: "pty" });
+    await act();
+    const cls = box(container).className;
+    // Focus adds the accent ring + solid accent border on top of the dashed cue.
+    expect(cls).toContain("focus-within:ring-2");
+    expect(cls).toContain("focus-within:ring-accent-collaboration/25");
+    expect(cls).toContain("focus-within:border-accent-collaboration");
+  });
+});
+
+describe("ChatInput Re-create reason", () => {
+  const reason = (container: HTMLElement) => container.querySelector("#chat-reopen-reason");
+
+  it("shows the visible reason when disabled", async () => {
+    const { container } = renderToggle({ canReopen: true, reopenDisabledReason: "No project path available" });
+    await act();
+    expect(reason(container)?.textContent).toBe("Re-create unavailable: No project path available");
+    expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows no reason when enabled", async () => {
+    const { container } = renderToggle({ canReopen: true });
+    await act();
+    expect(reason(container)).toBeNull();
+    expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("shows no reason when Re-create is absent", async () => {
+    const { container } = renderToggle({ reopenDisabledReason: "No project path available" });
+    await act();
+    expect(container.querySelector("#chat-reopen")).toBeNull();
+    expect(reason(container)).toBeNull();
+  });
+});
+
+describe("ChatInput Pause while waiting", () => {
+  it("relabels Pause when the session is waiting", async () => {
+    const { button } = renderToggle({ busy: true, waiting: true });
+    await act();
+    expect(button().textContent).toBe("⏸️ Pause anyway");
+    expect(button().getAttribute("aria-label")).toContain("Pause anyway");
+    expect(button().getAttribute("aria-label")).not.toBe("Pause the session (freeze its process)");
+    expect(button().getAttribute("title")).toBe("Pause anyway");
+  });
+
+  it("keeps plain Pause when busy and not waiting", async () => {
+    const { button } = renderToggle({ busy: true });
+    await act();
+    expect(button().textContent).toBe("⏸️ Pause");
+    expect(button().getAttribute("aria-label")).toBe("Pause the session (freeze its process)");
+  });
+
+  it("keeps Resume when waiting and paused", async () => {
+    const { button } = renderToggle({ busy: true, waiting: true, paused: true });
+    await act();
+    expect(button().textContent).toBe("▶️ Resume");
+    expect(button().getAttribute("aria-label")).toBe("Resume the session");
+  });
+});
+
+describe("ChatInput Re-create emphasis", () => {
+  it("emphasizes Re-create and keeps Pause outlined", async () => {
+    const { container } = renderToggle({ canReopen: true, busy: true });
+    await act();
+    const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
+    const pause = container.querySelector("#chat-pause") as HTMLButtonElement;
+    // Filled accent, like the send button.
+    expect(reopen.className).toContain("bg-accent-collaboration");
+    expect(reopen.className).toContain("text-white");
+    // Pause stays secondary/outlined.
+    expect(pause.className).toContain("bg-surface");
+    expect(pause.className).toContain("border-border");
+    expect(pause.className).not.toContain("bg-accent-collaboration");
+    // The focus ring survives the restyle.
+    expect(reopen.className).toContain("focus-visible:ring-accent-collaboration");
+  });
+
+  it("keeps the disabled state distinguishable and the reason visible", async () => {
+    const { container } = renderToggle({ canReopen: true, reopenDisabledReason: "No project path available" });
+    await act();
+    const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
+    expect(reopen.disabled).toBe(true);
+    expect(reopen.className).toContain("disabled:opacity-50");
+    expect(reopen.className).toContain("disabled:cursor-not-allowed");
+    expect(container.querySelector("#chat-reopen-reason")?.textContent).toContain("No project path available");
+  });
+});
+
+describe("ChatInput status styling", () => {
+  const status = (container: HTMLElement) => container.querySelector("#chat-status-text") as HTMLElement;
+
+  it("renders an error in orange with a warning glyph and no prefix", async () => {
+    const { container } = renderToggle({ chatStatus: "error: session is offline" });
+    await act();
+    const el = status(container);
+    expect(el.textContent).toBe("⚠ session is offline");
+    expect(el.textContent).not.toContain("error:");
+    expect(el.className).toContain("text-orange");
+  });
+
+  it("keeps normal statuses muted and unprefixed", async () => {
+    for (const chatStatus of ["pausing...", "resumed", "re-creating…", "re-created", "sent"]) {
+      const { container } = renderToggle({ chatStatus });
+      await act();
+      const el = status(container);
+      expect(el.textContent).toBe(chatStatus);
+      expect(el.className).not.toContain("text-orange");
+      await act(async () => { cleanup(); });
+    }
+  });
+
+  it("announces the error once (one live region, one text)", async () => {
+    const { container } = renderToggle({ chatStatus: "error: boom" });
+    await act();
+    const regions = container.querySelectorAll("[role='status'], [aria-live]");
+    expect(regions.length).toBe(1);
+    expect(regions[0].textContent?.match(/boom/g)?.length).toBe(1);
+  });
+});
+
+describe("ChatInput status row layout", () => {
+  it("wraps on narrow screens without dropping the row layout", async () => {
+    const { container } = renderToggle({ canReopen: true, busy: true, reopenDisabledReason: "No project path available" });
+    await act();
+    const row = container.querySelector("#chat-status") as HTMLElement;
+    expect(row.className).toContain("flex-wrap");
+    // Still the same single-row layout when everything fits.
+    expect(row.className).toContain("items-center");
+    expect(row.className).toContain("gap-x-2");
+    expect(row.className).toContain("gap-y-1");
+    // Re-create is the last child of the row, so it wraps next to the error.
+    const buttons = [...row.querySelectorAll("button")].map((b) => b.id);
+    expect(buttons[buttons.length - 1]).toBe("chat-reopen");
+    // The helper line lives outside the row and is not affected.
+    expect(container.querySelector("#chat-reopen-reason")?.className).not.toContain("flex-wrap");
+  });
+});

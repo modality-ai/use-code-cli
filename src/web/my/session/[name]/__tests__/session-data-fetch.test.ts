@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 const actual = await import("../../../../../lib/sessions");
 
 const mockedSessions = [
-  { name: "alpha", sessionId: "sid-1", online: true, status: "waiting", waitingFor: "permission prompt", stopped: true, updatedAt: 1 },
+  { name: "alpha", sessionId: "sid-1", cwd: "/work/alpha", online: true, status: "waiting", waitingFor: "permission prompt", stopped: true, updatedAt: 1 },
 ];
 
 const resetSessions = await bunMockModule("../../../../../lib/sessions", () => ({
@@ -28,6 +28,11 @@ describe("fetchSessionData", () => {
     expect(res.data?.status).toBe("waiting");
     expect(res.data?.waitingFor).toBe("permission prompt");
     expect(res.data?.stopped).toBe(true);
+  });
+
+  it("passes session identity through for reopen recovery", async () => {
+    const res = await fetchSessionData("alpha", { includeEntries: false });
+    expect({ sessionId: res.data?.sessionId, cwd: res.data?.cwd }).toEqual({ sessionId: "sid-1", cwd: "/work/alpha" });
   });
 });
 

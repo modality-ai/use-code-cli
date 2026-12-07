@@ -61,34 +61,26 @@ describe("SessionView client", () => {
     expect(status?.textContent).toContain("sent");
   });
 
-  it("shows the waiting reason in the session state line", async () => {
+  it("keeps the header to online/offline, without duplicating the status", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
     bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
-    expect(container.querySelector("#session-state")?.textContent).toContain(
-      "waiting — permission prompt",
-    );
-  });
-
-  it("omits the waiting reason when the status is not waiting", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy", waitingFor: "permission prompt" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
     const text = container.querySelector("#session-state")?.textContent ?? "";
-    expect(text).toContain("busy");
+    expect(text).toContain("online");
+    // The status lives in the indicator + chat row, not here.
+    expect(text).not.toContain("waiting");
     expect(text).not.toContain("permission prompt");
   });
 
-  it("omits the waiting reason when waitingFor is absent", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting" } };
+  it("still says offline clearly in the header", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: false, status: "offline" } };
     bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     const text = container.querySelector("#session-state")?.textContent ?? "";
-    expect(text).toContain("waiting");
-    expect(text).not.toContain("—");
+    expect(text).toContain("offline");
+    expect(text).not.toContain("online ·");
   });
 
   it("shows the resume control for a stopped session on load", async () => {
@@ -171,7 +163,7 @@ describe("SessionView optimistic updates", () => {
       resolveTalk({ json: async () => ({ success: true, data: { success: true } }) });
     }, 50);
     expect(state()).not.toContain("reconnecting");
-    expect(state()).toContain("idle");
+    expect(state()).toContain("online");
   });
 
   it("clears reconnecting on a meta refresh when SSE never reconnects", async () => {
@@ -187,7 +179,7 @@ describe("SessionView optimistic updates", () => {
     await act(() => { autoscroll.click(); }, 10);
     await act(() => { autoscroll.click(); }, 50);
     expect(state()).not.toContain("reconnecting");
-    expect(state()).toContain("idle");
+    expect(state()).toContain("online");
   });
 
   it("POST success keeps optimistic until server batch contains the content", async () => {
@@ -466,5 +458,155 @@ describe("SessionView tool fold refetch", () => {
     await act(() => { autoscroll.click(); }, 50);
     expect(countCalls()).toBeGreaterThan(before);
     expect(container.textContent).toContain("from catchup");
+  });
+
+  it("shows the running indicator in the transcript while busy", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const running = container.querySelector("#chat-running");
+    expect(running).not.toBeNull();
+    expect(running?.textContent).toContain("Running");
+    // Not duplicated in the input status row.
+    expect(container.querySelector("#chat-status #chat-running")).toBeNull();
+  });
+
+  it("hides the running indicator when idle", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-running")).toBeNull();
+  });
+
+  it("shows the running indicator while waiting with the reason", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "waiting", waitingFor: "permission prompt" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const running = container.querySelector("#chat-running");
+    // A permission prompt is answered in the terminal, not in this UI.
+    expect(running?.textContent).toContain("Waiting for approval in the terminal");
+    expect(running?.textContent).toContain("permission prompt");
+  });
+
+  it("shows the indicator even when the transcript is empty", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.textContent).toContain("Loading session transcript...");
+    expect(container.querySelector("#chat-running")).not.toBeNull();
+  });
+
+  it("keeps the running indicator mounted when an optimistic entry reconciles", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-running")).not.toBeNull();
+    await act(() => {
+      sse.current().push({ success: true, data: { entries: [{ role: "user", text: "hi" }], online: true, status: "busy" } });
+    }, 10);
+    expect(container.querySelector("#chat-running")).not.toBeNull();
+  });
+
+  it("drops the running indicator when a busy session becomes idle", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-running")).not.toBeNull();
+    await act(() => {
+      sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
+    }, 10);
+    expect(container.querySelector("#chat-running")).toBeNull();
+  });
+
+  const ID = "123e4567-e89b-42d3-a456-426614174000";
+  const PROJECT = "/repo/use-code-cli";
+
+  const mockResume = (resumeOk: boolean) => {
+    const calls: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/resume")) {
+        calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
+        return resumeOk
+          ? ({ ok: true, json: async () => ({ success: true, status: "idle" }) } as any)
+          : ({ ok: false, status: 409, json: async () => ({ success: false, error: "session is offline; cannot unpause it" }) } as any);
+      }
+      if (u.includes("/my/api/session/reopen")) {
+        calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
+        return { ok: true, json: async () => ({ success: true, status: "idle" }) } as any;
+      }
+      return { ok: true, json: async () => bootInitial } as any;
+    });
+    return calls;
+  };
+
+  const stoppedInitial = {
+    success: true,
+    data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle", stopped: true, sessionId: ID, cwd: PROJECT },
+  };
+
+  it("offers Re-create only after a failed resume", async () => {
+    const calls = mockResume(false);
+    bootInitial = stoppedInitial;
+    const { container } = render(<SessionView name="alpha" initial={stoppedInitial as any} />);
+    await act();
+    expect(container.querySelector("#chat-reopen")).toBeNull();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    // Errors render as "⚠ <message>" (orange), not an "error: " prefix.
+    const status = container.querySelector("#chat-status")?.textContent ?? "";
+    expect(status).toContain("⚠ session is offline");
+    expect(status).not.toContain("error:");
+    expect(container.querySelector("#chat-reopen")).not.toBeNull();
+    await act(() => { (container.querySelector("#chat-reopen") as HTMLButtonElement).click(); }, 50);
+    const reopen = calls.find((c) => c.url.includes("/reopen"));
+    expect(reopen?.body).toEqual({ name: "alpha", id: ID, project: PROJECT });
+    expect(container.querySelector("#chat-status")?.textContent).toContain("re-created");
+    expect(container.querySelector("#chat-reopen")).toBeNull();
+  });
+
+  it("does not offer Re-create when resume succeeds", async () => {
+    mockResume(true);
+    bootInitial = stoppedInitial;
+    const { container } = render(<SessionView name="alpha" initial={stoppedInitial as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    expect(container.querySelector("#chat-status")?.textContent).toContain("resumed");
+    expect(container.querySelector("#chat-reopen")).toBeNull();
+  });
+
+  it("disables Re-create with a reason when identity is missing", async () => {
+    mockResume(false);
+    const noIdentity = { ...stoppedInitial, data: { ...stoppedInitial.data, sessionId: null, cwd: null } };
+    bootInitial = noIdentity;
+    const { container } = render(<SessionView name="alpha" initial={noIdentity as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const btn = container.querySelector("#chat-reopen") as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute("title")).toBe("No session id available");
+    // The reason is visible text too - title never shows on focus or touch.
+    const reason = container.querySelector("#chat-reopen-reason");
+    expect(reason?.textContent).toBe("Re-create unavailable: No session id available");
+    expect(reason?.className).toContain("text-xs");
+    expect(btn.getAttribute("aria-describedby")).toBe("chat-reopen-reason");
+  });
+
+  it("shows no visible reason when Re-create is enabled", async () => {
+    mockResume(false);
+    bootInitial = stoppedInitial;
+    const { container } = render(<SessionView name="alpha" initial={stoppedInitial as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const btn = container.querySelector("#chat-reopen") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    expect(container.querySelector("#chat-reopen-reason")).toBeNull();
+    expect(btn.getAttribute("aria-describedby")).toBeNull();
   });
 });
