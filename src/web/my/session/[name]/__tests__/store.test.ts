@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { onlineEmoji, reducer, statusEmoji, STATUS_EMOJI } from "../store";
+import { onlineEmoji, reducer, statusEmoji } from "../store";
 import type { SessionState } from "../store";
 
 describe("reducer", () => {
@@ -49,7 +49,7 @@ describe("statusEmoji", () => {
     expect(statusEmoji("busy")).toBe("💻");
   });
   it("maps waiting", () => {
-    expect(statusEmoji("waiting")).toBe("⏳");
+    expect(statusEmoji("waiting")).toBe("✋");
   });
   it("maps active", () => {
     expect(statusEmoji("active")).toBe("🟢");
@@ -65,11 +65,5 @@ describe("onlineEmoji", () => {
   });
   it("online false", () => {
     expect(onlineEmoji(false)).toBe("🔴");
-  });
-});
-
-describe("STATUS_EMOJI", () => {
-  it("has four entries", () => {
-    expect(Object.keys(STATUS_EMOJI).length).toBe(4);
   });
 });

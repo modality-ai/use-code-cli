@@ -61,16 +61,26 @@ describe("SessionView client", () => {
     expect(status?.textContent).toContain("sent");
   });
 
-  it("keeps the header to online/offline, without duplicating the status", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
+  const headerFor = async (data: Record<string, unknown>) => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, ...data } };
     bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
-    const text = container.querySelector("#session-state")?.textContent ?? "";
-    expect(text).toContain("online");
-    // The status lives in the indicator + chat row, not here.
-    expect(text).not.toContain("waiting");
-    expect(text).not.toContain("permission prompt");
+    return container.querySelector("#session-state")?.textContent ?? "";
+  };
+
+  it("shows an idle status in the header", async () => {
+    expect(await headerFor({ status: "idle" })).toBe("💤 idle · 🟢 online");
+  });
+
+  it("shows a busy status in the header", async () => {
+    expect(await headerFor({ status: "busy" })).toBe("💻 busy · 🟢 online");
+  });
+
+  it("shows a waiting status with its reason in the header", async () => {
+    expect(await headerFor({ status: "waiting", waitingFor: "permission prompt" })).toBe(
+      "✋ waiting — permission prompt · 🟢 online",
+    );
   });
 
   it("still says offline clearly in the header", async () => {

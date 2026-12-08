@@ -4,7 +4,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
-import { onlineEmoji } from "./store";
+import { onlineEmoji, statusEmoji } from "./store";
 import { errorStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
 import RunningIndicator from "./RunningIndicator.client";
@@ -519,14 +519,15 @@ export default function SessionView(props: BootProps) {
     }
   }, [entries]);
 
-  // The header carries only reachability: busy/waiting/idle already live in the
-  // transcript indicator and the chat status row, so repeating them here is
-  // noise. Offline stays explicit - the indicator may not show it at all.
+  // The header always names the status: RunningIndicator only mounts for
+  // busy/waiting, so an idle session would otherwise show no status at all.
+  const status = meta.status || "idle";
+  const waitingReason = status === "waiting" && meta.waitingFor ? ` — ${meta.waitingFor}` : "";
   const stateText = reconnecting
     ? "🔄 reconnecting…"
     : !meta.success
       ? "⚠️ unavailable"
-      : `${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
+      : `${statusEmoji(status)} ${status}${waitingReason} · ${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
   const chatOpen = meta.success && meta.online;
 
   // A session that becomes busy/waiting again is no longer in the paused state.
