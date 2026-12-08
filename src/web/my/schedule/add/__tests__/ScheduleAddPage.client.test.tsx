@@ -172,8 +172,9 @@ describe("schedule add page", () => {
     expect(text).toContain("Ends");
     expect(text).toContain("Never");
     expect(text).toContain("Every day at 09:00");
+    expect(text).toContain("Crond job");
     expect(text).toContain("Next runs");
-    expect(text).toContain("Cron equivalent");
+    expect(text).not.toContain("Cron equivalent");
     expect(text).toContain("0 9 * * *");
     expect(submitButton(container).className).toContain("bg-accent-collaboration");
   });
@@ -185,8 +186,9 @@ describe("schedule add page", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("On");
     expect(text).toContain("Every Mon, Wed, Fri at 09:00");
+    expect(text).toContain("Crond job");
     expect(text).toContain("Next runs");
-    expect(text).toContain("Cron equivalent");
+    expect(text).not.toContain("Cron equivalent");
     expect(text).toContain("0 9 * * 1,3,5");
     expect((query(container, 'button[aria-label="Monday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
     expect((query(container, 'button[aria-label="Sunday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("false");
@@ -196,6 +198,50 @@ describe("schedule add page", () => {
       expect(button).not.toBeNull();
       expect(button.getAttribute("title")).toBe(weekday);
     }
+  });
+
+  it("shows a Crond job and routine preview only for the routine type", async () => {
+    const { container } = await mount();
+    // Once mode keeps its own fields and shows no crond/routine preview.
+    expect(query(container, '[data-testid="crond-job"]')).toBeNull();
+    expect(query(container, '[data-testid="routine-preview"]')).toBeNull();
+
+    await clickButton(container, "Routine");
+    const preview = query(container, 'section[aria-label="Schedule preview"]')!;
+    const crond = query(preview as HTMLElement, '[data-testid="crond-job"]')!;
+    expect(crond).not.toBeNull();
+    expect(crond.querySelector("code")?.textContent).toBe("0 9 * * *");
+    expect(crond.textContent).toBe("0 9 * * *");
+    expect((preview as HTMLElement).textContent).toContain("Every day at 09:00");
+
+    const routine = query(preview as HTMLElement, '[data-testid="routine-preview"]')!;
+    expect(routine).not.toBeNull();
+    expect(routine.textContent).toContain("Enabled");
+    expect(routine.textContent).toContain("No end");
+    expect((preview as HTMLElement).textContent).toContain("Next runs");
+    // Every day at 09:00 lights all seven day pills.
+    const activeDays = [...routine.querySelectorAll('[data-day]')].filter(
+      (pill) => pill.getAttribute("data-active") === "true",
+    );
+    expect(activeDays.length).toBe(7);
+  });
+
+  it("shows routine days, enabled state and end date for weekly routines", async () => {
+    const { container } = await mount();
+    await clickButton(container, "Routine");
+    await clickButton(container, "Weekly");
+
+    const routine = query(container, '[data-testid="routine-preview"]')!;
+    const activeDays = [...routine.querySelectorAll('[data-day]')]
+      .filter((pill) => pill.getAttribute("data-active") === "true")
+      .map((pill) => pill.getAttribute("data-day"));
+    expect(activeDays).toEqual(["1", "3", "5"]); // Mon, Wed, Fri
+
+    await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
+    expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain("Disabled");
+
+    await act(() => { setFieldValue(query(container, "#schedule-ends") as HTMLSelectElement, "On a date"); });
+    expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain(`Ends ${date}`);
   });
 
   it("renders cron chips, live summary, and validation", async () => {
@@ -209,6 +255,12 @@ describe("schedule add page", () => {
     expect(text).toContain("hour");
     expect(text).toContain("weekday");
     expect(text).toContain("At 07:30, Monday to Friday");
+    expect(text).toContain("Crond job");
+    expect(query(container, '[data-testid="crond-job"] code')?.textContent).toBe("30 7 * * 1-5");
+    const cronDays = [...query(container, '[data-testid="routine-preview"]')!.querySelectorAll('[data-day][data-active="true"]')].map(
+      (pill) => pill.getAttribute("data-day"),
+    );
+    expect(cronDays).toEqual(["1", "2", "3", "4", "5"]);
     expect(text).toContain("Next runs");
     expect(text).toContain("Ends");
 

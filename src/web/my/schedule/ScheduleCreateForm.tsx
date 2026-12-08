@@ -11,13 +11,13 @@ import {
 import {
   addDays,
   DAY_LETTERS,
-  monthAbbrev,
   parseDate,
   shortDate,
   WEEKDAYS,
 } from "../../../lib/schedule-date";
 import AutoGrowTextarea from "./AutoGrowTextarea";
 import EnabledSwitch from "./EnabledSwitch";
+import { SchedulePreview } from "./SchedulePreview.client";
 import {
   eyebrow,
   type CreateKind,
@@ -172,71 +172,6 @@ function EndsControl({
         </div>
       )}
     </FieldCard>
-  );
-}
-
-function formatRun(date: Date): string {
-  const weekday = WEEKDAYS[date.getDay()]?.slice(0, 3) ?? "";
-  const month = monthAbbrev(date.getMonth());
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${weekday} ${date.getDate()} ${month} • ${hours}:${minutes}`;
-}
-
-function SchedulePreview({
-  summary,
-  runs,
-  expression,
-  showExpression = true,
-  emptyLabel,
-}: {
-  summary: string;
-  runs: Date[];
-  expression: string;
-  showExpression?: boolean;
-  emptyLabel?: string;
-}) {
-  return (
-    <section
-      className="bg-shell mt-5 rounded-[16px] p-1.5 ring-1 ring-black/5"
-      aria-label="Schedule preview"
-    >
-      <div className="bg-surface rounded-[12px] p-4">
-        <p className="text-text-primary flex items-start gap-2 text-sm font-medium">
-          <svg
-            viewBox="0 0 16 16"
-            className="text-accent-collaboration mt-0.5 h-4 w-4 shrink-0"
-            aria-hidden="true"
-          >
-            <path
-              d="M3 8.5l3 3 7-7"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span aria-live="polite">{summary}</span>
-        </p>
-        <h3 className={`${eyebrow} mt-4`}>Next runs</h3>
-        <ul className="text-text-muted mt-2 space-y-1 text-xs tabular-nums">
-          {runs.length === 0 ? (
-            <li>{emptyLabel ?? "No upcoming runs in the next 2 years"}</li>
-          ) : (
-            runs.map((run) => <li key={run.toISOString()}>{formatRun(run)}</li>)
-          )}
-        </ul>
-        {showExpression && (
-          <div className="border-border mt-4 flex items-center justify-between gap-3 border-t pt-3 text-xs">
-            <span className="text-text-muted">Cron equivalent</span>
-            <code className="font-code text-text-primary tabular-nums">
-              {expression}
-            </code>
-          </div>
-        )}
-      </div>
-    </section>
   );
 }
 
@@ -488,7 +423,7 @@ export default function ScheduleCreateForm({
           value={what}
           onInput={(event) => setWhat(event.currentTarget.value)}
           placeholder="What needs doing?"
-          className={`${inputClass} mt-2 w-full`}
+          className={`${inputClass} mt-2 w-full min-h-11 py-3`}
         />
       </div>
 
@@ -695,7 +630,11 @@ export default function ScheduleCreateForm({
             summary={routineSummary}
             runs={routineRuns}
             expression={routineExpression}
-            showExpression={repeats !== "cron"}
+            routine
+            days={cronWeekdays(routineExpression)}
+            enabled={enabled}
+            ends={ends}
+            endsOn={ends === "On a date" ? endDate : undefined}
             emptyLabel={
               ends === "On a date"
                 ? "No upcoming runs before this end date"

@@ -466,7 +466,10 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
   const visibleItems = useMemo(() => {
     if (tab === "all") return schedule.items;
-    return schedule.items.filter((item) => item.kind === tab);
+    // The tab id is plural ("routines") while the item kind is singular
+    // ("routine"); comparing them directly matched nothing on the Routines tab.
+    const kind = tab === "once" ? "once" : "routine";
+    return schedule.items.filter((item) => item.kind === kind);
   }, [schedule.items, tab]);
 
   const visibleAllEntries = useMemo(() => {
@@ -475,6 +478,15 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     const kind = tab === "once" ? "once" : "routine";
     return sorted.filter((entry) => entry.timing.kind === kind);
   }, [allEntries, tab]);
+
+  // The header reports what the tab actually shows. countToday has no kind
+  // filter, so with Once or Routines selected it disagreed with the list
+  // underneath; disabled entries still do not count (they render muted, and
+  // their day dots are off), which is why this is not visibleItems.length.
+  const shownCount = useMemo(
+    () => visibleItems.filter((item) => item.enabled !== false).length,
+    [visibleItems],
+  );
 
   const weekDays = useMemo(
     () => weekOf(selectedDate).map((day) => ({ day, key: dateKey(day) })),
@@ -503,7 +515,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
           ]}
         >
           <span className="ml-auto text-xs font-medium tabular-nums text-text-muted" aria-live="polite">
-            {shownView === "all" ? allEntries.length : schedule.countToday} scheduled
+            {shownView === "all" ? allEntries.length : shownCount} scheduled
           </span>
         </Breadcrumb>
         {recovery && recovery.state !== "ok" && (
@@ -617,7 +629,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               className="text-xs font-medium tabular-nums text-text-muted"
               aria-live="polite"
             >
-              {shownView === "all" ? allEntries.length : schedule.countToday} scheduled
+              {shownView === "all" ? allEntries.length : shownCount} scheduled
             </span>
           </div>
 
@@ -797,6 +809,9 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               )}
             </section>
 
+            {/* The Once tab is about one-off entries, so recurring routines are
+                noise there; they stay on All and Routines. */}
+            {tab !== "once" && (
             <section className="mt-7" aria-labelledby="schedule-routines-heading">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h3 id="schedule-routines-heading" className={eyebrow}>Your routines</h3>
@@ -842,6 +857,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 </div>
               )}
             </section>
+            )}
               </>
             )}
           </div>

@@ -202,3 +202,69 @@ describe("sessions", () => {
     expect(output).not.toContain("Invalid Date");
   });
 });
+
+describe("sessions launchedBy", () => {
+  const base = (over: Record<string, unknown>) => ({
+    pid: 43001, sessionId: "s1", name: "alpha", cwd: "/w/a",
+    startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle", ...over,
+  }) as any;
+
+  it("marks a session whose process tree belongs to a pty job", async () => {
+    const result = await sessionsCommand.create({
+      readSessions: async () => [base({ pid: 43001 })],
+      listJobs: async () => [] as any,
+      isPtyLaunched: async (pid) => pid === 43001,
+    })({ json: true } as SessionsArgs);
+
+    expect(result.data[0]).toMatchObject({ launchedBy: "pty" });
+  });
+
+  it("leaves a session started outside a terminal unmarked", async () => {
+    const result = await sessionsCommand.create({
+      readSessions: async () => [base({ pid: 43002 })],
+      listJobs: async () => [] as any,
+      isPtyLaunched: async () => false,
+    })({ json: true } as SessionsArgs);
+
+    expect(result.data[0].launchedBy).toBeNull();
+  });
+
+  it("emits launchedBy for every row, null included", async () => {
+    const result = await sessionsCommand.create({
+      readSessions: async () => [base({ pid: 43003 })],
+      listJobs: async () => [] as any,
+      isPtyLaunched: async () => false,
+    })({ json: true } as SessionsArgs);
+
+    expect(Object.hasOwn(result.data[0], "launchedBy")).toBe(true);
+  });
+
+  it("does not probe a pty job for an offline session", async () => {
+    const seen: Array<number | null | undefined> = [];
+    const result = await sessionsCommand.create({
+      readSessions: async () => [base({ pid: 43004, online: false })],
+      listJobs: async () => [] as any,
+      // Mirrors the real signature: a null pid is never a pty launch.
+      isPtyLaunched: async (pid) => { seen.push(pid); return pid !== null && pid !== undefined; },
+    })({ all: true, json: true } as SessionsArgs);
+
+    // Offline sessions pass null, never their stale pid.
+    expect(seen).toEqual([null]);
+    expect(result.data[0].launchedBy).toBeNull();
+  });
+
+  it("reuses the already-fetched job list instead of reading it again", async () => {
+    let reads = 0;
+    await sessionsCommand.create({
+      readSessions: async () => [base({ pid: 43005 })],
+      listJobs: async () => { reads++; return [] as any; },
+      isPtyLaunched: async (_pid, deps) => {
+        // The deps carry the same list, so a caller never re-reads pty state.
+        expect(await deps?.listJobs?.()).toEqual([]);
+        return false;
+      },
+    })({ json: true } as SessionsArgs);
+
+    expect(reads).toBe(1);
+  });
+});

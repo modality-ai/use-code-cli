@@ -29,7 +29,7 @@ export default function ContextBar({
       tabIndex={bar ? 0 : -1}
       aria-expanded={open}
       aria-label={bar ? `Pinned message: ${bar.teaser}` : "Pinned message"}
-      className="bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
+      className="p-1 bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
       style={{ visibility: bar ? "visible" : "hidden" }}
       onClick={onToggle}
       onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {

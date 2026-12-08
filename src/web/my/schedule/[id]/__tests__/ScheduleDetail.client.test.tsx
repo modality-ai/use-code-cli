@@ -165,6 +165,72 @@ describe("ScheduleDetail.client", () => {
     expect(container.querySelector('a[href="/my/session/alpha"]')?.textContent).toBe("alpha");
   });
 
+  it("shows the verbatim cron expression for a once entry with the simple preview", async () => {
+    const entry = makeEntry();
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    const rows = [...container.querySelectorAll("dl dt")];
+    const cronDt = rows.find((dt) => dt.textContent === "Cron");
+    expect(cronDt).not.toBeUndefined();
+    const cronValue = cronDt?.nextElementSibling as HTMLElement | null;
+    expect(cronValue?.textContent).toBe("0 18 22 11 *");
+    expect(cronValue?.querySelector(".font-code")?.textContent).toBe("0 18 22 11 *");
+
+    const preview = container.querySelector('section[aria-label="Schedule preview"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain("Next runs");
+    expect(preview?.textContent).toContain("Cron equivalent");
+    expect(preview?.querySelector('[data-testid="crond-job"]')).toBeNull();
+  });
+
+  it("does not preview next year's run for a once entry whose date has passed", async () => {
+    const entry = makeEntry({ endsOn: "2020-11-22" });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    const preview = container.querySelector('section[aria-label="Schedule preview"]');
+    expect(preview?.querySelectorAll("li").length).toBe(1);
+    expect(preview?.textContent).toContain("No upcoming run");
+  });
+
+  it("shows the cron row, crond job, and routine day pills for a routine entry", async () => {
+    const entry = makeEntry({
+      timing: { kind: "routine", cron: "0 9 * * 1-5", timeZone: "UTC" },
+      endsOn: null,
+    });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    const cronDt = [...container.querySelectorAll("dl dt")].find((dt) => dt.textContent === "Cron");
+    expect(cronDt?.nextElementSibling?.textContent).toBe("0 9 * * 1-5");
+
+    const preview = container.querySelector('section[aria-label="Schedule preview"]');
+    const crond = preview?.querySelector('[data-testid="crond-job"]');
+    expect(crond?.querySelector("code")?.textContent).toBe("0 9 * * 1-5");
+    const routine = preview?.querySelector('[data-testid="routine-preview"]');
+    expect(routine?.textContent).toContain("Next runs");
+    expect(routine?.textContent).toContain("Enabled");
+    expect(routine?.textContent).toContain("No end");
+    const active = [...(routine?.querySelectorAll('[data-day][data-active="true"]') ?? [])].map(
+      (pill) => pill.getAttribute("data-day"),
+    );
+    expect(active).toEqual(["1", "2", "3", "4", "5"]);
+  });
+
+  it("does not render the preview when the entry fails to load", async () => {
+    installRoutes({
+      [detailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+      [trashedDetailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Schedule item not found"));
+    expect(container.querySelector('section[aria-label="Schedule preview"]')).toBeNull();
+  });
+
   it("links the resolved session id and exposes no edit control for it", async () => {
     const entry = makeEntry({ sessionId: "live-abc" });
     installRoutes({ [detailUrl()]: { body: successPayload(entry) } });

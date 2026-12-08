@@ -1,6 +1,8 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
+/* The web terminal (xterm.js) lays out its rows with this sheet; utilities can still override it. */
+@import "@xterm/xterm/css/xterm.css" layer(components);
 @plugin "@tailwindcss/typography";
 
 @theme static {

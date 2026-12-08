@@ -7,6 +7,7 @@ export interface Project {
   cwd?: string;
   sessions?: number;
   active?: number;
+  scheduleCount?: number;
   updatedAt?: string | null;
 }
 
@@ -15,7 +16,10 @@ export interface ProjectsAppProps {
   fromScheduleAdd?: boolean;
 }
 
-const projectPath = (project: Project) => project.dir || project.cwd || "";
+// The real workspace path is canonical; the encoded dir is only a fallback.
+const projectPath = (project: Project) => project.cwd || project.dir || "";
+
+const scheduleLabel = (count: number) => `${count} schedule item${count === 1 ? "" : "s"}`;
 
 export default function ProjectsApp({ initial, fromScheduleAdd = false }: ProjectsAppProps) {
   const projects: Project[] = Array.isArray(initial) ? initial : [];
@@ -78,6 +82,32 @@ export default function ProjectsApp({ initial, fromScheduleAdd = false }: Projec
               <div className="font-code text-sm text-text-muted">
                 {(p.sessions ?? 0) + " session" + ((p.sessions ?? 0) === 1 ? "" : "s") +
                   " · " + (p.active ?? 0) + " active"}
+                {(p.scheduleCount ?? 0) > 0 && (
+                  <span
+                    className="ml-2 inline-flex items-center gap-1 align-middle text-text-muted"
+                    title={scheduleLabel(p.scheduleCount ?? 0)}
+                    aria-label={scheduleLabel(p.scheduleCount ?? 0)}
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      className="h-3.5 w-3.5 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.75}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      focusable="false"
+                    >
+                      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                      <line x1="16" y1="2" x2="16" y2="6" />
+                      <line x1="8" y1="2" x2="8" y2="6" />
+                      <line x1="3" y1="10" x2="21" y2="10" />
+                    </svg>
+                    <span aria-hidden="true">{p.scheduleCount}</span>
+                  </span>
+                )}
               </div>
               {p.updatedAt && (
                 <div className="text-text-muted text-xs">Updated {new Date(p.updatedAt).toLocaleString()}</div>
@@ -85,8 +115,27 @@ export default function ProjectsApp({ initial, fromScheduleAdd = false }: Projec
               {fromScheduleAdd && path && (
                 <a
                   href={`/my/schedule/add?project=${encodeURIComponent(path)}`}
-                  className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border border-teal-line bg-teal-soft px-2.5 py-1 text-xs font-medium text-accent-collaboration transition-colors hover:border-accent-collaboration hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 24 24"
+                    className="h-3.5 w-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.75}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                    <line x1="16" y1="2" x2="16" y2="6" />
+                    <line x1="8" y1="2" x2="8" y2="6" />
+                    <line x1="3" y1="10" x2="21" y2="10" />
+                    <line x1="12" y1="14" x2="12" y2="18" />
+                    <line x1="10" y1="16" x2="14" y2="16" />
+                  </svg>
                   Add schedule item →
                 </a>
               )}

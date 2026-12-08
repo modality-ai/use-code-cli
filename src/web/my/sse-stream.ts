@@ -7,6 +7,8 @@
  */
 export interface SseStreamHandlers {
   onMessage: (data: unknown) => void;
+  /** The response is a live stream (2xx with a body); fires on every (re)connect. */
+  onOpen?: () => void;
   onParseError?: (error: Error) => void;
   /** HTTP 204: no stream exists yet. Stop; do not reconnect. */
   onNoContent?: () => void;
@@ -49,6 +51,9 @@ export function connectSseStream(
   url: string,
   handlers: SseStreamHandlers,
   retry: SseRetryOptions = {},
+  /** Re-read on every (re)connect, so a resumable consumer can send the last
+   *  cursor/offset it reached without tearing down and rebuilding the stream. */
+  nextUrl?: () => string,
 ): () => void {
   let closed = false;
   let controller: AbortController | null = null;
@@ -92,7 +97,7 @@ export function connectSseStream(
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetch(nextUrl ? nextUrl() : url, {
         method: "POST",
         signal,
         credentials: "same-origin",
@@ -122,6 +127,7 @@ export function connectSseStream(
       return;
     }
 
+    handlers.onOpen?.();
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";

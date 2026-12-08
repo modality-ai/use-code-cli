@@ -151,6 +151,75 @@ describe("connectSseStream", () => {
     expect(streams.length).toBeGreaterThan(1);
   });
 
+  it("fires onOpen only once a stream is live, and again on each reconnect", async () => {
+    const events: string[] = [];
+    let call = 0;
+    globalThis.fetch = mock(async () => {
+      call += 1;
+      // First attempt fails at the network layer: that is not an open stream.
+      if (call === 1) throw new Error("offline");
+      return nextStream().response;
+    }) as any;
+
+    closes.push(
+      connectSseStream(
+        "/events",
+        {
+          onMessage: () => {},
+          onOpen: () => events.push("open"),
+          onDisconnect: () => events.push("disconnect"),
+        },
+        { initialMs: 1, jitterMs: 0 },
+      ),
+    );
+    await waitFor("first open", () => events.includes("open"));
+    expect(events).toEqual(["disconnect", "open"]);
+
+    streams[0]!.fail();
+    await waitFor("second open", () => events.filter((e) => e === "open").length === 2);
+    expect(events).toEqual(["disconnect", "open", "disconnect", "open"]);
+  });
+
+  it("does not fire onOpen for a non-OK response", async () => {
+    let opened = 0;
+    let httpErrors = 0;
+    globalThis.fetch = mock(async () => new Response("nope", { status: 500 })) as any;
+    closes.push(
+      connectSseStream("/events", {
+        onMessage: () => {},
+        onOpen: () => { opened += 1; },
+        onHttpError: () => { httpErrors += 1; },
+      }),
+    );
+    await waitFor("http error", () => httpErrors === 1);
+    expect(opened).toBe(0);
+  });
+
+  it("re-reads nextUrl on reconnect so a resumable consumer sends its cursor", async () => {
+    const urls: string[] = [];
+    globalThis.fetch = mock(async (url: string) => {
+      urls.push(String(url));
+      return nextStream().response;
+    }) as any;
+    let cursor = 0;
+
+    closes.push(
+      connectSseStream(
+        "/events?cursor=0",
+        { onMessage: () => {}, onDisconnect: () => {} },
+        { initialMs: 1, jitterMs: 0 },
+        () => `/events?cursor=${cursor}`,
+      ),
+    );
+    await waitFor("stream open", () => streams.length === 1);
+    cursor = 12;
+    streams[0]!.fail();
+    await waitFor("reconnect", () => streams.length > 1);
+
+    expect(urls[0]).toBe("/events?cursor=0");
+    expect(urls[1]).toBe("/events?cursor=12");
+  });
+
   it("resets backoff to the configured initial delay after a message", async () => {
     globalThis.fetch = mock(async () => nextStream().response) as any;
     const messages: unknown[] = [];

@@ -12,6 +12,53 @@ export interface ProjectInfo {
   sessions: number;
   /** Newest transcript's mtime, in milliseconds since the epoch. */
   updatedAt: number;
+  /** Active schedule entries targeting this workspace, when counted. */
+  scheduleCount?: number;
+}
+
+/** Workspace paths compare without a trailing slash ("/w/app/" === "/w/app"). */
+export function normalizeProjectPath(value: string): string {
+  const trimmed = value.replace(/\/+$/, "");
+  return trimmed === "" ? value : trimmed;
+}
+
+/** Group active schedule entries by project path in one pass. */
+export function countSchedulesByProject(
+  entries: Iterable<{ project: string; deletedAt?: string | null }>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.deletedAt) continue;
+    const key = normalizeProjectPath(entry.project);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function countForProject(project: ProjectInfo, counts: Map<string, number>): number {
+  const cwd = normalizeProjectPath(project.cwd);
+  const dir = normalizeProjectPath(project.dir);
+  const byCwd = counts.get(cwd) ?? 0;
+  // readProjects falls back to cwd = dir when no transcript names a workspace;
+  // the same key must not be counted twice.
+  return dir === cwd ? byCwd : byCwd + (counts.get(dir) ?? 0);
+}
+
+/**
+ * Attach schedule counts to projects. The canonical key is the real workspace
+ * path (cwd); entries stored earlier with the encoded Claude directory name
+ * (`dir`, e.g. "-Volumes-GoldenSnake-git-use-stock") are matched as a fallback
+ * so they still count during the transition. The encoded form is only ever
+ * compared, never displayed.
+ */
+export function withScheduleCounts(
+  projects: ProjectInfo[],
+  counts: Map<string, number>,
+): ProjectInfo[] {
+  return projects.map((project) => ({
+    ...project,
+    scheduleCount: countForProject(project, counts),
+  }));
 }
 
 /** Every project holding at least one transcript, newest activity first. */
@@ -74,6 +121,9 @@ export function findProject(projects: ProjectInfo[], target: string): ProjectInf
         ...prev,
         sessions: prev.sessions + p.sessions,
         updatedAt: Math.max(prev.updatedAt, p.updatedAt),
+        // Every record counts the shared cwd key, so summing would double it;
+        // max is exact unless a legacy entry is keyed by the second dir.
+        scheduleCount: Math.max(prev.scheduleCount ?? 0, p.scheduleCount ?? 0),
       });
     }
     return [...byCwd.values()];

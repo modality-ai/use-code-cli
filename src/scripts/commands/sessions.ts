@@ -3,6 +3,7 @@ import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "mod
 import { formatTime, oneLine } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { listJobs } from "../../lib/pty";
+import { isPtyLaunched } from "../../lib/pty-launch";
 import { isPermissionPromptWaiting } from "../../lib/permission-prompt";
 import {
   describeSessionFilter,
@@ -76,6 +77,7 @@ export interface SessionsDeps {
   readTranscriptMeta?: (s: import("../../lib/sessions").SessionInfo) => Promise<import("../../lib/sessions").TranscriptMeta>;
   searchTranscript?: (s: import("../../lib/sessions").SessionInfo, term: string) => Promise<{ matches: number; line: number; snippet: string }>;
   listJobs?: ListJobs;
+  isPtyLaunched?: typeof isPtyLaunched;
 }
 
 type ListJobs = typeof listJobs;
@@ -98,6 +100,8 @@ interface Row {
   snippet?: string;
   jobId?: string | null;
   approvable: boolean;
+  /** "pty" when the session's process tree belongs to a pty job, else null. */
+  launchedBy?: "pty" | null;
 }
 
 /** How many transcripts to search at once — enough to hide I/O latency, few enough to spare fds. */
@@ -165,6 +169,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   const readTranscriptMetaFn = deps?.readTranscriptMeta ?? readTranscriptMeta;
   const searchTranscriptFn = deps?.searchTranscript ?? searchTranscript;
   const listJobsFn = deps?.listJobs ?? listJobs;
+  const isPtyLaunchedFn = deps?.isPtyLaunched ?? isPtyLaunched;
   // Name, status, and workspace folder are in the session file; hero is only in
   // the transcript, so it is checked in its own pass once each candidate's meta
   // is read.
@@ -187,10 +192,15 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
 
   // Only a job with a reachable control socket can accept a keystroke. The
   // first one for a pid supplies the jobId the `approve` command needs.
+  const jobList = await listJobsFn();
   const approvableJobByPid = new Map<number, string>();
-  for (const job of await listJobsFn()) {
+  for (const job of jobList) {
     if (job.approvable && !approvableJobByPid.has(job.pid)) approvableJobByPid.set(job.pid, job.jobId);
   }
+  // The same job list answers "was this launched from a terminal?", so the
+  // match costs a parent walk per online session and no extra state read.
+  const launchedByFor = async (s: SessionInfo): Promise<"pty" | null> =>
+    (await isPtyLaunchedFn(s.online ? s.pid : null, { listJobs: async () => jobList })) ? "pty" : null;
 
   // Hero is only in the transcript, so narrowing on it reads each candidate's
   // meta up front — before --recent trims the list. Keep the metas for rendering.
@@ -225,9 +235,20 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
     );
   }
 
+  const launchedByBySessionId = new Map<string, "pty" | null>();
+  await Promise.all(
+    list.map(async (s) => {
+      launchedByBySessionId.set(s.sessionId, await launchedByFor(s));
+    }),
+  );
   rows = rows.map((r) => {
     const jobId = approvableJobByPid.get(r.pid) ?? null;
-    return { ...r, jobId, approvable: jobId !== null && isPermissionPromptWaiting(r) };
+    return {
+      ...r,
+      jobId,
+      approvable: jobId !== null && isPermissionPromptWaiting(r),
+      launchedBy: launchedByBySessionId.get(r.sessionId) ?? null,
+    };
   });
 
   if (rows.length > 0 && wantsHumanOutput(args)) {

@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { cronTime, cronWeekdays } from "../../../../lib/cron";
+import { cronSummary, cronTime, cronWeekdays, nextCronRuns } from "../../../../lib/cron";
+import { cadenceForDays } from "../../../../lib/schedule";
 import AutoGrowTextarea from "../AutoGrowTextarea";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
-import { WEEKDAYS } from "../../../../lib/schedule-date";
+import { SchedulePreview } from "../SchedulePreview.client";
+import { parseDate, WEEKDAYS } from "../../../../lib/schedule-date";
 import type { ScheduleEntry } from "../../../../lib/schedule-store";
 import { dash, formatDeletedAt } from "../schedule-model";
 
@@ -28,16 +30,6 @@ interface ScheduleDetailProps {
   initial?: ScheduleDetailPayload | null;
   navigate?: (href: string) => void;
   confirmDelete?: (title: string) => boolean;
-}
-
-function cadenceForDays(days: number[], recurring: boolean): string {
-  if (!recurring) return "Once";
-  if (days.length === 7 || days.length === 0) return "Daily";
-  if (days.length === 1) {
-    const name = WEEKDAYS[days[0] ?? 0] ?? "";
-    return name === "Wednesday" ? "Wednesdays" : name === "Saturday" ? "Saturdays" : `${name}s`;
-  }
-  return days.map((day) => (WEEKDAYS[day] ?? "").slice(0, 3)).join(", ");
 }
 
 function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
@@ -61,7 +53,14 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     ["Time", time],
     ["Date", routine ? "-" : dash(entry.endsOn)],
     ["Weekdays", weekdays],
-    ["Cadence", cadenceForDays(days, routine)],
+    // The list page says "Today only" for a once entry; here it reads "Once".
+    ["Cadence", routine ? cadenceForDays(days, true) : "Once"],
+    [
+      "Cron",
+      <span key="cron" className="font-code tabular-nums">
+        {cron}
+      </span>,
+    ],
     ["Ends On", dash(entry.endsOn)],
     ["Time Zone", dash(timing.timeZone)],
     ["Created At", dash(entry.createdAt)],
@@ -78,6 +77,42 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
       ) : "-",
     ],
   ];
+}
+
+function emptyLabelFor(routine: boolean, until: Date | undefined): string {
+  if (!routine) return "No upcoming run";
+  if (until) return "No upcoming runs before this end date";
+  return "No upcoming runs in the next 2 years";
+}
+
+function previewFor(entry: ScheduleEntry): React.ReactNode {
+  const timing = entry.timing;
+  const cron = timing.cron;
+  const routine = timing.kind === "routine";
+  const days = routine ? cronWeekdays(cron) : [];
+  // A once entry's cron ("M H D Mo *") repeats every year; its endsOn is the
+  // run date, so bounding by it keeps later years out of the preview.
+  let until: Date | undefined;
+  if (entry.endsOn) {
+    const parsed = parseDate(entry.endsOn);
+    if (!Number.isNaN(parsed.getTime())) {
+      parsed.setHours(23, 59, 59, 999);
+      until = parsed;
+    }
+  }
+  return (
+    <SchedulePreview
+      summary={cronSummary(cron)}
+      runs={nextCronRuns(cron, new Date(), 3, until)}
+      expression={cron}
+      routine={routine}
+      days={days}
+      enabled={entry.enabled}
+      ends={routine && entry.endsOn ? "On a date" : "Never"}
+      endsOn={routine ? entry.endsOn ?? undefined : undefined}
+      emptyLabel={emptyLabelFor(routine, until)}
+    />
+  );
 }
 
 function recoveryMessage(recovery: ScheduleRecovery | undefined): string | null {
@@ -553,6 +588,7 @@ export default function ScheduleDetail({
               )}
             </dd>
           </dl>
+          {previewFor(entry)}
           <div className="mt-5 flex flex-wrap items-center gap-3">
             {isTrashed ? (
               <>

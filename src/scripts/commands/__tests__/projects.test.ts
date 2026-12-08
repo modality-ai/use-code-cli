@@ -169,6 +169,53 @@ describe("projects", () => {
     expect(res.out).toContain("No projects found");
   });
 
+  it("counts schedule items per project by workspace path", async () => {
+    const h = setup();
+    h.addProject("/w/alpha", ["a"]);
+    h.addProject("/w/beta", ["b"]);
+    const stateDir = join(home, ".use-code-cli");
+    mkdirSync(stateDir, { recursive: true });
+    const entry = (id: string, project: string) => ({
+      id,
+      origin: "user",
+      clientId: null,
+      externalRef: null,
+      project,
+      whatToDo: "task",
+      notes: null,
+      href: "/",
+      sessionIdOrName: null,
+      sessionId: null,
+      timing: { kind: "routine", cron: "0 9 * * *", timeZone: "UTC" },
+      enabled: true,
+      runnable: true,
+      startsAt: new Date().toISOString(),
+      endsOn: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      completions: {},
+      dispatches: {},
+      deletedAt: null,
+    });
+    writeFileSync(
+      join(stateDir, "schedule.json"),
+      JSON.stringify({
+        version: 3,
+        generator: "use-code-cli",
+        updatedAt: new Date().toISOString(),
+        entries: [entry("s1", "/w/alpha/"), entry("s2", "/w/alpha"), entry("s3", "/w/beta")],
+      }),
+    );
+
+    const res = await h.run("projects", "--json");
+    const payload = JSON.parse(res.out);
+    const byCwd = new Map(payload.data.map((row: { cwd: string; scheduleCount: number }) => [row.cwd, row.scheduleCount]));
+
+    expect(res.code).toBe(0);
+    expect(byCwd.get("/w/alpha")).toBe(2);
+    expect(byCwd.get("/w/beta")).toBe(1);
+  });
+
   it("exposes structured rows with --json", async () => {
     const h = setup();
     h.addProject("/w/alpha", ["a", "b"]);

@@ -788,3 +788,154 @@ describe("Revision 2 domain separation", () => {
     expect(query(container, '[data-testid="monitors-count"]')?.textContent).toBe("0");
   });
 });
+
+describe("ScheduleApp routines section per tab", () => {
+  // The Day view carries the routines section; All renders its own flat list.
+  it("hides Your routines on the Once tab and restores it on Routines", async () => {
+    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
+    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
+    installRouter({
+      "/my/api/schedule": { body: { success: true, data: schedule } },
+      "/my/api/schedule?all=1": { body: allPayload },
+      ...projectionRoutes,
+    });
+    const { container } = await mount();
+
+    const tabNamed = (label: string) =>
+      [...container.querySelectorAll('[role="tab"]')]
+        .find((node) => node.textContent === label) as HTMLButtonElement;
+
+    expect(container.textContent).toContain("Your routines");
+
+    await act(() => { tabNamed("Once").click(); });
+    expect(container.textContent).not.toContain("Your routines");
+    expect(container.querySelector("#schedule-routines-heading")).toBeNull();
+
+    await act(() => { tabNamed("Routines").click(); });
+    expect(container.textContent).toContain("Your routines");
+    expect(container.querySelector("#schedule-routines-heading")).not.toBeNull();
+  });
+
+  it("restores Your routines when returning from Once to All", async () => {
+    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
+    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
+    installRouter({
+      "/my/api/schedule": { body: { success: true, data: schedule } },
+      "/my/api/schedule?all=1": { body: allPayload },
+      ...projectionRoutes,
+    });
+    const { container } = await mount();
+
+    const tabNamed = (label: string) =>
+      [...container.querySelectorAll('[role="tab"]')]
+        .find((node) => node.textContent === label) as HTMLButtonElement;
+
+    await act(() => { tabNamed("Once").click(); });
+    expect(container.textContent).not.toContain("Your routines");
+
+    await act(() => { tabNamed("All").click(); });
+    expect(container.textContent).toContain("Your routines");
+    // The gate is the only thing that changed: the day entries still follow the tab.
+    expect(query(container, '[data-testid="schedule-date-picker"]')).not.toBeNull();
+  });
+});
+
+describe("ScheduleApp tab filtering in the Today list", () => {
+  // A user reported the Today list empty with a tab selected while the header
+  // still said something was scheduled. The tab id is plural ("routines") but
+  // the item kind is singular ("routine"), so the routine filter matched nothing.
+  const tabNamed = (container: HTMLElement, label: string) =>
+    [...container.querySelectorAll('[role="tab"]')]
+      .find((node) => node.textContent === label) as HTMLButtonElement;
+
+  const mountDay = async () =>
+    render(<ScheduleApp initial={schedule as ScheduleData} />);
+
+  it("renders the once entry on the Once tab", async () => {
+    const { container } = await mountDay();
+    await act(() => { tabNamed(container, "Once").click(); });
+
+    const panel = query(container, "#schedule-panel") as HTMLElement;
+    expect(panel.textContent).toContain("Call the landlord");
+    expect(panel.textContent).not.toContain("Morning stretch");
+  });
+
+  it("renders the routine entry on the Routines tab", async () => {
+    const { container } = await mountDay();
+    await act(() => { tabNamed(container, "Routines").click(); });
+
+    const panel = query(container, "#schedule-panel") as HTMLElement;
+    expect(panel.textContent).toContain("Morning stretch");
+    expect(panel.textContent).not.toContain("Call the landlord");
+  });
+
+  it("keeps the header count and the shown list in agreement per tab", async () => {
+    const { container } = await mountDay();
+
+    // All: two entries today, both shown.
+    expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
+
+    await act(() => { tabNamed(container, "Once").click(); });
+    const onceShown = query(container, "#schedule-panel")?.textContent ?? "";
+    expect(onceShown).toContain("1 shown");
+    const onceCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
+    expect(onceCards).toBe(1);
+
+    await act(() => { tabNamed(container, "Routines").click(); });
+    const routineShown = query(container, "#schedule-panel")?.textContent ?? "";
+    expect(routineShown).toContain("1 shown");
+    const routineCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
+    expect(routineCards).toBe(1);
+  });
+});
+
+describe("ScheduleApp header count per tab", () => {
+  const tabNamed = (container: HTMLElement, label: string) =>
+    [...container.querySelectorAll('[role="tab"]')]
+      .find((node) => node.textContent === label) as HTMLButtonElement;
+
+  it("reports the tab's own total, not every entry today", async () => {
+    const { container } = await mount();
+    const header = () => query(container, '[data-testid="schedule-count"]')?.textContent;
+
+    expect(header()).toBe("2 scheduled");
+    await act(() => { tabNamed(container, "Once").click(); });
+    expect(header()).toBe("1 scheduled");
+    await act(() => { tabNamed(container, "Routines").click(); });
+    expect(header()).toBe("1 scheduled");
+    await act(() => { tabNamed(container, "All").click(); });
+    expect(header()).toBe("2 scheduled");
+  });
+
+  it("agrees with the shown count and does not count a disabled entry", async () => {
+    const serverData: ScheduleData = {
+      date: schedule.date,
+      countToday: 1,
+      items: [
+        {
+          id: "disabled-once", sessionIdOrName: "alpha", whatToDo: "Disabled once",
+          time: "09:30", kind: "once", cadence: "Today only", days: [0], completed: false,
+          href: "/my/project/alpha", enabled: false,
+        },
+        {
+          id: "live-once", sessionIdOrName: "alpha", whatToDo: "Live once",
+          time: "11:00", kind: "once", cadence: "Today only", days: [0], completed: false,
+          href: "/my/project/alpha",
+        },
+      ],
+      routines: [],
+    };
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: serverData }),
+    })) as typeof fetch;
+
+    const { container } = await mount(serverData);
+    await act(() => { tabNamed(container, "Once").click(); });
+
+    // Both rows render, but only the enabled one is counted — header and list agree.
+    expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
+    expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("1 scheduled");
+  });
+});

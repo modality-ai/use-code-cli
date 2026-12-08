@@ -19,6 +19,8 @@ export interface LiveSession {
   waitingFor?: string;
   cwd?: string;
   lastPrompt?: string;
+  /** "pty" when the session's process tree was launched from a terminal. */
+  launchedBy?: "pty" | null;
 }
 
 /** Fetch the current sessions list (cleaned). */

@@ -136,9 +136,11 @@ let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 let flushChain: Promise<void> = Promise.resolve();
 
-const MIN_TERMINAL_DIM = 1;
+// Bounds shared by the control socket, resizeJobTerminal and the web resize
+// route, so the route rejects exactly the sizes the job itself would.
+export const MIN_TERMINAL_DIM = 1;
 
-const MAX_TERMINAL_DIM = 1000;
+export const MAX_TERMINAL_DIM = 1000;
 
 const CONTROL_TIMEOUT_MS = 2000;
 

@@ -424,3 +424,66 @@ describe("SessionsApp cwd path", () => {
     }
   });
 });
+
+describe("SessionsApp PTY badge", () => {
+  const cards = (container: HTMLElement) =>
+    [...container.querySelectorAll('[role="listitem"]')] as HTMLElement[];
+
+  it("renders the badge only for a session launched from a terminal", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", launchedBy: "pty" },
+      { name: "beta", sessionId: "sid-2", status: "busy", launchedBy: null },
+    ]} />);
+    const byName = (n: string) => cards(container).find((c) => c.textContent?.includes(n))!;
+
+    const ptyCard = byName("alpha");
+    const badge = ptyCard.querySelector('[data-launched-by="pty"]') as HTMLElement | null;
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute("title")).toBe("Launched from terminal");
+    expect(badge?.getAttribute("aria-label")).toBe("Launched from terminal");
+    expect(badge?.textContent).toContain("PTY");
+
+    const plainCard = byName("beta");
+    expect(plainCard.querySelector('[data-launched-by]')).toBeNull();
+  });
+
+  it("renders no badge when the field is absent", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy" },
+    ]} />);
+    expect(container.querySelector('[data-launched-by]')).toBeNull();
+  });
+
+  it("marks the badge with the same dashed cue as the session chat input", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", launchedBy: "pty" },
+    ]} />);
+    const badge = container.querySelector('[data-launched-by="pty"]') as HTMLElement;
+    expect(badge.className).toContain("border-dashed");
+    expect(badge.className).toContain("border-text-muted/60");
+  });
+
+  it("keeps the badge out of the flexible name column so narrow cards stay stable", () => {
+    const { container } = render(<SessionsApp initial={[
+      { name: "alpha", sessionId: "sid-1", status: "busy", launchedBy: "pty" },
+    ]} />);
+    const badge = container.querySelector('[data-launched-by="pty"]') as HTMLElement;
+    // shrink-0 stops the badge from squeezing the truncating name link, and the
+    // link keeps flex-1 + truncate, so the row never reflows on a narrow card.
+    expect(badge.className).toContain("shrink-0");
+    const link = container.querySelector('a[href^="/my/session/"]') as HTMLElement;
+    expect(link.className).toContain("flex-1");
+    expect(link.className).toContain("truncate");
+  });
+
+  it("shows the badge delivered over the live stream", async () => {
+    const { container } = render(<SessionsApp initial={[]} />);
+    await act();
+    await pushUntilText(
+      container,
+      () => sse.current().push({ data: [{ name: "gamma", sessionId: "sid-3", status: "busy", launchedBy: "pty" }] }),
+      "gamma",
+    );
+    expect(container.querySelector('[data-launched-by="pty"]')).not.toBeNull();
+  });
+});

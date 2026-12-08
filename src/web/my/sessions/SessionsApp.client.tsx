@@ -19,6 +19,8 @@ export interface Session {
   waitingFor?: string;
   cwd?: string;
   lastPrompt?: string;
+  /** "pty" when the session's process tree was launched from a terminal. */
+  launchedBy?: "pty" | null;
 }
 
 function cleanPrompt(text: string): string {
@@ -132,6 +134,18 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                 >
                   {name}
                 </a>
+                {s.launchedBy === "pty" && (
+                  // Same dashed cue as the session page's chat input, so the
+                  // list and the detail view mark the same thing one way.
+                  <span
+                    data-launched-by="pty"
+                    title="Launched from terminal"
+                    aria-label="Launched from terminal"
+                    className="shrink-0 self-center rounded-full border border-dashed border-text-muted/60 bg-border/20 px-2 py-0.5 text-xs text-text-muted"
+                  >
+                    ⌨ PTY
+                  </span>
+                )}
                 <button
                   type="button"
                   className="shrink-0 cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-text-primary hover:bg-border/30 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"

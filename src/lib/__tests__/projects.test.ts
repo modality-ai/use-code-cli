@@ -42,6 +42,17 @@ describe("findProject", () => {
     expect(res[0]?.updatedAt).toBe(20);
   });
 
+  it("keeps the max scheduleCount when collapsing duplicates", () => {
+    // Duplicates share one cwd, so each already carries the full count; the
+    // merge must not double it.
+    const dupes = [
+      { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10, scheduleCount: 3 },
+      { cwd: "/a/use-code-cli", dir: "use-code-cli-2", sessions: 2, updatedAt: 20, scheduleCount: 3 },
+    ];
+    const res = findProject(dupes, "use-code-cli");
+    expect(res[0]?.scheduleCount).toBe(3);
+  });
+
   it("returns empty for empty target", () => {
     expect(findProject(projects, "")).toEqual([]);
   });
