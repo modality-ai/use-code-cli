@@ -59,7 +59,7 @@ export const canStop = (s: ProjectSession): boolean =>
  * PO top stripe: an inset shadow follows rounded corners at zero layout cost,
  * and Tailwind composes it with ring-* (selection/focus) into one box-shadow.
  */
-export const PO_STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+export const PO_STRIPE = "shadow-[inset_0_3px_0_0_var(--color-accent-po)]";
 
 /** The product-owner session (hero SARAH) gets an additive PO cue on its card. */
 export const isPo = (s: ProjectSession): boolean => String(s?.hero || "").trim().toUpperCase() === "SARAH";

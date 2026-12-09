@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { uploadsDir } from "../../../../../lib/uploads";
 
@@ -13,7 +13,8 @@ export async function GET(request: Request): Promise<Response> {
     if (!existsSync(path)) {
       return new Response("not found", { status: 404 });
     }
-    const stat = statSync(path);
+    // lstat: a symlink is never served, wherever it points.
+    const stat = lstatSync(path);
     if (!stat.isFile()) {
       return new Response("not found", { status: 404 });
     }

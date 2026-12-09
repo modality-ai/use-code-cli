@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
-import { isUploaded } from "../uploads";
+import { isUploaded, uploadsDir } from "../uploads";
 import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
 import { readStore } from "../push-inbox";
 
@@ -11,12 +11,14 @@ import { readStore } from "../push-inbox";
 // below so no notification can reach a network endpoint from this suite.
 const originalEnv = {
   HOME: process.env.HOME,
+  USE_CODE_CLI_UPLOADS_DIR: process.env.USE_CODE_CLI_UPLOADS_DIR,
   VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
   VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
   VAPID_SUBJECT: process.env.VAPID_SUBJECT,
 };
 const tmpHome = mkdtempSync(join(tmpdir(), "push-notify-"));
 process.env.HOME = tmpHome;
+process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpHome, "uploads");
 process.env.VAPID_PUBLIC_KEY = "test-public";
 process.env.VAPID_PRIVATE_KEY = "test-private";
 process.env.VAPID_SUBJECT = "mailto:test@example.com";
@@ -143,7 +145,7 @@ describe("push-notify inbox wiring", () => {
   });
 
   it("keeps uploaded-image payload behavior and stores validated images only", async () => {
-    const uploads = join(tmpHome, ".use-code-cli", "uploads");
+    const uploads = uploadsDir();
     mkdirSync(uploads, { recursive: true });
     const image = join(uploads, "pic.png");
     writeFileSync(image, "x");

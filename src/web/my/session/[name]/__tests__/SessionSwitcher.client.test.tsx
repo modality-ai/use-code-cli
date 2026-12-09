@@ -8,12 +8,11 @@ import SwitcherStrip, { chipLook, shouldFade } from "../SwitcherStrip.client";
 import SessionSwitcher, {
   CARD_NAME_MAX,
   CARD_NAME_MAX_SHEET,
-  PO_STRIPE,
   SessionCard,
   cardLook,
 } from "../SessionSwitcher.client";
 import { navigate } from "../SwitcherNav.client";
-import { forgetPeers, middleTruncate, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
+import { forgetPeers, middleTruncate, PO_STRIPE, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const CWD = "/repo/use-code-cli";
@@ -882,7 +881,7 @@ describe("switcher Stop button", () => {
 });
 
 describe("PO card style", () => {
-  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-accent-po)]";
   const po = (extra: Partial<ProjectSession> = {}) => sess("my-po", { hero: "SARAH", ...extra });
   const cardOf = (c: HTMLElement) => c.querySelector("[data-session-card]") as HTMLAnchorElement;
   const classes = (el: Element) => el.className.split(/\s+/).filter(Boolean);
@@ -899,8 +898,8 @@ describe("PO card style", () => {
   });
 
   it("look matrix: exact border + fill per state (current > waiting > PO)", () => {
-    expect(cardLook({ current: false, waiting: false, po: true })).toBe("border border-border bg-shell/40 hover:bg-shell/70");
-    expect(cardLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-shell/40 hover:bg-shell/70");
+    expect(cardLook({ current: false, waiting: false, po: true })).toBe("border border-accent-po/40 bg-po-soft hover:bg-po-soft/70");
+    expect(cardLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-po-soft hover:bg-po-soft/70");
     expect(cardLook({ current: true, waiting: false, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft");
     expect(cardLook({ current: true, waiting: true, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft");
     // Non-PO states unchanged from before.
@@ -910,8 +909,8 @@ describe("PO card style", () => {
   });
 
   const STATES: [string, ProjectSession, boolean, string][] = [
-    ["PO only", po(), false, "border border-border bg-shell/40 hover:bg-shell/70"],
-    ["PO + waiting", po({ status: "waiting", waitingFor: "permission" }), false, "border border-orange bg-shell/40 hover:bg-shell/70"],
+    ["PO only", po(), false, "border border-accent-po/40 bg-po-soft hover:bg-po-soft/70"],
+    ["PO + waiting", po({ status: "waiting", waitingFor: "permission" }), false, "border border-orange bg-po-soft hover:bg-po-soft/70"],
     ["PO + current", po(), true, "border-2 border-accent-collaboration bg-teal-soft"],
     ["PO + current + waiting", po({ status: "waiting", waitingFor: "permission" }), true, "border-2 border-accent-collaboration bg-teal-soft"],
   ];
@@ -922,6 +921,10 @@ describe("PO card style", () => {
       expect(a.className.endsWith(STRIPE + " " + look)).toBe(true);
       expect(classes(a)).toContain(STRIPE);
       expect(c.querySelector("[data-po-chip]")).not.toBeNull();
+      // PO owns the avatar in every state, current included.
+      const avatar = a.querySelector("[data-status-dot]")!.parentElement!;
+      expect(classes(avatar)).toContain("bg-accent-po");
+      expect(classes(avatar)).not.toContain("bg-accent-collaboration");
     });
   }
 
@@ -940,7 +943,7 @@ describe("PO card style", () => {
     expect(chip.textContent).toBe("PO");
     expect(chip.getAttribute("aria-hidden")).toBe("true");
     expect(chip.getAttribute("title")).toBe("Product Owner");
-    for (const t of ["shrink-0", "rounded-sm", "bg-text-primary", "text-surface", "uppercase", "text-[10px]", "leading-none"])
+    for (const t of ["shrink-0", "rounded-sm", "bg-accent-po", "text-surface", "uppercase", "text-[10px]", "leading-none"])
       expect(classes(chip)).toContain(t);
   });
 
@@ -986,7 +989,7 @@ describe("PO card style", () => {
 });
 
 describe("PO style on strip chips", () => {
-  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-accent-po)]";
   const classes = (el: Element) => el.className.split(/\s+/).filter(Boolean);
   const LIST = [
     sess("dev", { hero: "JAMES" }),
@@ -1003,8 +1006,8 @@ describe("PO style on strip chips", () => {
   const chip = (name: string) => document.querySelector(`[data-session-chip="id-${name}"]`) as HTMLAnchorElement;
 
   it("chipLook matrix: exact border + fill per state (current > waiting > PO)", () => {
-    expect(chipLook({ current: false, waiting: false, po: true })).toBe("border border-border bg-shell/40 text-text-primary hover:bg-shell/70");
-    expect(chipLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-shell/40 text-text-primary hover:bg-shell/70");
+    expect(chipLook({ current: false, waiting: false, po: true })).toBe("border border-accent-po/40 bg-po-soft text-text-primary hover:bg-po-soft/70");
+    expect(chipLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-po-soft text-text-primary hover:bg-po-soft/70");
     expect(chipLook({ current: true, waiting: false, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
     expect(chipLook({ current: true, waiting: true, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
     // Non-PO looks are exactly what the strip rendered before.
@@ -1013,16 +1016,19 @@ describe("PO style on strip chips", () => {
     expect(chipLook({ current: true, waiting: false, po: false })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
   });
 
-  it("PO chip (not current) gets the stripe + shell tint instead of bg-surface", async () => {
+  it("PO chip (not current) gets the po-soft fill and weak violet border, never the stripe", async () => {
     await renderStrip("dev");
     const c = classes(chip("po-use-code-cli"));
-    for (const t of [STRIPE, "bg-shell/40", "hover:bg-shell/70", "border-border"]) expect(c).toContain(t);
+    for (const t of ["bg-po-soft", "hover:bg-po-soft/70", "border-accent-po/40"]) expect(c).toContain(t);
+    expect(c).not.toContain(STRIPE);
+    expect(chip("po-use-code-cli").className).not.toContain("shadow-[");
     expect(c).not.toContain("bg-surface");
     expect(c).not.toContain("hover:bg-border/30");
     // PO + waiting keeps the orange border and the "!" badge.
     const w = chip("po-wait");
     expect(classes(w)).toContain("border-orange");
-    expect(classes(w)).toContain(STRIPE);
+    expect(classes(w)).toContain("bg-po-soft");
+    expect(classes(w)).not.toContain(STRIPE);
     expect(Array.from(w.querySelectorAll("span")).some((sp) => sp.textContent === "!" && classes(sp).includes("bg-orange"))).toBe(true);
   });
 
@@ -1031,18 +1037,41 @@ describe("PO style on strip chips", () => {
     for (const name of ["dev", "dev-wait"]) {
       const c = classes(chip(name));
       expect(c).not.toContain(STRIPE);
-      expect(c).not.toContain("bg-shell/40");
+      expect(c).not.toContain("bg-po-soft");
       expect(c).toContain("bg-surface");
       expect(chip(name).className).not.toContain("shadow-[");
     }
   });
 
-  it("PO + current: full current treatment plus the stripe only", async () => {
+  it("PO + current: full current treatment, no stripe, violet avatar", async () => {
     await renderStrip("po-use-code-cli");
     const a = chip("po-use-code-cli");
     expect(a.getAttribute("aria-current")).toBe("page");
-    expect(a.className.endsWith(STRIPE + " border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary")).toBe(true);
-    for (const t of ["bg-shell/40", "hover:bg-shell/70", "bg-surface", "border-orange", "border-border"]) expect(classes(a)).not.toContain(t);
+    expect(a.className.endsWith(" border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary")).toBe(true);
+    for (const t of [STRIPE, "bg-po-soft", "hover:bg-po-soft/70", "bg-surface", "border-orange", "border-border", "border-accent-po/40"]) expect(classes(a)).not.toContain(t);
+    const avatar = a.querySelector("[data-status-dot]")!.parentElement!;
+    expect(classes(avatar)).toContain("bg-accent-po");
+    expect(classes(a.querySelector("[data-status-dot]")!)).toContain("ring-teal-soft");
+  });
+
+  it("PO tag: on every PO pill (current included), aria-hidden, absent on workers", async () => {
+    await renderStrip("po-use-code-cli");
+    for (const name of ["po-use-code-cli", "po-wait"]) {
+      const tag = chip(name).querySelector("[data-po-tag]")!;
+      expect(tag).not.toBeNull();
+      expect(tag.textContent).toBe("PO");
+      expect(tag.getAttribute("aria-hidden")).toBe("true");
+      for (const t of ["absolute", "-top-1.5", "left-6", "bg-accent-po", "text-surface", "ring-2", "ring-surface"]) expect(classes(tag)).toContain(t);
+    }
+    for (const name of ["dev", "dev-wait"]) expect(chip(name).querySelector("[data-po-tag]")).toBeNull();
+  });
+
+  it("strip list has top room (pt-1.5) so the PO tag and the '!' are not clipped", async () => {
+    await renderStrip("dev");
+    const ul = document.querySelector("[data-switcher-strip] ul")!;
+    expect(classes(ul)).toContain("pt-1.5");
+    expect(classes(ul)).toContain("pb-0.5");
+    expect(classes(ul)).not.toContain("py-0.5");
   });
 
   it("aria-label says 'Product Owner' for PO chips only", async () => {
@@ -1052,12 +1081,14 @@ describe("PO style on strip chips", () => {
     expect(chip("dev").getAttribute("aria-label")).not.toContain("Product Owner");
   });
 
-  it("no inline PO badge on pills; the name keeps its full middleTruncate budget", async () => {
+  it("no inline PO badge on pills (only the absolute tag); the name keeps its full middleTruncate budget", async () => {
     const longPo = sess("po-use-code-cli-fixture-long-zz", { hero: "SARAH" });
     await renderStrip("dev", [sess("dev"), longPo]);
     const a = chip("po-use-code-cli-fixture-long-zz");
     expect(a.querySelector("[data-po-chip]")).toBeNull();
-    expect(a.textContent).not.toContain("PO");
+    // The only "PO" text is the out-of-flow tag.
+    expect(classes(a.querySelector("[data-po-tag]")!)).toContain("absolute");
+    expect(a.textContent!.replace("PO", "")).not.toContain("PO");
     const nameSpan = Array.from(a.querySelectorAll("span")).find((sp) => classes(sp).includes("truncate"))!;
     expect(nameSpan.textContent).toBe(middleTruncate(longPo.name!));
     // Width budget unchanged.
@@ -1079,7 +1110,7 @@ describe("strip placeholder: no layout jump while peers load", () => {
     const pick = (el: Element, re: RegExp) => cls(el).filter((c) => re.test(c));
     return {
       row: pick(row, /^(flex|w-full|items-center|gap-1)$/),
-      list: pick(ul, /^(py-|min-w-0|flex-1)/),
+      list: pick(ul, /^(py-|pt-|pb-|min-w-0|flex-1)/),
       item: pick(itemBox, /^h-/),
       control: pick(control, /^h-/),
     };
@@ -1124,7 +1155,7 @@ describe("strip placeholder: no layout jump while peers load", () => {
     expect(placeholder(container)).toBeNull();
     const after = heightSignature(realStrip(container)!);
     expect(after).toEqual(before);
-    expect(before).toEqual({ row: ["flex", "w-full", "items-center", "gap-1"], list: ["min-w-0", "flex-1", "py-0.5"], item: ["h-11"], control: ["h-11"] });
+    expect(before).toEqual({ row: ["flex", "w-full", "items-center", "gap-1"], list: ["min-w-0", "flex-1", "pt-1.5", "pb-0.5"], item: ["h-11"], control: ["h-11"] });
   });
 
   it("a known single-session project never shows a placeholder (no flash in and out)", async () => {

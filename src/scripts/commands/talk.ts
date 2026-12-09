@@ -39,7 +39,7 @@ const TalkArgsSchema = z.object({
   image: z
     .string()
     .optional()
-    .describe("Optional uploaded image path (must be under ~/.use-code-cli/uploads) to attach to the message"),
+    .describe("Optional uploaded image path (must be under the uploads directory, /tmp/.use-code-cli/uploads by default) to attach to the message"),
 });
 
 export type TalkArgs = z.infer<typeof TalkArgsSchema>;

@@ -1,25 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { uploadsDir } from "../../../../../lib/uploads";
 import { GET } from "../route";
+import { GET as GET_ONE } from "../[name]/route";
 
-let originalHome: string | undefined;
-let tmpHome: string;
+let originalDir: string | undefined;
+let tmpRoot: string;
 let dir: string;
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
-  tmpHome = mkdtempSync(join(tmpdir(), "uploads-route-"));
-  process.env.HOME = tmpHome;
+  originalDir = process.env.USE_CODE_CLI_UPLOADS_DIR;
+  tmpRoot = mkdtempSync(join(tmpdir(), "uploads-route-"));
+  process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpRoot, "uploads");
   dir = uploadsDir();
 });
 
 afterEach(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  rmSync(tmpHome, { recursive: true, force: true });
+  if (originalDir === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+  else process.env.USE_CODE_CLI_UPLOADS_DIR = originalDir;
+  rmSync(tmpRoot, { recursive: true, force: true });
 });
 
 describe("GET /my/api/upload-list", () => {
@@ -40,5 +41,20 @@ describe("GET /my/api/upload-list", () => {
     expect(d.files[0].name).toBe("a.png");
     expect(d.files[0].url).toBe("/my/api/upload-list/a.png");
     expect(typeof d.files[0].mtime).toBe("number");
+  });
+});
+
+describe("uploads never follow symlinks (dir lives in shared /tmp)", () => {
+  it("neither lists nor serves a symlink, wherever it points", async () => {
+    mkdirSync(dir, { recursive: true });
+    const secret = join(tmpRoot, "secret.png");
+    writeFileSync(secret, "private");
+    symlinkSync(secret, join(dir, "leak.png"));
+    writeFileSync(join(dir, "ok.png"), "x");
+    const list = await (await GET(new Request("http://localhost/my/api/upload-list"))).json();
+    expect(list.files.map((f: { name: string }) => f.name)).toEqual(["ok.png"]);
+    const one = await GET_ONE(new Request("http://localhost/my/api/upload-list/leak.png"));
+    expect(one.status).toBe(404);
+    expect((await GET_ONE(new Request("http://localhost/my/api/upload-list/ok.png"))).status).toBe(200);
   });
 });

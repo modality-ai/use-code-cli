@@ -62,6 +62,8 @@ hijacked utilities like `max-w-sm` (8px instead of 24rem).
 | `color.teal.soft` | #ddf0ee | #24413f | `bg-teal-soft` |
 | `color.teal.line` | #c2d9d7 | #355d59 | `border-teal-line` |
 | `color.orange` | #a8410c | #e07b45 | `text-orange` |
+| `color.accent.po` | #5f3a9e | #a98be0 | `bg-accent-po` |
+| `color.po.soft` | #ece6f6 | #33294a | `bg-po-soft` |
 | `color.focus` | rgba(11, 101, 96, .45) | rgba(77, 172, 178, .45) | `ring-focus` |
 
 ## Full Token JSON
@@ -81,6 +83,8 @@ hijacked utilities like `max-w-sm` (8px instead of 24rem).
     { "path": "color.teal.soft", "type": "color", "value": "#ddf0ee", "dark": "#24413f" },
     { "path": "color.teal.line", "type": "color", "value": "#c2d9d7", "dark": "#355d59" },
     { "path": "color.orange", "type": "color", "value": "#a8410c", "dark": "#e07b45" },
+    { "path": "color.accent.po", "type": "color", "value": "#5f3a9e", "dark": "#a98be0" },
+    { "path": "color.po.soft", "type": "color", "value": "#ece6f6", "dark": "#33294a" },
     { "path": "color.focus", "type": "color", "value": "rgba(11, 101, 96, .45)", "dark": "rgba(77, 172, 178, .45)" },
     { "path": "font.display", "type": "typography", "value": { "fontFamily": "\"Outfit\", \"Noto Sans TC\", \"PingFang TC\", \"Microsoft JhengHei\", sans-serif" } },
     { "path": "font.body", "type": "typography", "value": { "fontFamily": "\"Geist\", \"Noto Sans TC\", \"PingFang TC\", \"Microsoft JhengHei\", sans-serif" } },

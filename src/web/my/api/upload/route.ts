@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join, extname } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../../../config/constants";
-import { uploadsDir } from "../../../../lib/uploads";
+import { ensureUploadsDir } from "../../../../lib/uploads";
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -30,8 +30,7 @@ export async function POST(request: Request): Promise<Response> {
     const originalName = (file as File).name || "upload";
     const ext = extname(originalName) || "";
     const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}${ext}`;
-    const dir = uploadsDir();
-    mkdirSync(dir, { recursive: true });
+    const dir = ensureUploadsDir();
     const path = join(dir, unique);
     const buf = Buffer.from(await blob.arrayBuffer());
     writeFileSync(path, buf);

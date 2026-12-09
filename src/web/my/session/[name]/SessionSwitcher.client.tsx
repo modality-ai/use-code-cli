@@ -78,18 +78,17 @@ function focusAdjacentCard(dialog: HTMLElement, step: 1 | -1): HTMLElement | nul
  *  semibold chars (~143px); a 3-column dialog card fits 22. */
 export const CARD_NAME_MAX = 22;
 
-/** Re-exported: the stripe lives in project-sessions so the strip need not import this module. */
-export { PO_STRIPE };
-
 /**
- * Card border + fill. Priority: current > waiting > PO. The PO cue (tint here,
- * plus stripe and chip on the card) is additive: it never replaces the current
- * or waiting border, and current keeps its own fill.
+ * Card border + fill. Border: current (2px teal) > waiting (orange) > PO
+ * (deliberately weak 1px accent-po/40) > neutral. Fill: current (teal-soft) >
+ * PO (po-soft) > surface. PO identity lives in the violet avatar, stripe and
+ * chip (every state), never in a strong border.
  */
 export function cardLook({ current, waiting, po }: { current: boolean; waiting: boolean; po: boolean }): string {
   if (current) return "border-2 border-accent-collaboration bg-teal-soft";
+  if (po) return (waiting ? "border border-orange" : "border border-accent-po/40") + " bg-po-soft hover:bg-po-soft/70";
   const border = waiting ? "border border-orange" : "border border-border";
-  return border + (po ? " bg-shell/40 hover:bg-shell/70" : " bg-surface hover:bg-border/20");
+  return border + " bg-surface hover:bg-border/20";
 }
 
 /** How long a stopped card stays hidden: past the server's peers cache. */
@@ -156,14 +155,14 @@ export function SessionCard({
         }
       >
         <div className="flex items-center gap-2">
-          <Avatar hero={s.hero} status={s.status} current={current} size="lg" />
+          <Avatar hero={s.hero} status={s.status} current={current} po={po} size="lg" />
           {po && (
             // Visual cue only: the link's aria-label already says "Product Owner".
             <span
               aria-hidden="true"
               title="Product Owner"
               data-po-chip=""
-              className="shrink-0 rounded-sm bg-text-primary px-1.5 py-0.5 font-code text-[10px] font-semibold leading-none tracking-wider text-surface uppercase"
+              className="shrink-0 rounded-sm bg-accent-po px-1.5 py-0.5 font-code text-[10px] font-semibold leading-none tracking-wider text-surface uppercase"
             >
               PO
             </span>

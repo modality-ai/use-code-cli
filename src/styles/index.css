@@ -16,6 +16,8 @@
   --color-teal-soft: #ddf0ee;
   --color-teal-line: #c2d9d7;
   --color-orange: #a8410c;
+  --color-accent-po: #5f3a9e;
+  --color-po-soft: #ece6f6;
   --color-focus: rgba(11, 101, 96, .45);
   --font-display: "Outfit", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   --font-body: "Geist", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
@@ -38,6 +40,8 @@
     --color-teal-soft: #24413f;
     --color-teal-line: #355d59;
     --color-orange: #e07b45;
+    --color-accent-po: #a98be0;
+    --color-po-soft: #33294a;
     --color-focus: rgba(77, 172, 178, .45);
   }
 }

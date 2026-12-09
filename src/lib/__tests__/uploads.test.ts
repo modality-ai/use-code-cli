@@ -1,22 +1,51 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isUploaded, uploadsDir } from "../uploads";
+import { ensureUploadsDir, isUploaded, uploadsDir } from "../uploads";
 
-let originalHome: string | undefined;
-let tmpHome: string;
+let originalDir: string | undefined;
+let tmpRoot: string;
 
 beforeEach(() => {
-  originalHome = process.env.HOME;
-  tmpHome = mkdtempSync(join(tmpdir(), "uploads-"));
-  process.env.HOME = tmpHome;
+  originalDir = process.env.USE_CODE_CLI_UPLOADS_DIR;
+  tmpRoot = mkdtempSync(join(tmpdir(), "uploads-"));
+  process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpRoot, "uploads");
 });
 
 afterEach(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  rmSync(tmpHome, { recursive: true, force: true });
+  if (originalDir === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+  else process.env.USE_CODE_CLI_UPLOADS_DIR = originalDir;
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+describe("uploadsDir", () => {
+  it("uses USE_CODE_CLI_UPLOADS_DIR when set", () => {
+    expect(uploadsDir()).toBe(join(tmpRoot, "uploads"));
+  });
+
+  it("defaults to the literal /tmp path, ignoring HOME", () => {
+    process.env.USE_CODE_CLI_UPLOADS_DIR = "";
+    expect(uploadsDir()).toBe("/tmp/.use-code-cli/uploads");
+  });
+});
+
+describe("ensureUploadsDir", () => {
+  it("creates the dir owner-only, and tightens a pre-existing loose one", () => {
+    const dir = ensureUploadsDir();
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    rmSync(dir, { recursive: true });
+    mkdirSync(dir, { mode: 0o755 });
+    ensureUploadsDir();
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("refuses an uploads path that is a symlink (planted dir in shared /tmp)", () => {
+    const real = join(tmpRoot, "elsewhere");
+    mkdirSync(real);
+    symlinkSync(real, uploadsDir());
+    expect(() => ensureUploadsDir()).toThrow(/not a real directory/);
+  });
 });
 
 describe("isUploaded", () => {

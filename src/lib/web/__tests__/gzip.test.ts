@@ -38,15 +38,18 @@ describe.concurrent("sseResponse live appends (real HTTP server)", () => {
     roots.push(dir);
     const transcript = join(dir, "t.jsonl");
     writeFileSync(transcript, "first\n");
-    // Same push timing as /my/api/session/events.
+    // No rate cap, a minimal debounce, and a 10 ms poll so macOS fs.watch
+    // jitter cannot stall delivery: the tests measure whether a gzip stream
+    // flushes each event, not the route's push timing.
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (request) =>
         sseResponse(request, {
           watchDirs: [dir],
-          minIntervalMs: 200,
-          debounceMs: 80,
+          minIntervalMs: 0,
+          debounceMs: 5,
+          pollIntervalMs: 10,
           payload: () => ({ lines: readFileSync(transcript, "utf8").trim().split("\n") }),
         }),
     });
@@ -63,8 +66,6 @@ describe.concurrent("sseResponse live appends (real HTTP server)", () => {
     };
     try {
       await readUntil('"first"');
-      // Past the 200 ms rate cap, so the append measures delivery, not throttling.
-      await Bun.sleep(220);
       const t0 = performance.now();
       appendFileSync(transcript, "second\n");
       await readUntil('"second"');

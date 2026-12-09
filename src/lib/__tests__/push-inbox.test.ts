@@ -15,16 +15,19 @@ import {
   softDelete,
   type PushInboxItem,
 } from "../push-inbox";
+import { uploadsDir } from "../uploads";
 
 // HOME is resolved per call by the store; a temp dir keeps every file this
 // suite touches away from the real ~/.use-code-cli (shared with dev servers).
 const originalHome = process.env.HOME;
+const originalUploadsDir = process.env.USE_CODE_CLI_UPLOADS_DIR;
 const tmpHome = mkdtempSync(join(tmpdir(), "push-inbox-"));
 const stateDir = join(tmpHome, ".use-code-cli");
 const storeFile = join(stateDir, "push-inbox.json");
 
 beforeEach(() => {
   process.env.HOME = tmpHome;
+  process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpHome, "uploads");
   rmSync(storeFile, { force: true });
   rmSync(`${storeFile}.bak`, { force: true });
   delete process.env.PUSH_INBOX_ALLOWED_ORIGINS;
@@ -33,6 +36,8 @@ beforeEach(() => {
 afterAll(() => {
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
+  if (originalUploadsDir === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+  else process.env.USE_CODE_CLI_UPLOADS_DIR = originalUploadsDir;
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -80,8 +85,8 @@ describe("push-inbox store", () => {
   });
 
   it("appends a validated record with defaults and persists the documented shape", async () => {
-    const image = join(tmpHome, ".use-code-cli", "uploads", "pic.png");
-    mkdirSync(join(tmpHome, ".use-code-cli", "uploads"), { recursive: true });
+    const image = join(uploadsDir(), "pic.png");
+    mkdirSync(uploadsDir(), { recursive: true });
     writeFileSync(image, "x");
     const record = await appendInboxRecord({
       title: "  Schedule ran  ",

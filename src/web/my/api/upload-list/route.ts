@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { uploadsDir } from "../../../../lib/uploads";
 
@@ -10,7 +10,7 @@ export async function GET(request: Request): Promise<Response> {
     const files = names
       .map((name) => {
         try {
-          const st = statSync(join(dir, name));
+          const st = lstatSync(join(dir, name));
           if (!st.isFile()) return null;
           return { name, url: `/my/api/upload-list/${encodeURIComponent(name)}`, mtime: st.mtimeMs };
         } catch {

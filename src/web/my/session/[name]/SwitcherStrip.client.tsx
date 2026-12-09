@@ -6,7 +6,6 @@ import {
   indexOfCurrent,
   isCurrent,
   isPo,
-  PO_STRIPE,
   middleTruncate,
   needsYou,
   placeholderCount,
@@ -58,17 +57,18 @@ function useTypingOnTouch(): boolean {
 }
 
 /**
- * Pill border + fill, same priority as the overlay cards: current > waiting >
- * PO. PO adds the shell tint (and, on the pill, the PO_STRIPE arc); it never
- * replaces the current or waiting border, and current keeps its own fill.
- * No inline "PO" badge here: max-w-52 is sized for a full middleTruncate(18)
- * name, so a badge would clip the suffix. Stripe, tint and the aria-label
- * ("Product Owner") carry the cue.
+ * Pill border + fill, same priority as the overlay cards. Border: current >
+ * waiting > PO (weak accent-po/40) > neutral; fill: current > PO (po-soft) >
+ * surface. No stripe on pills (reads as a glitch on rounded-full). PO identity
+ * is the violet avatar plus the absolute "PO" tag on the top edge (no inline
+ * badge: max-w-52 fits a full middleTruncate(18) name), and the aria-label
+ * ("Product Owner") speaks it.
  */
 export function chipLook({ current, waiting, po }: { current: boolean; waiting: boolean; po: boolean }): string {
   if (current) return "border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary";
+  if (po) return (waiting ? "border border-orange" : "border border-accent-po/40") + " bg-po-soft text-text-primary hover:bg-po-soft/70";
   const border = waiting ? "border border-orange" : "border border-border";
-  return border + (po ? " bg-shell/40 text-text-primary hover:bg-shell/70" : " bg-surface text-text-primary hover:bg-border/30");
+  return border + " bg-surface text-text-primary hover:bg-border/30";
 }
 
 /** Chip width fits a full middleTruncate(18) label (~143px text + ~56px
@@ -102,12 +102,21 @@ function SessionChip({
       }}
       className={
         "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-        (po ? PO_STRIPE + " " : "") +
         look
       }
     >
-      <Avatar hero={s.hero} status={s.status} current={current} />
+      <Avatar hero={s.hero} status={s.status} current={current} po={po} />
       <span className={"truncate" + (!s.hero && !current ? " text-text-muted" : "")}>{middleTruncate(name)}</span>
+      {po && (
+        // Ring in the strip's real background (bg-surface) so the tag reads as cut out.
+        <span
+          aria-hidden="true"
+          data-po-tag=""
+          className="absolute -top-1.5 left-6 rounded-sm bg-accent-po px-1 py-px font-code text-[10px] font-semibold leading-none tracking-wider text-surface ring-2 ring-surface"
+        >
+          PO
+        </span>
+      )}
       {waiting && !current && (
         <span
           aria-hidden="true"
@@ -124,7 +133,7 @@ function SessionChip({
 const PLACEHOLDER_WIDTHS = ["w-36", "w-32", "w-40", "w-32", "w-36", "w-28"];
 
 /**
- * Same box as the real strip (nav + py-0.5 list + h-11 pills + h-11 count
+ * Same box as the real strip (nav + pt-1.5 pb-0.5 list + h-11 pills + h-11 count
  * button), so real chips replace it in place with zero height change and the
  * transcript / chat input never jump. Static (no animation), hidden from AT.
  */
@@ -135,7 +144,7 @@ function StripPlaceholder({ count, typing }: { count: number; typing: boolean })
       data-switcher-placeholder=""
       className={`${typing ? "hidden" : "flex"} w-full items-center gap-1`}
     >
-      <ul role="presentation" className="relative flex min-w-0 flex-1 gap-1.5 overflow-hidden py-0.5">
+      <ul role="presentation" className="relative flex min-w-0 flex-1 gap-1.5 overflow-hidden pt-1.5 pb-0.5">
         {Array.from({ length: count }, (_, i) => (
           <li
             key={i}
@@ -232,7 +241,7 @@ export default function SwitcherStrip({
         role="list"
         data-fade={fade ? "" : undefined}
         className={
-          "relative flex min-w-0 flex-1 snap-x gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" +
+          "relative flex min-w-0 flex-1 snap-x gap-1.5 overflow-x-auto pt-1.5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" +
           (fade ? " [mask-image:linear-gradient(90deg,#000_85%,transparent)]" : "")
         }
       >

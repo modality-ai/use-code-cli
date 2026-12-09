@@ -24,4 +24,7 @@ beforeEach(() => {
 // sets it explicitly. Do not force-set it here; individual tests that need a
 // claude dir create it under HOME.
 mkdirSync(join(testHome, ".use-code-cli"), { recursive: true });
+// Uploads default to the literal /tmp/.use-code-cli/uploads (not under HOME),
+// so route them into the temp home too; tests needing their own dir set it.
+process.env.USE_CODE_CLI_UPLOADS_DIR = join(testHome, ".use-code-cli", "uploads");
 mkdirSync(join(testHome, ".claude"), { recursive: true });
