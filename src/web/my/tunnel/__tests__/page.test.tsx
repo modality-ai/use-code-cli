@@ -497,3 +497,55 @@ describe("TunnelPage", () => {
     }
   });
 });
+
+describe("TunnelPage when the server is unreachable", () => {
+  it("keeps the last tunnel info on an HTML 502 poll and clears the error on the next good poll", async () => {
+    const good = {
+      status: 200,
+      json: async () => ({ success: true, version: "2026.12", url: "https://vibe.example.com", lastAliveAt: "2026-12-09T12:00:00.000Z" }),
+    };
+    // Cloudflare's own error page: HTML, so json() rejects.
+    const cloudflare502 = { status: 502, json: async () => JSON.parse("<!DOCTYPE html><title>502 Bad Gateway</title>") };
+    const origFetch = globalThis.fetch;
+    let next: unknown = good;
+    globalThis.fetch = (async () => next) as any;
+    try {
+      let container: any;
+      await act(() => {
+        container = render(TunnelPage({ pollMs: 20 })).container;
+      }, 50);
+      const read = () => [
+        container.querySelector("#tunnel-status")?.textContent,
+        container.querySelector("#tunnel-url")?.textContent,
+        container.querySelector("#tunnel-last-alive")?.textContent,
+      ];
+      expect(read()).toEqual(["cloudflared: 2026.12", "https://vibe.example.com", "2026-12-09T12:00:00.000Z"]);
+
+      next = cloudflare502;
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(read()).toEqual(["Server unreachable (HTTP 502) — retrying…", "https://vibe.example.com", "2026-12-09T12:00:00.000Z"]);
+
+      next = good;
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(read()).toEqual(["cloudflared: 2026.12", "https://vibe.example.com", "2026-12-09T12:00:00.000Z"]);
+    } finally {
+      globalThis.fetch = origFetch;
+      await act(async () => { cleanup(); });
+    }
+  });
+
+  it("shows the same plain message, not a raw error, when the request itself fails", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => { throw new TypeError("Load failed"); }) as any;
+    try {
+      let container: any;
+      await act(() => {
+        container = render(TunnelPage()).container;
+      }, 50);
+      expect(container.querySelector("#tunnel-status")?.textContent).toBe("Server unreachable (network error) — retrying…");
+    } finally {
+      globalThis.fetch = origFetch;
+      await act(async () => { cleanup(); });
+    }
+  });
+});

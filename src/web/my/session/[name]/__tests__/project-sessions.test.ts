@@ -3,11 +3,13 @@ import {
   filterSessions,
   formatAgo,
   hasOthers,
+  isPo,
   middleTruncate,
   neighbors,
   needsYouCount,
   sameProject,
   sessionHref,
+  sessionLabel,
   sortStable,
   statusDetail,
   statusWord,
@@ -194,5 +196,25 @@ describe("middleTruncate", () => {
     expect(a).not.toBe(b);
     expect(a.endsWith("-0f")).toBe(true);
     expect(b.endsWith("-83")).toBe(true);
+  });
+});
+
+describe("isPo / PO label", () => {
+  it("detects the SARAH hero, case-insensitive and trimmed", () => {
+    expect(isPo(s("a", { hero: "SARAH" }))).toBe(true);
+    expect(isPo(s("a", { hero: "sarah" }))).toBe(true);
+    expect(isPo(s("a", { hero: "  Sarah \n" }))).toBe(true);
+  });
+
+  it("is false for other heroes and no hero", () => {
+    for (const hero of ["JAMES", "PETER", "WANDA", "SARAHX", "SAR AH", "", undefined]) {
+      expect(isPo(s("a", { hero }))).toBe(false);
+    }
+  });
+
+  it("sessionLabel says 'Product Owner' after the hero for PO sessions only", () => {
+    const po = s("my-po", { hero: "SARAH", status: "busy" });
+    expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), Running, current session");
+    expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("Product Owner");
   });
 });

@@ -206,10 +206,21 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
 
   useEffect(() => {
     const statusEl = document.getElementById(TUNNEL_STATUS);
+    // The server is down or restarting, or (via the tunnel) Cloudflare answered
+    // with its own HTML error page. Keep the last known tunnel info on screen;
+    // the next good poll replaces this line.
+    function showUnreachable(detail: string) {
+      if (statusEl) statusEl.textContent = `Server unreachable (${detail}) — retrying…`;
+    }
     function refreshTunnelStatus() {
       fetch("/my/api/tunnel")
         .then(async (r) => {
-          const d = await r.json();
+          const d = await r.json().catch(() => null);
+          // Only this app's API answers with a `success` field.
+          if (d === null || typeof d !== "object" || !("success" in d)) {
+            showUnreachable(`HTTP ${r.status ?? "?"}`);
+            return;
+          }
           // A 401 is an auth problem, not a cloudflared one: show the real
           // state, then send the tab to the sign-in page instead of leaving a
           // broken-looking tunnel form. The ref guard keeps repeated 401
@@ -234,7 +245,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
           if (statusEl) statusEl.textContent = d.success ? "cloudflared: " + (d.version || "ready") : "cloudflared not found — install first";
           applyStatusData(d);
         })
-        .catch((e) => { if (statusEl) statusEl.textContent = "status error: " + String(e); });
+        .catch(() => showUnreachable("network error"));
     }
     refreshTunnelStatus();
     const intervalId = setInterval(refreshTunnelStatus, pollMs);

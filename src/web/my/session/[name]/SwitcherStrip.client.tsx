@@ -5,6 +5,8 @@ import {
   hasOthers,
   indexOfCurrent,
   isCurrent,
+  isPo,
+  PO_STRIPE,
   middleTruncate,
   needsYou,
   sessionHref,
@@ -54,6 +56,20 @@ function useTypingOnTouch(): boolean {
   return typing;
 }
 
+/**
+ * Pill border + fill, same priority as the overlay cards: current > waiting >
+ * PO. PO adds the shell tint (and, on the pill, the PO_STRIPE arc); it never
+ * replaces the current or waiting border, and current keeps its own fill.
+ * No inline "PO" badge here: max-w-52 is sized for a full middleTruncate(18)
+ * name, so a badge would clip the suffix. Stripe, tint and the aria-label
+ * ("Product Owner") carry the cue.
+ */
+export function chipLook({ current, waiting, po }: { current: boolean; waiting: boolean; po: boolean }): string {
+  if (current) return "border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary";
+  const border = waiting ? "border border-orange" : "border border-border";
+  return border + (po ? " bg-shell/40 text-text-primary hover:bg-shell/70" : " bg-surface text-text-primary hover:bg-border/30");
+}
+
 /** Chip width fits a full middleTruncate(18) label (~143px text + ~56px
  *  avatar/padding), so CSS never re-clips the distinguishing suffix. */
 function SessionChip({
@@ -67,10 +83,8 @@ function SessionChip({
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
-  const look = current
-    ? "border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary"
-    : (waiting ? "border border-orange" : "border border-border") +
-      " bg-surface text-text-primary hover:bg-border/30";
+  const po = isPo(s);
+  const look = chipLook({ current, waiting, po });
   return (
     <a
       href={sessionHref(s)}
@@ -80,6 +94,7 @@ function SessionChip({
       data-session-chip={sessionKey(s)}
       className={
         "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        (po ? PO_STRIPE + " " : "") +
         look
       }
     >

@@ -111,6 +111,20 @@ function hasForeignOwner(state: PersistedTunnelState | null, deps?: TunnelDeps):
   return isPidAlive(owner.pid);
 }
 
+/** Why this server must not auto-connect the named tunnel, or null. A second
+ * connector on the same named tunnel makes Cloudflare split requests between
+ * both origins, so a test server on another port would answer (or 502) half of
+ * the real traffic. Only a live, different owner blocks: a dead owner (normal
+ * restart) is replaced. */
+export function namedAutoConnectBlocker(state: PersistedTunnelState | null, deps?: TunnelDeps): string | null {
+  const owner = state?.owner;
+  if (!owner || owner.instanceId === currentInstanceId(deps)) return null;
+  // bun --hot re-evaluates this module (new fallback instance id) in the same
+  // process; that is still us.
+  if (owner.pid === process.pid || !isPidAlive(owner.pid)) return null;
+  return `named tunnel is owned by another running server (pid ${owner.pid}, port ${owner.port ?? "unknown"}) — not starting a second connector`;
+}
+
 // The log is append-only across launches and tail reads, so it needs a cap:
 // any path that adopts or tails a tunnel starts fresh over an oversized log
 // instead of growing it without bound.
@@ -1551,6 +1565,11 @@ export async function initTunnel(
     // Mode B: a configured named host force-connects on every restart; there
     // is no "connected once" gate. launchTunnel handles adoption (with the
     // named process signature), pre-flight, config regeneration, and spawn.
+    const blocker = namedAutoConnectBlocker(readPersistedState(), deps);
+    if (blocker) {
+      tunnelEvent(`initTunnel: ${blocker}`);
+      return;
+    }
     if (!isTunnelAlive() && !manualStop) {
       tunnelEvent("initTunnel: named mode configured — connecting automatically");
       await launchTunnel(deps);

@@ -44,6 +44,26 @@ export function middleTruncate(name: string, max = 18): string {
 export const sessionKey = (s: ProjectSession, i = 0): string =>
   String(s?.sessionId || s?.name || `#${i}`);
 
+/** The name POSTed to /my/api/session/stop; same rule as the sessions page. */
+export const stopTarget = (s: ProjectSession): string => String(s?.sessionId || s?.name || "").trim();
+
+/**
+ * Whether a card offers Stop. Peers come from the same live list the sessions
+ * page shows (with a Stop button on every row), so this only rules out an
+ * explicitly offline/stopped status and sessions with no addressable name.
+ */
+export const canStop = (s: ProjectSession): boolean =>
+  !!stopTarget(s) && s?.status !== "offline" && s?.status !== "stopped";
+
+/**
+ * PO top stripe: an inset shadow follows rounded corners at zero layout cost,
+ * and Tailwind composes it with ring-* (selection/focus) into one box-shadow.
+ */
+export const PO_STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+
+/** The product-owner session (hero SARAH) gets an additive PO cue on its card. */
+export const isPo = (s: ProjectSession): boolean => String(s?.hero || "").trim().toUpperCase() === "SARAH";
+
 /** Keep only sessions whose cwd is exactly the given project path. */
 export function sameProject(
   list: ProjectSession[] | null | undefined,
@@ -152,7 +172,8 @@ function spokenAgo(ago: string): string {
 /** Accessible name shared by chips and cards. */
 export function sessionLabel(s: ProjectSession, current: boolean, now: number | null): string {
   const parts = [
-    `${displayName(s)} — ${s.hero || "no hero"}`,
+    // PO is announced in words; the visual chip is aria-hidden.
+    `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}`,
     statusDetail(s),
   ];
   const ago = spokenAgo(formatAgo(s.updatedAt, now));

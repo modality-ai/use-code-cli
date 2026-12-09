@@ -4,8 +4,14 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act, render } from "reshow-unit";
 import SessionView, { H1_MOBILE_MAX } from "../SessionView.client";
-import SwitcherStrip, { shouldFade } from "../SwitcherStrip.client";
-import SessionSwitcher, { CARD_NAME_MAX, CARD_NAME_MAX_SHEET, SessionCard } from "../SessionSwitcher.client";
+import SwitcherStrip, { chipLook, shouldFade } from "../SwitcherStrip.client";
+import SessionSwitcher, {
+  CARD_NAME_MAX,
+  CARD_NAME_MAX_SHEET,
+  PO_STRIPE,
+  SessionCard,
+  cardLook,
+} from "../SessionSwitcher.client";
 import { navigate } from "../SwitcherNav.client";
 import { middleTruncate, type ProjectSession } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
@@ -274,9 +280,11 @@ describe("session switcher — SessionView integration", () => {
     const ev = await key(needsTab, { key: "Tab", shiftKey: true });
     expect(ev.defaultPrevented).toBe(true);
     expect(dlg.contains(document.activeElement)).toBe(true);
-    // Wrapped to the last focusable element (the last card link).
+    // Wrapped to the last focusable element: the last card's Stop button,
+    // which follows its card link in Tab order.
     const links = dlg.querySelectorAll("[data-session-card]");
-    expect(document.activeElement).toBe(links[links.length - 1]!);
+    const lastWrap = links[links.length - 1]!.parentElement!;
+    expect(document.activeElement).toBe(lastWrap.querySelector("[data-card-stop]")!);
     // Tab from the last stop wraps forward to the first.
     const fwd = await key(document.activeElement!, { key: "Tab" });
     expect(fwd.defaultPrevented).toBe(true);
@@ -710,5 +718,334 @@ describe("round-2 polish", () => {
     expect(reasons[0]!.textContent).toBe("AskUserQuestion");
     expect(reasons[0]!.className).toContain("line-clamp-2");
     expect(reasons[0]!.getAttribute("title")).toContain("Needs you:");
+  });
+});
+
+describe("switcher Stop button", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  const stopCalls: { url: string; body: any }[] = [];
+  let stopReply: { ok: boolean; body: any } = { ok: true, body: { success: true } };
+  beforeEach(() => {
+    stopCalls.length = 0;
+    stopReply = { ok: true, body: { success: true } };
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      stopCalls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
+      return { ok: stopReply.ok, json: async () => stopReply.body } as any;
+    }) as typeof fetch;
+  });
+  const renderOpen = (list: ProjectSession[] = PROJECT) =>
+    render(<SessionSwitcher open onClose={() => {}} list={list} cur={cur} state="ready" now={null} cwd={CWD} />);
+  const stopFor = (name: string) =>
+    document.querySelector(`button[aria-label="Stop session ${name}"]`) as HTMLButtonElement | null;
+  const cardIds = () =>
+    Array.from(document.querySelectorAll("[data-session-card]")).map((c) => c.getAttribute("data-session-card"));
+
+  it("renders Stop on every non-current live card, never on the current one", async () => {
+    renderOpen();
+    await act();
+    for (const s of PROJECT.filter((x) => x.name !== "peter")) expect(stopFor(s.name!)).not.toBeNull();
+    expect(stopFor("peter")).toBeNull();
+    expect(document.querySelectorAll("[data-card-stop]")).toHaveLength(PROJECT.length - 1);
+  });
+
+  it("omits Stop for an offline or stopped session", async () => {
+    renderOpen([sess("peter"), sess("gone", { status: "offline" }), sess("done", { status: "stopped" }), sess("live")]);
+    await act();
+    expect(stopFor("gone")).toBeNull();
+    expect(stopFor("done")).toBeNull();
+    expect(stopFor("live")).not.toBeNull();
+  });
+
+  it("is valid HTML: Stop is a sibling after the card link, not nested in it", async () => {
+    renderOpen();
+    await act();
+    const btn = stopFor("james-tunnel")!;
+    expect(btn.closest("a")).toBeNull();
+    expect(document.querySelector("a button, a a")).toBeNull();
+    const link = btn.parentElement!.querySelector("[data-session-card]")!;
+    expect(link.getAttribute("data-session-card")).toBe("id-james-tunnel");
+    // Tab order: the card link, then its Stop button.
+    expect(link.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(btn.getAttribute("type")).toBe("button");
+  });
+
+  it("matches the sessions page Stop button styling", async () => {
+    renderOpen();
+    await act();
+    const cls = stopFor("james-tunnel")!.className;
+    for (const token of [
+      "rounded-sm", "border-border", "bg-surface", "px-3", "py-1", "text-text-primary", "hover:bg-border/30",
+      "disabled:cursor-not-allowed", "disabled:opacity-50", "focus-visible:ring-2", "focus-visible:ring-accent-collaboration",
+    ]) expect(cls.split(" ")).toContain(token);
+  });
+
+  it("POSTs the session id to the stop endpoint and removes the card on success", async () => {
+    renderOpen();
+    await act();
+    expect(cardIds()).toContain("id-james-tunnel");
+    await act(() => stopFor("james-tunnel")!.click(), 20);
+    expect(stopCalls).toEqual([{ url: "/my/api/session/stop", body: { name: "id-james-tunnel" } }]);
+    expect(cardIds()).not.toContain("id-james-tunnel");
+    expect(cardIds()).toHaveLength(PROJECT.length - 1);
+    // The counts follow the visible list.
+    const all = Array.from(document.querySelectorAll('[role="tab"]')).find((t) => t.textContent?.startsWith("All"))!;
+    expect(all.textContent).toContain(String(PROJECT.length - 1));
+    // Focus stays inside the modal after the focused button unmounts.
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("keeps the card when the stop fails (409 offline)", async () => {
+    stopReply = { ok: false, body: { success: false, error: "session is offline; cannot stop it" } };
+    renderOpen();
+    await act();
+    await act(() => stopFor("james-tunnel")!.click(), 20);
+    expect(stopCalls).toHaveLength(1);
+    expect(cardIds()).toContain("id-james-tunnel");
+    expect(stopFor("james-tunnel")!.disabled).toBe(false);
+  });
+
+  it("shows Stopping… disabled + aria-busy while the request is in flight", async () => {
+    let release!: () => void;
+    globalThis.fetch = (async () => {
+      await new Promise<void>((r) => (release = r));
+      return { ok: true, json: async () => ({ success: true }) } as any;
+    }) as typeof fetch;
+    renderOpen();
+    await act();
+    await act(() => stopFor("james-tunnel")!.click(), 10);
+    const btn = stopFor("james-tunnel")!;
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+    expect(btn.textContent).toBe("Stopping…");
+    await act(() => release(), 20);
+    expect(stopFor("james-tunnel")).toBeNull();
+  });
+
+  it("clicking Stop does not navigate: the click is cancelled and never reaches a link", async () => {
+    let navigated = false;
+    navigate.to = () => {
+      navigated = true;
+    };
+    renderOpen();
+    await act();
+    const before = window.location.href;
+    const linkClicks: Event[] = [];
+    document.addEventListener("click", (e) => {
+      if ((e.target as Element).closest?.("a")) linkClicks.push(e);
+    });
+    const win = (document.defaultView ?? (globalThis as any).window) as any;
+    const event = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(() => {
+      stopFor("james-tunnel")!.dispatchEvent(event);
+    }, 20);
+    expect(event.defaultPrevented).toBe(true);
+    expect(linkClicks).toHaveLength(0);
+    expect(navigated).toBe(false);
+    expect(window.location.href).toBe(before);
+  });
+
+  it("Ctrl+→ from a focused Stop button moves to the next card", async () => {
+    renderOpen();
+    await act();
+    const ids = cardIds();
+    const i = ids.indexOf("id-james-tunnel");
+    stopFor("james-tunnel")!.focus();
+    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    expect((document.activeElement as HTMLElement).getAttribute("data-session-card")).toBe(ids[i + 1]!);
+  });
+
+  it("Esc still closes the overlay with focus on a Stop button", async () => {
+    let closed = 0;
+    render(
+      <SessionSwitcher open onClose={() => closed++} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} />,
+    );
+    await act();
+    stopFor("james-tunnel")!.focus();
+    await key(document.activeElement!, { key: "Escape", code: "Escape" });
+    expect(closed).toBe(1);
+  });
+});
+
+describe("PO card style", () => {
+  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+  const po = (extra: Partial<ProjectSession> = {}) => sess("my-po", { hero: "SARAH", ...extra });
+  const cardOf = (c: HTMLElement) => c.querySelector("[data-session-card]") as HTMLAnchorElement;
+  const classes = (el: Element) => el.className.split(/\s+/).filter(Boolean);
+  const renderCard = async (s: ProjectSession, props: { current?: boolean; selected?: boolean } = {}) => {
+    const { container } = render(
+      <SessionCard s={s} current={!!props.current} now={null} selected={!!props.selected} onStop={() => {}} />,
+    );
+    await act();
+    return container as HTMLElement;
+  };
+
+  it("exports the exact stripe class", () => {
+    expect(PO_STRIPE).toBe(STRIPE);
+  });
+
+  it("look matrix: exact border + fill per state (current > waiting > PO)", () => {
+    expect(cardLook({ current: false, waiting: false, po: true })).toBe("border border-border bg-shell/40 hover:bg-shell/70");
+    expect(cardLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-shell/40 hover:bg-shell/70");
+    expect(cardLook({ current: true, waiting: false, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft");
+    expect(cardLook({ current: true, waiting: true, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft");
+    // Non-PO states unchanged from before.
+    expect(cardLook({ current: false, waiting: false, po: false })).toBe("border border-border bg-surface hover:bg-border/20");
+    expect(cardLook({ current: false, waiting: true, po: false })).toBe("border border-orange bg-surface hover:bg-border/20");
+    expect(cardLook({ current: true, waiting: false, po: false })).toBe("border-2 border-accent-collaboration bg-teal-soft");
+  });
+
+  const STATES: [string, ProjectSession, boolean, string][] = [
+    ["PO only", po(), false, "border border-border bg-shell/40 hover:bg-shell/70"],
+    ["PO + waiting", po({ status: "waiting", waitingFor: "permission" }), false, "border border-orange bg-shell/40 hover:bg-shell/70"],
+    ["PO + current", po(), true, "border-2 border-accent-collaboration bg-teal-soft"],
+    ["PO + current + waiting", po({ status: "waiting", waitingFor: "permission" }), true, "border-2 border-accent-collaboration bg-teal-soft"],
+  ];
+  for (const [label, s, current, look] of STATES) {
+    it(`${label}: rendered card has its look, the stripe, and the chip`, async () => {
+      const c = await renderCard(s, { current });
+      const a = cardOf(c);
+      expect(a.className.endsWith(STRIPE + " " + look)).toBe(true);
+      expect(classes(a)).toContain(STRIPE);
+      expect(c.querySelector("[data-po-chip]")).not.toBeNull();
+    });
+  }
+
+  it("non-PO card: unchanged look, no stripe, no chip", async () => {
+    const c = await renderCard(sess("dev", { hero: "JAMES" }));
+    const a = cardOf(c);
+    expect(a.className.endsWith("border border-border bg-surface hover:bg-border/20")).toBe(true);
+    expect(classes(a)).not.toContain(STRIPE);
+    expect(a.className).not.toContain("shadow-[");
+    expect(c.querySelector("[data-po-chip]")).toBeNull();
+  });
+
+  it("chip: PO cards only, aria-hidden, titled 'Product Owner', with the spec classes", async () => {
+    const c = await renderCard(po());
+    const chip = c.querySelector("[data-po-chip]")!;
+    expect(chip.textContent).toBe("PO");
+    expect(chip.getAttribute("aria-hidden")).toBe("true");
+    expect(chip.getAttribute("title")).toBe("Product Owner");
+    for (const t of ["shrink-0", "rounded-sm", "bg-text-primary", "text-surface", "uppercase", "text-[10px]", "leading-none"])
+      expect(classes(chip)).toContain(t);
+  });
+
+  it("aria-label announces 'Product Owner' once (chip hidden from AT)", async () => {
+    const c = await renderCard(po({ status: "busy" }), { current: true });
+    expect(cardOf(c).getAttribute("aria-label")).toBe("my-po — SARAH (Product Owner), Running, current session");
+  });
+
+  it("keyboard-selected PO card carries the ring AND the stripe", async () => {
+    const c = await renderCard(po(), { selected: true });
+    const cls = classes(cardOf(c));
+    expect(cls).toContain("ring-2");
+    expect(cls).toContain("ring-accent-collaboration");
+    expect(cls).toContain(STRIPE);
+  });
+
+  it("header row order: avatar, chip, time (chip before the ml-auto span)", async () => {
+    const c = await renderCard(po());
+    const header = cardOf(c).firstElementChild!;
+    const kids = Array.from(header.children);
+    expect(kids).toHaveLength(3);
+    expect(kids[1]!.hasAttribute("data-po-chip")).toBe(true);
+    expect(classes(kids[2]!)).toContain("ml-auto");
+    // The avatar comes first and is not the chip or the time.
+    expect(kids[0]!.hasAttribute("data-po-chip")).toBe(false);
+    expect(classes(kids[0]!)).not.toContain("ml-auto");
+    // Single-line row: flex without wrap.
+    expect(classes(header)).toContain("flex");
+    expect(classes(header)).not.toContain("flex-wrap");
+  });
+
+  it("in the switcher, only the SARAH card gets the chip; Stop stays on its tint", async () => {
+    render(
+      <SessionSwitcher open onClose={() => {}} list={PROJECT} cur={{ sessionId: "id-peter", name: "peter" }} state="ready" now={null} cwd={CWD} />,
+    );
+    await act();
+    const chips = document.querySelectorAll("[data-po-chip]");
+    expect(chips).toHaveLength(1);
+    const card = chips[0]!.closest("[data-session-card]")!;
+    expect(card.getAttribute("data-session-card")).toBe("id-po-use-code-cli");
+    expect(card.parentElement!.querySelector("[data-card-stop]")!.className).toContain("bg-surface");
+  });
+});
+
+describe("PO style on strip chips", () => {
+  const STRIPE = "shadow-[inset_0_3px_0_0_var(--color-text-muted)]";
+  const classes = (el: Element) => el.className.split(/\s+/).filter(Boolean);
+  const LIST = [
+    sess("dev", { hero: "JAMES" }),
+    sess("dev-wait", { hero: "PETER", status: "waiting", waitingFor: "permission" }),
+    sess("po-use-code-cli", { hero: "SARAH" }),
+    sess("po-wait", { hero: "sarah", status: "waiting", waitingFor: "permission" }),
+  ];
+  const renderStrip = async (curName: string, list = LIST) => {
+    render(
+      <SwitcherStrip list={list} cur={{ sessionId: `id-${curName}`, name: curName }} state="ready" now={null} expanded={false} onOpen={() => {}} />,
+    );
+    await act();
+  };
+  const chip = (name: string) => document.querySelector(`[data-session-chip="id-${name}"]`) as HTMLAnchorElement;
+
+  it("chipLook matrix: exact border + fill per state (current > waiting > PO)", () => {
+    expect(chipLook({ current: false, waiting: false, po: true })).toBe("border border-border bg-shell/40 text-text-primary hover:bg-shell/70");
+    expect(chipLook({ current: false, waiting: true, po: true })).toBe("border border-orange bg-shell/40 text-text-primary hover:bg-shell/70");
+    expect(chipLook({ current: true, waiting: false, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
+    expect(chipLook({ current: true, waiting: true, po: true })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
+    // Non-PO looks are exactly what the strip rendered before.
+    expect(chipLook({ current: false, waiting: false, po: false })).toBe("border border-border bg-surface text-text-primary hover:bg-border/30");
+    expect(chipLook({ current: false, waiting: true, po: false })).toBe("border border-orange bg-surface text-text-primary hover:bg-border/30");
+    expect(chipLook({ current: true, waiting: false, po: false })).toBe("border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary");
+  });
+
+  it("PO chip (not current) gets the stripe + shell tint instead of bg-surface", async () => {
+    await renderStrip("dev");
+    const c = classes(chip("po-use-code-cli"));
+    for (const t of [STRIPE, "bg-shell/40", "hover:bg-shell/70", "border-border"]) expect(c).toContain(t);
+    expect(c).not.toContain("bg-surface");
+    expect(c).not.toContain("hover:bg-border/30");
+    // PO + waiting keeps the orange border and the "!" badge.
+    const w = chip("po-wait");
+    expect(classes(w)).toContain("border-orange");
+    expect(classes(w)).toContain(STRIPE);
+    expect(Array.from(w.querySelectorAll("span")).some((sp) => sp.textContent === "!" && classes(sp).includes("bg-orange"))).toBe(true);
+  });
+
+  it("non-PO chips are unchanged: no stripe, no tint", async () => {
+    await renderStrip("po-use-code-cli");
+    for (const name of ["dev", "dev-wait"]) {
+      const c = classes(chip(name));
+      expect(c).not.toContain(STRIPE);
+      expect(c).not.toContain("bg-shell/40");
+      expect(c).toContain("bg-surface");
+      expect(chip(name).className).not.toContain("shadow-[");
+    }
+  });
+
+  it("PO + current: full current treatment plus the stripe only", async () => {
+    await renderStrip("po-use-code-cli");
+    const a = chip("po-use-code-cli");
+    expect(a.getAttribute("aria-current")).toBe("page");
+    expect(a.className.endsWith(STRIPE + " border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary")).toBe(true);
+    for (const t of ["bg-shell/40", "hover:bg-shell/70", "bg-surface", "border-orange", "border-border"]) expect(classes(a)).not.toContain(t);
+  });
+
+  it("aria-label says 'Product Owner' for PO chips only", async () => {
+    await renderStrip("dev");
+    expect(chip("po-use-code-cli").getAttribute("aria-label")).toContain("SARAH (Product Owner)");
+    expect(chip("po-wait").getAttribute("aria-label")).toContain("sarah (Product Owner)");
+    expect(chip("dev").getAttribute("aria-label")).not.toContain("Product Owner");
+  });
+
+  it("no inline PO badge on pills; the name keeps its full middleTruncate budget", async () => {
+    const longPo = sess("po-use-code-cli-fixture-long-zz", { hero: "SARAH" });
+    await renderStrip("dev", [sess("dev"), longPo]);
+    const a = chip("po-use-code-cli-fixture-long-zz");
+    expect(a.querySelector("[data-po-chip]")).toBeNull();
+    expect(a.textContent).not.toContain("PO");
+    const nameSpan = Array.from(a.querySelectorAll("span")).find((sp) => classes(sp).includes("truncate"))!;
+    expect(nameSpan.textContent).toBe(middleTruncate(longPo.name!));
+    // Width budget unchanged.
+    expect(classes(a)).toContain("max-w-52");
   });
 });

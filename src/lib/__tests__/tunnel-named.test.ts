@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   extractTunnelUrl,
   isPersistableTunnelUrl,
+  namedAutoConnectBlocker,
   prunePersistedUrl,
   redactTunnelUrl,
   writePersistedState,
@@ -319,5 +320,27 @@ describe("tunnel redaction", () => {
       else process.env.HOME = originalHome;
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("namedAutoConnectBlocker", () => {
+  const state = (owner?: { pid: number; instanceId: string; port?: string }) =>
+    ({ url: "https://app.example.com", active: true, ...(owner ? { owner } : {}) }) as any;
+  // A real, live pid that is not this process: the test runner's parent.
+  const otherLivePid = process.ppid;
+
+  it("blocks only when a different instance in another live process owns the tunnel", () => {
+    expect(namedAutoConnectBlocker(state({ pid: otherLivePid, instanceId: "other", port: "3000" }), { instanceId: "me" })).toBe(
+      `named tunnel is owned by another running server (pid ${otherLivePid}, port 3000) — not starting a second connector`,
+    );
+    expect([
+      namedAutoConnectBlocker(null, { instanceId: "me" }),
+      namedAutoConnectBlocker(state(), { instanceId: "me" }),
+      namedAutoConnectBlocker(state({ pid: otherLivePid, instanceId: "me", port: "3000" }), { instanceId: "me" }),
+      // bun --hot: same process, fresh instance id.
+      namedAutoConnectBlocker(state({ pid: process.pid, instanceId: "old", port: "3000" }), { instanceId: "me" }),
+      // Dead owner (normal restart): take over.
+      namedAutoConnectBlocker(state({ pid: 2 ** 22 + 12345, instanceId: "other", port: "3000" }), { instanceId: "me" }),
+    ]).toEqual([null, null, null, null, null]);
   });
 });

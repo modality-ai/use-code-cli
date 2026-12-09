@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
+import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
 import Avatar from "./Avatar.client";
 import {
+  canStop,
   displayName,
   filterSessions,
   formatAgo,
   isCurrent,
+  isPo,
+  PO_STRIPE,
   middleTruncate,
   needsYou,
   needsYouCount,
@@ -13,6 +17,7 @@ import {
   sessionLabel,
   statusDetail,
   statusWord,
+  stopTarget,
   useMediaQuery,
   type CurrentRef,
   type LoadState,
@@ -58,8 +63,11 @@ function focusAdjacentCard(dialog: HTMLElement, step: 1 | -1): HTMLElement | nul
   const selected = dialog.querySelector<HTMLElement>("[data-session-card][data-card-selected]");
   const cards = Array.from(dialog.querySelectorAll<HTMLElement>("[data-session-card]"));
   if (cards.length === 0) return null;
-  const from = selected ?? (document.activeElement as HTMLElement);
-  const at = cards.indexOf(from);
+  // From a card's Stop button, step relative to that card.
+  const active = document.activeElement as HTMLElement | null;
+  const from =
+    selected ?? active?.closest("[data-card-wrap]")?.querySelector<HTMLElement>("[data-session-card]") ?? active;
+  const at = from ? cards.indexOf(from) : -1;
   const next = at < 0 ? (step > 0 ? 0 : cards.length - 1) : (at + step + cards.length) % cards.length;
   cards[next]!.focus();
   cards[next]!.scrollIntoView?.({ block: "nearest" });
@@ -69,6 +77,23 @@ function focusAdjacentCard(dialog: HTMLElement, step: 1 | -1): HTMLElement | nul
 /** Card name budgets, measured: a 2-column sheet card at 390px fits ~15
  *  semibold chars (~143px); a 3-column dialog card fits 22. */
 export const CARD_NAME_MAX = 22;
+
+/** Re-exported: the stripe lives in project-sessions so the strip need not import this module. */
+export { PO_STRIPE };
+
+/**
+ * Card border + fill. Priority: current > waiting > PO. The PO cue (tint here,
+ * plus stripe and chip on the card) is additive: it never replaces the current
+ * or waiting border, and current keeps its own fill.
+ */
+export function cardLook({ current, waiting, po }: { current: boolean; waiting: boolean; po: boolean }): string {
+  if (current) return "border-2 border-accent-collaboration bg-teal-soft";
+  const border = waiting ? "border border-orange" : "border border-border";
+  return border + (po ? " bg-shell/40 hover:bg-shell/70" : " bg-surface hover:bg-border/20");
+}
+
+/** How long a stopped card stays hidden: past the server's peers cache. */
+export const STOP_HIDE_MS = SESSION_PEERS_TTL_MS + 3_000;
 export const CARD_NAME_MAX_SHEET = 15;
 
 /** Last path segments for the title line ("…/git/use-code-cli"). */
@@ -86,6 +111,8 @@ export function SessionCard({
   nameMax = CARD_NAME_MAX,
   selected = false,
   cardKey = sessionKey(s),
+  onStop,
+  stopping = false,
 }: {
   s: ProjectSession;
   current: boolean;
@@ -96,59 +123,100 @@ export function SessionCard({
   selected?: boolean;
   /** Selection identity; must match the key the switcher compares against. */
   cardKey?: string;
+  /** Stop this session (never offered on the current one). */
+  onStop?: (s: ProjectSession) => void;
+  /** A stop request for this card is in flight. */
+  stopping?: boolean;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
   const prompt = String(s.lastPrompt || "").trim();
   const ago = formatAgo(s.updatedAt, now);
   const reason = String(s.waitingFor || "").replace(/\s+/g, " ").trim();
-  const look = current
-    ? "border-2 border-accent-collaboration bg-teal-soft"
-    : (waiting ? "border border-orange" : "border border-border") + " bg-surface hover:bg-border/20";
+  const showStop = !current && !!onStop && canStop(s);
+  const po = isPo(s);
+  const look = cardLook({ current, waiting, po });
+  // The link covers the whole card; Stop is its sibling (a button inside <a>
+  // is invalid nested-interactive HTML), laid over the reserved bottom padding
+  // and after the link in DOM order, so Tab reaches it right after the card.
   return (
-    <a
-      href={sessionHref(s)}
-      aria-current={current ? "page" : undefined}
-      aria-label={sessionLabel(s, current, now)}
-      data-session-card={cardKey}
-      data-card-selected={selected ? "" : undefined}
-      className={
-        "flex h-full flex-col gap-1.5 rounded-lg p-3 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-        (selected ? "ring-2 ring-accent-collaboration " : "") +
-        look
-      }
-    >
-      <div className="flex items-center gap-2">
-        <Avatar hero={s.hero} status={s.status} current={current} size="lg" />
-        <span className="ml-auto font-code text-xs text-text-muted">
-          {current ? <span className="font-semibold text-text-primary">Current</span> : ago}
-        </span>
-      </div>
-      <span className="truncate font-semibold text-text-primary" title={name}>
-        {/* Middle-truncated so the distinguishing suffix survives. */}
-        {middleTruncate(name, nameMax)}
-      </span>
-      <span
-        className={"truncate font-code text-xs " + (waiting ? "text-orange" : "text-text-muted")}
-        title={statusDetail(s)}
+    <div className="relative h-full" data-card-wrap="">
+      <a
+        href={sessionHref(s)}
+        aria-current={current ? "page" : undefined}
+        aria-label={sessionLabel(s, current, now)}
+        data-session-card={cardKey}
+        data-card-selected={selected ? "" : undefined}
+        className={
+          "flex h-full flex-col gap-1.5 rounded-lg p-3 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+          (showStop ? "pb-12 " : "") +
+          (selected ? "ring-2 ring-accent-collaboration " : "") +
+          (po ? PO_STRIPE + " " : "") +
+          look
+        }
       >
-        {`${s.hero || "no hero"} · ${statusWord(s)}`}
-      </span>
-      {waiting && reason && (
-        // Own line so the reason is not clipped in the 2-column sheet;
-        // the full text stays in title and the link's aria-label.
+        <div className="flex items-center gap-2">
+          <Avatar hero={s.hero} status={s.status} current={current} size="lg" />
+          {po && (
+            // Visual cue only: the link's aria-label already says "Product Owner".
+            <span
+              aria-hidden="true"
+              title="Product Owner"
+              data-po-chip=""
+              className="shrink-0 rounded-sm bg-text-primary px-1.5 py-0.5 font-code text-[10px] font-semibold leading-none tracking-wider text-surface uppercase"
+            >
+              PO
+            </span>
+          )}
+          <span className="ml-auto font-code text-xs text-text-muted">
+            {current ? <span className="font-semibold text-text-primary">Current</span> : ago}
+          </span>
+        </div>
+        <span className="truncate font-semibold text-text-primary" title={name}>
+          {/* Middle-truncated so the distinguishing suffix survives. */}
+          {middleTruncate(name, nameMax)}
+        </span>
         <span
-          data-waiting-reason=""
-          className="line-clamp-2 font-code text-xs break-words text-orange"
+          className={"truncate font-code text-xs " + (waiting ? "text-orange" : "text-text-muted")}
           title={statusDetail(s)}
         >
-          {reason}
+          {`${s.hero || "no hero"} · ${statusWord(s)}`}
         </span>
+        {waiting && reason && (
+          // Own line so the reason is not clipped in the 2-column sheet;
+          // the full text stays in title and the link's aria-label.
+          <span
+            data-waiting-reason=""
+            className="line-clamp-2 font-code text-xs break-words text-orange"
+            title={statusDetail(s)}
+          >
+            {reason}
+          </span>
+        )}
+        <span className="line-clamp-2 text-xs break-words text-text-muted" title={prompt || undefined}>
+          {prompt || <em>No prompt yet</em>}
+        </span>
+      </a>
+      {showStop && (
+        // Same classes as the sessions page Stop button: the two look identical.
+        <button
+          type="button"
+          data-card-stop=""
+          className="absolute right-3 bottom-3 shrink-0 cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-text-primary hover:bg-border/30 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+          onClick={(e) => {
+            // Not inside the link, but never let a click reach card navigation.
+            e.preventDefault();
+            e.stopPropagation();
+            onStop!(s);
+          }}
+          disabled={stopping}
+          aria-label={"Stop session " + name}
+          aria-busy={stopping}
+        >
+          {stopping ? "Stopping…" : "Stop"}
+        </button>
       )}
-      <span className="line-clamp-2 text-xs break-words text-text-muted" title={prompt || undefined}>
-        {prompt || <em>No prompt yet</em>}
-      </span>
-    </a>
+    </div>
   );
 }
 
@@ -193,6 +261,53 @@ export default function SessionSwitcher({
   desktopRef.current = desktop;
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  // Stop, as on the sessions page: one request at a time, and a successful
+  // stop drops the card locally. `list` is a prop fed by peers the server
+  // caches for SESSION_PEERS_TTL_MS, so the hide outlives that cache; if the
+  // stop did not land, the session is still listed then and its card returns.
+  const [stopping, setStopping] = useState<string | null>(null);
+  const [stopped, setStopped] = useState<ReadonlySet<string>>(() => new Set());
+  const stopTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => () => stopTimers.current.forEach(clearTimeout), []);
+
+  const stopSession = async (s: ProjectSession) => {
+    const name = stopTarget(s);
+    if (!name || stopping) return;
+    setStopping(name);
+    try {
+      const r = await fetch("/my/api/session/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d?.success !== false) {
+        // Keep focus inside the modal when the focused Stop button unmounts.
+        const dialog = dialogRef.current;
+        const fallback = Array.from(
+          dialog?.querySelectorAll<HTMLElement>("[data-session-card]") ?? [],
+        ).find((card) => card.getAttribute("data-session-card") !== name);
+        setStopped((prev) => new Set(prev).add(name));
+        stopTimers.current.push(
+          setTimeout(() => {
+            setStopped((prev) => {
+              const next = new Set(prev);
+              next.delete(name);
+              return next;
+            });
+          }, STOP_HIDE_MS),
+        );
+        const active = document.activeElement;
+        if (dialog && (!dialog.contains(active) || active?.closest("[data-card-stop]"))) {
+          (fallback ?? searchRef.current)?.focus();
+        }
+      }
+    } catch {
+      // ignore; the next peers refresh reflects the real state
+    } finally {
+      setStopping(null);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -256,8 +371,10 @@ export default function SessionSwitcher({
 
   if (!open) return null;
 
-  const needs = needsYouCount(list);
-  const rows = filterSessions(list, tab, query);
+  // Stopped cards leave every count and the grid until the peers catch up.
+  const shown = stopped.size ? list.filter((s) => !stopped.has(stopTarget(s))) : list;
+  const needs = needsYouCount(shown);
+  const rows = filterSessions(shown, tab, query);
   const q = query.trim();
   // A filter change re-renders a different card set: drop the stale ring.
   const selectTab = (next: SwitcherTab) => {
@@ -306,7 +423,7 @@ export default function SessionSwitcher({
         className={tabClass(tab === "all")}
         onClick={() => selectTab("all")}
       >
-        All <span className="font-code text-xs text-text-muted">{list.length}</span>
+        All <span className="font-code text-xs text-text-muted">{shown.length}</span>
       </button>
       <button
         ref={tabNeedsRef}
@@ -368,6 +485,8 @@ export default function SessionSwitcher({
                 nameMax={desktop ? CARD_NAME_MAX : CARD_NAME_MAX_SHEET}
                 selected={key === selectedKey}
                 cardKey={key}
+                onStop={stopSession}
+                stopping={stopping !== null && stopping === stopTarget(s)}
               />
             </li>
           );
@@ -400,7 +519,7 @@ export default function SessionSwitcher({
               Switch session
             </h2>
             <span className="min-w-0 truncate font-code text-xs text-text-muted" title={cwd || undefined}>
-              {tail ? `${tail} · ${list.length}` : list.length}
+              {tail ? `${tail} · ${shown.length}` : shown.length}
             </span>
             <div className="ml-auto">{tabs}</div>
             {closeButton}
@@ -414,7 +533,7 @@ export default function SessionSwitcher({
                   Switch session
                 </h2>
                 <p className="truncate font-code text-xs text-text-muted" title={cwd || undefined}>
-                  {(tail ? `${tail} · ` : "") + `${list.length} session${list.length === 1 ? "" : "s"}`}
+                  {(tail ? `${tail} · ` : "") + `${shown.length} session${shown.length === 1 ? "" : "s"}`}
                 </p>
               </div>
               {closeButton}
