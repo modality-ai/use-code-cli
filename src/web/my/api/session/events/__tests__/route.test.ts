@@ -355,3 +355,90 @@ describe("session events route SSE options", () => {
   });
 
 });
+
+describe("connect resolution is shared", () => {
+  it("resolves the target once and reuses it for the status snapshot", async () => {
+    const beforeTarget = resolveTargetCalls;
+    const beforeTool = aiToolCalls;
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    expect(resolveTargetCalls).toBe(beforeTarget + 1);
+    expect(aiToolCalls).toBe(beforeTool + 1);
+  });
+});
+
+describe("projectPeers", () => {
+  it("filters by exact cwd and sends summaries only", async () => {
+    const { projectPeers } = await import("../route");
+    const peers = await projectPeers("/repo/a");
+    expect(Array.isArray(peers)).toBe(true);
+    for (const p of peers) {
+      expect(p.cwd).toBe("/repo/a");
+      expect(Object.keys(p).sort()).toEqual(
+        ["branch", "cwd", "hero", "lastPrompt", "name", "sessionId", "status", "updatedAt", "waitingFor"],
+      );
+      expect("entries" in p).toBe(false);
+      expect("transcriptPath" in p).toBe(false);
+    }
+  });
+
+  it("returns nothing without a cwd", async () => {
+    const { projectPeers } = await import("../route");
+    expect(await projectPeers(null)).toEqual([]);
+    expect(await projectPeers(undefined)).toEqual([]);
+  });
+});
+
+describe("peers opt-in", () => {
+  const payloadFor = async (query: string) => {
+    captured = null;
+    await GET(new Request(`http://localhost/api/session/events?${query}`));
+    return (await captured!.payload()) as any;
+  };
+
+  it("omits peers unless ?peers=1", async () => {
+    const without = await payloadFor("name=demo");
+    expect("peers" in (without?.data ?? {})).toBe(false);
+  });
+
+  it("includes a peers array when ?peers=1", async () => {
+    const withPeers = await payloadFor("peers=1&name=demo");
+    expect(Array.isArray(withPeers?.data?.peers)).toBe(true);
+  });
+
+  it("never suppresses pushes when peers are requested", async () => {
+    captured = null;
+    await GET(new Request("http://localhost/api/session/events?peers=1&name=demo"));
+    expect(captured!.unchanged?.("watch")).toBe(false);
+  });
+});
+
+describe("peers throttling", () => {
+  it("reuses peers across 1.5s polls and refreshes after the TTL", async () => {
+    const { SESSION_PEERS_TTL_MS } = await import("../../../../../../config/constants");
+    const { spyOn } = await import("bun:test");
+    let now = 1_000_000;
+    const spy = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      captured = null;
+      const req = new Request("http://localhost/api/session/events?peers=1&name=demo");
+      await GET(req);
+      const payload = captured!.payload as () => Promise<any>;
+
+      const first = await payload();
+      expect(Array.isArray(first.data.peers)).toBe(true);
+
+      // Two polls inside the TTL: peers ride along, same list, no rescan.
+      now += 1500;
+      const second = await payload();
+      expect(second.data.peers).toBe(first.data.peers);
+
+      // A poll past the TTL recomputes (a new array is produced).
+      now += SESSION_PEERS_TTL_MS;
+      const third = await payload();
+      expect(Array.isArray(third.data.peers)).toBe(true);
+      expect(third.data.peers).not.toBe(first.data.peers);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

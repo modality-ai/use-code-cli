@@ -19,14 +19,43 @@ export interface LiveSession {
   waitingFor?: string;
   cwd?: string;
   lastPrompt?: string;
+  /** Git branch of the session's cwd (present in `sessions --json`). */
+  branch?: string;
+  /** Last activity, ISO timestamp (present in `sessions --json`). */
+  updatedAt?: string;
   /** "pty" when the session's process tree was launched from a terminal. */
   launchedBy?: "pty" | null;
 }
 
-/** Fetch the current sessions list (cleaned). */
+/** How long a sessions listing is reused across callers (SSE pushes, pages). */
+const FETCH_SESSIONS_TTL_MS = 1000;
+
+let sessionsCache: { at: number; promise: Promise<LiveSession[]> } | null = null;
+
+/** Drop the cached listing (tests / explicit invalidation). */
+export function clearSessionsCache(): void {
+  sessionsCache = null;
+}
+
+/** Fetch the current sessions list (cleaned). Concurrent callers within the
+ *  TTL share one in-flight listing instead of spawning one each. Errors are
+ *  not cached. */
 export async function fetchSessions(): Promise<LiveSession[]> {
-  const result = (await aiTool.execute({ command: "sessions", json: true })) as { success?: boolean; data?: unknown[] };
-  return Array.isArray(result?.data) ? (result.data.map(cleanSession) as LiveSession[]) : [];
+  const now = Date.now();
+  if (sessionsCache && now - sessionsCache.at < FETCH_SESSIONS_TTL_MS) {
+    return sessionsCache.promise;
+  }
+  const promise = (async () => {
+    const result = (await aiTool.execute({ command: "sessions", json: true })) as { success?: boolean; data?: unknown[] };
+    return Array.isArray(result?.data) ? (result.data.map(cleanSession) as LiveSession[]) : [];
+  })();
+  sessionsCache = { at: now, promise };
+  try {
+    return await promise;
+  } catch (error) {
+    if (sessionsCache?.promise === promise) sessionsCache = null;
+    throw error;
+  }
 }
 
 export type SessionsListener = (sessions: LiveSession[]) => void;

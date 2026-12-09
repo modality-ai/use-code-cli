@@ -13,6 +13,14 @@ import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
+import { type PeerSummary, isCurrent, middleTruncate, useNow, usePeerSessions } from "./project-sessions";
+import SwitcherStrip from "./SwitcherStrip.client";
+import SessionSwitcher from "./SessionSwitcher.client";
+import SwitcherNav, { ProjectLine } from "./SwitcherNav.client";
+
+/** Mobile h1 budget (measured): ~130-140px is left beside `‹ i / N ›` at
+ *  390px; 12 chars at text-xl is ~110px, leaving room for 2-digit counts. */
+export const H1_MOBILE_MAX = 12;
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
 // exists, but fall back to a macrotask elsewhere.
@@ -300,6 +308,8 @@ export default function SessionView(props: BootProps) {
   // While "Auto-scroll to bottom" is unchecked the page freezes: no state
   // updates, no status churn — DOM stays put while the user reads history.
   const liveRef = useRef(true);
+  // Same-project peers multiplexed on this page's session stream (switcher).
+  const [peers, setPeers] = useState<PeerSummary[] | null>(null);
 
   const sameMeta = (a: typeof meta, b: typeof meta) =>
     a.success === b.success &&
@@ -388,7 +398,7 @@ export default function SessionView(props: BootProps) {
   useEffect(() => {
     if (!name) return;
     const close = connectSseStream(
-      "/my/api/session/events?name=" + encodeURIComponent(name),
+      "/my/api/session/events?peers=1&name=" + encodeURIComponent(name),
       {
         onMessage: (payload) => {
           if (!liveRef.current) return;
@@ -417,6 +427,13 @@ export default function SessionView(props: BootProps) {
               entriesRef.current = next;
               setEntries(next);
               reconcileOptimistic(next);
+            }
+            const peerList = (d.data as { peers?: unknown } | undefined)?.peers;
+            // Peers are re-sent on every poll: keep the old array when equal so
+            // an unchanged list does not re-render the whole view each push.
+            if (Array.isArray(peerList)) {
+              const nextPeers = peerList as PeerSummary[];
+              setPeers((prev) => (JSON.stringify(prev) === JSON.stringify(nextPeers) ? prev : nextPeers));
             }
             applyMeta(d);
             if (!pendingSendRef.current) setReconnecting(false);
@@ -750,19 +767,51 @@ export default function SessionView(props: BootProps) {
   const barEntry: Entry | undefined =
     bar && barOpen === bar.index ? entries[bar.index] : undefined;
 
+  // Same-project session switcher (strip + sheet/dialog + header nav).
+  const project = usePeerSessions(peers, identity.cwd);
+  const now = useNow();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  // Element that opened the switcher (click target); focus returns here on
+  // close even when the browser never focused it (Safari pointer clicks).
+  const switcherOpenerRef = useRef<HTMLElement | null>(null);
+  const openSwitcher = (opener?: HTMLElement | null) => {
+    switcherOpenerRef.current = opener ?? null;
+    setSwitcherOpen(true);
+  };
+  const cur = { sessionId: identity.sessionId, name };
+  const currentLive = project.list.find((s) => isCurrent(s, cur));
+  const title = (initial?.data?.name as string | undefined) || name || "Session";
+
   return (
     <div ref={contentRef} className="p-3">
-      <div className="mb-4 flex items-center gap-3">
+      <div className="mb-1 flex items-center gap-2 sm:gap-3">
         <a
           href="/my/sessions"
-          className="text-accent-collaboration text-xs hover:underline"
+          className="text-accent-collaboration shrink-0 text-xs hover:underline"
         >
-          ← Back to sessions
+          <span className="sm:hidden">← Sessions</span>
+          <span className="hidden sm:inline">← Back to sessions</span>
         </a>
-        <h1 className="font-display text-2xl font-semibold">
-          {(initial?.data?.name as string | undefined) || name || "Session"}
+        <h1
+          className="font-display min-w-0 flex-1 truncate text-xl font-semibold sm:text-2xl"
+          title={title}
+        >
+          {/* Below sm the name is middle-truncated so its suffix (-0f, -83)
+              stays visible next to the nav group; screen readers always get
+              the full name. */}
+          <span aria-hidden="true" className="sm:hidden" data-h1-short="">
+            {middleTruncate(title, H1_MOBILE_MAX)}
+          </span>
+          <span className="sr-only sm:not-sr-only">{title}</span>
         </h1>
+        <SwitcherNav
+          list={project.list}
+          cur={cur}
+          expanded={switcherOpen}
+          onOpen={openSwitcher}
+        />
       </div>
+      <ProjectLine hero={hero} branch={currentLive?.branch} cwd={identity.cwd} />
       <ContextBar
         bar={bar}
         open={barOpen === bar?.index}
@@ -821,6 +870,14 @@ export default function SessionView(props: BootProps) {
         role="region"
         aria-label="Session controls"
       >
+        <SwitcherStrip
+          list={project.list}
+          cur={cur}
+          state={project.state}
+          now={now}
+          expanded={switcherOpen}
+          onOpen={openSwitcher}
+        />
         <div
           className="flex items-center gap-1"
           role="toolbar"
@@ -897,6 +954,16 @@ export default function SessionView(props: BootProps) {
           resetSignal={sendCount}
         />
       </div>
+      <SessionSwitcher
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        openerRef={switcherOpenerRef}
+        list={project.list}
+        cur={cur}
+        state={project.state}
+        now={now}
+        cwd={identity.cwd}
+      />
     </div>
   );
 }

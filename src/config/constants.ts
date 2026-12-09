@@ -23,6 +23,21 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const SESSION_EVENTS_POLL_INTERVAL_MS = 1500;
 
 /**
+ * How long the chat stream reuses one same-project peers list. The stream
+ * polls every 1.5s but peers only feed the switcher chips, so recomputing the
+ * session list on every poll would cost a full scan per poll (the 1s
+ * fetchSessions cache always misses at 1.5s). 12s keeps chips fresh while
+ * amortising the scan to a fraction of that baseline.
+ */
+export const SESSION_PEERS_TTL_MS = 12_000;
+
+/**
+ * Safety-net poll for the sessions-list SSE stream. fs watchers push changes
+ * within the debounce window, so this only covers missed events.
+ */
+export const SESSIONS_EVENTS_POLL_INTERVAL_MS = 15_000;
+
+/**
  * How long a tunnel URL stays trusted after its last confirmed-alive probe.
  *
  * A failed probe inside this window is treated as transient (DNS propagation,

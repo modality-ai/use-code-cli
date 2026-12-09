@@ -1,0 +1,198 @@
+import { describe, expect, it } from "bun:test";
+import {
+  filterSessions,
+  formatAgo,
+  hasOthers,
+  middleTruncate,
+  neighbors,
+  needsYouCount,
+  sameProject,
+  sessionHref,
+  sortStable,
+  statusDetail,
+  statusWord,
+  type ProjectSession,
+} from "../project-sessions";
+
+const CWD = "/repo/use-code-cli";
+const s = (name: string, extra: Partial<ProjectSession> = {}): ProjectSession => ({
+  name,
+  sessionId: `id-${name}`,
+  cwd: CWD,
+  status: "idle",
+  ...extra,
+});
+
+describe("sameProject", () => {
+  it("keeps only exact cwd matches and drops sessions without a cwd", () => {
+    const list = [
+      s("a"),
+      s("b", { cwd: CWD + "/sub" }),
+      s("c", { cwd: "/repo/other" }),
+      s("d", { cwd: undefined }),
+      s("e"),
+    ];
+    expect(sameProject(list, CWD).map((x) => x.name)).toEqual(["a", "e"]);
+  });
+
+  it("returns nothing without a project path or list", () => {
+    expect(sameProject([s("a")], null)).toEqual([]);
+    expect(sameProject(null, CWD)).toEqual([]);
+  });
+});
+
+describe("sortStable", () => {
+  it("sorts by name and falls back to sessionId", () => {
+    const list = [
+      s("charlie"),
+      { sessionId: "zz", cwd: CWD },
+      s("alpha"),
+      { sessionId: "bravo-id", cwd: CWD },
+    ];
+    expect(sortStable(list).map((x) => x.name || x.sessionId)).toEqual([
+      "alpha",
+      "bravo-id",
+      "charlie",
+      "zz",
+    ]);
+  });
+
+  it("keeps the order when updatedAt / status change", () => {
+    const before = sortStable([s("b"), s("a"), s("c")]).map((x) => x.name);
+    const after = sortStable([
+      s("c", { status: "busy", updatedAt: new Date().toISOString() }),
+      s("a", { status: "waiting", updatedAt: "2020-01-01T00:00:00Z" }),
+      s("b", { status: "idle" }),
+    ]).map((x) => x.name);
+    expect(after).toEqual(before);
+    expect(after).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not mutate its input", () => {
+    const list = [s("b"), s("a")];
+    sortStable(list);
+    expect(list.map((x) => x.name)).toEqual(["b", "a"]);
+  });
+});
+
+describe("neighbors", () => {
+  const list = [s("a"), s("b"), s("c")];
+
+  it("wraps around at both ends", () => {
+    expect(neighbors(list, { sessionId: "id-a" })).toMatchObject({ index: 0 });
+    expect(neighbors(list, { sessionId: "id-a" }).prev?.name).toBe("c");
+    expect(neighbors(list, { sessionId: "id-a" }).next?.name).toBe("b");
+    expect(neighbors(list, { sessionId: "id-c" }).next?.name).toBe("a");
+    expect(neighbors(list, { sessionId: "id-b" }).prev?.name).toBe("a");
+  });
+
+  it("returns a null pair when there is nothing to switch to", () => {
+    const one = [s("a")];
+    expect(neighbors(one, { sessionId: "id-a" })).toEqual({ index: 0, prev: null, next: null });
+    expect(neighbors([], { sessionId: "id-a" })).toEqual({ index: -1, prev: null, next: null });
+    expect(hasOthers(one, { sessionId: "id-a" })).toBe(false);
+  });
+
+  it("handles a current session that is not in the list", () => {
+    const n = neighbors(list, { sessionId: "gone" });
+    expect(n.index).toBe(-1);
+    expect(n.prev?.name).toBe("c");
+    expect(n.next?.name).toBe("a");
+    expect(hasOthers([s("a")], { sessionId: "gone" })).toBe(true);
+  });
+
+  it("matches by route name when the session id is unknown", () => {
+    expect(neighbors(list, { sessionId: null, name: "b" }).index).toBe(1);
+    expect(neighbors(list, { sessionId: null, name: "id-c" }).index).toBe(2);
+  });
+});
+
+describe("needs-you + status vocabulary", () => {
+  it("counts waiting sessions only", () => {
+    expect(
+      needsYouCount([
+        s("a", { status: "waiting" }),
+        s("b", { status: "busy" }),
+        s("c", { status: "waiting" }),
+        s("d", { status: "idle" }),
+      ]),
+    ).toBe(2);
+    expect(needsYouCount([])).toBe(0);
+  });
+
+  it("maps every status to a word", () => {
+    expect(statusWord(s("a", { status: "busy" }))).toBe("Running");
+    expect(statusWord(s("a", { status: "waiting" }))).toBe("Needs you");
+    expect(statusWord(s("a", { status: "idle" }))).toBe("Idle");
+    expect(statusWord(s("a", { status: "shell" }))).toBe("Shell");
+    expect(statusWord(s("a", { status: "weird" }))).toBe("weird");
+    expect(statusWord(s("a", { status: undefined }))).toBe("-");
+  });
+
+  it("uses the shared waiting text for the full detail", () => {
+    expect(statusDetail(s("a", { status: "waiting", waitingFor: "permission prompt" }))).toBe(
+      "Needs you: Waiting for approval in the terminal · permission prompt",
+    );
+  });
+});
+
+describe("filterSessions", () => {
+  const list = [
+    s("arch-review", { hero: "WANDA", branch: "main", lastPrompt: "grid spacing" }),
+    s("james-tunnel", { hero: "JAMES", branch: "tunnel-fix", status: "waiting" }),
+    s("viper", { hero: "VIPER", branch: "sec/audit", lastPrompt: "Audit reopen route" }),
+  ];
+  it("filters the needs-you tab to waiting sessions", () => {
+    expect(filterSessions(list, "needs", "").map((x) => x.name)).toEqual(["james-tunnel"]);
+  });
+  it("searches name, hero, branch and prompt case-insensitively", () => {
+    expect(filterSessions(list, "all", "ARCH").map((x) => x.name)).toEqual(["arch-review"]);
+    expect(filterSessions(list, "all", "james").map((x) => x.name)).toEqual(["james-tunnel"]);
+    expect(filterSessions(list, "all", "sec/").map((x) => x.name)).toEqual(["viper"]);
+    expect(filterSessions(list, "all", "reopen").map((x) => x.name)).toEqual(["viper"]);
+    expect(filterSessions(list, "all", "nope")).toEqual([]);
+  });
+});
+
+describe("formatAgo / sessionHref", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  it("is empty until the clock is known (hydration)", () => {
+    expect(formatAgo("2026-12-09T11:58:00Z", null)).toBe("");
+    expect(formatAgo(undefined, now)).toBe("");
+    expect(formatAgo("garbage", now)).toBe("");
+  });
+  it("formats compact buckets", () => {
+    expect(formatAgo("2026-12-09T11:59:50Z", now)).toBe("now");
+    expect(formatAgo("2026-12-09T11:58:00Z", now)).toBe("2m");
+    expect(formatAgo("2026-12-09T09:00:00Z", now)).toBe("3h");
+    expect(formatAgo("2026-12-07T12:00:00Z", now)).toBe("2d");
+  });
+  it("links by encoded session id, falling back to name", () => {
+    expect(sessionHref({ sessionId: "a b/c", name: "x" })).toBe("/my/session/a%20b%2Fc");
+    expect(sessionHref({ name: "only name" })).toBe("/my/session/only%20name");
+  });
+});
+
+describe("middleTruncate", () => {
+  it("leaves names that fit unchanged", () => {
+    expect(middleTruncate("use-code-cli-0f")).toBe("use-code-cli-0f");
+    expect(middleTruncate("")).toBe("");
+  });
+  it("keeps the exact-length boundary intact and truncates one past it", () => {
+    const exact = "a".repeat(17) + "Z"; // 18 chars
+    expect(middleTruncate(exact, 18)).toBe(exact);
+    const over = "a".repeat(18) + "Z"; // 19 chars
+    const out = middleTruncate(over, 18);
+    expect(out.length).toBeLessThanOrEqual(18);
+    expect(out.endsWith("Z")).toBe(true);
+    expect(out).toContain("…");
+  });
+  it("keeps the head and the distinguishing suffix of long names", () => {
+    expect(middleTruncate("use-code-cli-session-abc")).toBe("use-code…ion-abc");
+    const a = middleTruncate("use-code-cli-worktree-0f");
+    const b = middleTruncate("use-code-cli-worktree-83");
+    expect(a).not.toBe(b);
+    expect(a.endsWith("-0f")).toBe(true);
+    expect(b.endsWith("-83")).toBe(true);
+  });
+});

@@ -1,0 +1,204 @@
+import React, { useEffect, useRef, useState } from "react";
+import Avatar from "./Avatar.client";
+import {
+  displayName,
+  hasOthers,
+  indexOfCurrent,
+  isCurrent,
+  middleTruncate,
+  needsYou,
+  sessionHref,
+  sessionKey,
+  sessionLabel,
+  type CurrentRef,
+  type LoadState,
+  type ProjectSession,
+} from "./project-sessions";
+
+/**
+ * Right-edge fade only while chips actually overflow AND more lies to the
+ * right: a chip cut at the edge must never read as a complete name.
+ * 1px tolerance for fractional layout widths.
+ */
+export function shouldFade(scrollWidth: number, clientWidth: number, scrollLeft: number): boolean {
+  if (!(clientWidth > 0) || scrollWidth <= clientWidth + 1) return false;
+  return scrollLeft + clientWidth < scrollWidth - 1;
+}
+
+/**
+ * True while the chat textarea is focused on a coarse pointer (soft keyboard
+ * open): the strip gives its row back to the transcript then.
+ */
+function useTypingOnTouch(): boolean {
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const coarse = () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    const isChat = (t: EventTarget | null) => (t as HTMLElement | null)?.id === "chat-input";
+    const onIn = (e: FocusEvent) => {
+      if (isChat(e.target) && coarse()) setTyping(true);
+    };
+    const onOut = (e: FocusEvent) => {
+      if (isChat(e.target)) setTyping(false);
+    };
+    document.addEventListener("focusin", onIn);
+    document.addEventListener("focusout", onOut);
+    return () => {
+      document.removeEventListener("focusin", onIn);
+      document.removeEventListener("focusout", onOut);
+    };
+  }, []);
+  return typing;
+}
+
+/** Chip width fits a full middleTruncate(18) label (~143px text + ~56px
+ *  avatar/padding), so CSS never re-clips the distinguishing suffix. */
+function SessionChip({
+  s,
+  current,
+  now,
+}: {
+  s: ProjectSession;
+  current: boolean;
+  now: number | null;
+}) {
+  const waiting = needsYou(s);
+  const name = displayName(s);
+  const look = current
+    ? "border-2 border-accent-collaboration bg-teal-soft font-semibold text-text-primary"
+    : (waiting ? "border border-orange" : "border border-border") +
+      " bg-surface text-text-primary hover:bg-border/30";
+  return (
+    <a
+      href={sessionHref(s)}
+      aria-current={current ? "page" : undefined}
+      aria-label={sessionLabel(s, current, now)}
+      title={name}
+      data-session-chip={sessionKey(s)}
+      className={
+        "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        look
+      }
+    >
+      <Avatar hero={s.hero} status={s.status} current={current} />
+      <span className={"truncate" + (!s.hero && !current ? " text-text-muted" : "")}>{middleTruncate(name)}</span>
+      {waiting && !current && (
+        <span
+          aria-hidden="true"
+          className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-orange text-[10px] font-bold text-surface"
+        >
+          !
+        </span>
+      )}
+    </a>
+  );
+}
+
+/**
+ * Quick-switch strip: the first row of the session page's fixed bottom
+ * region. Not rendered with nothing to switch to, while loading, or while
+ * typing on touch devices.
+ */
+export default function SwitcherStrip({
+  list,
+  cur,
+  state,
+  now,
+  expanded,
+  onOpen,
+}: {
+  list: ProjectSession[];
+  cur: CurrentRef;
+  state: LoadState;
+  now: number | null;
+  expanded: boolean;
+  /** Receives the clicked trigger so focus can return to it on close. */
+  onOpen: (opener?: HTMLElement | null) => void;
+}) {
+  const ulRef = useRef<HTMLUListElement>(null);
+  const typing = useTypingOnTouch();
+  const index = indexOfCurrent(list, cur);
+  const visible = state === "ready" && hasOthers(list, cur);
+  const [fade, setFade] = useState(false);
+
+  // Centre the current chip on load and whenever it moves in the order.
+  useEffect(() => {
+    const ul = ulRef.current;
+    if (!ul || index < 0) return;
+    const li = ul.children.item(index) as HTMLElement | null;
+    if (!li) return;
+    const left = li.offsetLeft - (ul.clientWidth - li.offsetWidth) / 2;
+    ul.scrollLeft = Math.max(0, left);
+  }, [index, list.length, visible]);
+
+  // Re-measure overflow on mount, list changes, resize (incl. the typing
+  // hide/show) and scroll. A class toggle only: nothing animates.
+  useEffect(() => {
+    const ul = ulRef.current;
+    if (!ul) return;
+    const measure = () => setFade(shouldFade(ul.scrollWidth, ul.clientWidth, ul.scrollLeft));
+    measure();
+    ul.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(ul);
+    return () => {
+      ul.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [list, visible, typing]);
+
+  if (!visible) return null;
+
+  const others = list.filter((s) => !isCurrent(s, cur));
+  const needOthers = others.filter(needsYou).length;
+
+  return (
+    <nav
+      aria-label="Switch session in this project"
+      data-switcher-strip=""
+      // Full width, aligned with the toolbar and ChatInput below.
+      className={`${typing ? "hidden" : "flex"} w-full items-center gap-1`}
+    >
+      <ul
+        ref={ulRef}
+        role="list"
+        data-fade={fade ? "" : undefined}
+        className={
+          "relative flex min-w-0 flex-1 snap-x gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" +
+          (fade ? " [mask-image:linear-gradient(90deg,#000_85%,transparent)]" : "")
+        }
+      >
+        {list.map((s, i) => (
+          <li key={sessionKey(s, i)} className="shrink-0 snap-start">
+            <SessionChip s={s} current={i === index} now={now} />
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={expanded}
+        aria-controls="session-switcher"
+        aria-label={
+          `All ${list.length} sessions in this project` +
+          (needOthers ? `, ${needOthers} need${needOthers === 1 ? "s" : ""} you` : "")
+        }
+        onClick={(e) => onOpen(e.currentTarget)}
+        data-switcher-open=""
+        className={
+          "flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-3 text-xs text-text-muted hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+          (needOthers ? "border-orange" : "border-border")
+        }
+      >
+        <span className="font-code tabular-nums">{list.length}</span>
+        {needOthers > 0 && <span aria-hidden="true" className="size-2 rounded-full bg-orange" />}
+        <span aria-hidden="true">▴</span>
+      </button>
+    </nav>
+  );
+}

@@ -447,3 +447,24 @@ describe("hero propagation", () => {
     expect(r.data?.hero).toBeNull();
   });
 });
+
+describe("stale UUID fast-fail", () => {
+  it("returns not-found for an unknown UUID without the full offline scan", async () => {
+    const { clearOfflineSessionsCache } = await import("../../../../../lib/sessions");
+    clearOfflineSessionsCache();
+    listed = []; // no live session matches
+    offlinePath = null; // no transcript on disk for this id
+    const r = await fetchSessionData("deadbeef-0000-0000-0000-000000000000", { includeEntries: false });
+    expect(r.success).toBe(false);
+    expect(r.error).toBe("session not found");
+  });
+
+  it("still resolves a real offline session found on disk", async () => {
+    listed = [];
+    offlinePath = "/tmp/real-offline.jsonl";
+    const r = await fetchSessionData("alpha", { includeEntries: false });
+    expect(r.success).toBe(true);
+    expect(r.data?.status).toBe("offline");
+    offlinePath = null;
+  });
+});

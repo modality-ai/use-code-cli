@@ -310,29 +310,51 @@ export function buildPreloadManifest(
 
 export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
 
+/**
+ * Build-mode marker read by the src/ server (src/runner/server-auto-lazy.ts):
+ * `{"autoLazy": true}` means this bundle's tree was auto-lazy transformed, so
+ * SSR must apply the same transform or hydration diverges (React #418).
+ */
+const CLIENT_BUILD_MARKER = "client-build.json";
+
 export const HYDRATE_CLIENT_SOURCE = `import React from "react";
 import { hydrateRoot } from "react-dom/client";
+import AppShell from "@app-shell";
 
-// One hydration per root element; page navigations can replace #root entirely.
+// One hydration per root element. Route bundles imported later by the app
+// shell (client-side navigation) hit this guard and only export their page.
 const hydratedRoots = new WeakSet<object>();
 
 // Centralized hydration helper so client entries don't duplicate the
-// \`if (typeof document !== "undefined") { ... }\` boilerplate.
-export function hydrateClient(Component: React.ComponentType<any>, props?: Record<string, unknown>) {
+// \`if (typeof document !== "undefined") { ... }\` boilerplate. Every page is
+// hydrated inside AppShell (src/lib/web/app-shell.tsx), mirroring the server.
+export function hydrateClient(Component: React.ComponentType<any>, props?: Record<string, unknown>, themePath = "") {
   if (typeof document === "undefined") return;
   const root = document.getElementById("root");
   if (!root || hydratedRoots.has(root)) return;
-  hydrateRoot(root, React.createElement(Component, props));
+  hydrateRoot(
+    root,
+    React.createElement(AppShell, {
+      themePath,
+      Component,
+      props,
+      location: typeof window !== "undefined" ? window.location.pathname + window.location.search : "",
+    }),
+  );
   hydratedRoots.add(root);
 }
 `;
+
+/** Source of the shared shell both the server and every client entry render. */
+const APP_SHELL_REL = "src/lib/web/app-shell.tsx";
 
 export function resolveHydrateClientSource(root = process.cwd()): string {
   const reactAbs = Bun.resolveSync("react", root + "/");
   const reactDomClientAbs = Bun.resolveSync("react-dom/client", root + "/");
   return HYDRATE_CLIENT_SOURCE
     .replace('from "react"', `from ${JSON.stringify(reactAbs)}`)
-    .replace('from "react-dom/client"', `from ${JSON.stringify(reactDomClientAbs)}`);
+    .replace('from "react-dom/client"', `from ${JSON.stringify(reactDomClientAbs)}`)
+    .replace('from "@app-shell"', `from ${JSON.stringify(resolve(root, APP_SHELL_REL))}`);
 }
 
 /** Only graph routes reach Bun.build; generated roots are staged as real modules. */
@@ -368,7 +390,7 @@ export function planClientBuild(
       `  }\n` +
       `}\n` +
       `if (__client_mod__.autoHydrate !== false && RootEntry) {\n` +
-      `  hydrateClient(RootEntry, __client_props__);\n` +
+      `  hydrateClient(RootEntry, __client_props__, ${JSON.stringify(route.routeDir)});\n` +
       `}\n` +
       `export default RootEntry;\n`;
     return {
@@ -423,7 +445,10 @@ if (import.meta.main) {
     const isStaleJsCompression = /\.js\.(?:gz|br)$/.test(rel);
     const isStaleMetafile = rel === "client-metafile.json" && !wantMetafile;
     const isStalePreloads = rel === "client-preloads.json" && isDev;
-    if (!isClientJs && !isStaleJsCompression && !isStaleMetafile && !isStalePreloads) continue;
+    // Rewritten after a successful build; absent while building, so a server
+    // that loads pages mid-build never trusts a previous build's mode.
+    const isBuildMarker = rel === CLIENT_BUILD_MARKER;
+    if (!isClientJs && !isStaleJsCompression && !isStaleMetafile && !isStalePreloads && !isBuildMarker) continue;
     if (rel === "client-manifest.json") continue;
     try { rmSync(join(OUT_DIR, rel), { force: true }); } catch {}
   }
@@ -468,6 +493,8 @@ if (import.meta.main) {
 
   const manifest = buildManifest(graph.routes);
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  // The dev bundle is untransformed (plugins: []), the production one is not.
+  await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");
   if (!isDev && result.metafile) {
     const preloads = buildPreloadManifest(result.metafile, manifest);
     await Bun.write(join(OUT_DIR, "client-preloads.json"), JSON.stringify(preloads, null, 2) + "\n");

@@ -19,6 +19,9 @@ export interface Session {
   waitingFor?: string;
   cwd?: string;
   lastPrompt?: string;
+  branch?: string;
+  /** Last activity, ISO timestamp. */
+  updatedAt?: string;
   /** "pty" when the session's process tree was launched from a terminal. */
   launchedBy?: "pty" | null;
 }

@@ -622,12 +622,49 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
   return out;
 }
 
+/**
+ * Short-TTL cache for the offline-transcript scan: it walks every project dir
+ * and reads each transcript's head, which costs ~1.4s with 1400+ sessions.
+ * Entries are keyed per state dir and dropped as soon as the projects dir's
+ * mtime changes (a project dir added/removed; transcripts inside a project
+ * dir do not touch it, so the TTL bounds their staleness). Errors are never
+ * cached.
+ */
+const OFFLINE_SCAN_TTL_MS = 1500;
+const offlineScanCache = new Map<string, { at: number; mtimeMs: number; sessions: SessionInfo[] }>();
+
+async function projectsMtimeMs(): Promise<number> {
+  try {
+    return (await stat(projectsDir())).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
+/** Drop every cached offline scan (tests / explicit invalidation). */
+export function clearOfflineSessionsCache(): void {
+  offlineScanCache.clear();
+}
+
+async function cachedOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
+  const key = projectsDir();
+  const mtimeMs = await projectsMtimeMs();
+  const cached = offlineScanCache.get(key);
+  const fresh = cached && Date.now() - cached.at < OFFLINE_SCAN_TTL_MS && cached.mtimeMs === mtimeMs;
+  // Scan with an empty `known` set: a session that is live now may be offline
+  // on the next call within the TTL, and must not vanish then.
+  const sessions = fresh ? cached.sessions : await readOfflineSessions(new Set());
+  if (!fresh) offlineScanCache.set(key, { at: Date.now(), mtimeMs, sessions });
+  // Copies: readSessions renames entries in place (applySessionNames).
+  return sessions.filter((s) => !known.has(s.sessionId)).map((s) => ({ ...s }));
+}
+
 /** All known sessions, newest activity first. */
 export async function readSessions(includeOffline: boolean): Promise<SessionInfo[]> {
   const sessions = await readSessionsLive();
   if (includeOffline) {
     const known = new Set(sessions.map((s) => s.sessionId));
-    sessions.push(...(await readOfflineSessions(known)));
+    sessions.push(...(await cachedOfflineSessions(known)));
   }
   // Online sessions: a derived pid-file name (e.g. "use-code-cli-53") is only a
   // fallback; Claude Code's own display title (custom-title / ai-title) is more

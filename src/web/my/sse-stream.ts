@@ -23,11 +23,33 @@ const INITIAL_RETRY_MS = 1_000;
 const RETRY_JITTER_MS = 250;
 const FRAME_END = /\r?\n\r?\n/;
 
+/**
+ * After `beforeunload` drops the stream, reopen it this long later in case the
+ * navigation never happened (cancelled, download link). A real navigation
+ * discards the page and this timer with it.
+ */
+const LEAVE_RESUME_MS = 3_000;
+
+type Listenable = {
+  addEventListener: (type: string, listener: (event: any) => void) => void;
+  removeEventListener: (type: string, listener: (event: any) => void) => void;
+};
+
+/** Page lifecycle sources; default to the browser globals, injectable in tests. */
+interface SseLifecycle {
+  doc?: (Listenable & { visibilityState?: string }) | null;
+  win?: Listenable | null;
+}
+
 /** Overrides for the reconnect backoff; tests use them to avoid real delays. */
 export interface SseRetryOptions {
   initialMs?: number;
   maxMs?: number;
   jitterMs?: number;
+  /** Page lifecycle hooks (tests only; defaults to document/window). */
+  lifecycle?: SseLifecycle;
+  /** Override for LEAVE_RESUME_MS (tests only). */
+  leaveResumeMs?: number;
 }
 
 const toError = (value: unknown): Error =>
@@ -46,6 +68,14 @@ function framePayload(frame: string): unknown | undefined {
 /**
  * Open a POST SSE stream. Returns a close function that aborts the in-flight
  * request and cancels any reconnect timer.
+ *
+ * Browsers allow only 6 HTTP/1.1 connections per origin, shared by every tab,
+ * and each live stream pins one. So the stream lets go of its socket when it
+ * is not needed, without reporting a disconnect:
+ *  - while the tab is hidden (reopened on visible; the server sends a full
+ *    snapshot on connect, so nothing is missed);
+ *  - as soon as the page starts leaving (`beforeunload`), so the next page's
+ *    HTML and its own stream do not queue behind this one.
  */
 export function connectSseStream(
   url: string,
@@ -62,9 +92,24 @@ export function connectSseStream(
   let retryDelay = initialRetryMs;
   const maxRetryMs = retry.maxMs ?? MAX_RETRY_MS;
   const jitterMs = retry.jitterMs ?? RETRY_JITTER_MS;
+  const leaveResumeMs = retry.leaveResumeMs ?? LEAVE_RESUME_MS;
+  const doc = retry.lifecycle
+    ? (retry.lifecycle.doc ?? null)
+    : typeof document !== "undefined"
+      ? document
+      : null;
+  const win = retry.lifecycle
+    ? (retry.lifecycle.win ?? null)
+    : typeof window !== "undefined"
+      ? window
+      : null;
+  const hidden = () => doc?.visibilityState === "hidden";
+  /** Socket released on purpose (hidden/leaving); not a failure. */
+  let paused = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scheduleReconnect = () => {
-    if (closed) return;
+    if (closed || paused) return;
     if (retryTimer) clearTimeout(retryTimer);
     const delay = retryDelay + Math.floor(Math.random() * jitterMs);
     retryTimer = setTimeout(connect, delay);
@@ -91,7 +136,7 @@ export function connectSseStream(
   };
 
   const connect = async () => {
-    if (closed) return;
+    if (closed || paused) return;
     controller = new AbortController();
     const signal = controller.signal;
 
@@ -158,11 +203,50 @@ export function connectSseStream(
     scheduleReconnect();
   };
 
-  void connect();
+  const pause = () => {
+    if (closed) return;
+    paused = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    // The aborted read returns quietly (signal.aborted): no onDisconnect.
+    controller?.abort();
+    controller = null;
+  };
+
+  const resume = () => {
+    if (leaveTimer) clearTimeout(leaveTimer);
+    leaveTimer = null;
+    if (closed || !paused || hidden()) return;
+    paused = false;
+    retryDelay = initialRetryMs;
+    void connect();
+  };
+
+  const onVisibility = () => (hidden() ? pause() : resume());
+  const onLeave = () => {
+    pause();
+    if (leaveTimer) clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(resume, leaveResumeMs);
+  };
+
+  doc?.addEventListener("visibilitychange", onVisibility);
+  win?.addEventListener("beforeunload", onLeave);
+  win?.addEventListener("pagehide", pause);
+  // Restored from the back/forward cache: reopen.
+  win?.addEventListener("pageshow", resume);
+
+  // A tab opened in the background waits until it is shown.
+  if (hidden()) paused = true;
+  else void connect();
 
   return () => {
     closed = true;
     if (retryTimer) clearTimeout(retryTimer);
+    if (leaveTimer) clearTimeout(leaveTimer);
+    doc?.removeEventListener("visibilitychange", onVisibility);
+    win?.removeEventListener("beforeunload", onLeave);
+    win?.removeEventListener("pagehide", pause);
+    win?.removeEventListener("pageshow", resume);
     controller?.abort();
   };
 }

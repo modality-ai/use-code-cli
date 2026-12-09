@@ -1,0 +1,231 @@
+import { useEffect, useMemo, useState } from "react";
+import { indicatorText } from "../../../../lib/waiting-text";
+import type { LiveSession } from "../../../../lib/live";
+
+/**
+ * Same-project session list for the chat page switcher.
+ *
+ * Membership = exact `cwd` equality with the current session, order = stable
+ * by name so chips never jump on SSE updates. The list arrives as peers
+ * multiplexed on the page's session stream (usePeerSessions).
+ */
+
+export type ProjectSession = LiveSession;
+export type LoadState = "loading" | "ready";
+export type SwitcherTab = "all" | "needs";
+
+/** Who "current" is: the page's session id when known, else its route name. */
+export interface CurrentRef {
+  sessionId?: string | null;
+  name?: string | null;
+}
+
+export const displayName = (s: ProjectSession): string =>
+  String(s?.name || s?.sessionId || "");
+
+/** Same link target as the sessions list (id first, name fallback). */
+export const sessionHref = (s: ProjectSession): string =>
+  "/my/session/" + encodeURIComponent(String(s?.sessionId || s?.name || ""));
+
+/**
+ * Middle-truncate a session name so its distinguishing suffix survives
+ * (default names are `<project>-<suffix>`): "use-code-cli-session-abc" ->
+ * "use-code…ion-abc". Names up to `max` characters are returned unchanged.
+ */
+export function middleTruncate(name: string, max = 18): string {
+  const s = String(name ?? "");
+  if (s.length <= max || max < 4) return s;
+  const keep = max - 3;
+  const head = Math.ceil(keep / 2);
+  const tail = Math.floor(keep / 2);
+  return s.slice(0, head) + "…" + s.slice(s.length - tail);
+}
+
+export const sessionKey = (s: ProjectSession, i = 0): string =>
+  String(s?.sessionId || s?.name || `#${i}`);
+
+/** Keep only sessions whose cwd is exactly the given project path. */
+export function sameProject(
+  list: ProjectSession[] | null | undefined,
+  cwd: string | null | undefined,
+): ProjectSession[] {
+  if (!cwd || !Array.isArray(list)) return [];
+  return list.filter((s) => !!s && typeof s.cwd === "string" && s.cwd === cwd);
+}
+
+/** Stable order: by name (locale), then by sessionId. Never by activity. */
+export function sortStable(list: ProjectSession[]): ProjectSession[] {
+  return [...list].sort((a, b) => {
+    const byName = displayName(a).localeCompare(displayName(b));
+    if (byName !== 0) return byName;
+    return String(a.sessionId || "").localeCompare(String(b.sessionId || ""));
+  });
+}
+
+export function isCurrent(s: ProjectSession, cur: CurrentRef): boolean {
+  if (!s) return false;
+  if (cur.sessionId) return s.sessionId === cur.sessionId;
+  const name = cur.name || "";
+  return !!name && (s.name === name || s.sessionId === name);
+}
+
+export function indexOfCurrent(list: ProjectSession[], cur: CurrentRef): number {
+  return list.findIndex((s) => isCurrent(s, cur));
+}
+
+/** True when there is at least one *other* session to switch to. */
+export function hasOthers(list: ProjectSession[], cur: CurrentRef): boolean {
+  const index = indexOfCurrent(list, cur);
+  return list.length - (index >= 0 ? 1 : 0) >= 1;
+}
+
+/**
+ * Prev/next targets, wrapping around the ends. Null pair when there is
+ * nothing else to switch to; when the current session is not in the list
+ * (ended/offline), prev = last and next = first.
+ */
+export function neighbors(
+  list: ProjectSession[],
+  cur: CurrentRef,
+): { index: number; prev: ProjectSession | null; next: ProjectSession | null } {
+  const index = indexOfCurrent(list, cur);
+  const n = list.length;
+  if (!hasOthers(list, cur)) return { index, prev: null, next: null };
+  if (index < 0) return { index, prev: list[n - 1] ?? null, next: list[0] ?? null };
+  return {
+    index,
+    prev: list[(index - 1 + n) % n] ?? null,
+    next: list[(index + 1) % n] ?? null,
+  };
+}
+
+/** "Needs you" = server-reported waiting (no unread/"New" dot). */
+export const needsYou = (s: ProjectSession): boolean => s?.status === "waiting";
+
+export function needsYouCount(list: ProjectSession[]): number {
+  return list.filter(needsYou).length;
+}
+
+/** One status word per state; colour is never the only signal. */
+export function statusWord(s: ProjectSession): string {
+  switch (s?.status) {
+    case "busy":
+      return "Running";
+    case "waiting":
+      return "Needs you";
+    case "idle":
+      return "Idle";
+    case "shell":
+      return "Shell";
+    default:
+      return s?.status || "-";
+  }
+}
+
+/** Full status for titles / accessible names, using the shared vocabulary. */
+export function statusDetail(s: ProjectSession): string {
+  return needsYou(s) ? `Needs you: ${indicatorText("waiting", s.waitingFor)}` : statusWord(s);
+}
+
+/**
+ * Compact relative time ("now", "5m", "3h", "2d"). Returns "" until `now` is
+ * known: it is only set after mount, so SSR markup never contains it.
+ */
+export function formatAgo(iso: string | undefined, now: number | null): string {
+  if (!iso || now == null) return "";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const s = Math.max(0, Math.floor((now - t) / 1000));
+  if (s < 45) return "now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${Math.max(1, m)}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
+function spokenAgo(ago: string): string {
+  if (!ago) return "";
+  return ago === "now" ? "active now" : `${ago} ago`;
+}
+
+/** Accessible name shared by chips and cards. */
+export function sessionLabel(s: ProjectSession, current: boolean, now: number | null): string {
+  const parts = [
+    `${displayName(s)} — ${s.hero || "no hero"}`,
+    statusDetail(s),
+  ];
+  const ago = spokenAgo(formatAgo(s.updatedAt, now));
+  if (ago) parts.push(ago);
+  if (current) parts.push("current session");
+  return parts.join(", ");
+}
+
+/** Tab + case-insensitive search over name, hero, branch, prompt. */
+export function filterSessions(
+  list: ProjectSession[],
+  tab: SwitcherTab,
+  query: string,
+): ProjectSession[] {
+  const q = String(query || "").trim().toLowerCase();
+  return list.filter((s) => {
+    if (tab === "needs" && !needsYou(s)) return false;
+    if (!q) return true;
+    return [s.name, s.sessionId, s.hero, s.branch, s.lastPrompt]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+interface ProjectSessions {
+  list: ProjectSession[];
+  state: LoadState;
+}
+
+/** The peer summaries the session stream multiplexes on the chat page. */
+export type PeerSummary = Pick<
+  LiveSession,
+  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "cwd" | "branch" | "lastPrompt"
+>;
+
+/**
+ * Same-project list fed by peers multiplexed on the page's existing session
+ * stream (no second connection). `peers` is undefined until the stream sends
+ * them, so the strip starts empty and fills in, exactly like a late list.
+ */
+export function usePeerSessions(
+  peers: PeerSummary[] | null | undefined,
+  cwd: string | null | undefined,
+): ProjectSessions {
+  const all = useMemo<ProjectSession[] | null>(() => (Array.isArray(peers) ? peers : null), [peers]);
+  const list = useMemo(() => sortStable(sameProject(all, cwd)), [all, cwd]);
+  const state: LoadState = all ? "ready" : "loading";
+  return { list, state };
+}
+
+/** Wall clock that is null during SSR/hydration, then ticks. */
+export function useNow(intervalMs = 30_000): number | null {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+/** matchMedia as state; false on the server and when unsupported. */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(query);
+    const update = () => setMatches(!!mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, [query]);
+  return matches;
+}

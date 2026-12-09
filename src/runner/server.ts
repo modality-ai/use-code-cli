@@ -6,8 +6,10 @@ import { staticHandler } from "./static";
 import { APP_NAME, REDIRECTS } from "../config/constants";
 import { isCsrfSafe, requireAuth } from "../lib/web/auth";
 import { initTunnel } from "../lib/tunnel";
+import { registerServerAutoLazy } from "./server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
+import AppShell from "../lib/web/app-shell";
 
 export function routeSegment(name: string): string {
   return /^\[(.*)\]$/.test(name) ? `:${name.slice(1, -1)}` : name;
@@ -20,6 +22,21 @@ export function relDirFromFilePath(filePath: string): string {
   const rest = filePath.slice(rootWeb.index + rootWeb[0].length);
   const lastSlash = rest.lastIndexOf("/");
   return lastSlash === -1 ? "" : rest.slice(0, lastSlash);
+}
+
+/** Client-side navigation asks for a page as JSON; browsers ask for HTML. */
+export function wantsPageJson(accept: string | undefined | null): boolean {
+  const value = String(accept || "").toLowerCase();
+  return value.includes("application/json") && !value.includes("text/html");
+}
+
+/** Path + search of a page request, minus the ajax cache-busting param. */
+export function pageLocation(href: string): string {
+  const url = new URL(href);
+  // Re-serializing rewrites the query's encoding (%20 -> +): only touch the
+  // query when there is a param to strip, so the key matches the browser's.
+  if (url.searchParams.has("--r")) url.searchParams.delete("--r");
+  return url.pathname + url.search;
 }
 
 export function pageTitle(route: string, params: Record<string, string> = {}): string {
@@ -147,12 +164,33 @@ export function createApp(): Hono {
       const loadData = typeof mod.loadData === "function" ? mod.loadData : async () => ({});
       const params = c.req.param() as Record<string, string>;
       const data = await loadData({ params, name: params.name, request: c.req.raw });
-      const pageEl = React.createElement(Page, data || {});
       const title = pageTitle(route, params);
       const relDir = relDirFromFilePath(filePath);
       const { scripts, preloads } = await clientAssetsFor(relDir);
+      const location = pageLocation(c.req.url);
+      // Client-side navigation (AppShell): the same props as JSON, no HTML.
+      if (wantsPageJson(c.req.header("Accept"))) {
+        c.header("Vary", "Accept");
+        c.header("Cache-Control", "no-store");
+        return c.json({
+          themePath: scripts.length ? relDir : null,
+          entry: scripts[0] ?? null,
+          // Server-only pages never serialize loadData to the browser; the
+          // shell falls back to a full load for them (themePath null).
+          props: scripts.length ? data || {} : null,
+          title,
+          currentLocation: location,
+        });
+      }
+      // Pages with a client bundle render inside AppShell, exactly the tree
+      // the browser hydrates (see HYDRATE_CLIENT_SOURCE in tools/build-client).
+      const pageEl = scripts.length
+        ? React.createElement(AppShell, { themePath: relDir, Component: Page, props: data || {}, location })
+        : React.createElement(Page, data || {});
       // Only routes with a graph entry need serialized boot props.
       let html = await renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
+      // HTML and JSON share the URL: keep caches from mixing them up.
+      c.header("Vary", "Accept");
       const tags = [
         ...preloads.map((url) => `<link rel="modulepreload" href="${Bun.escapeHTML(url)}">`),
         ...scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`),
@@ -186,6 +224,9 @@ export function start(options: StartOptions = {}): ReturnType<typeof Bun.serve> 
   const port = options.port ?? Number(process.env.PORT ?? 3000);
   const host = options.host ?? "127.0.0.1";
 
+  // SSR must see the same lazy/Suspense tree as the built client bundle, or
+  // hydration fails (React #418). No-op when serving the pre-transformed dist/.
+  registerServerAutoLazy();
   const app = createApp();
 
   const server = Bun.serve({

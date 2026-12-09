@@ -257,3 +257,109 @@ describe("connectSseStream", () => {
     expect(signal?.aborted).toBe(true);
   });
 });
+
+/** Minimal document/window stand-ins for the page-lifecycle hooks. */
+function fakeLifecycle(initial: "visible" | "hidden" = "visible") {
+  const doc = Object.assign(new EventTarget(), { visibilityState: initial as string });
+  const win = new EventTarget();
+  return {
+    lifecycle: { doc, win },
+    setVisibility(state: "visible" | "hidden") {
+      doc.visibilityState = state;
+      doc.dispatchEvent(new Event("visibilitychange"));
+    },
+    fire(type: string) {
+      win.dispatchEvent(new Event(type));
+    },
+  };
+}
+
+describe("connectSseStream page lifecycle (connection budget)", () => {
+  const trackSignals = () => {
+    const signals: AbortSignal[] = [];
+    globalThis.fetch = mock(async (_url: string, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      return nextStream().response;
+    }) as any;
+    return signals;
+  };
+
+  it("releases the socket while the tab is hidden and reopens on visible, without onDisconnect", async () => {
+    const signals = trackSignals();
+    const page = fakeLifecycle();
+    const disconnects: Error[] = [];
+    let opens = 0;
+    closes.push(
+      connectSseStream(
+        "/events",
+        { onMessage: () => {}, onOpen: () => opens++, onDisconnect: (e) => disconnects.push(e) },
+        { initialMs: 1, jitterMs: 0, lifecycle: page.lifecycle },
+      ),
+    );
+    await waitFor("open", () => opens === 1);
+
+    page.setVisibility("hidden");
+    expect(signals[0]?.aborted).toBe(true);
+    // No reconnect while hidden, even past the retry delay.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(signals).toHaveLength(1);
+
+    page.setVisibility("visible");
+    await waitFor("reopen", () => opens === 2);
+    expect(signals).toHaveLength(2);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(disconnects).toHaveLength(0);
+  });
+
+  it("does not connect a tab opened in the background until it is shown", async () => {
+    const signals = trackSignals();
+    const page = fakeLifecycle("hidden");
+    closes.push(connectSseStream("/events", { onMessage: () => {} }, { lifecycle: page.lifecycle }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(signals).toHaveLength(0);
+
+    page.setVisibility("visible");
+    await waitFor("connect on show", () => signals.length === 1);
+  });
+
+  it("drops the stream on beforeunload and reopens if the page stays", async () => {
+    const signals = trackSignals();
+    const page = fakeLifecycle();
+    closes.push(
+      connectSseStream("/events", { onMessage: () => {} }, { lifecycle: page.lifecycle, leaveResumeMs: 15 }),
+    );
+    await waitFor("connect", () => signals.length === 1);
+
+    page.fire("beforeunload");
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals).toHaveLength(1);
+    // Navigation cancelled: the page is still here, so the stream comes back.
+    await waitFor("resume after cancelled leave", () => signals.length === 2);
+  });
+
+  it("drops on pagehide and reopens on pageshow (back/forward cache)", async () => {
+    const signals = trackSignals();
+    const page = fakeLifecycle();
+    closes.push(connectSseStream("/events", { onMessage: () => {} }, { lifecycle: page.lifecycle }));
+    await waitFor("connect", () => signals.length === 1);
+
+    page.fire("pagehide");
+    expect(signals[0]?.aborted).toBe(true);
+    page.fire("pageshow");
+    await waitFor("reopen", () => signals.length === 2);
+  });
+
+  it("removes its listeners on close", async () => {
+    const signals = trackSignals();
+    const page = fakeLifecycle();
+    const close = connectSseStream("/events", { onMessage: () => {} }, { lifecycle: page.lifecycle });
+    await waitFor("connect", () => signals.length === 1);
+    close();
+
+    page.setVisibility("hidden");
+    page.setVisibility("visible");
+    page.fire("pageshow");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(signals).toHaveLength(1);
+  });
+});

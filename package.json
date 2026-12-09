@@ -16,8 +16,8 @@
   "git.addAICoAuthor": "off",
   "dependencies": {
     "@hono/bun": "^1.0.1",
-    "@simplewebauthn/browser": "^14.0.0",
-    "@simplewebauthn/server": "^14.1.0",
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.0",
     "@tailwindcss/typography": "^0.5.20",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/headless": "^6.0.0",
@@ -25,13 +25,14 @@
     "diff": "^9.0.0",
     "modality-cli-kit": "^0.20.3",
     "modality-mcp-kit": "^2.1.0",
+    "organism-react-ajax": "^0.18.0",
     "reshow-flux-base": "^1.2.2",
     "reshow-unit": "^0.19.8",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@modality-counter/core": "^2.10.10",
+    "@modality-counter/core": "^2.11.1",
     "@tailwindcss/cli": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

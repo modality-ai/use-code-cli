@@ -623,3 +623,72 @@ describe("resolveOfflineSession", () => {
     }
   });
 });
+
+describe("readSessions offline-scan cache", () => {
+  it("reuses the offline scan on a repeat call and drops it when projects/ mtime changes", async () => {
+    const { mkdir, writeFile, rm, utimes } = await import("node:fs/promises");
+    const { randomUUID } = await import("node:crypto");
+    const { join } = await import("node:path");
+    const { readSessions, clearOfflineSessionsCache } = await import("../sessions");
+
+    clearOfflineSessionsCache();
+    const sessionId = randomUUID();
+    const projectDir = join(projectsDir(), "cache-test-project");
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(projectDir, `${sessionId}.jsonl`),
+      JSON.stringify({ type: "user", message: { role: "user", content: "hi" }, cwd: "/cache/test" }) + "\n",
+      "utf8",
+    );
+
+    try {
+      const first = await readSessions(true);
+      expect(first.some((s) => s.sessionId === sessionId)).toBe(true);
+
+      // A transcript added behind the cache's back is invisible until the TTL
+      // expires or projects/ mtime changes.
+      const lateId = randomUUID();
+      await writeFile(join(projectDir, `${lateId}.jsonl`), "{}\n", "utf8");
+      const cached = await readSessions(true);
+      expect(cached.some((s) => s.sessionId === lateId)).toBe(false);
+
+      // Bump projects/ mtime: the next read rescans and sees the new file.
+      const future = new Date(Date.now() + 60_000);
+      await utimes(projectsDir(), future, future);
+      const fresh = await readSessions(true);
+      expect(fresh.some((s) => s.sessionId === lateId)).toBe(true);
+    } finally {
+      clearOfflineSessionsCache();
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("still lists a session that was live when the cache was filled and is offline now", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const { randomUUID } = await import("node:crypto");
+    const { join } = await import("node:path");
+    const { readSessions, clearOfflineSessionsCache } = await import("../sessions");
+
+    clearOfflineSessionsCache();
+    const sessionId = randomUUID();
+    const projectDir = join(projectsDir(), "cache-live-to-offline");
+    const pidFile = join(sessionsDir(), `${process.pid}.json`);
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(sessionsDir(), { recursive: true });
+    await writeFile(join(projectDir, `${sessionId}.jsonl`), "{}\n", "utf8");
+    await writeFile(pidFile, JSON.stringify({ pid: process.pid, sessionId, cwd: "/cache/live" }), "utf8");
+
+    try {
+      const live = await readSessions(true);
+      expect(live.filter((s) => s.sessionId === sessionId).map((s) => s.online)).toEqual([true]);
+
+      await rm(pidFile, { force: true });
+      const later = await readSessions(true);
+      expect(later.filter((s) => s.sessionId === sessionId).map((s) => s.online)).toEqual([false]);
+    } finally {
+      clearOfflineSessionsCache();
+      await rm(pidFile, { force: true });
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+});

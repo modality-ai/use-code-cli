@@ -7,12 +7,9 @@ import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/pty-launch";
 
-/**
- * When a name is ambiguous (multiple sessions share it), pick the best candidate
- * instead of failing. Prefer live sessions, then "busy"/"waiting"/"active" over
- * "shell", then the most recently updated. Returns a unique target (sessionId or pid)
- * that the `session` command can resolve unambiguously, or null if none.
- */
+/** A canonical 8-4-4-4-12 hex id: session ids have this shape, pids and names never do. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Pick the best candidate from a list of sessions (pure). */
 export function pickBestSession<T extends { online?: boolean; status?: string; updatedAt?: number }>(matches: T[]): T | null {
   if (matches.length === 0) return null;
@@ -84,6 +81,12 @@ export function findToolById(entries: any[], toolId: string): { input?: any; res
   return undefined;
 }
 
+/**
+ * When a name is ambiguous (multiple sessions share it), pick the best candidate
+ * instead of failing. Prefer live sessions, then "busy"/"waiting"/"active" over
+ * "shell", then the most recently updated. Returns a unique target (sessionId or pid)
+ * that the `session` command can resolve unambiguously, or null if none.
+ */
 export async function resolveSessionTarget(
   name: string,
   readSessionsFn: (includeOffline: boolean) => Promise<any[]> = readSessions,
@@ -218,6 +221,10 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
           },
         };
       }
+      // A UUID that has no transcript on disk can never match a session: the
+      // full offline scan would only cost ~1.4s before failing. Non-UUID names
+      // still get the scan (they may match an offline session by name).
+      if (UUID_RE.test(name)) return { success: false, error: "session not found" };
       all = await libs.readSessions(true);
       matches = libs.findSessionsFuzzy(all, name);
     }

@@ -30,3 +30,69 @@ describe("cleanSession", () => {
     expect(out.cwd).toBe("/tmp");
   });
 });
+describe("fetchSessions shared cache", () => {
+  it("two concurrent consumers share one listing", async () => {
+    const { clearSessionsCache, fetchSessions } = await import("../live");
+    const scripts = await import("../../scripts/index");
+    const { spyOn } = await import("bun:test");
+    clearSessionsCache();
+    let calls = 0;
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async () => {
+      calls++;
+      return { success: true, data: [{ name: "a", sessionId: "s1" }] } as any;
+    });
+    try {
+      const [x, y] = await Promise.all([fetchSessions(), fetchSessions()]);
+      expect(calls).toBe(1);
+      expect(x[0]?.name).toBe("a");
+      expect(y[0]?.name).toBe("a");
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
+  });
+
+  it("refetches after the TTL expires", async () => {
+    const { clearSessionsCache, fetchSessions } = await import("../live");
+    const scripts = await import("../../scripts/index");
+    const { spyOn } = await import("bun:test");
+    clearSessionsCache();
+    let calls = 0;
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async () => {
+      calls++;
+      return { success: true, data: [] } as any;
+    });
+    try {
+      await fetchSessions();
+      await fetchSessions();
+      expect(calls).toBe(1);
+      await new Promise((r) => setTimeout(r, 1100));
+      await fetchSessions();
+      expect(calls).toBe(2);
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
+  });
+
+  it("does not cache errors", async () => {
+    const { clearSessionsCache, fetchSessions } = await import("../live");
+    const scripts = await import("../../scripts/index");
+    const { spyOn } = await import("bun:test");
+    clearSessionsCache();
+    let calls = 0;
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async () => {
+      calls++;
+      if (calls === 1) throw new Error("boom");
+      return { success: true, data: [] } as any;
+    });
+    try {
+      await expect(fetchSessions()).rejects.toThrow("boom");
+      await fetchSessions();
+      expect(calls).toBe(2);
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
+  });
+});

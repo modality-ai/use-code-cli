@@ -1,11 +1,43 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { SESSION_EVENTS_POLL_INTERVAL_MS } from "../../../../../config/constants";
+import { SESSION_EVENTS_POLL_INTERVAL_MS, SESSION_PEERS_TTL_MS } from "../../../../../config/constants";
 import { sseResponse } from "../../../../../lib/sse";
 import { type TranscriptEntry } from "../../../../../lib/transcript";
 import { readTranscriptTail, type TranscriptTailState } from "../../../../../lib/transcript-tail";
 import { aiTool } from "../../../../../scripts/index";
+import { fetchSessions } from "../../../../../lib/live";
 import { fetchSessionData, fetchSessionStatus, resolveSessionTarget, stripToolResults, stripThinking, type SessionData } from "../../../session/[name]/session-data";
+import type { PeerSummary } from "../../../session/[name]/project-sessions";
+
+/**
+ * Same-project session summaries for the chat page's switcher strip, so the
+ * page needs only ONE long-lived stream (this one) instead of also opening
+ * /my/api/sessions/events. Summaries only: no transcripts, no entries.
+ * Membership is exact cwd equality, matching sameProject() on the client.
+ */
+export async function projectPeers(cwd: string | null | undefined): Promise<PeerSummary[]> {
+  if (!cwd) return [];
+  let list: Awaited<ReturnType<typeof fetchSessions>>;
+  try {
+    list = await fetchSessions();
+  } catch {
+    // The strip degrades to empty rather than failing the stream.
+    return [];
+  }
+  return list
+    .filter((s) => s.cwd === cwd)
+    .map((s): PeerSummary => ({
+      sessionId: s.sessionId,
+      name: s.name,
+      status: s.status,
+      waitingFor: s.waitingFor,
+      hero: s.hero,
+      updatedAt: s.updatedAt,
+      cwd: s.cwd,
+      branch: s.branch,
+      lastPrompt: s.lastPrompt,
+    }));
+}
 
 const TOOL_MARKER = /"type"\s*:\s*"(?:tool_use|tool_result)"/;
 const THINK_CLOSE_MARKER = /<\/think/;
@@ -43,10 +75,14 @@ function appendedNeedsResync(path: string, state: TranscriptTailState): boolean 
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const name = url.searchParams.get("name") || "";
+  // Opt-in: multiplexed same-project peers for the switcher strip.
+  const wantPeers = url.searchParams.get("peers") === "1";
   if (!name) {
     return Response.json({ success: false, error: "missing name" }, { status: 400 });
   }
 
+  // Resolve once: the same target feeds the `session` command and the status
+  // snapshot, so a reconnect does not read the session list three times.
   const target = (await resolveSessionTarget(name)) ?? name;
   const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
@@ -68,7 +104,7 @@ export async function GET(request: Request): Promise<Response> {
   // runs GET again, so it always gets fresh session data.
   let statusResult: SessionData;
   try {
-    statusResult = await fetchSessionData(name, { includeEntries: false });
+    statusResult = await fetchSessionData(target, { includeEntries: false });
   } catch (error) {
     // A failed status read must not prevent the SSE stream from opening.
     statusResult = {
@@ -84,6 +120,23 @@ export async function GET(request: Request): Promise<Response> {
 
   let tailState: TranscriptTailState | undefined;
   let fullEntries: TranscriptEntry[] = [];
+
+  // Peers are throttled to SESSION_PEERS_TTL_MS, independently of the poll.
+  // The last known list is re-sent on each push so the strip never goes blank.
+  let lastPeers: PeerSummary[] | undefined;
+  let lastPeersAt = 0;
+  let lastPeersCwd: string | null = null;
+  const peersFor = async (cwd: string | null | undefined): Promise<PeerSummary[] | undefined> => {
+    if (!wantPeers) return undefined;
+    const now = Date.now();
+    const fresh = lastPeers !== undefined && now - lastPeersAt < SESSION_PEERS_TTL_MS;
+    // A project change must not show another project's chips.
+    if (fresh && lastPeersCwd === (cwd ?? null)) return lastPeers;
+    lastPeers = await projectPeers(cwd);
+    lastPeersAt = now;
+    lastPeersCwd = cwd ?? null;
+    return lastPeers;
+  };
 
   // Fingerprint from the last completed payload build. Left unprimed until then
   // so unchanged() cannot suppress the full snapshot pushed on connect.
@@ -108,6 +161,10 @@ export async function GET(request: Request): Promise<Response> {
     unchanged: (source?: string) => {
       // Poll must refresh status even when the transcript is byte-identical.
       if (source === "poll") return false;
+      // Peers can change without our transcript changing (a sibling goes
+      // idle): force a push when the peers list is due for a refresh. While it
+      // is fresh, transcript bytes alone decide, exactly as before.
+      if (wantPeers && Date.now() - lastPeersAt >= SESSION_PEERS_TTL_MS) return false;
       const current = transcriptStat();
       if (!current || !cachedStat) return false;
       return current.size === cachedStat.size && current.mtimeMs === cachedStat.mtimeMs;
@@ -169,6 +226,7 @@ export async function GET(request: Request): Promise<Response> {
         cachedStat = transcriptStat();
       } catch {}
       pushed = true;
+      const peers = await peersFor(currentStatus.data?.cwd);
       return {
         success: currentStatus.success,
         error: currentStatus.error,
@@ -183,6 +241,7 @@ export async function GET(request: Request): Promise<Response> {
           status: currentStatus.data?.status ?? null,
           waitingFor: currentStatus.data?.waitingFor ?? null,
           hero: currentStatus.data?.hero ?? null,
+          ...(peers ? { peers } : {}),
         },
       };
     },

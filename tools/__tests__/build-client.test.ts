@@ -38,6 +38,7 @@ const hydrateTestDir = mkdtempSync(join(process.cwd(), ".tmp-hydrate-test-"));
 const hydrateTestPath = join(hydrateTestDir, "hydrate.ts");
 writeFileSync(hydrateTestPath, resolveHydrateClientSource(process.cwd()));
 const { hydrateClient } = await import(hydrateTestPath);
+const { default: AppShell } = await import(resolve(process.cwd(), "src/lib/web/app-shell.tsx"));
 
 afterAll(() => {
   clearAllMocks();
@@ -256,7 +257,7 @@ describe("live build path", () => {
     expect(wrapper).toContain(`import { hydrateClient } from "/tmp/staging/${HYDRATE_CLIENT_REL}";`);
     expect(wrapper).toContain('document.getElementById("__CLIENT_PROPS__")');
     expect(wrapper).toContain("JSON.parse");
-    expect(wrapper).toContain("hydrateClient(RootEntry, __client_props__)");
+    expect(wrapper).toContain(`hydrateClient(RootEntry, __client_props__, ${JSON.stringify(plan[0]!.routeDir)})`);
     expect(wrapper).toContain("autoHydrate !== false");
   });
 
@@ -312,19 +313,21 @@ describe("hydrateClient (generated)", () => {
     expect(typeof hydrateClient).toBe("function");
   });
 
-  test("forwards props into the element passed to hydrateRoot", () => {
+  test("hydrates the page inside AppShell with its props and route key", () => {
     const root = { id: "root" };
     setDocument(root);
     const Component = () => null;
     const props = { name: "demo", boundaries: [{ compact: true }] };
 
-    hydrateClient(Component, props);
+    hydrateClient(Component, props, "my/session/[name]");
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
     const [gotRoot, element] = hydrateRoot.mock.calls[0]! as [unknown, any];
     expect(gotRoot).toBe(root);
-    expect(element.type).toBe(Component);
-    expect(element.props).toEqual(props);
+    expect(element.type).toBe(AppShell);
+    expect(element.props.Component).toBe(Component);
+    expect(element.props.props).toEqual(props);
+    expect(element.props.themePath).toBe("my/session/[name]");
   });
 
   test("keeps prop-less calls working", () => {
@@ -334,7 +337,8 @@ describe("hydrateClient (generated)", () => {
     hydrateClient(() => null);
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
-    expect(hydrateRoot.mock.calls[0]![1].props).toEqual({});
+    expect(hydrateRoot.mock.calls[0]![1].props.props).toBeUndefined();
+    expect(hydrateRoot.mock.calls[0]![1].props.themePath).toBe("");
   });
 
   test("does nothing (no throw) when document is undefined", () => {
@@ -358,7 +362,7 @@ describe("hydrateClient (generated)", () => {
     hydrateClient(Component, { name: "second" });
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
-    expect(hydrateRoot.mock.calls[0]![1].props).toEqual({ name: "first" });
+    expect(hydrateRoot.mock.calls[0]![1].props.props).toEqual({ name: "first" });
   });
 
   test("hydrates a replacement root element", () => {

@@ -1,0 +1,155 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { cleanup } from "@testing-library/react";
+import React, { useEffect } from "react";
+import { act, render } from "reshow-unit";
+import AppShell, { isShellPath, navigateTo } from "../app-shell";
+
+const ORIGIN = "http://localhost:3000";
+const tmp = mkdtempSync(join(process.cwd(), ".tmp-app-shell-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+let mounts: string[] = [];
+function Item({ id }: { id: string }) {
+  useEffect(() => {
+    mounts.push(id);
+  }, []);
+  return <p data-item={id}>item {id}</p>;
+}
+
+type PageJson = Record<string, unknown>;
+let pages: Record<string, PageJson | { status: number }> = {};
+let requests: Array<{ url: string; accept: string | null }> = [];
+let originalFetch: typeof fetch;
+let reloads = 0;
+
+const win = () => (globalThis as any).window;
+
+beforeEach(() => {
+  if (!win()) {
+    render(<div />);
+    cleanup();
+  }
+  win().happyDOM.setURL(ORIGIN + "/my/items/1");
+  mounts = [];
+  pages = {};
+  requests = [];
+  reloads = 0;
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    const u = new URL(String(url), ORIGIN);
+    requests.push({ url: u.pathname + u.search, accept: new Headers(init?.headers).get("Accept") });
+    const page = pages[u.pathname];
+    const status = page && "status" in page ? (page.status as number) : page ? 200 : 404;
+    return new Response(page && !("status" in page) ? JSON.stringify(page) : "{}", { status });
+  }) as unknown as typeof fetch;
+  win().location.reload = () => {
+    reloads++;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  win().happyDOM.setURL("about:blank");
+});
+
+const clickLink = async (href: string, init: MouseEventInit = {}) => {
+  const a = document.createElement("a");
+  a.href = href;
+  document.body.appendChild(a);
+  const event = new (win().MouseEvent)("click", { bubbles: true, cancelable: true, button: 0, ...init });
+  await act(() => {
+    a.dispatchEvent(event);
+  }, 30);
+  a.remove();
+  return event;
+};
+
+const mountShell = async () => {
+  const utils = render(
+    <AppShell themePath="my/items/[id]" Component={Item} props={{ id: "1" }} location="/my/items/1" />,
+  );
+  await act(() => {}, 10);
+  return utils;
+};
+
+describe("isShellPath", () => {
+  it("covers app pages but not API routes or other areas", () => {
+    expect(isShellPath("/my/sessions")).toBe(true);
+    expect(isShellPath("/my/session/abc")).toBe(true);
+    expect(isShellPath("/my/api/sessions")).toBe(false);
+    expect(isShellPath("/login")).toBe(false);
+    expect(isShellPath("/")).toBe(false);
+  });
+});
+
+describe("AppShell", () => {
+  it("renders the initial page with its props", async () => {
+    const { container } = await mountShell();
+    expect(container.querySelector("[data-item]")?.getAttribute("data-item")).toBe("1");
+  });
+
+  it("swaps a same-route page in place on a link click: JSON fetch, pushState, title, remount", async () => {
+    pages["/my/items/2"] = {
+      themePath: "my/items/[id]",
+      entry: null,
+      props: { id: "2" },
+      title: "my/items/2",
+      currentLocation: "/my/items/2",
+    };
+    const { container } = await mountShell();
+    const event = await clickLink("/my/items/2");
+    expect(event.defaultPrevented).toBe(true);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url.startsWith("/my/items/2")).toBe(true);
+    expect(requests[0]!.accept).toBe("application/json");
+    expect(win().location.pathname).toBe("/my/items/2");
+    expect(document.title).toBe("my/items/2");
+    expect(container.querySelector("[data-item]")?.getAttribute("data-item")).toBe("2");
+    expect(mounts).toEqual(["1", "2"]);
+    expect(reloads).toBe(0);
+  });
+
+  it("loads another route's bundle on first visit, then renders it", async () => {
+    const entry = join(tmp, "other-route.tsx");
+    writeFileSync(
+      entry,
+      `import React from "react";\nexport default function Other({ msg }: { msg: string }) { return <h2 data-other="">{msg}</h2>; }\n`,
+    );
+    pages["/my/other"] = { themePath: "my/other", entry, props: { msg: "hello" }, title: "my/other", currentLocation: "/my/other" };
+    const { container } = await mountShell();
+    await clickLink("/my/other");
+    await act(() => {}, 100);
+    expect(container.querySelector("[data-other]")?.textContent).toBe("hello");
+    expect(container.querySelector("[data-item]")).toBeNull();
+  });
+
+  it("falls back to a full load when the page cannot be rendered client-side", async () => {
+    pages["/my/static"] = { themePath: null, entry: null, props: {}, title: "my/static" };
+    pages["/my/broken"] = { status: 500 };
+    await mountShell();
+    await clickLink("/my/static");
+    expect(reloads).toBe(1);
+    await clickLink("/my/broken");
+    expect(reloads).toBe(2);
+  });
+
+  it("leaves modified clicks and non-app links to the browser", async () => {
+    await mountShell();
+    const meta = await clickLink("/my/items/2", { metaKey: true });
+    const api = await clickLink("/my/api/sessions");
+    api.preventDefault();
+    expect(meta.defaultPrevented).toBe(false);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("navigateTo goes through the mounted shell", async () => {
+    pages["/my/items/3"] = { themePath: "my/items/[id]", props: { id: "3" }, title: "my/items/3", currentLocation: "/my/items/3" };
+    const { container } = await mountShell();
+    await act(() => navigateTo("/my/items/3"), 30);
+    expect(container.querySelector("[data-item]")?.getAttribute("data-item")).toBe("3");
+    expect(win().location.pathname).toBe("/my/items/3");
+  });
+});
