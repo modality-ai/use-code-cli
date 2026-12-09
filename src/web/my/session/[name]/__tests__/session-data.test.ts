@@ -9,7 +9,10 @@ import { sessionStatusRank } from "../../../../../lib/status";
 const actual = await import("../../../../../lib/sessions");
 
 let listed: any[] = [];
+/** Returned only by readSessions(true): sessions absent from the live list. */
+let offlineListed: any[] = [];
 let offlinePath: string | null = null;
+let listedTranscript: string | undefined;
 let metaHero: string | undefined = "SARAH";
 let metaThrows = false;
 const metaCalls: { cwd: string; sessionId: string }[] = [];
@@ -18,11 +21,12 @@ const resetSessions = await bunMockModule(
   "../../../../../lib/sessions",
   () => ({
     ...actual,
-    readSessions: async () => listed,
+    readSessions: async (includeOffline?: boolean) => (includeOffline ? [...listed, ...offlineListed] : listed),
     readSessionsLive: async () => listed,
     findSessionsFuzzy: (all: any[], name: string) =>
       all.filter((s) => s.name === name),
     findOfflineTranscriptPath: async () => offlinePath,
+    transcriptPath: async () => listedTranscript,
     readTranscriptMeta: async (s: { cwd: string; sessionId: string }) => {
       metaCalls.push(s);
       if (metaThrows) throw new Error("meta read failed");
@@ -36,10 +40,13 @@ const {
   pickBestSession,
   stripToolResults,
   stripThinking,
+  stripRedundantText,
   findToolById,
   fetchThinking,
   fetchSessionData,
   fetchSessionStatus,
+  readBrowserEntries,
+  SSR_TAIL_ENTRIES,
 } = await import("../session-data");
 
 const tmpDir = mkdtempSync(join(tmpdir(), "session-data-hero-"));
@@ -54,6 +61,7 @@ beforeEach(() => {
   metaHero = "SARAH";
   metaThrows = false;
   offlinePath = null;
+  listedTranscript = undefined;
 });
 
 describe("sessionStatusRank", () => {
@@ -466,5 +474,130 @@ describe("stale UUID fast-fail", () => {
     expect(r.success).toBe(true);
     expect(r.data?.status).toBe("offline");
     offlinePath = null;
+  });
+});
+
+describe("stripRedundantText", () => {
+  it("drops text only where html carries the body, keeping it on user entries", () => {
+    const entries: any[] = [
+      { role: "assistant", text: "**a**", html: "<p><strong>a</strong></p>" },
+      { role: "assistant", text: "plain only" },
+      { role: "user", text: "hi", html: "<p>hi</p>" },
+      { role: "system", text: "recap", html: "<p>recap</p>" },
+      { role: "assistant", text: "empty html", html: "" },
+    ];
+    stripRedundantText(entries);
+    expect(entries).toEqual([
+      { role: "assistant", html: "<p><strong>a</strong></p>" },
+      { role: "assistant", text: "plain only" },
+      { role: "user", text: "hi", html: "<p>hi</p>" },
+      { role: "system", html: "<p>recap</p>" },
+      { role: "assistant", text: "empty html", html: "" },
+    ]);
+  });
+});
+
+describe("SSR transcript tail", () => {
+  /** n user lines, then one assistant line with thinking + html-able text. */
+  const writeTranscript = (file: string, n: number) => {
+    const lines = Array.from({ length: n }, (_, i) =>
+      JSON.stringify({ type: "user", message: { content: `msg-${i}` } }),
+    );
+    lines.push(
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "thinking", thinking: "secret plan" }, { type: "text", text: "**done**" }] },
+      }),
+    );
+    writeFileSync(join(tmpDir, file), lines.join("\n") + "\n");
+    return join(tmpDir, file);
+  };
+
+  it("SSR_TAIL_ENTRIES is 50", () => {
+    expect(SSR_TAIL_ENTRIES).toBe(50);
+  });
+
+  it("readBrowserEntries keeps the newest N, stripped like the API", () => {
+    const path = writeTranscript("tail.jsonl", 80);
+    const all = readBrowserEntries(path);
+    const tail = readBrowserEntries(path, 50);
+    expect(tail).toHaveLength(50);
+    // Same entries (ids and content) as the last 50 of the full read.
+    expect(tail.map((e: any) => e.id)).toEqual(all.slice(-50).map((e: any) => e.id));
+    expect(tail.at(-2).text).toBe("msg-79");
+    const last = tail.at(-1);
+    expect(last.role).toBe("assistant");
+    expect("thinking" in last).toBe(false);
+    // stripThinking ran (it is what adds hasThinking), stripRedundantText dropped
+    // the text the html already carries.
+    expect("hasThinking" in last).toBe(true);
+    expect(last.html).toContain("<strong>done</strong>");
+    expect("text" in last).toBe(false);
+    expect(readBrowserEntries(path, 0)).toEqual([]);
+  });
+
+  it("status-only path returns the tail when tailEntries is set", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    listedTranscript = writeTranscript("listed.jsonl", 70);
+    const r = await fetchSessionData("alpha", { includeEntries: false, tailEntries: 50 });
+    expect(r.success).toBe(true);
+    expect(r.data?.entries).toHaveLength(50);
+    expect(r.data?.entries?.at(-2).text).toBe("msg-69");
+    expect(r.data?.hero).toBe("SARAH");
+  });
+
+  it("status-only path without tailEntries still ships no entries", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    listedTranscript = writeTranscript("listed2.jsonl", 70);
+    const r = await fetchSessionData("alpha", { includeEntries: false });
+    expect(r.data?.entries).toEqual([]);
+  });
+
+  it("offline-by-id path returns the tail from the offline transcript", async () => {
+    listed = [];
+    offlinePath = writeTranscript("offline-tail.jsonl", 5);
+    const r = await fetchSessionData("alpha", { includeEntries: false, tailEntries: 50 });
+    expect(r.data?.status).toBe("offline");
+    expect(r.data?.entries).toHaveLength(6);
+  });
+
+  it("an unreadable transcript degrades to no entries, never a failed page", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    listedTranscript = join(tmpDir, "missing.jsonl");
+    const r = await fetchSessionData("alpha", { includeEntries: false, tailEntries: 50 });
+    expect(r.success).toBe(true);
+    expect(r.data?.entries).toEqual([]);
+  });
+});
+
+describe("projectSize (switcher strip reservation)", () => {
+  it("counts live sessions sharing the cwd, only when asked", async () => {
+    listed = [
+      { name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 },
+      { name: "beta", sessionId: "s2", cwd: "/work/alpha", online: true, status: "busy", updatedAt: 2 },
+      { name: "gamma", sessionId: "s3", cwd: "/work/other", online: true, status: "idle", updatedAt: 3 },
+    ];
+    const r = await fetchSessionData("alpha", { includeEntries: false, projectSize: true });
+    expect(r.data?.projectSize).toBe(2);
+    const plain = await fetchSessionData("alpha", { includeEntries: false });
+    expect(plain.data && "projectSize" in plain.data).toBe(false);
+  });
+
+  it("a single-session project reports 1 (the page then reserves nothing)", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    const r = await fetchSessionData("alpha", { includeEntries: false, projectSize: true });
+    expect(r.data?.projectSize).toBe(1);
+  });
+
+  it("an offline session counts itself beside its live peers", async () => {
+    listed = [{ name: "beta", sessionId: "s2", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 2 }];
+    offlineListed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: false, status: "offline", updatedAt: 1 }];
+    try {
+      const r = await fetchSessionData("alpha", { includeEntries: false, projectSize: true });
+      expect(r.data?.online).toBe(false);
+      expect(r.data?.projectSize).toBe(2);
+    } finally {
+      offlineListed = [];
+    }
   });
 });

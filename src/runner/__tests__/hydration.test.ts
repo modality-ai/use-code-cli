@@ -74,6 +74,8 @@ const SESSION_PROPS = {
       sessionId: "id-alpha",
       cwd: "/repo/x",
       hero: "PETER",
+      // SSR reserves the switcher strip with a placeholder row (no pop-in).
+      projectSize: 3,
     },
   },
 };
@@ -98,6 +100,8 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   it("/my/session/<id>: server HTML hydrates with no mismatch", () => {
     // The lazy ChatInput boundary is present in the server HTML too.
     expect(session.html).toContain("<!--$-->");
+    // The strip placeholder is in the first HTML and hydrates cleanly too.
+    expect(session.html).toContain("data-switcher-placeholder");
     expect([session.errors, session.settled]).toEqual([[], true]);
     // Zero would mean the fixture's lazy-import regex no longer matches
     // tools/auto-lazy output: nothing preloaded, so "settled" could fire while

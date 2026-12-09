@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../../lib/cli-core";
@@ -24,7 +24,7 @@ function setup() {
   });
 
   /** Register a live session, backed by a `sleep` so it counts as online. */
-  function addSession(name: string, status: string, waitingFor?: string) {
+  function addSession(name: string, status: string, waitingFor?: string, updatedAt = Date.now()) {
     const proc = Bun.spawn(["sleep", "30"]);
     sleeps.push(proc);
     const sessionId = `session-${proc.pid}`;
@@ -38,7 +38,7 @@ function setup() {
         status,
         ...(waitingFor !== undefined ? { waitingFor } : {}),
         startedAt: Date.now() - 60_000,
-        updatedAt: Date.now(),
+        updatedAt,
       }),
     );
     return { sessionId, pid: proc.pid };
@@ -77,7 +77,17 @@ function setup() {
     }
   }
 
-  return { addSession, run };
+  /** An offline session: a named transcript whose mtime is its updatedAt. */
+  function addOffline(name: string, sessionId: string, updatedAt: number) {
+    const dir = join(home, ".claude", "projects", "-w-project");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${sessionId}.jsonl`);
+    writeFileSync(path, `${JSON.stringify({ type: "custom-title", customTitle: name })}\n`);
+    utimesSync(path, updatedAt / 1000, updatedAt / 1000);
+    return { sessionId, path };
+  }
+
+  return { addSession, addOffline, run };
 }
 
 describe("session command", () => {
@@ -169,5 +179,119 @@ describe("session command", () => {
     const forced = await h.run("session", "po-", "--delete-all", "--force");
     expect(forced.code).toBe(0);
     expect(forced.out).toContain(`Deleted po-alpha (${a.sessionId})`);
+  });
+
+  describe("--only-latest", () => {
+    const HOUR = 3_600_000;
+
+    it("alone keeps the newest of three offline matches and deletes the two older", async () => {
+      const h = setup();
+      const old = h.addOffline("po-x-1", "aaaa-1", Date.now() - 3 * HOUR);
+      const mid = h.addOffline("po-x-2", "aaaa-2", Date.now() - 2 * HOUR);
+      const newest = h.addOffline("po-x-3", "aaaa-3", Date.now() - HOUR);
+
+      const res = await h.run("session", "po-x", "--only-latest");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Kept latest: po-x-3 (${newest.sessionId}, updated `);
+      expect(res.out).toContain(`Deleted po-x-1 (${old.sessionId})`);
+      expect(res.out).toContain(`Deleted po-x-2 (${mid.sessionId})`);
+      expect([existsSync(old.path), existsSync(mid.path), existsSync(newest.path)]).toEqual([false, false, true]);
+    });
+
+    it("keeps an online newest session and deletes older offline ones without --force", async () => {
+      const h = setup();
+      const old = h.addOffline("po-x-old", "bbbb-1", Date.now() - 2 * HOUR);
+      const live = h.addSession("po-x-live", "idle");
+
+      const res = await h.run("session", "po-x", "--only-latest");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Kept latest: po-x-live (${live.sessionId}`);
+      expect(res.out).toContain(`Deleted po-x-old (${old.sessionId})`);
+      expect(res.out).not.toContain("skipped");
+      expect(existsSync(old.path)).toBe(false);
+    });
+
+    it("still skips an older online session without --force and reports it", async () => {
+      const h = setup();
+      const live = h.addSession("po-x-live", "idle", undefined, Date.now() - 2 * HOUR);
+      const newest = h.addOffline("po-x-new", "cccc-1", Date.now() - HOUR);
+
+      const res = await h.run("session", "po-x", "--only-latest");
+
+      expect(res.code).toBe(1);
+      expect(res.out).toContain(`Kept latest: po-x-new (${newest.sessionId}`);
+      expect(res.out).toContain("still active and skipped");
+      expect(res.out).toContain(`po-x-live — still active (pid ${live.pid})`);
+      expect(existsSync(newest.path)).toBe(true);
+    });
+
+    it("breaks an updatedAt tie on the larger sessionId", async () => {
+      const h = setup();
+      const at = Date.now() - HOUR;
+      const a = h.addOffline("po-x-a", "dddd-1", at);
+      const b = h.addOffline("po-x-b", "dddd-2", at);
+
+      const res = await h.run("session", "po-x", "--only-latest", "--json");
+
+      const data = JSON.parse(res.out).data;
+      expect(data.kept).toEqual({ sessionId: b.sessionId, name: "po-x-b" });
+      expect(data.deleted).toEqual([a.sessionId]);
+      expect([existsSync(a.path), existsSync(b.path)]).toEqual([false, true]);
+    });
+
+    it("deletes nothing when only one session matches", async () => {
+      const h = setup();
+      const only = h.addOffline("po-x-only", "eeee-1", Date.now() - HOUR);
+
+      const res = await h.run("session", "po-x", "--only-latest");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Kept latest: po-x-only (${only.sessionId}`);
+      expect(res.out).toContain("No other session matches; nothing deleted.");
+      expect(existsSync(only.path)).toBe(true);
+    });
+
+    it("is redundant but fine combined with --delete-all or --all", async () => {
+      const h = setup();
+      const old = h.addOffline("po-x-1", "ffff-1", Date.now() - 2 * HOUR);
+      const newest = h.addOffline("po-x-2", "ffff-2", Date.now() - HOUR);
+
+      const res = await h.run("session", "po-x", "--delete-all", "--only-latest", "--all");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Kept latest: po-x-2 (${newest.sessionId}`);
+      expect([existsSync(old.path), existsSync(newest.path)]).toEqual([false, true]);
+    });
+
+    it("puts kept, deleted and skipped in the --json envelope", async () => {
+      const h = setup();
+      const old = h.addOffline("po-x-1", "gggg-1", Date.now() - 2 * HOUR);
+      const newest = h.addOffline("po-x-2", "gggg-2", Date.now() - HOUR);
+
+      const res = await h.run("session", "po-x", "--only-latest", "--json");
+
+      expect(res.code).toBe(0);
+      const env = JSON.parse(res.out);
+      expect(env.success).toBe(true);
+      expect(env.data).toEqual({
+        deleted: [old.sessionId],
+        skipped: [],
+        kept: { sessionId: newest.sessionId, name: "po-x-2" },
+      });
+    });
+
+    it("also finds offline matches next to an online one under plain --delete-all", async () => {
+      const h = setup();
+      const old = h.addOffline("po-x-old", "hhhh-1", Date.now() - HOUR);
+      const live = h.addSession("po-x-live", "idle");
+
+      const res = await h.run("session", "po-x", "--delete-all", "--force");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Deleted po-x-old (${old.sessionId})`);
+      expect(res.out).toContain(`Deleted po-x-live (${live.sessionId})`);
+    });
   });
 });

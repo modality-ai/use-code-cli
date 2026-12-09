@@ -1,3 +1,4 @@
+import { jsonResponse } from "../../../../../lib/web/gzip";
 import { fetchThinking } from "../../../session/[name]/session-data";
 
 export async function GET(request: Request): Promise<Response> {
@@ -10,7 +11,7 @@ export async function GET(request: Request): Promise<Response> {
     const status =
       result.error === "missing name or index" ? 400 :
       result.error === "cannot read transcript" ? 500 : 404;
-    return Response.json(result, { status });
+    return jsonResponse(request, result, { status });
   }
-  return Response.json(result);
+  return jsonResponse(request, result);
 }

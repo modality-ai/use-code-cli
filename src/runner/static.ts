@@ -2,6 +2,7 @@ import { serveStatic } from "@hono/bun";
 import type { MiddlewareHandler } from "hono";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { acceptsGzip } from "../lib/web/gzip";
 
 const root = join(import.meta.dir, "..", "..");
 export const publicRoot = join(root, "public");
@@ -21,28 +22,6 @@ export function shouldReturn304(
   etag: string | null | undefined,
 ): boolean {
   return !isDev && Boolean(etag) && ifNoneMatch === etag;
-}
-
-/** Only gzip is served by this app; Brotli variants are never selected. */
-export function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false;
-  let explicitGzip = false;
-  let wildcard = false;
-  for (const part of header.split(",")) {
-    const [token, ...params] = part.trim().split(";");
-    const name = token?.trim().toLowerCase();
-    if (name !== "gzip" && name !== "*") continue;
-    const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
-    const weight = q ? Number(q.slice(2)) : 1;
-    if (!Number.isFinite(weight) || weight <= 0) {
-      // An explicit gzip;q=0 rejects gzip even when a wildcard follows.
-      if (name === "gzip") return false;
-      continue;
-    }
-    if (name === "gzip") explicitGzip = true;
-    else wildcard = true;
-  }
-  return explicitGzip || wildcard;
 }
 
 /** Resolve a request path to its gzip sibling, never escaping publicRoot. */

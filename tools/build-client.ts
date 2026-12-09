@@ -281,6 +281,29 @@ export function buildManifest(
   return manifest;
 }
 
+/**
+ * Content-hash query on each entry URL (`…/X.client.js?v=<hash>`). Entry files
+ * keep stable names (routes map to them) while chunks are content-hashed, so a
+ * cache that ignores the origin's `no-cache` keeps running an old entry after
+ * a rebuild: Cloudflare's Browser Cache TTL rewrote it to max-age=14400 and
+ * browsers ran up to 4h-old session code against fresh SSR markup. The static
+ * handler serves by path, so the query only changes the cache key.
+ * Run after buildPreloadManifest, which keys the metafile by the bare URL.
+ */
+export function versionManifest(
+  manifest: Record<string, string[]>,
+  read: (url: string) => Uint8Array | null,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [routeDir, urls] of Object.entries(manifest)) {
+    out[routeDir] = urls.map((url) => {
+      const bytes = read(url);
+      return bytes ? `${url}?v=${Bun.hash(bytes).toString(36)}` : url;
+    });
+  }
+  return out;
+}
+
 /** Chunks each route entry needs, so SSR HTML can preload them before hydration. */
 export function buildPreloadManifest(
   metafile: Bun.Build.BuildMetafile,
@@ -492,7 +515,14 @@ if (import.meta.main) {
   }
 
   const manifest = buildManifest(graph.routes);
-  await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  const versioned = versionManifest(manifest, (url) => {
+    try {
+      return readFileSync(join(OUT_DIR, url.slice("/dist/".length)));
+    } catch {
+      return null;
+    }
+  });
+  await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(versioned, null, 2) + "\n");
   // The dev bundle is untransformed (plugins: []), the production one is not.
   await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");
   if (!isDev && result.metafile) {

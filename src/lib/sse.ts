@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from "node:fs";
+import { requestAcceptsGzip, streamSink } from "./web/gzip";
 
 /** MIME/headers for every SSE response produced here. */
 const SSE_HEADERS: Record<string, string> = {
@@ -22,6 +23,9 @@ interface SsePushOptions {
   debounceMs?: number;
   /** Polling interval (ms) to re-push even without filesystem events. 0 disables. */
   pollIntervalMs?: number;
+  /** Checked after each payload build: true ends the stream instead of
+   *  writing, so a reconnecting client gets a fresh connect (new source). */
+  ended?: () => boolean;
 }
 
 /**
@@ -33,9 +37,12 @@ interface SsePushOptions {
  * trailing catch-up push, and abort cleanup — all in one place.
  */
 export function sseResponse(request: Request, options: SsePushOptions): Response {
-  const { payload, watchDirs = [], watchFilter, unchanged, minIntervalMs = 0, debounceMs = 300, pollIntervalMs = 0 } = options;
+  const { payload, watchDirs = [], watchFilter, unchanged, minIntervalMs = 0, debounceMs = 300, pollIntervalMs = 0, ended } = options;
   const pollMs = Math.max(0, pollIntervalMs);
-  const enc = new TextEncoder();
+  // The connect snapshot is the whole transcript (hundreds of KB of JSON);
+  // gzip it when the client allows. Every event is flushed on its own, so live
+  // pushes are not held back by the compressor.
+  const gzip = requestAcceptsGzip(request);
 
   let closed = false;
   let debounce: ReturnType<typeof setTimeout> | null = null;
@@ -58,7 +65,8 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
 
   const stream = new ReadableStream({
     start(controller) {
-      closeStream = () => controller.close();
+      const sink = streamSink(controller, gzip);
+      closeStream = sink.close;
 
       const doPush = async (source = "initial") => {
         if (closed) return;
@@ -73,7 +81,13 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
         }
         lastPush = Date.now();
         try {
-          controller.enqueue(enc.encode(`data: ${JSON.stringify(await payload())}\n\n`));
+          const body = await payload();
+          if (closed) return;
+          if (ended?.()) {
+            cleanup();
+            return;
+          }
+          sink.write(`data: ${JSON.stringify(body)}\n\n`);
         } catch {
           // payload raced with a write (transcript rebuild mid-read); next event retries
         }
@@ -114,5 +128,7 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
     },
   });
 
-  return new Response(stream, { headers: SSE_HEADERS });
+  return new Response(stream, {
+    headers: gzip ? { ...SSE_HEADERS, "Content-Encoding": "gzip", "Vary": "accept-encoding" } : SSE_HEADERS,
+  });
 }

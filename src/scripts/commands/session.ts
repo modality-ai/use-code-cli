@@ -79,6 +79,13 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Alias for --all: delete every session matching the target (implies --delete)"),
+  "only-latest": z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Delete every session matching the target except the most recently updated one, online or offline (implies --delete-all)",
+    ),
   "stop-all-monitor": z
     .boolean()
     .optional()
@@ -207,13 +214,42 @@ async function performSessionUpdate(
   };
 }
 
-/** Delete every matching session (--delete-all); refuses online ones unless forced. */
-async function deleteMatchingSessions(matches: SessionInfo[], force: boolean) {
+/**
+ * The most recently updated session. Ties break on the larger sessionId so
+ * the same set of sessions always keeps the same one.
+ */
+function latestSession(sessions: SessionInfo[]): SessionInfo | undefined {
+  let latest: SessionInfo | undefined;
+  for (const s of sessions) {
+    if (!latest) {
+      latest = s;
+      continue;
+    }
+    const a = s.updatedAt ?? 0;
+    const b = latest.updatedAt ?? 0;
+    if (a > b || (a === b && s.sessionId > latest.sessionId)) latest = s;
+  }
+  return latest;
+}
+
+/**
+ * Delete every matching session (--delete-all); refuses online ones unless
+ * forced. With onlyLatest, the newest match is chosen first, across online and
+ * offline sessions alike, and is never deleted.
+ */
+async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, onlyLatest: boolean) {
   const deleted: string[] = [];
   const skipped: { name: string; reason: string }[] = [];
   const lines: string[] = [];
+  const kept = onlyLatest ? latestSession(matches) : undefined;
+
+  if (kept) {
+    const updated = kept.updatedAt ? formatTime(kept.updatedAt) : "unknown";
+    lines.push(`Kept latest: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
+  }
 
   for (const s of matches) {
+    if (s === kept) continue;
     if (s.online && !force) {
       skipped.push({ name: label(s), reason: `still active (pid ${s.pid})` });
       continue;
@@ -234,19 +270,36 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean) {
   if (deleted.length > 0) {
     lines.push("Pinned names cleared from the registry (if present).");
   } else if (skipped.length === 0) {
-    lines.push("Nothing to delete.");
+    lines.push(kept ? "No other session matches; nothing deleted." : "Nothing to delete.");
   }
 
   return {
     success: deleted.length > 0 || skipped.length === 0,
     message: lines.join("\n"),
-    data: { deleted, skipped },
+    data: { deleted, skipped, kept: kept ? { sessionId: kept.sessionId, name: label(kept) } : null },
   };
 }
 
 async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
+  const onlyLatest = args["only-latest"];
+  const deleteAll = args.all || args["delete-all"] || onlyLatest;
+
+  // Delete-everything mode: match against online and offline sessions together,
+  // so an offline match is not missed (or wrongly kept) because a live one matched.
+  // Checked before the ambiguity guard because matching many is the point.
+  if (deleteAll) {
+    const matches = findSessions(await readSessionsFn(true), args.target);
+    if (matches.length === 0) {
+      return {
+        success: false,
+        message: `No session matches "${args.target}". Try: use-code-cli sessions --all`,
+      };
+    }
+    return deleteMatchingSessions(matches, args.force, onlyLatest);
+  }
+
   const live = await readSessionsFn(false);
   let matches = findSessions(live, args.target);
   if (matches.length === 0) {
@@ -265,12 +318,6 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       success: false,
       message: `No session matches "${args.target}". Try: use-code-cli sessions --all`,
     };
-  }
-
-  // Delete-everything mode: resolve the target once, then delete every match.
-  // Checked before the ambiguity guard because matching many is the point.
-  if (args.all || args["delete-all"]) {
-    return deleteMatchingSessions(matches, args.force);
   }
 
   if (matches.length > 1) {
@@ -492,7 +539,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --pause freezes (SIGSTOP), --unpause wakes (SIGCONT); paused sessions auto-resume on inbound messages; --stop kills the session; --delete removes its transcript, and --delete-all (or --all) deletes every session matching the target. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --pause freezes (SIGSTOP), --unpause wakes (SIGCONT); paused sessions auto-resume on inbound messages; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except the most recently updated one. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
@@ -505,5 +552,6 @@ export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
     "use-code-cli session 123e4567-e89b-42d3-a456-426614174000 --pause",
     "use-code-cli session po-mcp-qdrant --delete",
     "use-code-cli session po-mcp-qdrant --delete-all",
+    "use-code-cli session po-mcp-qdrant --only-latest",
   ],
 };

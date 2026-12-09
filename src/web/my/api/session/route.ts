@@ -1,3 +1,4 @@
+import { jsonResponse } from "../../../../lib/web/gzip";
 import { fetchSessionData } from "../../session/[name]/session-data";
 
 export async function GET(request: Request): Promise<Response> {
@@ -7,7 +8,7 @@ export async function GET(request: Request): Promise<Response> {
 
   const result = await fetchSessionData(name, { includeEntries: !statusOnly });
   if (!result.success) {
-    return Response.json(result, { status: result.error === "missing name" ? 400 : result.error === "cannot read transcript" ? 500 : 404 });
+    return jsonResponse(request, result, { status: result.error === "missing name" ? 400 : result.error === "cannot read transcript" ? 500 : 404 });
   }
-  return Response.json(result);
+  return jsonResponse(request, result);
 }

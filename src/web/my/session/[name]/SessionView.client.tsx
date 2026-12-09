@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
@@ -13,14 +13,18 @@ import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
-import { type PeerSummary, isCurrent, middleTruncate, useNow, usePeerSessions } from "./project-sessions";
+import { type PeerSummary, isCurrent, middleTruncate, recallPeers, rememberPeers, useNow, usePeerSessions } from "./project-sessions";
 import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
-import SwitcherNav, { ProjectLine } from "./SwitcherNav.client";
+import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
+import { RENDER_BATCH, entryKey, windowStart } from "./transcript-window";
 
-/** Mobile h1 budget (measured): ~130-140px is left beside `‹ i / N ›` at
- *  390px; 12 chars at text-xl is ~110px, leaving room for 2-digit counts. */
+/** Mobile h1 budget: at 390px, 12 chars at text-xl (~110px) leaves room for
+ *  the remaining header controls beside the session name. */
 export const H1_MOBILE_MAX = 12;
+
+/** Layout effect in the browser, plain effect during SSR (no warning). */
+const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
 // exists, but fall back to a macrotask elsewhere.
@@ -125,14 +129,17 @@ const Entry = memo(function Entry({
   sessionName,
   entryId,
   hero,
+  dataKey,
 }: {
   e: Entry;
   sessionName?: string;
   entryId?: number;
   hero?: string | null;
+  /** Stable row key, exposed for scroll anchoring when older rows mount. */
+  dataKey?: string;
 }) {
   return (
-    <div className="mb-2 entry" data-role={e.role || ""}>
+    <div className="mb-2 entry" data-role={e.role || ""} data-entry-key={dataKey}>
       <div
         className={
           "relative font-semibold " +
@@ -185,7 +192,10 @@ export function updateBar(
   // scrolled past" once its bottom is at/above the viewport top.
   const edge = 0;
   if (!cache.els || cache.entries !== entries || cache.len !== entries.length) {
-    cache.els = root.querySelectorAll<HTMLElement>(".entry");
+    // Transcript rows only. The RunningIndicator and optimistic rows reuse the
+    // .entry class for its CSS wrap rules; counting them shifted the index
+    // pairing with `entries` (an optimistic "user" row hid the bar).
+    cache.els = root.querySelectorAll<HTMLElement>(".entry[data-entry-key]");
     cache.len = entries.length;
     cache.entries = entries;
   }
@@ -300,6 +310,125 @@ export default function SessionView(props: BootProps) {
   barRef.current = bar;
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+
+  // Windowed rendering: mount the newest RENDER_WINDOW entries; older ones
+  // mount in RENDER_BATCH steps (top sentinel or the "Show earlier" button).
+  // `pin` is the key of the oldest mounted row, so appends grow the window
+  // and nothing the user is reading unmounts (see transcript-window.ts).
+  const [pin, setPin] = useState<string | null>(null);
+  const start = windowStart(entries, pin);
+  const shown = useMemo(() => (start > 0 ? entries.slice(start) : entries), [entries, start]);
+  // The context bar pairs mounted .entry nodes with entries by index, so it
+  // reads the mounted slice, never the full list.
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  useEffect(() => {
+    const first = entries[start];
+    if (!first) return;
+    const key = entryKey(first, start);
+    if (key !== pin) setPin(key);
+  }, [entries, start, pin]);
+
+  // Prepending older rows must not move what the user is looking at: note the
+  // first mounted row's viewport offset, then restore it after the commit.
+  // Browser scroll anchoring is off for that frame so the two never stack.
+  const anchorRef = useRef<{ key: string; top: number } | null>(null);
+  const loadEarlier = () => {
+    if (start <= 0) return;
+    const next = Math.max(0, start - RENDER_BATCH);
+    const firstKey = entryKey(entries[start], start);
+    const el = contentRef.current?.querySelector<HTMLElement>(`[data-entry-key="${firstKey}"]`);
+    anchorRef.current = el ? { key: firstKey, top: el.getBoundingClientRect().top } : null;
+    // Disabled only with an anchor: the layout effect re-enables it on the
+    // anchor path alone, so anchorless it would stay off for the page's life.
+    const scroller = document.scrollingElement as HTMLElement | null;
+    if (scroller && el) scroller.style.overflowAnchor = "none";
+    // bar.index points into `shown`, which this prepend shifts.
+    setBarOpen(null);
+    setPin(entryKey(entries[next], next));
+  };
+  const loadEarlierRef = useRef(loadEarlier);
+  loadEarlierRef.current = loadEarlier;
+  // "Go to top" (↑ Top, Home, Cmd/Ctrl+↑) means the transcript's first entry:
+  // mount the whole history via the pin, then scroll to 0 after that commit.
+  // A bare scrollTo(0) would trip the top sentinel, mount one batch, and the
+  // prepend anchoring would hold the view off the top (one batch per press).
+  const topRequestRef = useRef(false);
+  const goTop = () => {
+    if (start > 0 && entries[0]) {
+      topRequestRef.current = true;
+      anchorRef.current = null;
+      setBarOpen(null);
+      setPin(entryKey(entries[0], 0));
+    } else {
+      window.scrollTo({ top: 0 });
+    }
+  };
+  const goTopRef = useRef(goTop);
+  goTopRef.current = goTop;
+  useEffect(() => {
+    const editable = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || editable(e.target)) return;
+      const home = e.key === "Home" && !e.altKey && !e.shiftKey;
+      const cmdUp = e.key === "ArrowUp" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+      if (!home && !cmdUp) return;
+      e.preventDefault();
+      goTopRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useIsoLayoutEffect(() => {
+    if (topRequestRef.current) {
+      // The full history is mounted now: land on its first entry. No anchoring.
+      topRequestRef.current = false;
+      anchorRef.current = null;
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    const a = anchorRef.current;
+    if (!a) return;
+    anchorRef.current = null;
+    const el = contentRef.current?.querySelector<HTMLElement>(`[data-entry-key="${a.key}"]`);
+    if (el) {
+      const delta = el.getBoundingClientRect().top - a.top;
+      if (delta) window.scrollBy(0, delta);
+    }
+    const scroller = document.scrollingElement as HTMLElement | null;
+    if (scroller) scheduleFrame(() => (scroller.style.overflowAnchor = ""));
+  }, [start]);
+
+  // Scrolling near the top mounts the next batch. Only after real user input:
+  // on first paint the sentinel is briefly on screen before the autoscroll to
+  // the bottom, which must not cascade into loading the whole transcript.
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const userScrolledRef = useRef(false);
+  useEffect(() => {
+    const mark = () => (userScrolledRef.current = true);
+    const opts = { passive: true } as const;
+    for (const t of ["wheel", "touchmove", "keydown", "pointerdown"]) window.addEventListener(t, mark, opts);
+    return () => {
+      for (const t of ["wheel", "touchmove", "keydown", "pointerdown"]) window.removeEventListener(t, mark);
+    };
+  }, []);
+  const hasEarlier = start > 0;
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (records) => {
+        if (userScrolledRef.current && records.some((r) => r.isIntersecting)) loadEarlierRef.current();
+      },
+      { rootMargin: "600px 0px 0px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasEarlier, start]);
   // The expand panel tracks the chip: it closes when the pinned message
   // changes (chip target moved to another entry) or the chip disappears.
   useEffect(() => {
@@ -309,7 +438,17 @@ export default function SessionView(props: BootProps) {
   // updates, no status churn — DOM stays put while the user reads history.
   const liveRef = useRef(true);
   // Same-project peers multiplexed on this page's session stream (switcher).
-  const [peers, setPeers] = useState<PeerSummary[] | null>(null);
+  // An in-app switch within the project starts from the chips the previous
+  // page had (client-only cache; a fresh load starts null, matching SSR).
+  const [peers, setPeers] = useState<PeerSummary[] | null>(() =>
+    recallPeers({ sessionId: (initial?.data?.sessionId as string | undefined) ?? null, name }),
+  );
+  // The stream answered (message, 204 or HTTP error): a list still missing
+  // then means "no peers" (older server), so the placeholder stands down.
+  const [peersSettled, setPeersSettled] = useState(false);
+  // A full snapshot (or a 204) answered: an empty list then means "no
+  // messages yet", not "still loading".
+  const [snapshotSeen, setSnapshotSeen] = useState(false);
 
   const sameMeta = (a: typeof meta, b: typeof meta) =>
     a.success === b.success &&
@@ -361,6 +500,9 @@ export default function SessionView(props: BootProps) {
             normalizeText(String(o.text ?? ""))
           )
             return false;
+          // Ids are physical transcript lines, so they stay valid when the SSR
+          // tail is replaced by the full transcript; indexes do not.
+          if (typeof o.baseId === "number" && typeof e.id === "number") return e.id > o.baseId;
           return idx >= (o.baseCount ?? 0);
         });
         if (matched) {
@@ -401,6 +543,7 @@ export default function SessionView(props: BootProps) {
       "/my/api/session/events?peers=1&name=" + encodeURIComponent(name),
       {
         onMessage: (payload) => {
+          setPeersSettled(true);
           if (!liveRef.current) return;
           const d = payload as {
             error?: string;
@@ -424,6 +567,7 @@ export default function SessionView(props: BootProps) {
               }
             } else if (Array.isArray(d.data?.entries)) {
               const next = d.data.entries;
+              setSnapshotSeen(true);
               entriesRef.current = next;
               setEntries(next);
               reconcileOptimistic(next);
@@ -433,6 +577,7 @@ export default function SessionView(props: BootProps) {
             // an unchanged list does not re-render the whole view each push.
             if (Array.isArray(peerList)) {
               const nextPeers = peerList as PeerSummary[];
+              rememberPeers(nextPeers);
               setPeers((prev) => (JSON.stringify(prev) === JSON.stringify(nextPeers) ? prev : nextPeers));
             }
             applyMeta(d);
@@ -440,9 +585,12 @@ export default function SessionView(props: BootProps) {
           }
         },
         onNoContent: () => {
+          setPeersSettled(true);
+          setSnapshotSeen(true);
           if (liveRef.current) setReconnecting(false);
         },
         onHttpError: () => {
+          setPeersSettled(true);
           if (liveRef.current) setReconnecting(false);
         },
         onDisconnect: () => {
@@ -463,7 +611,7 @@ export default function SessionView(props: BootProps) {
       pending = false;
       raf = 0;
       if (!liveRef.current) return;
-      setBar((b) => updateBar(contentRef.current, entriesRef.current, b));
+      setBar((b) => updateBar(contentRef.current, shownRef.current, b));
     };
     const onScroll = () => {
       if (pending) return;
@@ -472,13 +620,13 @@ export default function SessionView(props: BootProps) {
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     if (liveRef.current)
-      setBar((b) => updateBar(contentRef.current, entries, b));
+      setBar((b) => updateBar(contentRef.current, shown, b));
     return () => {
       window.removeEventListener("scroll", onScroll);
       if (raf) cancelFrame(raf);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries]);
+  }, [shown]);
 
   // Keep page content from being hidden behind the fixed bottom bar: measure
   // the bar's rendered height and apply it as bottom padding to the content.
@@ -517,8 +665,8 @@ export default function SessionView(props: BootProps) {
   // Only re-run when entries change, not every render.
   useEffect(() => {
     if (!liveRef.current) return;
-    setBar((b) => updateBar(contentRef.current, entries, b));
-  }, [entries]);
+    setBar((b) => updateBar(contentRef.current, shown, b));
+  }, [shown]);
 
   // Scroll maintenance on transcript growth (entries only — bar changes must
   // never yank the scroll position while the user reads history):
@@ -561,9 +709,11 @@ export default function SessionView(props: BootProps) {
         ? crypto.randomUUID()
         : String(Date.now()) + Math.random());
     const baseCount = entriesRef.current.length;
+    const lastId = entriesRef.current[baseCount - 1]?.id;
+    const baseId = typeof lastId === "number" ? lastId : undefined;
     setOptimistic((prev) => [
       ...prev,
-      { localId, text, baseCount, status: "sending" },
+      { localId, text, baseCount, baseId, status: "sending" },
     ]);
     // Optimistically flag reconnecting until the send finishes. Keep the mobile
     // perf guard: don't flip state while the view is frozen.
@@ -764,8 +914,9 @@ export default function SessionView(props: BootProps) {
     }
   };
 
+  // bar.index points into the mounted slice (updateBar reads `shown`).
   const barEntry: Entry | undefined =
-    bar && barOpen === bar.index ? entries[bar.index] : undefined;
+    bar && barOpen === bar.index ? shown[bar.index] : undefined;
 
   // Same-project session switcher (strip + sheet/dialog + header nav).
   const project = usePeerSessions(peers, identity.cwd);
@@ -779,6 +930,9 @@ export default function SessionView(props: BootProps) {
     setSwitcherOpen(true);
   };
   const cur = { sessionId: identity.sessionId, name };
+  // Alt+K / Ctrl+←/→ stay as headless shortcuts; the visible way to switch
+  // is the bottom chip strip and its "N ▴" button.
+  useSwitcherShortcuts({ list: project.list, cur, expanded: switcherOpen, onOpen: openSwitcher });
   const currentLive = project.list.find((s) => isCurrent(s, cur));
   const title = (initial?.data?.name as string | undefined) || name || "Session";
 
@@ -797,19 +951,13 @@ export default function SessionView(props: BootProps) {
           title={title}
         >
           {/* Below sm the name is middle-truncated so its suffix (-0f, -83)
-              stays visible next to the nav group; screen readers always get
-              the full name. */}
+              stays visible on narrow screens; screen readers always get the
+              full name. */}
           <span aria-hidden="true" className="sm:hidden" data-h1-short="">
             {middleTruncate(title, H1_MOBILE_MAX)}
           </span>
           <span className="sr-only sm:not-sr-only">{title}</span>
         </h1>
-        <SwitcherNav
-          list={project.list}
-          cur={cur}
-          expanded={switcherOpen}
-          onOpen={openSwitcher}
-        />
       </div>
       <ProjectLine hero={hero} branch={currentLive?.branch} cwd={identity.cwd} />
       <ContextBar
@@ -830,18 +978,37 @@ export default function SessionView(props: BootProps) {
         )}
       </ContextBar>
       {entries.length === 0 && optimistic.length === 0 ? (
-        <p className="text-text-muted">Loading session transcript...</p>
+        <p className="text-text-muted">{snapshotSeen ? "No messages yet." : "Loading session transcript..."}</p>
       ) : (
         <>
-          {entries.map((e, i) => (
-            <Entry
-              key={i}
-              e={e}
-              sessionName={name}
-              entryId={e.id ?? i}
-              hero={hero}
-            />
-          ))}
+          {hasEarlier && (
+            // Sentinel for scroll-up loading, plus a keyboard/a11y fallback.
+            <div ref={sentinelRef} data-earlier-sentinel="" className="mb-2 flex justify-center">
+              <button
+                type="button"
+                data-show-earlier=""
+                onClick={loadEarlier}
+                className="cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-sm text-text-muted hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+              >
+                Show earlier messages ({start})
+              </button>
+            </div>
+          )}
+          {shown.map((e, i) => {
+            // Stable transcript id: when the full SSE snapshot replaces the
+            // SSR tail, or older rows mount, each row keeps its DOM and fold state.
+            const key = entryKey(e, start + i);
+            return (
+              <Entry
+                key={key}
+                dataKey={key}
+                e={e}
+                sessionName={name}
+                entryId={e.id ?? start + i}
+                hero={hero}
+              />
+            );
+          })}
           {optimistic.map((o) => (
             <OptimisticEntryRow
               key={o.localId}
@@ -872,6 +1039,8 @@ export default function SessionView(props: BootProps) {
       >
         <SwitcherStrip
           list={project.list}
+          projectSize={initial?.data?.projectSize}
+          settled={peersSettled}
           cur={cur}
           state={project.state}
           now={now}
@@ -902,7 +1071,7 @@ export default function SessionView(props: BootProps) {
             id="scroll-top"
             aria-label="Scroll to top"
             className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration min-h-11 cursor-pointer rounded-lg border px-3 text-xs focus-visible:ring-2 focus-visible:outline-none"
-            onClick={() => window.scrollTo({ top: 0 })}
+            onClick={goTop}
           >
             ↑ Top
           </button>

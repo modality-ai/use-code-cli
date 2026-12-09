@@ -68,6 +68,49 @@ export function stripThinking(entries: any[]): void {
   }
 }
 
+/**
+ * Drop `text` where `html` carries the same body (mutates in place). The
+ * browser renders html first, so text was the larger half of the payload sent
+ * twice. User entries keep text: the pinned-row teaser and the optimistic-send
+ * reconcile in SessionView compare against it.
+ */
+export function stripRedundantText(entries: any[]): void {
+  for (const e of entries) {
+    if (e && e.role !== "user" && e.html && "text" in e) delete e.text;
+  }
+}
+
+/** Newest transcript entries server-rendered into the session page, so it
+ *  never opens on an empty "Loading" screen; the SSE snapshot fills the rest. */
+export const SSR_TAIL_ENTRIES = 50;
+
+/**
+ * Parse a transcript into browser-ready entries, stripped exactly like the API
+ * and SSE payloads. `tail` keeps only the newest N (stripping runs on those
+ * only). The whole file is parsed either way: tool results pair with earlier
+ * tool uses, so a tail of raw lines would parse differently.
+ */
+export function readBrowserEntries(transcriptPath: string, tail?: number): any[] {
+  const lines = readFileSync(transcriptPath, "utf-8").split(/\n/).filter(Boolean);
+  let entries: any[] = parseTranscript(lines);
+  if (tail !== undefined) entries = tail > 0 ? entries.slice(-tail) : [];
+  // Lazy-load tool results and thinking: the browser fetches them when a fold opens.
+  stripToolResults(entries);
+  stripThinking(entries);
+  stripRedundantText(entries);
+  return entries;
+}
+
+/** SSR tail for the status-only path; never fails the page (SSE recovers). */
+function tailEntriesOf(path: string | undefined, tail: number | undefined): any[] {
+  if (!path || !tail) return [];
+  try {
+    return readBrowserEntries(path, tail);
+  } catch {
+    return [];
+  }
+}
+
 /** Find the tool with the given id across all entries; returns its data or undefined. */
 export function findToolById(entries: any[], toolId: string): { input?: any; result?: string; resultHtml?: string } | undefined {
   for (const e of entries) {
@@ -128,6 +171,9 @@ export interface SessionData {
     cwd?: string | null;
     /** "pty" when the session's process was launched by our pty host. */
     launchedBy?: "pty" | null;
+    /** Live sessions sharing this cwd (incl. this one), when requested: lets
+     *  the page reserve the switcher strip before the peers arrive. */
+    projectSize?: number;
   };
   message?: string;
 }
@@ -189,8 +235,20 @@ export async function fetchSessionStatus(
 
 // Shared by the API route (/api/session) and the page's loadData (SSR initial
 // render of the transcript) so both read the session identically.
-export async function fetchSessionData(name: string, options?: { includeEntries?: boolean }): Promise<SessionData> {
+export async function fetchSessionData(
+  name: string,
+  options?: {
+    includeEntries?: boolean;
+    /** With includeEntries: false, still return the newest N stripped entries
+     *  (the page's SSR first paint) while keeping the cheap status path. */
+    tailEntries?: number;
+    /** With includeEntries: false, also report data.projectSize (free: counted
+     *  from the live session list this path reads anyway). */
+    projectSize?: boolean;
+  },
+): Promise<SessionData> {
   const includeEntries = options?.includeEntries !== false;
+  const tail = options?.tailEntries;
   if (!name) return { success: false, error: "missing name" };
 
   // Lightweight status-only path: resolve the session directly from the
@@ -200,6 +258,14 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
   if (!includeEntries) {
     const libs = await import("../../../../lib/sessions");
     let all = await libs.readSessions(false);
+    const live = all;
+    // Project size for the switcher strip, from the list already read (no
+    // extra I/O). Counts this session once even when offline (absent from
+    // `live`): the strip shows live peers plus the current page.
+    const sizeOf = (self: { cwd?: string | null; sessionId?: string | null }) =>
+      options?.projectSize && self.cwd
+        ? { projectSize: live.filter((x: any) => x?.cwd === self.cwd && x?.sessionId !== self.sessionId).length + 1 }
+        : {};
     let matches = libs.findSessionsFuzzy(all, name);
     if (matches.length === 0) {
       const tp = await libs.findOfflineTranscriptPath(name);
@@ -209,7 +275,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
           data: {
             name: name,
             transcriptPath: null,
-            entries: [],
+            entries: tailEntriesOf(tp, tail),
             online: false,
             status: "offline",
             waitingFor: null,
@@ -230,12 +296,13 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
     }
     const s = pickBestSession(matches);
     if (!s) return { success: false, error: "session not found" };
+    const path = tail && s.cwd && s.sessionId ? await libs.transcriptPath({ cwd: s.cwd, sessionId: s.sessionId }) : undefined;
     return {
       success: true,
       data: {
         name: (s.name ?? name),
         transcriptPath: null,
-        entries: [],
+        entries: tailEntriesOf(path, tail),
         online: s.online ?? false,
         status: s.status ?? null,
         waitingFor: s.waitingFor ?? null,
@@ -244,6 +311,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
         sessionId: s.sessionId ?? null,
         cwd: s.cwd ?? null,
         launchedBy: await launchedByForPid(s.pid),
+        ...sizeOf(s),
       },
     };
   }
@@ -282,13 +350,7 @@ export async function fetchSessionData(name: string, options?: { includeEntries?
   }
 
   try {
-    const lines = readFileSync(transcriptPath, "utf-8").split(/\n/).filter(Boolean);
-    const entries = parseTranscript(lines);
-    // Lazy-load tool results: strip them from the initial payload so the
-    // browser only fetches a result when its "CLICK TO SEE" fold is opened.
-    stripToolResults(entries);
-    // Lazy-load thinking content: strip it from the initial payload too.
-    stripThinking(entries);
+    const entries = readBrowserEntries(transcriptPath);
     return {
       success: true,
       data: {

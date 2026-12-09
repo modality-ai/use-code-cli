@@ -151,4 +151,32 @@ describe("sseResponse", () => {
       jest.useRealTimers();
     }
   });
+
+  it("ended() closes the stream instead of writing that push", async () => {
+    jest.useFakeTimers();
+    try {
+      let payloadCalls = 0;
+      let done = false;
+      const res = sseResponse(new Request("http://localhost/x"), {
+        payload: () => { payloadCalls++; return { n: payloadCalls }; },
+        ended: () => done,
+        pollIntervalMs: 20,
+        debounceMs: 5,
+        minIntervalMs: 0,
+      });
+      const reader = res.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toContain('"n":1');
+      done = true;
+      jest.advanceTimersByTime(30);
+      const next = await reader.read();
+      // Stream ended (client reconnects); the stale push was never written.
+      expect(next.done).toBe(true);
+      const calls = payloadCalls;
+      jest.advanceTimersByTime(80);
+      expect(payloadCalls).toBe(calls);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

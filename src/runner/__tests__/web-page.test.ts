@@ -95,6 +95,10 @@ describe("web page SSR + client bundle injection", () => {
     expect(JSON.parse(match![1]!)).toEqual({ name: "foo" });
   });
 
+  // Entry scripts carry a content-hash query (versionManifest in tools/build-client.ts).
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const entryScript = (url: string) => new RegExp(`<script type="module" src="${escapeRe(url)}\\?v=[0-9a-z]+">`);
+
   it("injects exactly one manifest script on every client route", async () => {
     const clientRoutes: Array<[string, string]> = [
       ["/claude-login", "/dist/claude-login/ClaudeLoginApp.client.js"],
@@ -114,9 +118,10 @@ describe("web page SSR + client bundle injection", () => {
     for (const [path, url] of clientRoutes) {
       const html = await getHtml(path);
       expect(html.match(/<script type="module"/g)?.length ?? 0).toBe(1);
-      expect(html).toContain(`<script type="module" src="${url}">`);
+      expect(html).toMatch(entryScript(url));
       expect(html).not.toContain("__REACT_DATA__");
-      const scriptAt = html.indexOf(`<script type="module" src="${url}">`);
+      const scriptAt = html.search(entryScript(url));
+      expect(scriptAt).toBeGreaterThan(-1);
       for (const preload of html.match(/<link rel="modulepreload" href="([^"]+)"/g) ?? []) {
         expect(html.indexOf(preload)).toBeLessThan(scriptAt);
       }
@@ -132,28 +137,28 @@ describe("web page SSR + client bundle injection", () => {
 
   it("injects the co-located client component bundle for tunnel", async () => {
     const html = await getHtml("/my/tunnel");
-    expect(html).toContain('<script type="module" src="/dist/my/tunnel/TunnelApp.client.js">');
+    expect(html).toMatch(entryScript("/dist/my/tunnel/TunnelApp.client.js"));
   });
 
   it("injects the co-located client component bundle for claude-login", async () => {
     const html = await getHtml("/claude-login");
-    expect(html).toContain('<script type="module" src="/dist/claude-login/ClaudeLoginApp.client.js">');
+    expect(html).toMatch(entryScript("/dist/claude-login/ClaudeLoginApp.client.js"));
   });
 
   it("injects the co-located client component bundle for sessions", async () => {
     const html = await getHtml("/my/sessions");
-    expect(html).toContain('<script type="module" src="/dist/my/sessions/SessionsApp.client.js">');
+    expect(html).toMatch(entryScript("/dist/my/sessions/SessionsApp.client.js"));
   });
 
   it("injects the co-located client component bundle for schedule", async () => {
     const html = await getHtml("/my/schedule");
-    expect(html).toContain('<script type="module" src="/dist/my/schedule/ScheduleApp.client.js">');
+    expect(html).toMatch(entryScript("/dist/my/schedule/ScheduleApp.client.js"));
     expect(bootPropsOf(html)).toHaveProperty("initial");
   });
 
   it("renders the standalone schedule add page with its own client bundle", async () => {
     const html = await getHtml("/my/schedule/add?project=foo");
-    expect(html).toContain('<script type="module" src="/dist/my/schedule/add/ScheduleAddPage.client.js">');
+    expect(html).toMatch(entryScript("/dist/my/schedule/add/ScheduleAddPage.client.js"));
     expect(html).toContain("Add schedule item");
     expect(html).toMatch(/Project: (?:<!-- -->)?foo/);
   });
@@ -210,10 +215,14 @@ describe("web page SSR + client bundle injection", () => {
 });
 
 describe("no global response compression", () => {
-  it("leaves SSR HTML uncompressed even when the client accepts gzip", async () => {
-    const res = await app.fetch(new Request("http://localhost/help", { headers: { "accept-encoding": "gzip" } }));
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-encoding")).toBeNull();
+  // SSR HTML is gzipped by the page route itself (a buffered body, opt-in via
+  // htmlResponse), never by a global middleware that would also catch streams.
+  it("gzips SSR HTML per route, only when the client accepts gzip", async () => {
+    const gz = await app.fetch(new Request("http://localhost/help", { headers: { "accept-encoding": "gzip" } }));
+    expect(gz.status).toBe(200);
+    expect(gz.headers.get("content-encoding")).toBe("gzip");
+    const plain = await app.fetch(new Request("http://localhost/help"));
+    expect(plain.headers.get("content-encoding")).toBeNull();
   });
 
   it("leaves tunnel stream responses uncompressed", async () => {

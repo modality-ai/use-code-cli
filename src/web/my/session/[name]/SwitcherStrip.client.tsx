@@ -9,6 +9,7 @@ import {
   PO_STRIPE,
   middleTruncate,
   needsYou,
+  placeholderCount,
   sessionHref,
   sessionKey,
   sessionLabel,
@@ -76,10 +77,13 @@ function SessionChip({
   s,
   current,
   now,
+  onSelect,
 }: {
   s: ProjectSession;
   current: boolean;
   now: number | null;
+  /** Plain click on the chip link (the shell then navigates in place). */
+  onSelect?: () => void;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
@@ -92,6 +96,10 @@ function SessionChip({
       aria-label={sessionLabel(s, current, now)}
       title={name}
       data-session-chip={sessionKey(s)}
+      onClick={(e) => {
+        // Only a plain click navigates in place; modified clicks open a tab.
+        if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) onSelect?.();
+      }}
       className={
         "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
         (po ? PO_STRIPE + " " : "") +
@@ -112,6 +120,34 @@ function SessionChip({
   );
 }
 
+/** Pill widths for the placeholder row: chip-like, not all identical. */
+const PLACEHOLDER_WIDTHS = ["w-36", "w-32", "w-40", "w-32", "w-36", "w-28"];
+
+/**
+ * Same box as the real strip (nav + py-0.5 list + h-11 pills + h-11 count
+ * button), so real chips replace it in place with zero height change and the
+ * transcript / chat input never jump. Static (no animation), hidden from AT.
+ */
+function StripPlaceholder({ count, typing }: { count: number; typing: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-switcher-placeholder=""
+      className={`${typing ? "hidden" : "flex"} w-full items-center gap-1`}
+    >
+      <ul role="presentation" className="relative flex min-w-0 flex-1 gap-1.5 overflow-hidden py-0.5">
+        {Array.from({ length: count }, (_, i) => (
+          <li
+            key={i}
+            className={`h-11 max-w-52 shrink-0 rounded-full bg-border/30 lg:max-w-56 ${PLACEHOLDER_WIDTHS[i % PLACEHOLDER_WIDTHS.length]}`}
+          />
+        ))}
+      </ul>
+      <span className="h-11 w-14 shrink-0 rounded-full border border-border bg-border/30" />
+    </div>
+  );
+}
+
 /**
  * Quick-switch strip: the first row of the session page's fixed bottom
  * region. Not rendered with nothing to switch to, while loading, or while
@@ -124,19 +160,30 @@ export default function SwitcherStrip({
   now,
   expanded,
   onOpen,
+  projectSize,
+  settled = false,
 }: {
   list: ProjectSession[];
   cur: CurrentRef;
   state: LoadState;
   now: number | null;
   expanded: boolean;
+  /** Live sessions in this project, known at SSR (placeholder sizing). */
+  projectSize?: number | null;
+  /** The page stream answered; a list still loading then means "no peers". */
+  settled?: boolean;
   /** Receives the clicked trigger so focus can return to it on close. */
   onOpen: (opener?: HTMLElement | null) => void;
 }) {
   const ulRef = useRef<HTMLUListElement>(null);
   const typing = useTypingOnTouch();
-  const index = indexOfCurrent(list, cur);
+  // A clicked chip takes the highlight at once; the page swap follows when
+  // the target page JSON arrives (this component then remounts).
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const pendingIndex = pendingKey === null ? -1 : list.findIndex((s, i) => sessionKey(s, i) === pendingKey);
+  const index = pendingIndex >= 0 ? pendingIndex : indexOfCurrent(list, cur);
   const visible = state === "ready" && hasOthers(list, cur);
+  const placeholders = state === "ready" || settled ? 0 : placeholderCount(projectSize);
   const [fade, setFade] = useState(false);
 
   // Centre the current chip on load and whenever it moves in the order.
@@ -167,6 +214,7 @@ export default function SwitcherStrip({
     };
   }, [list, visible, typing]);
 
+  if (placeholders > 0) return <StripPlaceholder count={placeholders} typing={typing} />;
   if (!visible) return null;
 
   const others = list.filter((s) => !isCurrent(s, cur));
@@ -190,7 +238,7 @@ export default function SwitcherStrip({
       >
         {list.map((s, i) => (
           <li key={sessionKey(s, i)} className="shrink-0 snap-start">
-            <SessionChip s={s} current={i === index} now={now} />
+            <SessionChip s={s} current={i === index} now={now} onSelect={() => setPendingKey(sessionKey(s, i))} />
           </li>
         ))}
       </ul>

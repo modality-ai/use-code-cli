@@ -13,7 +13,7 @@ import SessionSwitcher, {
   cardLook,
 } from "../SessionSwitcher.client";
 import { navigate } from "../SwitcherNav.client";
-import { middleTruncate, type ProjectSession } from "../project-sessions";
+import { forgetPeers, middleTruncate, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const CWD = "/repo/use-code-cli";
@@ -57,6 +57,8 @@ function installMatchMedia() {
 }
 
 beforeEach(() => {
+  // Each case is a fresh page load: no peers remembered from earlier cases.
+  forgetPeers();
   originalFetch = globalThis.fetch;
   const win = (globalThis as any).window ?? globalThis;
   originalMatchMedia = win.matchMedia;
@@ -179,13 +181,26 @@ describe("session switcher — SessionView integration", () => {
     expect(openButton(container).getAttribute("aria-label")).toBe("All 5 sessions in this project, 1 needs you");
   });
 
-  it("shows `i / N` and prev/next targets in the header", async () => {
+  it("renders no header switch controls (removed); the strip is the visible switcher", async () => {
     const { container } = await mountWith(PROJECT);
-    expect(container.querySelector("[data-switcher-position]")?.textContent).toBe("3 / 5");
-    const prev = container.querySelector('a[aria-label^="Previous session"]');
-    const next = container.querySelector('a[aria-label^="Next session"]');
-    expect(prev?.getAttribute("aria-label")).toBe("Previous session: james-tunnel");
-    expect(next?.getAttribute("href")).toBe("/my/session/id-po-use-code-cli");
+    const noHeaderNav = (root: ParentNode, html: string) => {
+      expect(root.querySelector("[data-switcher-nav]")).toBeNull();
+      expect(root.querySelector("[data-switcher-position]")).toBeNull();
+      expect(root.querySelector("[data-switcher-switch]")).toBeNull();
+      expect(root.querySelector('a[aria-label^="Previous session"], a[aria-label^="Next session"]')).toBeNull();
+      expect(html).not.toMatch(/\b3 \/ 5\b/);
+      expect(html).not.toContain(">Switch<");
+      expect(html).not.toContain("Alt K");
+    };
+    noHeaderNav(container, container.innerHTML);
+    // The strip and its count button are still there.
+    expect(strip(container)).not.toBeNull();
+    expect(openButton(container)).not.toBeNull();
+    // Static render with peers known (where the old nav rendered): none either.
+    const html = renderToStaticMarkup(<SessionView name="peter" initial={bootInitial as any} />);
+    const div = document.createElement("div");
+    div.innerHTML = html;
+    noHeaderNav(div, html);
   });
 
   it("shows the branch of the current session on the project line", async () => {
@@ -239,9 +254,9 @@ describe("session switcher — SessionView integration", () => {
     }
   });
 
-  it("returns focus to the header Switch button when it was the (unfocused) opener", async () => {
+  it("returns focus to the strip count button when it was the (unfocused) opener", async () => {
     const { container } = await mountWith(PROJECT);
-    const sw = container.querySelector("[data-switcher-switch]") as HTMLButtonElement;
+    const sw = openButton(container);
     (document.activeElement as HTMLElement | null)?.blur?.();
     await act(() => sw.click(), 10);
     await key(document, { key: "Escape" });
@@ -254,8 +269,8 @@ describe("session switcher — SessionView integration", () => {
     await key(document.body, { code: "KeyK", key: "˚", altKey: true });
     expect(dialog()).not.toBeNull();
     await key(document, { key: "Escape" });
-    const triggers = [openButton(container), container.querySelector("[data-switcher-switch]")];
-    expect(triggers).toContain(document.activeElement as any);
+    // The strip count button is the only trigger left on the page.
+    expect(document.activeElement).toBe(openButton(container));
   });
 
   it("opens as a centred dialog with search focused on desktop", async () => {
@@ -1047,5 +1062,190 @@ describe("PO style on strip chips", () => {
     expect(nameSpan.textContent).toBe(middleTruncate(longPo.name!));
     // Width budget unchanged.
     expect(classes(a)).toContain("max-w-52");
+  });
+});
+
+describe("strip placeholder: no layout jump while peers load", () => {
+  const cls = (el: Element | null | undefined) => (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const placeholder = (c: ParentNode) => c.querySelector("[data-switcher-placeholder]") as HTMLElement | null;
+  const realStrip = (c: ParentNode) => c.querySelector("[data-switcher-strip]") as HTMLElement | null;
+  /** The classes that decide the row's height, in DOM order: the row, its
+   *  list padding, the tallest item height, and the count control height. */
+  const heightSignature = (row: HTMLElement) => {
+    const ul = row.querySelector("ul")!;
+    const item = ul.firstElementChild!;
+    const itemBox = item.matches("[data-session-chip], li") && item.querySelector("[data-session-chip]") ? item.querySelector("[data-session-chip]")! : item;
+    const control = row.lastElementChild!;
+    const pick = (el: Element, re: RegExp) => cls(el).filter((c) => re.test(c));
+    return {
+      row: pick(row, /^(flex|w-full|items-center|gap-1)$/),
+      list: pick(ul, /^(py-|min-w-0|flex-1)/),
+      item: pick(itemBox, /^h-/),
+      control: pick(control, /^h-/),
+    };
+  };
+
+  it("placeholderCount: known single-session project reserves nothing; unknown reserves a row", () => {
+    expect(placeholderCount(1)).toBe(0);
+    expect(placeholderCount(0)).toBe(0);
+    expect(placeholderCount(2)).toBe(2);
+    expect(placeholderCount(4)).toBe(4);
+    expect(placeholderCount(40)).toBe(6);
+    expect(placeholderCount(undefined)).toBe(3);
+    expect(placeholderCount(null)).toBe(3);
+  });
+
+  it("rememberPeers/recallPeers: keeps same-project peers across switches and resets on foreign project or forget", () => {
+    const cur = { sessionId: "id-peter", name: "peter" };
+    rememberPeers(PROJECT);
+    expect(recallPeers(cur)?.map((p) => p.sessionId)).toEqual(PROJECT.map((p) => p.sessionId));
+    expect(recallPeers({ sessionId: "id-elsewhere", name: "elsewhere" })).toBeNull();
+    forgetPeers();
+    expect(recallPeers(cur)).toBeNull();
+  });
+
+  it("loading renders a same-height placeholder (never null), ready renders real chips in its place", async () => {
+    const cur = { sessionId: "id-peter", name: "peter" };
+    const { container, rerender } = render(
+      <SwitcherStrip list={[]} cur={cur} state="loading" now={null} expanded={false} onOpen={() => {}} projectSize={4} />,
+    ) as any;
+    await act();
+    const ph = placeholder(container)!;
+    expect(ph).not.toBeNull();
+    expect(realStrip(container)).toBeNull();
+    expect(ph.getAttribute("aria-hidden")).toBe("true");
+    expect(ph.querySelectorAll("li")).toHaveLength(4);
+    expect(ph.className).not.toMatch(/animate-/);
+    for (const li of Array.from(ph.querySelectorAll("li"))) expect(cls(li)).toContain("bg-border/30");
+    const before = heightSignature(ph);
+
+    rerender(<SwitcherStrip list={PROJECT} cur={cur} state="ready" now={null} expanded={false} onOpen={() => {}} projectSize={4} />);
+    await act();
+    expect(placeholder(container)).toBeNull();
+    const after = heightSignature(realStrip(container)!);
+    expect(after).toEqual(before);
+    expect(before).toEqual({ row: ["flex", "w-full", "items-center", "gap-1"], list: ["min-w-0", "flex-1", "py-0.5"], item: ["h-11"], control: ["h-11"] });
+  });
+
+  it("a known single-session project never shows a placeholder (no flash in and out)", async () => {
+    const { container } = render(
+      <SwitcherStrip list={[]} cur={{ sessionId: "id-peter" }} state="loading" now={null} expanded={false} onOpen={() => {}} projectSize={1} />,
+    );
+    await act();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("keeps the touch-typing hide on the placeholder", async () => {
+    // A focused textarea on a coarse pointer hides the real strip; same for the placeholder.
+    media["(pointer: coarse)"] = true;
+    installMatchMedia();
+    const { container } = render(
+      <div>
+        <textarea id="chat-input" />
+        <SwitcherStrip list={[]} cur={{ sessionId: "id-peter" }} state="loading" now={null} expanded={false} onOpen={() => {}} projectSize={3} />
+      </div>,
+    );
+    await act();
+    await act(() => (container.querySelector("#chat-input") as HTMLTextAreaElement).focus(), 10);
+    expect(cls(placeholder(container))).toContain("hidden");
+  });
+
+  it("SSR: the page HTML reserves the row with the placeholder; the client's first render is identical", async () => {
+    const initial = { ...bootInitial, data: { ...bootInitial.data, projectSize: 5 } };
+    const html = renderToStaticMarkup(<SessionView name="peter" initial={initial as any} />);
+    expect(html).toContain("data-switcher-placeholder");
+    expect((html.match(/<li class="h-11/g) ?? []).length).toBe(5);
+    const { container } = render(<SessionView name="peter" initial={initial as any} />);
+    // Before any effect/stream: same placeholder markup as the server.
+    const ph = placeholder(container)!;
+    expect(ph).not.toBeNull();
+    expect(html).toContain(ph.outerHTML);
+  });
+
+  it("first load: placeholder, then the stream's peers replace it in place", async () => {
+    const initial = { ...bootInitial, data: { ...bootInitial.data, projectSize: 5 } };
+    const { container } = render(<SessionView name="peter" initial={initial as any} />);
+    await act();
+    const bottom = container.querySelector('[aria-label="Session controls"]')!;
+    expect(bottom.firstElementChild!.hasAttribute("data-switcher-placeholder")).toBe(true);
+    await act(() => { sessionStream()?.push({ success: true, data: { peers: PROJECT } }); }, 20);
+    // Same slot (first row of the bottom region), now the real strip.
+    expect(bottom.firstElementChild!.hasAttribute("data-switcher-strip")).toBe(true);
+    expect(placeholder(container)).toBeNull();
+  });
+
+  it("a stream that answers without peers stands the placeholder down (no endless skeleton)", async () => {
+    globalThis.fetch = mock(async (url: string) => {
+      if (String(url).includes("/events")) return new Response(null, { status: 204 });
+      return { json: async () => bootInitial } as any;
+    }) as any;
+    const { container } = render(<SessionView name="peter" initial={bootInitial as any} />);
+    expect(placeholder(container)).not.toBeNull();
+    await act(() => {}, 20);
+    expect(placeholder(container)).toBeNull();
+    expect(realStrip(container)).toBeNull();
+  });
+
+  it("a session with no transcript yet: the empty snapshot still brings the strip and a settled empty state", async () => {
+    // The events route answers a transcript-less session with an empty
+    // snapshot plus peers (it used to 204, leaving no strip and a stuck
+    // "Loading session transcript..." line).
+    const initial = { ...bootInitial, data: { ...bootInitial.data, entries: [], projectSize: 5 } };
+    const { container } = render(<SessionView name="peter" initial={initial as any} />);
+    await act();
+    expect(placeholder(container)).not.toBeNull();
+    expect(container.textContent).toContain("Loading session transcript...");
+    await act(() => {
+      sessionStream()?.push({ success: true, append: false, appended: [], data: { name: "peter", transcriptPath: null, entries: [], online: true, status: "idle", peers: PROJECT } });
+    }, 20);
+    expect(placeholder(container)).toBeNull();
+    expect(strip(container)?.querySelectorAll("[data-session-chip]")).toHaveLength(PROJECT.length);
+    expect(container.textContent).toContain("No messages yet.");
+    expect(container.textContent).not.toContain("Loading session transcript...");
+  });
+
+  it("a 204 (no stream) also settles the empty state instead of loading forever", async () => {
+    globalThis.fetch = mock(async (url: string) => {
+      if (String(url).includes("/events")) return new Response(null, { status: 204 });
+      return { json: async () => bootInitial } as any;
+    }) as any;
+    const initial = { ...bootInitial, data: { ...bootInitial.data, entries: [] } };
+    const { container } = render(<SessionView name="peter" initial={initial as any} />);
+    await act(() => {}, 20);
+    expect(container.textContent).toContain("No messages yet.");
+  });
+
+  it("clicking a chip moves the current highlight immediately", async () => {
+    const { container } = await mountWith(PROJECT);
+    const s = strip(container)!;
+    const target = s.querySelector('[data-session-chip="id-arch-review"]') as HTMLAnchorElement;
+    expect(target.getAttribute("aria-current")).toBeNull();
+    // No shell in the test: keep the click from navigating the test window.
+    s.addEventListener("click", (e) => e.preventDefault(), { capture: true });
+    await act(() => { target.click(); }, 10);
+    expect(target.getAttribute("aria-current")).toBe("page");
+    expect(s.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+  });
+
+  it("in-app switch within the project: the new page mounts with the chips (no placeholder, no reset)", async () => {
+    const first = await mountWith(PROJECT);
+    first.unmount();
+    // The shell remounts the page with the target's props; no stream push yet.
+    const next = { success: true, data: { name: "arch-review", sessionId: "id-arch-review", cwd: CWD, entries: [], online: true, status: "idle", projectSize: 5 } };
+    const { container } = render(<SessionView name="arch-review" initial={next as any} />);
+    expect(placeholder(container)).toBeNull();
+    const s = strip(container)!;
+    expect(s).not.toBeNull();
+    expect(s.querySelector('[aria-current="page"]')?.getAttribute("data-session-chip")).toBe("id-arch-review");
+    expect(s.querySelectorAll("[data-session-chip]")).toHaveLength(PROJECT.length);
+  });
+
+  it("in-app switch to another project does not reuse the old chips", async () => {
+    const first = await mountWith(PROJECT);
+    first.unmount();
+    const other = { success: true, data: { name: "elsewhere", sessionId: "id-elsewhere", cwd: "/repo/other", entries: [], online: true, status: "idle", projectSize: 2 } };
+    const { container } = render(<SessionView name="elsewhere" initial={other as any} />);
+    expect(strip(container)).toBeNull();
+    expect(placeholder(container)).not.toBeNull();
   });
 });

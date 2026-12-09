@@ -17,6 +17,7 @@ interface CapturedSseOptions {
   pollIntervalMs?: number;
   unchanged?: (source?: string) => boolean;
   payload: () => Promise<unknown> | unknown;
+  ended?: () => boolean;
 }
 
 const dir = mkdtempSync(join(tmpdir(), "session-events-route-"));
@@ -38,6 +39,8 @@ let liveStatusCalls = 0;
 let liveStatusStage = 1;
 let throwLiveStatus = false;
 const statusOptions: any[] = [];
+/** Session command answers: null = transcript-less session (fresh, empty). */
+let sessionTranscript: string | null = transcriptPath;
 
 const resetSse = await bunMockModule(
   new URL("../../../../../../lib/sse", import.meta.url).pathname,
@@ -57,7 +60,10 @@ const resetScripts = await bunMockModule(
     aiTool: {
       execute: async () => {
         aiToolCalls++;
-        return { success: true, data: { transcriptPath, name: "demo" } };
+        return {
+          success: true,
+          data: { transcriptPath: sessionTranscript, name: "demo", online: true, status: "idle" },
+        };
       },
     },
   }),
@@ -222,6 +228,21 @@ describe("session events route SSE options", () => {
     expect("entries" in second.data).toBe(false);
   });
 
+  it("appended entries carry file-wide transcript ids that continue the snapshot ids", async () => {
+    writeFileSync(transcriptPath, `${line("alpha")}\n${line("beta")}\n`);
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    const options = captured!;
+    const snapshot = (await options.payload()) as any;
+    expect(snapshot.data.entries.map((e: any) => e.id)).toEqual([0, 1]);
+    appendFileSync(transcriptPath, `${line("gamma")}\n${line("delta")}\n`);
+    const second = (await options.payload()) as any;
+    expect(second.append).toBe(true);
+    expect(second.appended.map((e: any) => [e.id, e.text])).toEqual([[2, "gamma"], [3, "delta"]]);
+    appendFileSync(transcriptPath, `${line("epsilon")}\n`);
+    const third = (await options.payload()) as any;
+    expect(third.appended.map((e: any) => e.id)).toEqual([4]);
+  });
+
   it("forces a full resync when appended raw text contains tool markers", async () => {
     writeFileSync(transcriptPath, `${line("alpha")}\n`);
     await GET(new Request("http://localhost/api/session/events?name=demo"));
@@ -257,7 +278,9 @@ describe("session events route SSE options", () => {
     appendFileSync(transcriptPath, `${thinkLine("before<think>first half")}\n`);
     const partial = (await options.payload()) as any;
     expect(partial.append).toBe(true);
-    expect(partial.appended[0].text).toBe("before");
+    // html carries the body; the duplicate text is stripped from the payload.
+    expect(partial.appended[0].html).toContain("before");
+    expect("text" in partial.appended[0]).toBe(false);
     expect(partial.appended[0].thinking).toBeUndefined();
 
     appendFileSync(transcriptPath, `${thinkLine("second half</think>after")}\n`);
@@ -265,7 +288,8 @@ describe("session events route SSE options", () => {
     expect(full.append).toBe(false);
     expect(full.appended).toEqual([]);
     expect(full.data.entries).toHaveLength(2);
-    expect(full.data.entries[1].text).toBe("beforeafter");
+    expect(full.data.entries[1].html).toContain("beforeafter");
+    expect("text" in full.data.entries[1]).toBe(false);
     expect(full.data.entries[1].thinking).toBe("first half\nsecond half");
   });
 
@@ -439,6 +463,57 @@ describe("peers throttling", () => {
       expect(third.data.peers).not.toBe(first.data.peers);
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+describe("transcript-less session", () => {
+  const connect = async (query: string) => {
+    captured = null;
+    return GET(new Request(`http://localhost/api/session/events?${query}`));
+  };
+
+  it("still answers 204 without ?peers=1 (nothing to stream)", async () => {
+    sessionTranscript = null;
+    try {
+      const res = await connect("name=demo");
+      expect(res.status).toBe(204);
+      expect(captured).toBeNull();
+    } finally {
+      sessionTranscript = transcriptPath;
+    }
+  });
+
+  it("with ?peers=1 streams an empty snapshot carrying status and peers", async () => {
+    sessionTranscript = null;
+    try {
+      const res = await connect("peers=1&name=demo");
+      expect(res.status).toBe(200);
+      expect(captured!.pollIntervalMs).toBe(SESSION_EVENTS_POLL_INTERVAL_MS);
+      const p = (await captured!.payload()) as any;
+      expect(p.success).toBe(true);
+      expect(p.append).toBe(false);
+      expect(p.data.entries).toEqual([]);
+      expect(p.data.transcriptPath).toBeNull();
+      expect(p.data.status).toBe("idle");
+      expect(Array.isArray(p.data.peers)).toBe(true);
+      expect(captured!.ended?.()).toBe(false);
+    } finally {
+      sessionTranscript = transcriptPath;
+    }
+  });
+
+  it("ends the stream once the transcript exists, so the client reconnects to the full stream", async () => {
+    sessionTranscript = null;
+    try {
+      await connect("peers=1&name=demo");
+      await captured!.payload();
+      expect(captured!.ended?.()).toBe(false);
+      sessionTranscript = transcriptPath;
+      await captured!.payload();
+      expect(captured!.ended?.()).toBe(true);
+    } finally {
+      sessionTranscript = transcriptPath;
     }
   });
 });

@@ -200,6 +200,39 @@ export function filterSessions(
   });
 }
 
+/**
+ * The last peer list this tab received, kept across in-app session switches.
+ * Client only and empty on a fresh page load, so SSR and hydration never see
+ * it. A switch to another session of the same project mounts with these chips
+ * at once (no placeholder, no reset); the new page's stream then replaces them.
+ */
+let lastPeers: PeerSummary[] | null = null;
+
+export function rememberPeers(peers: PeerSummary[] | null | undefined): void {
+  if (typeof window !== "undefined" && Array.isArray(peers)) lastPeers = peers;
+}
+
+/** The remembered list, only when it contains `cur` (same project). */
+export function recallPeers(cur: CurrentRef): PeerSummary[] | null {
+  if (typeof window === "undefined" || !lastPeers) return null;
+  return lastPeers.some((p) => isCurrent(p, cur)) ? lastPeers : null;
+}
+
+/** Tests: start each case from a fresh page load. */
+export function forgetPeers(): void {
+  lastPeers = null;
+}
+
+/**
+ * Placeholder pills reserved while peers load, from the SSR project size.
+ * 0 = known single-session project (reserve nothing, so it never flashes);
+ * unknown size reserves a default row.
+ */
+export function placeholderCount(projectSize: number | null | undefined): number {
+  if (typeof projectSize !== "number") return 3;
+  return projectSize >= 2 ? Math.min(projectSize, 6) : 0;
+}
+
 interface ProjectSessions {
   list: ProjectSession[];
   state: LoadState;

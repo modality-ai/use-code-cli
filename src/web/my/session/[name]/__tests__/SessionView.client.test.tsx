@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
+import { forgetPeers } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
@@ -12,6 +13,7 @@ let originalFetch: typeof fetch;
 let originalGetComputedStyle: unknown;
 
 beforeEach(() => {
+  forgetPeers();
   bootInitial = defaultInitial;
   originalFetch = globalThis.fetch;
   originalGetComputedStyle = (globalThis as any).getComputedStyle;
@@ -618,5 +620,415 @@ describe("SessionView tool fold refetch", () => {
     expect(btn.disabled).toBe(false);
     expect(container.querySelector("#chat-reopen-reason")).toBeNull();
     expect(btn.getAttribute("aria-describedby")).toBeNull();
+  });
+});
+
+describe("SessionView with the text-stripped server payload", () => {
+  it("renders html-only and text-only entries and still reconciles an optimistic send", async () => {
+    const { stripRedundantText } = await import("../session-data");
+    // What /my/api/session and the SSE route now send for these entries.
+    const serverEntries = (extra: any[] = []) => {
+      const entries = [
+        { role: "assistant", text: "**bold** reply", html: "<p><strong>bold</strong> reply</p>" },
+        { role: "assistant", text: "plain text only" },
+        ...extra,
+      ];
+      stripRedundantText(entries);
+      return entries;
+    };
+    expect(serverEntries().map((e: any) => "text" in e)).toEqual([false, true]);
+
+    const initial = { success: true, data: { name: "alpha", entries: serverEntries(), online: true, status: "idle" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const bodies = [...container.querySelectorAll(".entry-body")].map((el: any) => el.innerHTML);
+    expect(bodies).toEqual(["<p><strong>bold</strong> reply</p>", "plain text only"]);
+
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "hello";
+    await act(() => { (container.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+
+    // The persisted user entry carries both text and html; text survives the strip.
+    const userEntry = { role: "user", text: "hello", html: "<p>hello</p>" };
+    const pushed = serverEntries([userEntry]);
+    expect(pushed[2]).toEqual(userEntry);
+    await act(() => {
+      sse.current().push({ success: true, data: { name: "alpha", entries: pushed, online: true, status: "idle" } });
+    }, 10);
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+  });
+});
+
+describe("SessionView SSR transcript tail", () => {
+  const TOTAL = 120;
+  const TAIL = 50;
+  const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: "user", text: `msg-${id}` }));
+  const tail = full.slice(-TAIL);
+  const pushSnapshot = (entries: any[]) =>
+    sse.current().push({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } });
+  const rowFor = (c: HTMLElement, text: string) =>
+    Array.from(c.querySelectorAll(".entry")).find((el) => el.textContent?.includes(text) && !el.textContent?.includes(text + "0"));
+  const mountTail = async () => {
+    const initial = { success: true, data: { name: "alpha", entries: tail, online: true, status: "idle" } };
+    bootInitial = initial;
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    return r.container as HTMLElement;
+  };
+
+  it("renders the SSR tail immediately, with no loading placeholder", async () => {
+    const c = await mountTail();
+    expect(c.textContent).not.toContain("Loading session transcript...");
+    expect(c.querySelectorAll(".entry")).toHaveLength(TAIL);
+    expect(c.textContent).toContain(`msg-${TOTAL - 1}`);
+    expect(c.textContent).not.toContain(`msg-${TOTAL - TAIL - 1}`);
+  });
+
+  it("the SSE snapshot fills in older entries with no duplicates", async () => {
+    const c = await mountTail();
+    await act(() => { pushSnapshot(full); }, 10);
+    const rows = () => Array.from(c.querySelectorAll(".entry[data-role]")).map((el) => el.textContent?.match(/msg-\d+/)?.[0]);
+    // Windowed: the newest RENDER_WINDOW (100) of the 120 mount, in order.
+    expect(rows()).toEqual(full.slice(-100).map((e) => e.text));
+    expect(new Set(rows()).size).toBe(100);
+    // The rest mounts on demand, still with no duplicates.
+    await act(() => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); }, 10);
+    expect(rows()).toEqual(full.map((e) => e.text));
+    expect(new Set(rows()).size).toBe(TOTAL);
+  });
+
+  it("keeps each SSR row's DOM node across the snapshot (keyed by entry id)", async () => {
+    const c = await mountTail();
+    const newestBefore = rowFor(c, `msg-${TOTAL - 1}`);
+    const oldestTailBefore = rowFor(c, `msg-${TOTAL - TAIL}`);
+    expect(newestBefore).toBeTruthy();
+    await act(() => { pushSnapshot(full); }, 10);
+    // Index keys would reuse these nodes for msg-49/msg-0 and remount the tail rows.
+    expect(rowFor(c, `msg-${TOTAL - 1}`)).toBe(newestBefore);
+    expect(rowFor(c, `msg-${TOTAL - TAIL}`)).toBe(oldestTailBefore);
+  });
+
+  it("a send during the tail-only window is not evicted by an older identical message", async () => {
+    const older = full.map((e) => (e.id === 10 ? { ...e, text: "continue" } : e));
+    const c = await mountTail();
+    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "continue";
+    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+    // Full transcript arrives: its old "continue" (id 10) predates the send.
+    await act(() => { pushSnapshot(older); }, 10);
+    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+    // The real echo (a newer id) does reconcile it.
+    await act(() => { pushSnapshot([...older, { id: TOTAL, role: "user", text: "continue" }]); }, 10);
+    expect(c.querySelector("[data-optimistic]")).toBeNull();
+  });
+
+  it("baseId guard: an old identical message beyond the tail's index range is ignored", async () => {
+    // id 60 sits at index 60 >= baseCount 50, so an index-only guard would match it.
+    const older = full.map((e) => (e.id === 60 ? { ...e, text: "again" } : e));
+    const c = await mountTail();
+    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "again";
+    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    await act(() => { pushSnapshot(older); }, 10);
+    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+  });
+});
+
+describe("SessionView windowed rendering", () => {
+  const TOTAL = 921;
+  const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+  const tail = full.slice(-50);
+  const rows = (c: HTMLElement) => Array.from(c.querySelectorAll<HTMLElement>(".entry[data-role]"));
+  const textOf = (el: Element) => el.textContent?.match(/msg-\d+/)?.[0];
+  const snapshot = (entries: any[]) =>
+    sse.current().push({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } });
+  const mount921 = async () => {
+    const initial = { success: true, data: { name: "alpha", entries: tail, online: true, status: "idle" } };
+    bootInitial = initial;
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    await act(() => { snapshot(full); }, 10);
+    return r.container as HTMLElement;
+  };
+
+  // Simulated layout: every row is 40px tall in DOM order, the page scrolls.
+  let scrollY = 0;
+  let restore: (() => void) | null = null;
+  const fakeLayout = () => {
+    const proto = (globalThis as any).window.HTMLElement.prototype;
+    const origRect = proto.getBoundingClientRect;
+    const win = (globalThis as any).window;
+    const origScrollBy = win.scrollBy;
+    const origScrollTo = win.scrollTo;
+    const desc = Object.getOwnPropertyDescriptor(win, "scrollY");
+    scrollY = 0;
+    Object.defineProperty(win, "scrollY", { configurable: true, get: () => scrollY });
+    win.scrollBy = (_x: number, y: number) => { scrollY += y; };
+    proto.getBoundingClientRect = function (this: HTMLElement) {
+      const all = Array.from(document.querySelectorAll(".entry[data-role]"));
+      const top = all.indexOf(this) * 40 - scrollY;
+      return { top, bottom: top + 40, left: 0, right: 0, width: 0, height: 40, x: 0, y: top, toJSON() {} };
+    };
+    restore = () => {
+      proto.getBoundingClientRect = origRect;
+      win.scrollBy = origScrollBy;
+      win.scrollTo = origScrollTo;
+      if (desc) Object.defineProperty(win, "scrollY", desc);
+      else delete win.scrollY;
+    };
+  };
+  afterEach(() => { restore?.(); restore = null; });
+
+  it("with a 921-entry snapshot mounts at most 100 rows, newest at the bottom", async () => {
+    const c = await mount921();
+    const r = rows(c);
+    expect(r.length).toBeLessThanOrEqual(100);
+    expect(r).toHaveLength(100);
+    expect(textOf(r[0]!)).toBe("msg-821");
+    expect(textOf(r.at(-1)!)).toBe("msg-920");
+    const btn = c.querySelector("[data-show-earlier]")!;
+    expect(btn.textContent).toBe("Show earlier messages (821)");
+    expect(btn.tagName).toBe("BUTTON");
+  });
+
+  it("'Show earlier' mounts the next batch and keeps the first visible row's viewport offset", async () => {
+    const c = await mount921();
+    fakeLayout();
+    const first = rows(c)[0]!;
+    const before = first.getBoundingClientRect().top;
+    await act(() => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); }, 10);
+    expect(rows(c)).toHaveLength(200);
+    expect(textOf(rows(c)[0]!)).toBe("msg-721");
+    // Same DOM node (no remount) and the same viewport offset within a few px.
+    const again = c.querySelector('[data-entry-key="id-821"]') as HTMLElement;
+    expect(again).toBe(first);
+    expect(Math.abs(again.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+    expect(c.querySelector("[data-show-earlier]")!.textContent).toBe("Show earlier messages (721)");
+  });
+
+  it("the button reaches the start; then it disappears", async () => {
+    const c = await mount921();
+    for (let i = 0; i < 9; i++) {
+      const b = c.querySelector("[data-show-earlier]") as HTMLButtonElement | null;
+      if (!b) break;
+      await act(() => { b.click(); }, 5);
+    }
+    expect(rows(c)).toHaveLength(TOTAL);
+    expect(textOf(rows(c)[0]!)).toBe("msg-0");
+    expect(c.querySelector("[data-show-earlier]")).toBeNull();
+  });
+
+  it("the top sentinel loads earlier only after real user input", async () => {
+    const win = (globalThis as any).window;
+    const orig = (globalThis as any).IntersectionObserver;
+    const observers: { cb: (r: any[]) => void; el?: Element }[] = [];
+    (globalThis as any).IntersectionObserver = win.IntersectionObserver = class {
+      cb: (r: any[]) => void;
+      constructor(cb: (r: any[]) => void) { this.cb = cb; observers.push(this as any); }
+      observe(el: Element) { (this as any).el = el; }
+      disconnect() {}
+    };
+    try {
+      const c = await mount921();
+      const fire = () => observers.at(-1)!.cb([{ isIntersecting: true, target: observers.at(-1)!.el }]);
+      expect(observers.at(-1)?.el?.hasAttribute("data-earlier-sentinel")).toBe(true);
+      // First paint: sentinel briefly visible before autoscroll, no input yet.
+      await act(() => { fire(); }, 5);
+      expect(rows(c)).toHaveLength(100);
+      await act(() => { win.dispatchEvent(new win.Event("wheel")); }, 5);
+      await act(() => { fire(); }, 5);
+      expect(rows(c)).toHaveLength(200);
+    } finally {
+      (globalThis as any).IntersectionObserver = win.IntersectionObserver = orig;
+    }
+  });
+
+  it("live appends still render at the bottom, grow the window, and autoscroll", async () => {
+    const c = await mount921();
+    const win = (globalThis as any).window;
+    const calls: any[] = [];
+    const origScrollTo = win.scrollTo;
+    win.scrollTo = (arg: any) => { calls.push(arg); };
+    try {
+      await act(() => {
+        sse.current().push({
+          success: true,
+          append: true,
+          appended: [{ id: TOTAL, role: "assistant", text: `msg-${TOTAL}` }],
+          data: { name: "alpha", online: true, status: "idle" },
+        });
+      }, 10);
+      const r = rows(c);
+      expect(r).toHaveLength(101); // window grew: msg-821 is still mounted
+      expect(textOf(r[0]!)).toBe("msg-821");
+      expect(textOf(r.at(-1)!)).toBe(`msg-${TOTAL}`);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.at(-1)).toHaveProperty("top");
+    } finally {
+      win.scrollTo = origScrollTo;
+    }
+  });
+
+  it("the context bar pairs mounted rows with the mounted slice (not the full list)", async () => {
+    const c = await mount921();
+    // No layout in the test DOM: every row counts as scrolled past, so the
+    // bar picks the LAST mounted user row. With full-list indexing it would
+    // be entries[99] (msg-98), not the newest user message (msg-920).
+    await act(() => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); }, 30);
+    const label = c.querySelector('[aria-label^="Pinned message"]')?.getAttribute("aria-label") ?? "";
+    expect(label).toContain("msg-920");
+    expect(label).not.toContain("msg-98");
+  });
+});
+
+describe("SessionView row keys across snapshot + live appends", () => {
+  const snap = Array.from({ length: 30 }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+  const push = (payload: any) => sse.current().push(payload);
+  const transcriptRows = (c: HTMLElement) => Array.from(c.querySelectorAll<HTMLElement>(".entry[data-role]")).filter((el) => !el.hasAttribute("data-optimistic"));
+
+  it("every mounted transcript row has a unique data-entry-key after appends", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: snap.slice(-10), online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const c = container as HTMLElement;
+    await act(() => { push({ success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } }); }, 10);
+    for (let n = 30; n < 34; n++) {
+      await act(() => {
+        push({ success: true, append: true, appended: [{ id: n, role: n % 2 ? "assistant" : "user", text: `msg-${n}` }], data: { name: "alpha", online: true, status: "busy" } });
+      }, 5);
+    }
+    const rows = transcriptRows(c);
+    expect(rows).toHaveLength(34);
+    const keys = rows.map((r) => r.getAttribute("data-entry-key"));
+    expect(keys.every((k) => !!k)).toBe(true);
+    expect(new Set(keys).size).toBe(34);
+    expect(keys.slice(-4)).toEqual(["id-30", "id-31", "id-32", "id-33"]);
+    // The busy indicator borrows .entry for CSS only: it is not a transcript row.
+    const running = c.querySelector("#chat-running")!;
+    expect(running).not.toBeNull();
+    expect(running.hasAttribute("data-entry-key")).toBe(false);
+    expect(c.querySelectorAll(".entry[data-entry-key]")).toHaveLength(34);
+  });
+
+  it("an id-less appended entry still gets a stable fallback key", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "idle" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    await act(() => {
+      push({ success: true, append: true, appended: [{ role: "assistant", text: "no-id" }], data: { name: "alpha", online: true, status: "idle" } });
+    }, 10);
+    const last = Array.from((container as HTMLElement).querySelectorAll(".entry[data-entry-key]")).at(-1)!;
+    expect(last.textContent).toContain("no-id");
+    expect(last.getAttribute("data-entry-key")).toBe("i-30");
+  });
+
+  it("the context bar ignores optimistic and indicator rows (they share .entry)", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const c = container as HTMLElement;
+    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "pending one";
+    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+    // A live append while the send is pending refreshes updateBar's node list
+    // (it is cached per `entries`), now with the optimistic row in the DOM.
+    await act(() => {
+      push({ success: true, append: true, appended: [{ id: 30, role: "assistant", text: "msg-30" }], data: { name: "alpha", online: true, status: "busy" } });
+    }, 10);
+    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+    await act(() => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); }, 30);
+    // No layout: every transcript row counts as scrolled past, so the bar pins
+    // the newest user transcript row (msg-28). Counting the optimistic "user"
+    // row would index past `shown` and hide the bar.
+    const label = c.querySelector('[aria-label^="Pinned message"]')?.getAttribute("aria-label") ?? "";
+    expect(label).toContain("msg-28");
+  });
+});
+
+describe("SessionView go-to-top with a windowed transcript", () => {
+  const TOTAL = 921;
+  const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+  const rows = (c: HTMLElement) => Array.from(c.querySelectorAll<HTMLElement>(".entry[data-entry-key]"));
+  const textOf = (el: Element) => el.textContent?.match(/msg-\d+/)?.[0];
+  let calls: string[] = [];
+  let restore: (() => void) | null = null;
+  const spyScroll = () => {
+    const win = (globalThis as any).window;
+    const origTo = win.scrollTo;
+    const origBy = win.scrollBy;
+    calls = [];
+    win.scrollTo = (arg: any) => { calls.push(`to:${typeof arg === "object" ? arg.top : arg}`); };
+    win.scrollBy = (_x: number, y: number) => { calls.push(`by:${y}`); };
+    restore = () => { win.scrollTo = origTo; win.scrollBy = origBy; };
+  };
+  afterEach(() => { restore?.(); restore = null; });
+  const mount921 = async () => {
+    const initial = { success: true, data: { name: "alpha", entries: full.slice(-50), online: true, status: "idle" } };
+    bootInitial = initial;
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    await act(() => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); }, 10);
+    return r.container as HTMLElement;
+  };
+
+  it("ONE ↑ Top click mounts the whole history and lands at the first entry", async () => {
+    const c = await mount921();
+    expect(rows(c)).toHaveLength(100);
+    spyScroll();
+    // The click is real user input (the sentinel guard is open from here on).
+    await act(() => { (c.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 20);
+    expect(rows(c)).toHaveLength(TOTAL);
+    expect(textOf(rows(c)[0]!)).toBe("msg-0");
+    expect(c.querySelector("[data-show-earlier]")).toBeNull();
+    expect(c.querySelector("[data-earlier-sentinel]")).toBeNull();
+    // scrollTo(0) is the final scroll and no anchoring scrollBy follows it.
+    expect(calls.at(-1)).toBe("to:0");
+    expect(calls.filter((x) => x.startsWith("by:"))).toEqual([]);
+    // Still there a moment later (nothing re-anchors or re-windows).
+    await act(() => {}, 30);
+    expect(calls.at(-1)).toBe("to:0");
+    expect(rows(c)).toHaveLength(TOTAL);
+  });
+
+  it("Home and Cmd/Ctrl+↑ outside text fields do the same; inside the chat input they do not", async () => {
+    const c = await mount921();
+    const win = (globalThis as any).window;
+    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+    const typed = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+    await act(() => { input.dispatchEvent(typed); }, 10);
+    expect(typed.defaultPrevented).toBe(false);
+    expect(rows(c)).toHaveLength(100);
+
+    const home = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+    await act(() => { document.body.dispatchEvent(home); }, 20);
+    expect(home.defaultPrevented).toBe(true);
+    expect(rows(c)).toHaveLength(TOTAL);
+  });
+
+  it("Cmd+↑ goes to the top too", async () => {
+    const c = await mount921();
+    spyScroll();
+    const win = (globalThis as any).window;
+    const ev = new win.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true });
+    await act(() => { document.body.dispatchEvent(ev); }, 20);
+    expect(rows(c)).toHaveLength(TOTAL);
+    expect(calls.at(-1)).toBe("to:0");
+  });
+
+  it("with everything already mounted, ↑ Top is a plain scroll to 0", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    spyScroll();
+    await act(() => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 10);
+    expect(calls).toEqual(["to:0"]);
   });
 });

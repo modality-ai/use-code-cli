@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import PathTail from "../../sessions/PathTail.client";
 import {
-  displayName,
   hasOthers,
   neighbors,
   sessionHref,
@@ -23,11 +22,15 @@ export function isEditableTarget(t: EventTarget | null): boolean {
 export const navigate = { to: (href: string) => navigateTo(href) };
 
 /**
- * Header prev/next group (`‹ i / N ›`) + desktop "Switch" button. Owns the
- * Alt+K (open) and Ctrl+← / Ctrl+→ (prev / next) shortcuts. Matching uses
- * `event.code` so the macOS Option-composed "˚" still triggers Alt+K.
+ * Headless session-switch shortcuts (no DOM; the visible way to switch is the
+ * bottom chip strip and its "N ▴" button):
+ *   Alt+K         open the switcher overlay
+ *   Ctrl+← / →    previous / next same-project session (in place)
+ * Never while typing (isEditableTarget). While the overlay is open it owns
+ * Ctrl+←/→ for card selection (SessionSwitcher), so these stand down. Matching
+ * uses `event.code` so the macOS Option-composed "˚" still triggers Alt+K.
  */
-export default function SwitcherNav({
+export function useSwitcherShortcuts({
   list,
   cur,
   expanded,
@@ -37,8 +40,8 @@ export default function SwitcherNav({
   cur: CurrentRef;
   expanded: boolean;
   onOpen: (opener?: HTMLElement | null) => void;
-}) {
-  const { index, prev, next } = neighbors(list, cur);
+}): void {
+  const { prev, next } = neighbors(list, cur);
   const live = useRef({ prev, next, onOpen, expanded, can: hasOthers(list, cur) });
   live.current = { prev, next, onOpen, expanded, can: hasOthers(list, cur) };
 
@@ -49,7 +52,6 @@ export default function SwitcherNav({
       if (!can) return;
       const altOnly = e.altKey && !e.ctrlKey && !e.metaKey;
       // Exact modifier: Ctrl+Shift/Alt/Cmd+Arrow belong to the browser/OS.
-      // The open switcher uses Ctrl+←/→ to select cards (SessionSwitcher).
       const ctrlOnly = !overlayOpen && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
       if (altOnly && e.code === "KeyK") {
         e.preventDefault();
@@ -65,55 +67,6 @@ export default function SwitcherNav({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  if (!prev || !next) return null;
-
-  const iconBtn =
-    "flex size-9 cursor-pointer items-center justify-center rounded-full text-text-muted hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none";
-  return (
-    <div className="flex shrink-0 items-center gap-2" data-switcher-nav="">
-      <div
-        role="group"
-        aria-label="Same-project sessions"
-        className="flex items-center rounded-full border border-border bg-surface"
-      >
-        <a
-          href={sessionHref(prev)}
-          aria-label={`Previous session: ${displayName(prev)}`}
-          aria-keyshortcuts="Control+ArrowLeft"
-          title={`Previous: ${displayName(prev)} (Ctrl+←)`}
-          className={iconBtn}
-        >
-          <span aria-hidden="true">‹</span>
-        </a>
-        <span className="px-0.5 font-code text-xs text-text-muted tabular-nums" data-switcher-position="">
-          {index >= 0 ? index + 1 : "–"} / {list.length}
-        </span>
-        <a
-          href={sessionHref(next)}
-          aria-label={`Next session: ${displayName(next)}`}
-          aria-keyshortcuts="Control+ArrowRight"
-          title={`Next: ${displayName(next)} (Ctrl+→)`}
-          className={iconBtn}
-        >
-          <span aria-hidden="true">›</span>
-        </a>
-      </div>
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={expanded}
-        aria-controls="session-switcher"
-        aria-keyshortcuts="Alt+K"
-        data-switcher-switch=""
-        onClick={(e) => onOpen(e.currentTarget)}
-        className="hidden h-9 cursor-pointer items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-text-primary hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none lg:flex"
-      >
-        Switch
-        <kbd className="rounded-sm border border-border px-1 font-code text-[10px] text-text-muted">Alt K</kbd>
-      </button>
-    </div>
-  );
 }
 
 /** `HERO · ⎇ branch · …/path-tail`; missing parts and separators omitted. */

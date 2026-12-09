@@ -131,7 +131,7 @@ use-code-cli session <target>
 
 `use-code-cli session <target> --delete` removes the session's transcript and its pinned name. An online session is refused unless you pass `--force` (which implies `--delete`) or stop it first with `--stop`.
 
-`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped.
+`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped. `--only-latest` does the same but keeps the most recently updated match (online or offline; ties go to the larger sessionId) — e.g. `use-code-cli session po-mcp-qdrant --only-latest`.
 
 ### Compacting
 

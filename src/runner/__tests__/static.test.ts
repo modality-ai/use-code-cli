@@ -2,7 +2,8 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { acceptsGzip, cacheFor, gzipVariantFor, publicRoot, shouldReturn304, shouldSkipStatic } from "../static";
+import { cacheFor, gzipVariantFor, publicRoot, shouldReturn304, shouldSkipStatic } from "../static";
+import { acceptsGzip } from "../../lib/web/gzip";
 import { createApp } from "../server";
 
 describe("cacheFor", () => {

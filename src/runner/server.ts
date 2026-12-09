@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { staticHandler } from "./static";
 import { APP_NAME, REDIRECTS } from "../config/constants";
 import { isCsrfSafe, requireAuth } from "../lib/web/auth";
+import { htmlResponse, jsonResponse } from "../lib/web/gzip";
 import { disableTunnel, initTunnel } from "../lib/tunnel";
 import { ensureDevCert } from "../lib/dev-cert";
 import { startScheduler } from "./scheduler";
@@ -254,9 +255,8 @@ export function createApp(): Hono {
       const location = pageLocation(c.req.url);
       // Client-side navigation (AppShell): the same props as JSON, no HTML.
       if (wantsPageJson(c.req.header("Accept"))) {
-        c.header("Vary", "Accept");
-        c.header("Cache-Control", "no-store");
-        return c.json({
+        // Gzipped like /my/api/session: page props can carry transcript entries.
+        return jsonResponse(c.req.raw, {
           themePath: scripts.length ? relDir : null,
           entry: scripts[0] ?? null,
           // Server-only pages never serialize loadData to the browser; the
@@ -264,7 +264,7 @@ export function createApp(): Hono {
           props: scripts.length ? data || {} : null,
           title,
           currentLocation: location,
-        });
+        }, { headers: { Vary: "Accept", "Cache-Control": "no-store" } });
       }
       // Pages with a client bundle render inside AppShell, exactly the tree
       // the browser hydrates (see HYDRATE_CLIENT_SOURCE in tools/build-client).
@@ -274,13 +274,12 @@ export function createApp(): Hono {
       // Only routes with a graph entry need serialized boot props.
       let html = await renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
       // HTML and JSON share the URL: keep caches from mixing them up.
-      c.header("Vary", "Accept");
       const tags = [
         ...preloads.map((url) => `<link rel="modulepreload" href="${Bun.escapeHTML(url)}">`),
         ...scripts.map((url) => `<script type="module" src="${Bun.escapeHTML(url)}"></script>`),
       ].join("");
       if (tags) html = html.replace("</body>", tags + "</body>");
-      return c.html(html);
+      return htmlResponse(c.req.raw, html, { headers: { Vary: "Accept" } });
     });
   }
 

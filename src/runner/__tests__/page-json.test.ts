@@ -56,7 +56,7 @@ describe("page routes as JSON (client-side navigation)", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     const json = (await res.json()) as Record<string, any>;
     expect(json.themePath).toBe("my/sessions");
-    expect(json.entry).toMatch(/^\/dist\/my\/sessions\/.+\.js$/);
+    expect(json.entry).toMatch(/^\/dist\/my\/sessions\/.+\.js\?v=[0-9a-z]+$/);
     expect(json.title).toBe("my/sessions");
     expect(json.currentLocation).toBe("/my/sessions");
     expect(json.props).toEqual(bootPropsOf(html) as any);
@@ -82,5 +82,38 @@ describe("page routes as JSON (client-side navigation)", () => {
   it("does not wrap server-only pages", async () => {
     const html = await (await get("/help")).text();
     expect(html).not.toMatch(/<div id="root"[^>]*><!--\$-->/);
+  });
+});
+
+describe("page responses are gzipped for clients that accept it", () => {
+  const getEnc = (path: string, headers: Record<string, string>) =>
+    app.fetch(new Request(`http://localhost${path}`, { headers: { Cookie: authCookie, ...headers } }));
+  const varyOf = (res: Response) => (res.headers.get("vary") ?? "").toLowerCase();
+
+  it("gzips the HTML page and keeps Vary for both Accept and Accept-Encoding", async () => {
+    const res = await getEnc("/my/sessions", { "Accept-Encoding": "gzip, deflate, br" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(varyOf(res)).toContain("accept");
+    expect(varyOf(res)).toContain("accept-encoding");
+    const html = new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer())));
+    expect(html).toContain('<div id="root"');
+    expect(html).toContain("__CLIENT_PROPS__");
+  });
+
+  it("serves plain HTML when gzip is not accepted", async () => {
+    const res = await getEnc("/my/sessions", {});
+    expect(res.headers.get("content-encoding")).toBeNull();
+    expect(await res.text()).toContain('<div id="root"');
+  });
+
+  it("gzips the page JSON (client-side navigation) and keeps no-store", async () => {
+    const res = await getEnc("/my/sessions", { Accept: "application/json", "Accept-Encoding": "gzip" });
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(varyOf(res)).toContain("accept");
+    const body = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer()))));
+    expect(body).toHaveProperty("props");
   });
 });

@@ -39,10 +39,10 @@ function focusReturnTarget(
   if (usable(previous)) return previous;
   if (usable(opener)) return opener;
   const fallbacks = Array.from(
-    document.querySelectorAll<HTMLElement>("[data-switcher-switch], [data-switcher-open]"),
+    document.querySelectorAll<HTMLElement>("[data-switcher-open]"),
   );
-  // Prefer a trigger that is actually rendered (the desktop Switch button is
-  // display:none below lg); fall back to the first one in tests/no-layout.
+  // Prefer a trigger that is actually rendered (the strip hides while typing
+  // on touch); fall back to the first one in tests/no-layout.
   const shown = fallbacks.find((el) => el.getClientRects().length > 0);
   return shown ?? fallbacks[0] ?? null;
 }
@@ -333,7 +333,7 @@ export default function SessionSwitcher({
         onCloseRef.current();
         return;
       }
-      // The overlay owns Ctrl+←/→ while open (SwitcherNav stands down), even
+      // The overlay owns Ctrl+←/→ while open (the page-level switch shortcuts stand down), even
       // from the search field: its word-jump is given up for card selection.
       const ctrlOnly = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
       if (ctrlOnly && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {

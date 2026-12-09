@@ -6,6 +6,7 @@ import {
   buildClientGraph,
   buildManifest,
   buildPreloadManifest,
+  versionManifest,
   buildRootEntry,
   derivePageBoundaries,
   hasUseClient,
@@ -414,5 +415,30 @@ describe("buildPreloadManifest", () => {
       },
     } as any;
     expect(buildPreloadManifest(metafile, manifest)).toEqual({ demo: ["/dist/chunk-a.js", "/dist/chunk-b.js"] });
+  });
+});
+
+describe("versionManifest", () => {
+  const manifest = { "my/a": ["/dist/my/a/A.client.js"], "my/b": ["/dist/my/b/B.client.js"] };
+  const files: Record<string, string> = { "/dist/my/a/A.client.js": "export const a = 1;", "/dist/my/b/B.client.js": "export const b = 2;" };
+  const read = (url: string) => (url in files ? new TextEncoder().encode(files[url]) : null);
+
+  test("adds a content-hash query to every entry URL", () => {
+    const v = versionManifest(manifest, read);
+    expect(v["my/a"]![0]).toMatch(/^\/dist\/my\/a\/A\.client\.js\?v=[0-9a-z]+$/);
+    expect(v["my/b"]![0]).toMatch(/^\/dist\/my\/b\/B\.client\.js\?v=[0-9a-z]+$/);
+  });
+
+  test("is stable for the same bytes and changes when the entry changes", () => {
+    const one = versionManifest(manifest, read)["my/a"]![0];
+    expect(versionManifest(manifest, read)["my/a"]![0]).toBe(one);
+    files["/dist/my/a/A.client.js"] = "export const a = 2;";
+    expect(versionManifest(manifest, read)["my/a"]![0]).not.toBe(one);
+  });
+
+  test("leaves a URL bare when its file cannot be read, and never mutates the input", () => {
+    const v = versionManifest({ "my/x": ["/dist/my/x/X.client.js"] }, read);
+    expect(v["my/x"]).toEqual(["/dist/my/x/X.client.js"]);
+    expect(manifest["my/a"]).toEqual(["/dist/my/a/A.client.js"]);
   });
 });

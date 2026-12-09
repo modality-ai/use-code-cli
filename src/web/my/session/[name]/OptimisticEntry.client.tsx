@@ -4,6 +4,9 @@ export interface OptimisticEntry {
   localId: string;
   text: string;
   baseCount: number;
+  /** Newest transcript entry id at send time. Preferred over baseCount: the
+   *  SSR tail is later replaced by the full transcript, which shifts indexes. */
+  baseId?: number;
   status: "sending" | "sent" | "failed";
 }
 
