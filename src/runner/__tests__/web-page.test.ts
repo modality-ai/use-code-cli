@@ -13,10 +13,22 @@ const executeSpy = spyOn(scripts.aiTool, "execute").mockImplementation(async (pr
   return { success: true, data: { name: "use-code-cli-51", transcriptPath: null, online: true, status: "active" } } as any;
 });
 
+// /claude-login's loadData runs `claude auth status` (~90 ms per request, and it
+// would read real account state). Serve a fixed fixture for that command only.
+const CLAUDE_AUTH_STATUS_FIXTURE = JSON.stringify({ loggedIn: false });
+const realSpawn = Bun.spawn;
+const spawnSpy = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, opts?: unknown) => {
+  if (Array.isArray(cmd) && cmd[0] === "claude") {
+    return { stdout: new Response(CLAUDE_AUTH_STATUS_FIXTURE).body, exited: Promise.resolve(0) };
+  }
+  return (realSpawn as (...args: unknown[]) => unknown)(cmd, opts);
+}) as typeof Bun.spawn);
+
 // Module-level spies leak into every later test file in the same worker unless restored.
 afterAll(() => {
   readSessionsSpy.mockRestore();
   executeSpy.mockRestore();
+  spawnSpy.mockRestore();
 });
 
 const app = createApp();

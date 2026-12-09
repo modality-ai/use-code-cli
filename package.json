@@ -28,6 +28,7 @@
     "organism-react-ajax": "^0.18.0",
     "reshow-flux-base": "^1.2.2",
     "reshow-unit": "^0.19.8",
+    "selfsigned": "^5",
     "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },

@@ -279,6 +279,38 @@ let localServer: { hostname?: string; port?: number } | null = null;
 /** Register the live server instance so tunnels target its real bind address. */
 export function registerLocalServer(server: { hostname?: string; port?: number } | null): void {
   localServer = server;
+  tunnelDisabledReason = null;
+}
+
+// Set by disableTunnel when cloudflared cannot reach the origin (TLS server).
+let tunnelDisabledReason: string | null = null;
+
+export function getTunnelDisabledReason(): string | null {
+  return tunnelDisabledReason;
+}
+
+/**
+ * Bootstrap for a server cloudflared cannot reach (it serves TLS): register it,
+ * refuse later starts with `reason`, and stop the tunnel a previous plain-http
+ * run on this port left behind, which would otherwise keep proxying http into
+ * the TLS listener (502s) while reading as live. Only state recorded for this
+ * port and not held by another live server is touched: the state dir is shared.
+ * Returns true when a leftover tunnel was stopped.
+ */
+export async function disableTunnel(
+  server: { hostname?: string; port?: number },
+  reason: string,
+  deps?: TunnelDeps,
+): Promise<boolean> {
+  registerLocalServer(server);
+  tunnelDisabledReason = reason;
+  const port = typeof server.port === "number" ? String(server.port) : undefined;
+  const state = readPersistedState();
+  const statePort = state?.owner?.port ?? state?.port;
+  if (!state || !port || statePort !== port || hasForeignOwner(state, deps)) return false;
+  tunnelEvent(`disableTunnel: stopping the tunnel a previous run left on port ${port} (${reason})`);
+  await stopTunnel(deps);
+  return true;
 }
 
 /** The local origin cloudflared forwards to. Throws before registration —

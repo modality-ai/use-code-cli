@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,28 +10,54 @@ import { clientBundleIsAutoLazy } from "../server-auto-lazy";
  * but the src/ server rendered them eagerly, so server HTML and the client
  * tree disagreed. Each case renders the server HTML in one process and
  * hydrates it with the browser-shaped tree in another (one transform per
- * module cache). HOME comes from the test preload (temp dir).
+ * module cache). All cases run concurrently in beforeAll; the tests only
+ * assert. HOME comes from the test preload (temp dir).
  */
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 const WEB = join(import.meta.dir, "..", "..", "web");
 const tmp = mkdtempSync(join(tmpdir(), "ucc-hydration-"));
 
-function run(args: string[]): string {
-  const p = Bun.spawnSync([process.execPath, ...args], { env: process.env, stdout: "pipe", stderr: "pipe" });
-  if (p.exitCode !== 0) throw new Error(`fixture failed (${p.exitCode}): ${p.stderr.toString().slice(0, 2000)}`);
-  return p.stdout.toString();
+type Fixture = Bun.Subprocess<"pipe", "pipe", "pipe">;
+
+function spawnFixture(args: string[]): Fixture {
+  return Bun.spawn([process.execPath, ...args], { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 }
 
-function ssr(mode: "server-prod" | "server-dev" | "plain", page: string, props: unknown): string {
-  return run([join(FIXTURES, "hydration-ssr.ts"), mode, page, JSON.stringify(props)]);
+async function output(p: Fixture): Promise<string> {
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  if (code !== 0) throw new Error(`fixture failed (${code}): ${err.slice(0, 2000)}`);
+  return out;
 }
 
-let n = 0;
-function hydrate(bundle: "prod" | "dev", client: string, html: string): string[] {
-  const file = join(tmp, `page-${n++}.html`);
-  writeFileSync(file, html);
-  return JSON.parse(run([join(FIXTURES, "hydration-client.ts"), bundle, client, file])).errors;
+interface Hydration {
+  errors: string[];
+  settled: boolean;
+  /** Lazy chunks the fixture found in the auto-lazy output and preloaded. */
+  lazyChunks: number;
+}
+
+/**
+ * SSR in one process, then hydrate that HTML in another. Both start together:
+ * the hydrate process loads its modules while SSR renders, then reads the HTML
+ * from stdin, so the two startups overlap instead of running back to back.
+ */
+async function roundTrip(
+  mode: "server-prod" | "server-dev" | "plain",
+  page: string,
+  props: unknown,
+  bundle: "prod" | "dev",
+  client: string,
+): Promise<{ html: string } & Hydration> {
+  const hydrator = spawnFixture([join(FIXTURES, "hydration-client.ts"), bundle, client]);
+  try {
+    const html = await output(spawnFixture([join(FIXTURES, "hydration-ssr.ts"), mode, page, JSON.stringify(props)]));
+    hydrator.stdin.write(html);
+    await hydrator.stdin.end();
+    return { html, ...(JSON.parse(await output(hydrator)) as Hydration) };
+  } finally {
+    hydrator.kill();
+  }
 }
 
 const SESSION_PAGE = join(WEB, "my/session/[name]/page.tsx");
@@ -56,29 +82,41 @@ const SCHEDULE_CLIENT = join(WEB, "my/schedule/add/ScheduleAddPage.client.tsx");
 const SCHEDULE_PROPS = { date: "2026-12-09" };
 
 describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
-  it("/my/session/<id>: server HTML hydrates with no mismatch", () => {
-    const html = ssr("server-prod", SESSION_PAGE, SESSION_PROPS);
-    // The lazy ChatInput boundary is present in the server HTML too.
-    expect(html).toContain("<!--$-->");
-    expect(hydrate("prod", SESSION_CLIENT, html)).toEqual([]);
+  let session: Awaited<ReturnType<typeof roundTrip>>;
+  let schedule: Awaited<ReturnType<typeof roundTrip>>;
+  let dev: Awaited<ReturnType<typeof roundTrip>>;
+  let plain: Awaited<ReturnType<typeof roundTrip>>;
+  beforeAll(async () => {
+    [session, schedule, dev, plain] = await Promise.all([
+      roundTrip("server-prod", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
+      roundTrip("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS, "prod", SCHEDULE_CLIENT),
+      roundTrip("server-dev", SESSION_PAGE, SESSION_PROPS, "dev", SESSION_CLIENT),
+      roundTrip("plain", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
+    ]);
   }, 30_000);
+
+  it("/my/session/<id>: server HTML hydrates with no mismatch", () => {
+    // The lazy ChatInput boundary is present in the server HTML too.
+    expect(session.html).toContain("<!--$-->");
+    expect([session.errors, session.settled]).toEqual([[], true]);
+    // Zero would mean the fixture's lazy-import regex no longer matches
+    // tools/auto-lazy output: nothing preloaded, so "settled" could fire while
+    // a Suspense boundary is still loading and hide a mismatch inside it.
+    expect(session.lazyChunks).toBeGreaterThan(0);
+  });
 
   it("/my/schedule/add: server HTML hydrates with no mismatch", () => {
-    const html = ssr("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS);
-    expect(hydrate("prod", SCHEDULE_CLIENT, html)).toEqual([]);
-  }, 30_000);
+    expect([schedule.errors, schedule.settled]).toEqual([[], true]);
+  });
 
   it("dev bundle (untransformed) still hydrates: SSR stays untransformed", () => {
-    const html = ssr("server-dev", SESSION_PAGE, SESSION_PROPS);
-    expect(html).not.toContain("<!--$-->");
-    expect(hydrate("dev", SESSION_CLIENT, html)).toEqual([]);
-  }, 30_000);
+    expect(dev.html).not.toContain("<!--$-->");
+    expect([dev.errors, dev.settled]).toEqual([[], true]);
+  });
 
   it("harness detects the bug: untransformed SSR + production bundle mismatches", () => {
-    const html = ssr("plain", SESSION_PAGE, SESSION_PROPS);
-    const errors = hydrate("prod", SESSION_CLIENT, html);
-    expect(errors.some((e) => /Hydration failed|didn't match/i.test(e))).toBe(true);
-  }, 30_000);
+    expect(plain.errors.some((e) => /Hydration failed|didn't match/i.test(e))).toBe(true);
+  });
 });
 
 describe("clientBundleIsAutoLazy", () => {

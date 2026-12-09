@@ -26,10 +26,11 @@ afterAll(() => {
 
 describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
   it("bounds replay without shifting chunks (real PTY)", async () => {
-    const previousReplayCap = setMaxScreenReplayBytesForTests(16 * 1024);
+    const replayCap = 4 * 1024;
+    const previousReplayCap = setMaxScreenReplayBytesForTests(replayCap);
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "printf STARTMARK; i=0; while [ $i -lt 12 ]; do head -c 4096 /dev/zero | tr \"\\0\" \"0\"; i=$((i+1)); done; printf ENDMARK; sleep 1"],
+      argv: ["sh", "-c", "printf STARTMARK; i=0; while [ $i -lt 12 ]; do head -c 1024 /dev/zero | tr \"\\0\" \"0\"; i=$((i+1)); done; printf ENDMARK; sleep 1"],
       cols: 1000,
       rows: 2000,
     });
@@ -42,11 +43,11 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
     try {
       const jobId = await registerJob(proc);
       for (let i = 0; i < 400; i++) {
-        if (getScreenReplayBytesForTests(jobId) >= 16 * 1024) break;
+        if (getScreenReplayBytesForTests(jobId) >= replayCap) break;
         await Bun.sleep(2);
       }
       expect(getScreenReplayBytesForTests(jobId)).toBeGreaterThan(0);
-      expect(getScreenReplayBytesForTests(jobId)).toBeLessThanOrEqual(16 * 1024);
+      expect(getScreenReplayBytesForTests(jobId)).toBeLessThanOrEqual(replayCap);
       let screen = "";
       for (let i = 0; i < 400; i++) {
         screen = getScreen(jobId) ?? "";
@@ -66,7 +67,7 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
   });
 
   it("disposes an idle screen and rebuilds it from retained output (real PTY)", async () => {
-    const previousTtl = setScreenIdleTtlMs(20);
+    const previousTtl = setScreenIdleTtlMs(10);
     const originalDispose = Terminal.prototype.dispose;
     let disposed = 0;
     Terminal.prototype.dispose = function () {
@@ -75,7 +76,7 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
     };
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "printf 'first\\r\\n'; sleep 0.05; printf 'second\\r\\n'; sleep 0.05"],
+      argv: ["sh", "-c", "printf 'first\\r\\n'; sleep 0.03; printf 'second\\r\\n'; sleep 5"],
     });
     try {
       const jobId = await registerJob(proc);
@@ -109,7 +110,7 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
   });
 
   it("rebuilds the final page from replay after an idle disposal (real PTY)", async () => {
-    const previousTtl = setScreenIdleTtlMs(20);
+    const previousTtl = setScreenIdleTtlMs(10);
     const originalDispose = Terminal.prototype.dispose;
     let disposed = 0;
     Terminal.prototype.dispose = function () {
@@ -182,7 +183,7 @@ describe("getScreen integration (real PTY + xterm) - lifecycle", () => {
       return originalDispose.call(this);
     };
     try {
-      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["sleep", "0.05"] });
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["sleep", "0.02"] });
       const jobId = await registerJob(proc);
       getScreen(jobId);
       await proc.exited;

@@ -3,6 +3,7 @@ import {
   clearStaleTunnelUrl,
   getTunnelStatus,
   getLocalProjectUrl,
+  getTunnelDisabledReason,
   recoverPersistedUrl,
   startTunnel,
   stopTunnel,
@@ -124,6 +125,8 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request, deps?: TunnelDeps): Promise<Response> {
+  const disabledReason = getTunnelDisabledReason();
+  if (disabledReason) return json({ success: false, error: disabledReason }, { status: 409 });
   try {
     // Reuse is the default. Explicit forceNew is available via query or JSON,
     // so existing no-body clients keep working unchanged.

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DELETE, GET, POST } from "../route";
-import { getTunnelStatus, registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
+import { disableTunnel, getTunnelDisabledReason, getTunnelStatus, registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
 
 // Keep the two-probe retry deterministic and fast in route tests.
 const ORIGINAL_PROBE_DELAY = process.env.TUNNEL_PROBE_DELAY_MS;
@@ -415,5 +415,58 @@ describe("DELETE /my/api/tunnel", () => {
     expect(await res.json()).toEqual({ success: true });
     expect(getTunnelStatus().tunnelUrl).toBeNull();
     expect(getTunnelStatus().isTunnelAlive).toBe(false);
+  });
+});
+
+describe("tunnel disabled on a TLS server", () => {
+  const REASON = "tunnel disabled: origin requires http but the server serves https (start without --https for tunnel mode)";
+  // A pid no live process can hold: the previous run's owner is dead.
+  const DEAD_PID = 2 ** 22 + 17;
+
+  function leftoverTunnel(port: string) {
+    const dir = join(tmpHome, ".use-code-cli");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "tunnel.json"),
+      JSON.stringify({ url: "https://old.trycloudflare.com", active: true, port, owner: { pid: DEAD_PID, instanceId: "previous-run", port } }),
+    );
+    writeFileSync(join(dir, "cloudflared.pid"), "4242");
+    return join(dir, "tunnel.json");
+  }
+
+  function killDeps() {
+    const killed: number[] = [];
+    const deps: any = {
+      execFileSync: () => "cloudflared tunnel --url http://127.0.0.1:3000",
+      kill: (pid: number) => { killed.push(pid); return true; },
+    };
+    return { deps, killed };
+  }
+
+  it("POST /my/api/tunnel answers 409 with the TLS reason instead of spawning", async () => {
+    const { deps, spawnCalls } = quickDeps();
+    await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
+    const res = await POST(new Request("http://localhost/my/api/tunnel", { method: "POST" }), deps);
+    expect([res.status, await res.json(), spawnCalls.length]).toEqual([409, { success: false, error: REASON }, 0]);
+  });
+
+  it("stops the tunnel a previous run left on this port and clears its state", async () => {
+    const stateFile = leftoverTunnel("3000");
+    const { deps, killed } = killDeps();
+    expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(true);
+    expect([killed, existsSync(stateFile)]).toEqual([[4242], false]);
+  });
+
+  it("leaves another port's tunnel alone (the state dir is shared)", async () => {
+    const stateFile = leftoverTunnel("3001");
+    const { deps, killed } = killDeps();
+    expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(false);
+    expect([killed, existsSync(stateFile)]).toEqual([[], true]);
+  });
+
+  it("a plain registration re-enables tunnel starts", async () => {
+    await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
+    registerLocalServer({ hostname: "127.0.0.1", port: 3000 });
+    expect(getTunnelDisabledReason()).toBeNull();
   });
 });

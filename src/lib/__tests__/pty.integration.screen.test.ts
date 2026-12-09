@@ -21,6 +21,8 @@ afterAll(() => {
   rmSync(testHome, { recursive: true, force: true });
 });
 
+// Tests that only touch their own PTY job run concurrently; the idle-TTL test
+// changes module-wide state, so it stays serial.
 describe("getScreen integration (real PTY + xterm) - render", () => {
   async function waitForScreen(jobId: string, text: string): Promise<string> {
     for (let i = 0; i < 100; i++) {
@@ -31,10 +33,10 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
     throw new Error(`screen did not contain ${text}`);
   }
 
-  it("returns the last rendered screen", async () => {
+  it.concurrent("returns the last rendered screen", async () => {
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "printf 'ready\\r\\nsecond\\r\\n'; sleep 0.02"],
+      argv: ["sh", "-c", "printf 'ready\\r\\nsecond\\r\\n'; sleep 5"],
     });
     const jobId = await registerJob(proc);
     try {
@@ -47,10 +49,10 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
     }
   });
 
-  it("respects cols and rows", async () => {
+  it.concurrent("respects cols and rows", async () => {
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "printf '12345678901234567890'; sleep 0.02"],
+      argv: ["sh", "-c", "printf '12345678901234567890'; sleep 5"],
       cols: 10,
       rows: 3,
     });
@@ -74,7 +76,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
     throw new Error(`full screen did not contain ${text}:\n${full}`);
   }
 
-  it("renders only the final page of a clear-and-redraw program (real PTY)", async () => {
+  it.concurrent("renders only the final page of a clear-and-redraw program (real PTY)", async () => {
     const script =
       "n=1; while [ $n -le 3 ]; do " +
       "printf '\\033[2J\\033[H'; " +
@@ -103,7 +105,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
     }
   });
 
-  it("keeps the whole page for a static command with no clear (real PTY)", async () => {
+  it.concurrent("keeps the whole page for a static command with no clear (real PTY)", async () => {
     const script =
       "i=0; while [ $i -lt 63 ]; do printf 'static %s\\r\\n' \"$i\"; i=$((i+1)); done; sleep 0.1";
     const proc = spawnPty("unused", tmpdir(), undefined, {
@@ -124,7 +126,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
     }
   });
 
-  it("resizes the headless screen with the PTY so a redraw uses the new width (real PTY)", async () => {
+  it.concurrent("resizes the headless screen with the PTY so a redraw uses the new width (real PTY)", async () => {
     // A TUI-like program: draw a 100-char token at 120 cols, then after SIGWINCH
     // (triggered by the PTY resize) clear and redraw that same token. At 80 cols
     // the token must wrap into 80+20; at the stale 120 cols it would stay on one line.
@@ -137,7 +139,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
       // Sleep in short slices: a trapped signal is only handled between
       // foreground commands, so a single `sleep 5` would defer the trap to
       // the end of the wait instead of firing when the resize lands.
-      "w=0; while [ $w -lt 100 ]; do sleep 0.05; w=$((w+1)); done",
+      "w=0; while [ $w -lt 500 ]; do sleep 0.01; w=$((w+1)); done",
     ].join("; ");
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
@@ -170,7 +172,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
 
   it("keeps resized dimensions after idle disposal rebuild (real PTY)", async () => {
     const { setScreenIdleTtlMs } = await import("../pty");
-    const previousTtl = setScreenIdleTtlMs(10);
+    const previousTtl = setScreenIdleTtlMs(5);
     // First draw happens at 120 cols. After resize to 80 + SIGWINCH the trap
     // redraws the same 100-char token; then we let the screen go idle so the
     // terminal is disposed and rebuilt from replay. The rebuilt frame must
@@ -181,7 +183,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
       "trap 'printf \"\\033[2J\\033[H\"; i=0; while [ $i -lt 100 ]; do printf Z; i=$((i+1)); done; printf \"\\r\\nRESIZED\\r\\n\"' WINCH",
       // Short sleeps so the WINCH trap is handled promptly, not after a long
       // foreground sleep returns.
-      "w=0; while [ $w -lt 100 ]; do sleep 0.05; w=$((w+1)); done",
+      "w=0; while [ $w -lt 500 ]; do sleep 0.01; w=$((w+1)); done",
     ].join("; ");
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
@@ -201,7 +203,7 @@ describe("getScreen integration (real PTY + xterm) - render", () => {
       expect(beforeDispose.split("\n")[0]).toBe("Z".repeat(80));
 
       // Let idle TTL dispose the xterm instance, then force a rebuild.
-      await Bun.sleep(25);
+      await Bun.sleep(15);
       // The rebuild replays buffered writes asynchronously; the async reader
       // waits for them, the synchronous one would see the empty pre-replay grid.
       const rebuilt = (await getScreenAsync(jobId, 500)) ?? "";

@@ -5,7 +5,9 @@ import { Hono } from "hono";
 import { staticHandler } from "./static";
 import { APP_NAME, REDIRECTS } from "../config/constants";
 import { isCsrfSafe, requireAuth } from "../lib/web/auth";
-import { initTunnel } from "../lib/tunnel";
+import { disableTunnel, initTunnel } from "../lib/tunnel";
+import { ensureDevCert } from "../lib/dev-cert";
+import { startScheduler } from "./scheduler";
 import { registerServerAutoLazy } from "./server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
@@ -120,6 +122,88 @@ export interface StartOptions {
   port?: number;
   host?: string;
   includeOffline?: boolean;
+  /** Serve HTTPS + HTTP/3 (QUIC) with the cached self-signed dev cert; beats
+   *  the HTTPS env var. Off by default: browsers treat http://localhost as a
+   *  secure context, so plain http needs no cert and shows no warnings. */
+  https?: boolean;
+}
+
+type ServeEnv = Record<string, string | undefined>;
+
+/** buildServeOptions' intent for TLS: start() swaps it for the cached
+ *  self-signed dev cert (async, does I/O). */
+export const SELF_SIGNED = "self-signed";
+
+export interface ServeOptions {
+  fetch: (request: Request) => Response | Promise<Response>;
+  port: number;
+  hostname: string;
+  idleTimeout: number;
+  tls?: TlsPem | typeof SELF_SIGNED;
+  http3?: true;
+}
+
+interface TlsPem {
+  key: string;
+  cert: string;
+}
+
+/** ServeOptions ready for Bun.serve: the SELF_SIGNED intent is resolved. */
+type ResolvedServeOptions = Omit<ServeOptions, "tls"> & { tls?: TlsPem };
+
+/** SSE streams stay open with no data for long stretches; Bun's default 10s
+ *  idle timeout would cut them mid-chunk. 255 is Bun's maximum. */
+const IDLE_TIMEOUT_S = 255;
+
+const envFlag = (value: string | undefined): boolean => /^(1|true|yes|on)$/i.test(String(value ?? "").trim());
+
+/**
+ * Bun.serve options for start(). Pure: reads only its arguments. Plain http
+ * by default; with https it adds the SELF_SIGNED TLS intent plus HTTP/3.
+ */
+export function buildServeOptions(
+  options: StartOptions & { fetch: ServeOptions["fetch"] },
+  env: ServeEnv,
+): ServeOptions {
+  const base: ServeOptions = {
+    fetch: options.fetch,
+    port: options.port ?? Number(env.PORT ?? 3000),
+    hostname: options.host ?? env.HOST ?? "127.0.0.1",
+    idleTimeout: IDLE_TIMEOUT_S,
+  };
+  if (!(options.https ?? envFlag(env.HTTPS))) return base;
+
+  // The TCP listener stays on (never `http1: false`): it serves HTTPS/1.1 and
+  // advertises h3 via Alt-Svc. TLS applies to it too, so plain http:// to this
+  // port stops working, including the cloudflared tunnel origin (see
+  // tunnelBlockedByTls). Never set reusePort with http3: oven-sh/bun#49327
+  // (reusePort steals live QUIC connections).
+  return { ...base, tls: SELF_SIGNED, http3: true };
+}
+
+/** The one-line warning when TLS rules out the tunnel, or null when it can run.
+ *  getLocalProjectUrl (lib/tunnel.ts) hands cloudflared an http:// origin,
+ *  which a TLS listener rejects. */
+export function tunnelBlockedByTls(options: Pick<ServeOptions, "tls">): string | null {
+  if (!options.tls) return null;
+  return "tunnel disabled: origin requires http but the server serves https (start without --https for tunnel mode)";
+}
+
+/** Replace the SELF_SIGNED intent with the cached dev cert (generating it once). */
+export async function resolveTls(options: ServeOptions): Promise<ResolvedServeOptions> {
+  if (options.tls !== SELF_SIGNED) return { ...options, tls: options.tls };
+  const devCert = await ensureDevCert();
+  if (devCert.generated) console.log(`Generated self-signed dev cert: ${devCert.certPath}`);
+  console.log(`Dev cert SPKI sha256: ${devCert.spkiSha256} (Chromium: --ignore-certificate-errors-spki-list=${devCert.spkiSha256})`);
+  return { ...options, tls: { key: devCert.key, cert: devCert.cert } };
+}
+
+/** Startup lines for the live server; `port` is the bound one (never 0). */
+export function listeningLines(options: Pick<ServeOptions, "hostname" | "http3"> & { tls?: unknown }, port: number): string[] {
+  const scheme = options.tls ? "https" : "http";
+  const lines = [`${APP_NAME} server listening on ${scheme}://${options.hostname}:${port}`];
+  if (options.http3) lines.push(`HTTP/3 (QUIC) enabled on udp/${options.hostname}:${port} (experimental)`);
+  return lines;
 }
 
 export function createApp(): Hono {
@@ -220,28 +304,29 @@ export function createApp(): Hono {
   return app;
 }
 
-export function start(options: StartOptions = {}): ReturnType<typeof Bun.serve> {
-  const port = options.port ?? Number(process.env.PORT ?? 3000);
-  const host = options.host ?? "127.0.0.1";
-
+export async function start(options: StartOptions = {}): Promise<ReturnType<typeof Bun.serve>> {
   // SSR must see the same lazy/Suspense tree as the built client bundle, or
   // hydration fails (React #418). No-op when serving the pre-transformed dist/.
   registerServerAutoLazy();
   const app = createApp();
+  const serveOptions = await resolveTls(buildServeOptions({ ...options, fetch: app.fetch }, process.env));
 
-  const server = Bun.serve({
-    fetch: app.fetch,
-    port,
-    hostname: host,
-    // SSE streams stay open with no data for long stretches; disable Bun's
-    // default 10s idle timeout so they aren't cut mid-chunk.
-    idleTimeout: 255,
-  });
-  console.log(`${APP_NAME} server listening on http://${host}:${port}`);
-  void initTunnel(server);
+  const server = Bun.serve(serveOptions);
+  for (const line of listeningLines(serveOptions, server.port ?? serveOptions.port)) console.log(line);
+  const tunnelWarning = tunnelBlockedByTls(serveOptions);
+  if (tunnelWarning) {
+    console.warn(tunnelWarning);
+    // initTunnel also starts the cron scheduler; keep that running.
+    void startScheduler();
+    if (await disableTunnel(server, tunnelWarning)) {
+      console.log("Stopped the tunnel a previous http run left on this port (see tunnel.log)");
+    }
+  } else {
+    void initTunnel(server);
+  }
   return server;
 }
 
 if (import.meta.main) {
-  start({ port: Number(process.env.PORT ?? 3000), host: process.env.HOST ?? "127.0.0.1" });
+  await start();
 }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { spawn } from "node:child_process";
-import { resolveServerEntry } from "../../lib/server-entry";
+import { httpsEnv, resolveServerEntry } from "../../lib/server-entry";
 
 const StartArgsSchema = z.object({
   port: z
@@ -16,6 +16,13 @@ const StartArgsSchema = z.object({
     .boolean()
     .optional()
     .describe("Include offline sessions"),
+  https: z
+    .boolean()
+    .optional()
+    .describe(
+      "Serve HTTPS + HTTP/3 (QUIC) with a self-signed dev cert valid for localhost, 127.0.0.1 and ::1 only " +
+        "(a LAN IP or HOST=0.0.0.0 also gets a name mismatch); disables the tunnel (or HTTPS=1 env)",
+    ),
 });
 
 type StartArgs = z.infer<typeof StartArgsSchema>;
@@ -27,7 +34,7 @@ async function startCommandExecute(args: StartArgs) {
 
   const child = spawn(process.execPath, [serverPath], {
     stdio: "inherit",
-    env: { ...process.env, PORT: String(port), HOST: host },
+    env: { ...process.env, PORT: String(port), HOST: host, ...httpsEnv(args) },
   });
 
   return new Promise<void>((resolve, reject) => {
@@ -41,5 +48,5 @@ export const startCommand: CLICommand = {
   description: "Start the use-code-cli web server.",
   inputSchema: StartArgsSchema,
   execute: startCommandExecute,
-  examples: ["use-code-cli start", "use-code-cli start --port 8080"],
+  examples: ["use-code-cli start", "use-code-cli start --port 8080", "use-code-cli start --https"],
 };

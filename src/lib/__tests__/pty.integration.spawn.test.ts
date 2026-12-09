@@ -14,7 +14,8 @@ afterAll(() => {
   rmSync(testHome, { recursive: true, force: true });
 });
 
-describe("spawnPty integration (real PTY) - spawn/batch", () => {
+// Each test owns its PTY and output buffer, so they run concurrently.
+describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
   it("fast mode strips CLAUDE* vars from process.env and opts.env and forces TERM", async () => {
     const savedChildSession = process.env.CLAUDE_CODE_CHILD_SESSION;
     process.env.CLAUDE_CODE_CHILD_SESSION = "parent";
@@ -53,19 +54,20 @@ describe("spawnPty integration (real PTY) - spawn/batch", () => {
 
   it("delivers batched chunks separately without a merged copy (real PTY)", async () => {
     const received: Uint8Array[] = [];
-    // Two temporally separate bursts: the 200 ms gap exceeds the batching
-    // window, so the PTY delivers at least two reads instead of relying on a
-    // rapid write burst happening to be coalesced differently under load.
+    // Two temporally separate bursts: the 20 ms gap far exceeds the batching
+    // window (one setTimeout(0) tick), so the PTY delivers at least two reads
+    // instead of relying on a rapid write burst happening to be coalesced
+    // differently under load.
     const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.2; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
+      argv: ["sh", "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.02; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
     });
     try {
       const expected = Array.from({ length: 40 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 500; i++) {
         const bytes = received.reduce((total, chunk) => total + chunk.length, 0);
         if (bytes >= expected.length) break;
-        await Bun.sleep(10);
+        await Bun.sleep(2);
       }
       const actual = received.map((chunk) => new TextDecoder().decode(chunk)).join("");
       expect(actual).toBe(expected);

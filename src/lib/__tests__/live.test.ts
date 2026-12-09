@@ -55,7 +55,7 @@ describe("fetchSessions shared cache", () => {
   it("refetches after the TTL expires", async () => {
     const { clearSessionsCache, fetchSessions } = await import("../live");
     const scripts = await import("../../scripts/index");
-    const { spyOn } = await import("bun:test");
+    const { spyOn, setSystemTime } = await import("bun:test");
     clearSessionsCache();
     let calls = 0;
     const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async () => {
@@ -66,10 +66,12 @@ describe("fetchSessions shared cache", () => {
       await fetchSessions();
       await fetchSessions();
       expect(calls).toBe(1);
-      await new Promise((r) => setTimeout(r, 1100));
+      // Jump the clock past the 1s TTL instead of sleeping through it.
+      setSystemTime(new Date(Date.now() + 1100));
       await fetchSessions();
       expect(calls).toBe(2);
     } finally {
+      setSystemTime();
       spy.mockRestore();
       clearSessionsCache();
     }
