@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { cronSummary, cronTime, cronWeekdays, nextCronRuns } from "../../../../lib/cron";
+import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns } from "../../../../lib/cron";
 import { cadenceForDays } from "../../../../lib/schedule";
 import AutoGrowTextarea from "../AutoGrowTextarea";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
@@ -32,7 +32,12 @@ interface ScheduleDetailProps {
   confirmDelete?: (title: string) => boolean;
 }
 
-function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
+type EditableField = "whatToDo" | "notes" | "cron";
+
+const INVALID_CRON = "Enter a valid 5-field cron expression (minute hour day month weekday), e.g. 0 9 * * *.";
+
+/** `cronCell` replaces the read-only Cron value, e.g. with an edit control. */
+function entryRows(entry: ScheduleEntry, cronCell?: React.ReactNode): Array<[string, React.ReactNode]> {
   const timing = entry.timing;
   const routine = timing.kind === "routine";
   const cron = timing.cron;
@@ -57,9 +62,11 @@ function entryRows(entry: ScheduleEntry): Array<[string, React.ReactNode]> {
     ["Cadence", routine ? cadenceForDays(days, true) : "Once"],
     [
       "Cron",
-      <span key="cron" className="font-code tabular-nums">
-        {cron}
-      </span>,
+      cronCell ?? (
+        <span key="cron" className="font-code tabular-nums">
+          {cron}
+        </span>
+      ),
     ],
     ["Ends On", dash(entry.endsOn)],
     ["Time Zone", dash(timing.timeZone)],
@@ -85,9 +92,13 @@ function emptyLabelFor(routine: boolean, until: Date | undefined): string {
   return "No upcoming runs in the next 2 years";
 }
 
-function previewFor(entry: ScheduleEntry): React.ReactNode {
+/**
+ * `cron` defaults to the saved rule; while the Cron row is being edited the
+ * draft is passed instead, so the preview follows typing. nextCronRuns returns
+ * no runs for an invalid draft, and the other helpers tolerate it.
+ */
+function previewFor(entry: ScheduleEntry, cron = entry.timing.cron): React.ReactNode {
   const timing = entry.timing;
-  const cron = timing.cron;
   const routine = timing.kind === "routine";
   const days = routine ? cronWeekdays(cron) : [];
   // A once entry's cron ("M H D Mo *") repeats every year; its endsOn is the
@@ -135,7 +146,7 @@ export default function ScheduleDetail({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"delete" | "restore" | "toggle" | "test" | null>(null);
-  const [editingField, setEditingField] = useState<"whatToDo" | "notes" | null>(null);
+  const [editingField, setEditingField] = useState<EditableField | null>(null);
   const [editValue, setEditValue] = useState("");
   const [savingField, setSavingField] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<null | {
@@ -348,10 +359,12 @@ export default function ScheduleDetail({
 
   const canEdit = entry !== null && !isTrashed && !recovery?.writesPaused;
 
-  const startEditField = (field: "whatToDo" | "notes") => {
+  const startEditField = (field: EditableField) => {
     if (!entry || !canEdit) return;
     setEditingField(field);
-    setEditValue(field === "whatToDo" ? entry.whatToDo : entry.notes ?? "");
+    if (field === "whatToDo") setEditValue(entry.whatToDo);
+    else if (field === "cron") setEditValue(entry.timing.cron);
+    else setEditValue(entry.notes ?? "");
     setError(null);
   };
 
@@ -366,12 +379,17 @@ export default function ScheduleDetail({
     if (!entry || !editingField || savingField || !canEdit) return;
     const value = editValue.trim();
     if (editingField === "whatToDo" && value === "") return;
+    if (editingField === "cron" && (value.split(/\s+/).length !== 5 || !isCronValid(value))) {
+      setError(INVALID_CRON);
+      return;
+    }
     setSavingField(true);
     setError(null);
     try {
-      const patch = editingField === "whatToDo"
-        ? { whatToDo: value }
-        : { notes: value === "" ? null : value };
+      let patch: Record<string, string | null>;
+      if (editingField === "whatToDo") patch = { whatToDo: value };
+      else if (editingField === "cron") patch = { cron: value };
+      else patch = { notes: value === "" ? null : value };
       const response = await fetch("/my/api/schedule", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -435,6 +453,46 @@ export default function ScheduleDetail({
       </button>
     </div>
   );
+
+  const editButtonClass = "cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50";
+
+  const cronCell = (current: string) => {
+    if (editingField === "cron") {
+      return (
+        <form onSubmit={handleSaveField} aria-label="Edit cron" className="space-y-2">
+          <label htmlFor="schedule-detail-cron" className="sr-only">Cron</label>
+          <input
+            id="schedule-detail-cron"
+            type="text"
+            value={editValue}
+            onInput={(event) => setEditValue(event.currentTarget.value)}
+            disabled={savingField}
+            autoFocus
+            spellCheck={false}
+            autoComplete="off"
+            className="w-full rounded-[8px] border border-border bg-surface px-2 py-1.5 font-code text-sm tabular-nums text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          {renderEditActions(savingField || editValue.trim() === "")}
+        </form>
+      );
+    }
+    return (
+      <div className="flex flex-wrap items-start gap-2">
+        <span data-testid="schedule-detail-cron-value" className="font-code tabular-nums">{current}</span>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => startEditField("cron")}
+            aria-label="Edit cron"
+            disabled={editDisabled}
+            className={editButtonClass}
+          >
+            Edit
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
 
@@ -543,7 +601,7 @@ export default function ScheduleDetail({
             </div>
           )}
           <dl className="mt-4 grid grid-cols-[minmax(96px,auto)_1fr] gap-x-4 gap-y-2 text-sm">
-            {entryRows(entry).map(([label, value]) => (
+            {entryRows(entry, cronCell(entry.timing.cron)).map(([label, value]) => (
               <React.Fragment key={label}>
                 <dt className="font-medium uppercase tracking-[0.08em] text-text-muted">{label}</dt>
                 <dd className="min-w-0 break-words text-text-primary">{value}</dd>
@@ -588,7 +646,7 @@ export default function ScheduleDetail({
               )}
             </dd>
           </dl>
-          {previewFor(entry)}
+          {previewFor(entry, editingField === "cron" ? editValue.trim() : undefined)}
           <div className="mt-5 flex flex-wrap items-center gap-3">
             {isTrashed ? (
               <>

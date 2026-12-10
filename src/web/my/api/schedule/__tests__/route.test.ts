@@ -377,6 +377,91 @@ describe("PATCH /my/api/schedule", () => {
     expect((await allowed.json()).data.whatToDo).toBe("Evening stroll");
   });
 
+  describe("cron patch", () => {
+    function routineDraft(id = "routine-1") {
+      const base = draftPayload(id, "Morning review");
+      return {
+        ...base,
+        kind: "routine",
+        item: { ...base.item, kind: "routine", time: "09:00", cadence: "Every day", days: [0, 1, 2, 3, 4, 5, 6] },
+        routine: {
+          whatToDo: "Morning review",
+          href: "/my/project/alpha",
+          sessionIdOrName: "alpha",
+          time: "09:00",
+          cadence: "Every day",
+          days: [0, 1, 2, 3, 4, 5, 6],
+          cron: "0 9 * * *",
+        },
+      };
+    }
+
+    async function createEntry(body: unknown) {
+      const created = await POST(request("POST", body));
+      expect(created.status).toBe(201);
+      return (await created.json()).data;
+    }
+
+    const patchCron = (entry: { id: string; updatedAt: string }, cron: unknown) =>
+      PATCH(request("PATCH", { id: entry.id, expectedUpdatedAt: entry.updatedAt, patch: { cron } }));
+
+    const detail = async (id: string) =>
+      (await getPayload(`http://localhost/my/api/schedule?id=${encodeURIComponent(id)}`)).data.entry;
+
+    it("changes a routine's cron, normalizes whitespace, and persists it", async () => {
+      const entry = await createEntry(routineDraft());
+      expect(entry.timing.cron).toBe("0 9 * * *");
+
+      const response = await patchCron(entry, "  30   7 * * 1-5 ");
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.data.timing).toEqual({ ...entry.timing, cron: "30 7 * * 1-5" });
+      expect(body).toHaveProperty("notesHtml");
+      expect((await detail(entry.id)).timing.cron).toBe("30 7 * * 1-5");
+    });
+
+    it("rejects empty, invalid, non-string, and 6-field crons without changing the entry", async () => {
+      const entry = await createEntry(routineDraft());
+      for (const cron of ["", "   ", "not a cron", "61 9 * * *", "0 9 * *", "0 0 9 * * *", 9, null]) {
+        const response = await patchCron(entry, cron);
+        expect(response.status).toBe(400);
+        expect((await response.json()).error).toBe("invalid patch");
+      }
+      const after = await detail(entry.id);
+      expect([after.timing.cron, after.updatedAt]).toEqual(["0 9 * * *", entry.updatedAt]);
+    });
+
+    it("lets a once entry change its time but refuses a cron that leaves its date", async () => {
+      const entry = await createEntry(draftPayload("once-1", "Evening walk", "2030-03-05"));
+      expect([entry.timing.cron, entry.endsOn]).toEqual(["0 18 5 3 *", "2030-03-05"]);
+
+      for (const cron of ["0 18 * * *", "0 18 6 3 *", "0 18 5 3 1"]) {
+        const response = await patchCron(entry, cron);
+        expect(response.status).toBe(400);
+        expect((await response.json()).error).toContain("must keep its date");
+      }
+      expect((await detail(entry.id)).timing.cron).toBe("0 18 5 3 *");
+
+      const retimed = await patchCron(entry, "45 7 5 3 *");
+      expect(retimed.status).toBe(200);
+      const updated = (await retimed.json()).data;
+      expect([updated.timing.kind, updated.timing.cron, updated.endsOn]).toEqual(["once", "45 7 5 3 *", "2030-03-05"]);
+    });
+
+    it("still rejects sessionId and dispatches next to a cron change", async () => {
+      const entry = await createEntry(routineDraft());
+      for (const extra of [{ sessionId: "hijacked" }, { dispatches: {} }]) {
+        const response = await PATCH(request("PATCH", {
+          id: entry.id,
+          expectedUpdatedAt: entry.updatedAt,
+          patch: { cron: "0 10 * * *", ...extra },
+        }));
+        expect(response.status).toBe(400);
+      }
+      expect((await detail(entry.id)).timing.cron).toBe("0 9 * * *");
+    });
+  });
+
   it("returns 409 with the current entry on a stale token", async () => {
     await POST(request("POST", draftPayload()));
     const item = (await getPayload()).data.items[0];

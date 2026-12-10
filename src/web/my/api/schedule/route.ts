@@ -1,3 +1,4 @@
+import { cronTime, isCronValid, normalizeCron, onceCron } from "../../../../lib/cron";
 import { buildScheduleData } from "../../../../lib/schedule";
 import { notesHtml } from "../../../../lib/web/md-html";
 import {
@@ -54,6 +55,15 @@ interface SchedulePatch {
   enabled?: boolean;
   completed?: { date: string; value: boolean };
   restore?: true;
+  cron?: string;
+}
+
+/** A cron patch must be exactly 5 fields; normalizing a 6-field rule would silently drop one. */
+function validateCron(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cron = value.trim();
+  if (cron.split(/\s+/).length !== 5 || !isCronValid(cron)) return null;
+  return normalizeCron(cron);
 }
 
 const SYSTEM_OWNED_FIELDS = ["sessionId", "dispatches"] as const;
@@ -87,6 +97,11 @@ function validatePatch(patch: unknown): SchedulePatch | null {
     if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
     if (typeof value !== "boolean") return null;
     out.completed = { date, value };
+  }
+  if ("cron" in record) {
+    const cron = validateCron(record.cron);
+    if (!cron) return null;
+    out.cron = cron;
   }
   if ("restore" in record) {
     if (record.restore !== true) return null;
@@ -199,6 +214,16 @@ export async function PATCH(request: Request): Promise<Response> {
         const entry = entries.find((candidate) => candidate.id === id && candidate.deletedAt === null);
         if (!entry) return { type: "not-found" as const };
         if (entry.updatedAt !== expectedUpdatedAt) return { type: "conflict" as const, entry };
+        // A once entry's cron encodes its fixed date; a cron that no longer
+        // matches endsOn would turn it into a yearly repeat, so refuse it.
+        if (
+          patch.cron !== undefined &&
+          entry.timing.kind === "once" &&
+          (typeof entry.endsOn !== "string" || onceCron(entry.endsOn, cronTime(patch.cron)) !== patch.cron)
+        ) {
+          return { type: "once-date-mismatch" as const };
+        }
+        if (patch.cron !== undefined) entry.timing.cron = patch.cron;
         if (typeof patch.whatToDo === "string") entry.whatToDo = patch.whatToDo;
         if ("notes" in patch) entry.notes = patch.notes ?? null;
         if (typeof patch.enabled === "boolean") entry.enabled = patch.enabled;
@@ -216,6 +241,12 @@ export async function PATCH(request: Request): Promise<Response> {
     if (result.type === "not-found") return json({ success: false, error: "not found" }, 404);
     if (result.type === "conflict") {
       return json({ success: false, error: "conflict", data: result.entry }, 409);
+    }
+    if (result.type === "once-date-mismatch") {
+      return json({
+        success: false,
+        error: "a one-time item's cron must keep its date (only the time can change)",
+      }, 400);
     }
     return json({ success: true, data: result.entry, notesHtml: notesHtml(result.entry.notes) });
   } catch (error) {

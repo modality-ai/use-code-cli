@@ -175,7 +175,7 @@ describe("ScheduleDetail.client", () => {
     const cronDt = rows.find((dt) => dt.textContent === "Cron");
     expect(cronDt).not.toBeUndefined();
     const cronValue = cronDt?.nextElementSibling as HTMLElement | null;
-    expect(cronValue?.textContent).toBe("0 18 22 11 *");
+    expect(cronValue?.querySelector('[data-testid="schedule-detail-cron-value"]')?.textContent).toBe("0 18 22 11 *");
     expect(cronValue?.querySelector(".font-code")?.textContent).toBe("0 18 22 11 *");
 
     const preview = container.querySelector('section[aria-label="Schedule preview"]');
@@ -206,7 +206,8 @@ describe("ScheduleDetail.client", () => {
     await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
 
     const cronDt = [...container.querySelectorAll("dl dt")].find((dt) => dt.textContent === "Cron");
-    expect(cronDt?.nextElementSibling?.textContent).toBe("0 9 * * 1-5");
+    expect(cronDt?.nextElementSibling?.querySelector('[data-testid="schedule-detail-cron-value"]')?.textContent)
+      .toBe("0 9 * * 1-5");
 
     const preview = container.querySelector('section[aria-label="Schedule preview"]');
     const crond = preview?.querySelector('[data-testid="crond-job"]');
@@ -244,7 +245,7 @@ describe("ScheduleDetail.client", () => {
       .map((button) => button.getAttribute("aria-label"))
       .filter((label): label is string => Boolean(label))
       .sort();
-    expect(editLabels).toEqual(["Edit notes", "Edit what to do"]);
+    expect(editLabels).toEqual(["Edit cron", "Edit notes", "Edit what to do"]);
   });
 
   it("falls back to the entered session name when no id is resolved", async () => {
@@ -288,6 +289,136 @@ describe("ScheduleDetail.client", () => {
       expectedUpdatedAt: entry.updatedAt,
       patch: { whatToDo: "Morning walk" },
     });
+  });
+
+  it("edits a routine's cron and refreshes the Cron row, Time, Weekdays, and preview", async () => {
+    const entry = makeEntry({ timing: { kind: "routine", cron: "0 9 * * *", timeZone: "UTC" }, endsOn: null });
+    const updated = makeEntry({
+      timing: { kind: "routine", cron: "30 7 * * 1-5", timeZone: "UTC" },
+      endsOn: null,
+      updatedAt: "2026-11-22T13:00:00.000Z",
+    });
+    installRoutes({
+      [detailUrl()]: { body: successPayload(entry) },
+      [patchUrl]: { body: { success: true, data: updated, notesHtml: notesHtml(updated.notes) } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    const row = (label: string) =>
+      [...container.querySelectorAll("dl dt")].find((dt) => dt.textContent === label)?.nextElementSibling;
+
+    const edit = row("Cron")?.querySelector('button[aria-label="Edit cron"]') as HTMLButtonElement;
+    expect(edit.textContent).toBe("Edit");
+    await act(() => { edit.click(); });
+    const input = container.querySelector("#schedule-detail-cron") as HTMLInputElement;
+    expect([input.tagName, input.value]).toEqual(["INPUT", "0 9 * * *"]);
+    await setFieldValue(input, "  30 7 * * 1-5  ");
+    await saveForm(container, "Edit cron");
+
+    await waitFor(() => container.querySelector('form[aria-label="Edit cron"]') === null);
+    expect(row("Cron")?.querySelector('[data-testid="schedule-detail-cron-value"]')?.textContent).toBe("30 7 * * 1-5");
+    expect(row("Time")?.textContent).toBe("07:30");
+    expect(row("Weekdays")?.textContent).toBe("Monday, Tuesday, Wednesday, Thursday, Friday");
+    const preview = container.querySelector('section[aria-label="Schedule preview"]');
+    expect(preview?.querySelector('[data-testid="crond-job"] code')?.textContent).toBe("30 7 * * 1-5");
+
+    const patch = fetchCalls.find((call) => call.url === patchUrl && call.method === "PATCH");
+    expect(patch?.body).toEqual({
+      id: entry.id,
+      expectedUpdatedAt: entry.updatedAt,
+      patch: { cron: "30 7 * * 1-5" },
+    });
+  });
+
+  it("updates the preview live while typing a cron, with no PATCH until Save", async () => {
+    const entry = makeEntry({ timing: { kind: "routine", cron: "0 9 * * *", timeZone: "UTC" }, endsOn: null });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    const preview = () => container.querySelector('section[aria-label="Schedule preview"]');
+    const expression = () => preview()?.querySelector('[data-testid="crond-job"] code')?.textContent;
+    expect(expression()).toBe("0 9 * * *");
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit cron"]') as HTMLButtonElement).click();
+    });
+    const input = container.querySelector("#schedule-detail-cron") as HTMLInputElement;
+    await setFieldValue(input, "30 6 * * 1-5");
+    expect(expression()).toBe("30 6 * * 1-5");
+    expect(preview()?.textContent).toContain("At 06:30, Monday to Friday");
+    const active = [...(preview()?.querySelectorAll('[data-day][data-active="true"]') ?? [])].map(
+      (pill) => pill.getAttribute("data-day"),
+    );
+    expect(active).toEqual(["1", "2", "3", "4", "5"]);
+
+    // An invalid draft renders without crashing and still sends nothing.
+    await setFieldValue(input, "every morning");
+    expect(expression()).toBe("every morning");
+    expect(container.querySelector('[data-testid="schedule-detail"]')).not.toBeNull();
+
+    // Cancel drops the draft: the preview returns to the saved cron.
+    await clickButton(container, "Cancel");
+    expect(expression()).toBe("0 9 * * *");
+    expect(fetchCalls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("refuses an invalid cron with an inline error and sends no PATCH", async () => {
+    const entry = makeEntry({ timing: { kind: "routine", cron: "0 9 * * *", timeZone: "UTC" }, endsOn: null });
+    installRoutes({ [detailUrl()]: { body: successPayload(entry) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit cron"]') as HTMLButtonElement).click();
+    });
+    await setFieldValue(container.querySelector("#schedule-detail-cron") as HTMLInputElement, "every morning");
+    await saveForm(container, "Edit cron");
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("valid 5-field cron");
+    expect(container.querySelector('form[aria-label="Edit cron"]')).not.toBeNull();
+    expect(fetchCalls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("shows the server error when a once entry's cron change is refused", async () => {
+    const entry = makeEntry();
+    installRoutes({
+      [detailUrl()]: { body: successPayload(entry) },
+      [patchUrl]: {
+        status: 400,
+        body: { success: false, error: "a one-time item's cron must keep its date (only the time can change)" },
+      },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+    await act(() => {
+      (container.querySelector('button[aria-label="Edit cron"]') as HTMLButtonElement).click();
+    });
+    await setFieldValue(container.querySelector("#schedule-detail-cron") as HTMLInputElement, "0 18 * * *");
+    await saveForm(container, "Edit cron");
+
+    await waitFor(() => (container.querySelector('[role="alert"]')?.textContent ?? "").includes("must keep its date"));
+    expect(container.querySelector('form[aria-label="Edit cron"]')).not.toBeNull();
+  });
+
+  it("keeps Cron read-only when the entry is trashed or writes are paused", async () => {
+    const paused = makeEntry();
+    installRoutes({ [detailUrl()]: { body: successPayload(paused, { state: "corrupt", writesPaused: true }) } });
+    const first = await mount();
+    await waitFor(() => (first.container.textContent ?? "").includes("Evening walk"));
+    expect(first.container.querySelector('[data-testid="schedule-detail-cron-value"]')?.textContent).toBe("0 18 22 11 *");
+    expect(first.container.querySelector('button[aria-label="Edit cron"]')).toBeNull();
+    cleanup();
+
+    const trashed = makeEntry({ deletedAt: "2026-11-23T09:00:00.000Z" });
+    installRoutes({
+      [detailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+      [trashedDetailUrl()]: { body: successPayload(trashed) },
+    });
+    const second = await mount();
+    await waitFor(() => (second.container.textContent ?? "").includes("In Trash"));
+    expect(second.container.querySelector('[data-testid="schedule-detail-cron-value"]')?.textContent).toBe("0 18 22 11 *");
+    expect(second.container.querySelector('button[aria-label="Edit cron"]')).toBeNull();
   });
 
   it("edits notes, clears an empty value to null, and keeps Notes as the last field", async () => {
