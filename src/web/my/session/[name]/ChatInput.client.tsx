@@ -74,22 +74,14 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
           data-launched-by={launchedBy ?? undefined}
           aria-label={launchedBy === "pty" ? "Chat input, launched from the terminal" : undefined}
           className={
-            // The pty cue is a neutral dashed border plus a visible chip, never
+            // The pty cue is a neutral dashed border (same 1px width: no height
+            // cost) plus the "terminal" chip in the status row below, never
             // the accent hue: accent is reserved for focus (the ring + border
             // on focus-within), so the permanent state cannot read as focus.
             "flex flex-col gap-2 rounded-2xl border bg-surface p-3 shadow-sm transition-colors focus-within:ring-2 focus-within:ring-accent-collaboration/25 focus-within:border-accent-collaboration " +
             (launchedBy === "pty" ? "border-dashed border-text-muted/60" : "border-border")
           }
         >
-          {launchedBy === "pty" && (
-            <span
-              id="chat-pty-chip"
-              title="This session's process was started from a terminal"
-              className="self-start inline-flex items-center gap-1 rounded-full border border-border bg-border/20 px-2 py-0.5 text-xs text-text-muted"
-            >
-              ⌨ terminal
-            </span>
-          )}
           {uploadedImage && (
             <div className="flex items-center gap-2 px-1">
               <img
@@ -171,6 +163,18 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
         <span id="chat-status-text" className={statusIsError ? "text-orange" : undefined}>
           {statusIsError ? `⚠ ${statusMessage}` : chatStatus}
         </span>
+        {launchedBy === "pty" && (
+          // Lives in the status row, not the input box, so its arrival (meta
+          // comes after mount) never grows the box. py-px + leading-none keeps
+          // it within the row's min-h-4: the row does not grow either.
+          <span
+            id="chat-pty-chip"
+            title="This session's process was started from a terminal"
+            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border bg-border/20 px-2 py-px leading-none text-xs text-text-muted"
+          >
+            ⌨ terminal
+          </span>
+        )}
         {(busy || paused || pausePending) && (
           <button
             id="chat-pause"

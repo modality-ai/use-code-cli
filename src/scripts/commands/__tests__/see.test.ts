@@ -146,6 +146,24 @@ describe("see: screenshot modes", () => {
     expect(r.message).toContain("connect --auto");
   });
 
+  // Real use-cdp-cli wording (SPIKE 1): the element exists but cannot be captured.
+  for (const [label, selector, error] of [
+    ["zero-size", "#zero", 'Element "#zero" has zero width or height; nothing to capture'],
+    ["hidden", "#hidden", 'Element "#hidden" is not rendered (display:none, visibility:hidden or a hidden ancestor); nothing to capture'],
+    ["zero-size @ref", "@e11", 'Screenshot produced no image for "@e11"'],
+  ] as const) {
+    it(`a ${label} element reports the original error without the connect --auto hint`, async () => {
+      const { screenshot } = shooter({ success: false, error });
+      const r = await run({ selector }, { screenshot });
+      expect(r.success).toBe(false);
+      expect(r.message).toContain(error);
+      expect(r.message).toContain(`Cannot capture "${selector}"`);
+      expect(r.message).not.toContain("connect --auto");
+      expect(r.message).not.toContain("No element matches");
+      expect(uploadsFiles()).toEqual([]);
+    });
+  }
+
   it("rejects a selector that would parse as an option", async () => {
     const { calls, screenshot } = shooter();
     const r = await run({ selector: "--full" }, { screenshot });
@@ -193,7 +211,7 @@ describe("see: visual-verify prompt", () => {
     const { screenshot } = shooter(elementShot({ width: 1846, height: 8932 }));
     await run({ selector: "body" }, { screenshot });
     expect(printed()).toContain(
-      "2. RECONCILE. This is an element capture: rect 923x4465.5 at dpr 2, so the file must be 1846x8932 px; it is 1846x8932 -> MATCH.",
+      '2. RECONCILE. This is an element capture (selector: "body"): rect 923x4465.5 at dpr 2, so the file must be 1846x8932 px; it is 1846x8932 -> MATCH.',
     );
   });
 
@@ -254,6 +272,50 @@ describe("see: failures", () => {
     const r = await run({}, { screenshot, uploadsDir: () => join(blocker, "uploads") });
     expect(r.success).toBe(false);
     expect(r.message).toContain("uploads directory");
+  });
+});
+
+describe("see: selector echo and discovery", () => {
+  it("element capture echoes the trimmed selector in data, reconcile, and the re-capture command", async () => {
+    const { calls, screenshot } = shooter(elementShot({ width: 1846, height: 8932 }));
+    const r = await run({ selector: "  body#socrates  " }, { screenshot });
+    expect(calls[0]?.selector).toBe("body#socrates");
+    expect(r.data.selector).toBe("body#socrates");
+    const out = printed();
+    expect(out).toContain('This is an element capture (selector: "body#socrates"): rect 923x4465.5');
+    expect(out).toContain("`use-code-cli see --selector 'body#socrates'` for this same component");
+    expect(out).not.toContain('--selector "<css>"');
+  });
+
+  it("--json exposes data.selector, and the re-capture command survives single quotes", async () => {
+    const { screenshot } = shooter();
+    const r = await run({ selector: "[data-testid='hero']" }, { screenshot, isJsonMode: () => true });
+    expect(r.message).toBe(r.data.marker);
+    expect(r.data.selector).toBe("[data-testid='hero']");
+    expect(r.data.prompt).toContain(`\`use-code-cli see --selector '[data-testid='\\''hero'\\'']'\``);
+  });
+
+  it("page, full, and file captures carry no selector field and keep the generic hint", async () => {
+    const page = await run({}, { screenshot: shooter().screenshot, isJsonMode: () => true });
+    const full = await run({ full: true }, { screenshot: shooter().screenshot, isJsonMode: () => true });
+    const src = join(srcDir, "no-selector.png");
+    writeFileSync(src, pngBytes());
+    const file = await run({ file: src }, { isJsonMode: () => true });
+    for (const r of [page, full, file]) {
+      expect(r.success).toBe(true);
+      expect("selector" in r.data).toBe(false);
+      expect(r.data.prompt).toContain('`use-code-cli see --selector "<css>"` for one component');
+    }
+  });
+
+  it("the prompt gives a selector-discovery route and warns that @ref captures have no size invariant", async () => {
+    const { screenshot } = shooter();
+    const r = await run({}, { screenshot, isJsonMode: () => true });
+    expect(r.data.prompt).toContain("`use-cdp-cli snapshot`");
+    // use-cdp-cli v0.1.0 rejects -i ("Unknown flag -i") although its help lists it.
+    expect(r.data.prompt).not.toContain("snapshot -i");
+    expect(r.data.prompt).toContain("[data-testid=...], #id");
+    expect(r.data.prompt).toContain("@ref captures are content-only: no rect/dpr/pixels, so no size invariant");
   });
 });
 

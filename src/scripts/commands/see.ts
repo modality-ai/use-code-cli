@@ -45,6 +45,11 @@ const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and 
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
 /** use-cdp-cli's miss wording; a bare /not found/ also matched "use-cdp-cli not found on PATH". */
 const ELEMENT_NOT_FOUND = /element not found/i;
+/**
+ * use-cdp-cli found the element but could not capture it (zero size, hidden,
+ * or a ref with no image). Reconnecting cannot fix these, so no RECOVERY hint.
+ */
+const ELEMENT_NOT_CAPTURABLE = /zero width or height|zero size|not rendered|display:\s*none|visibility:\s*hidden|hidden ancestor|produced no image for/i;
 
 async function runCdpScreenshot(options: { full: boolean; selector?: string }): Promise<ScreenshotResult> {
   const cmd = [CDP_BIN, "screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : []), "--json"];
@@ -83,8 +88,13 @@ function geometryOf(result: Record<string, unknown>): CaptureGeometry {
   return out;
 }
 
+/** POSIX single-quoting, so an echoed selector can be pasted back into a shell. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /** Step 2 of the prompt: the size invariant when the capture has one. */
-function reconcileLine(mode: SeeMode, g: CaptureGeometry): string {
+function reconcileLine(mode: SeeMode, g: CaptureGeometry, selector?: string): string {
   const { rect, dpr, pixels } = g;
   if (rect && dpr !== undefined && pixels) {
     const w = Math.round(Math.round(rect.width) * dpr);
@@ -92,7 +102,8 @@ function reconcileLine(mode: SeeMode, g: CaptureGeometry): string {
     const verdict = w === pixels.width && h === pixels.height
       ? "MATCH."
       : "MISMATCH: the capture is void, re-capture instead of reasoning on it.";
-    return `This is an element capture: rect ${rect.width}x${rect.height} at dpr ${dpr}, so the file must be ${w}x${h} px; it is ${pixels.width}x${pixels.height} -> ${verdict}`;
+    const target = selector ? ` (selector: ${JSON.stringify(selector)})` : "";
+    return `This is an element capture${target}: rect ${rect.width}x${rect.height} at dpr ${dpr}, so the file must be ${w}x${h} px; it is ${pixels.width}x${pixels.height} -> ${verdict}`;
   }
   if (mode === "page" || mode === "full") {
     return "This is a page capture (no element rect), so there is no size invariant to reconcile; judge content and layout instead.";
@@ -100,8 +111,19 @@ function reconcileLine(mode: SeeMode, g: CaptureGeometry): string {
   return "This capture has no element rect, so there is no size invariant to reconcile; judge content and layout instead.";
 }
 
+/** Step 5: re-capture commands; names the selector actually used so the agent need not guess it. */
+function recaptureLines(selector?: string): string[] {
+  const component = selector
+    ? `\`use-code-cli see --selector ${shellQuote(selector)}\` for this same component`
+    : '`use-code-cli see --selector "<css>"` for one component';
+  return [
+    `5. RE-CAPTURE, DO NOT COMPROMISE. If the capture is wrong (element not rendered, zero size, size mismatch, clipped), fix the cause and capture again: ${component}, \`use-code-cli see --full\` for the whole page, \`use-code-cli see --file <path>\` to re-attach an existing image.`,
+    `   - Need a selector? Run \`${CDP_BIN} snapshot\` and pick a stable CSS selector: [data-testid=...], #id, or a structural selector. A snapshot @ref (\`use-code-cli see --selector '@e5'\`) is fine for a quick content check, but @ref captures are content-only: no rect/dpr/pixels, so no size invariant. Re-capture with a CSS selector for measurable checks.`,
+  ];
+}
+
 /** The visual-verify protocol printed after the marker (product-owned copy). */
-function seePrompt(mode: SeeMode, g: CaptureGeometry): string {
+function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string): string {
   return [
     "How to look at this capture (visual-verify)",
     "",
@@ -110,10 +132,10 @@ function seePrompt(mode: SeeMode, g: CaptureGeometry): string {
     "1. SEE IT. Open the image with an image-capable reader.",
     "   - SEEN: the picture came back -> visual verdicts are allowed.",
     '   - NOT-SEEN: only an "[Image: ...]" marker came back -> do not stop and do not guess. Decode the PNG and read pixels instead (base64 -> canvas -> colour threshold -> ASCII grid), and say in your report which basis you used.',
-    `2. RECONCILE. ${reconcileLine(mode, g)}`,
+    `2. RECONCILE. ${reconcileLine(mode, g, selector)}`,
     "3. JUDGE AT REAL SIZE. Measure the feature at the smallest CSS px the product actually renders it (commonly 24-48px), never at the zoomed image size. A sub-pixel feature reads as a contrast drop, not as \"invisible\" or \"visible\".",
     "4. STATE A VERDICT against a threshold you name: pass / marginal / fail, or BLOCKED with the reason (e.g. text under ~16px, subtle style harmony). An invented PASS is worse than an honest BLOCKED.",
-    '5. RE-CAPTURE, DO NOT COMPROMISE. If the capture is wrong (element not rendered, zero size, size mismatch, clipped), fix the cause and capture again: `use-code-cli see --selector "<css>"` for one component, `use-code-cli see --full` for the whole page, `use-code-cli see --file <path>` to re-attach an existing image.',
+    ...recaptureLines(selector),
   ].join("\n");
 }
 
@@ -188,6 +210,9 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
     }
     if (!shot.success) {
       if (selector && ELEMENT_NOT_FOUND.test(shot.error)) return fail(`No element matches selector "${selector}".`);
+      if (selector && ELEMENT_NOT_CAPTURABLE.test(shot.error)) {
+        return fail(`Cannot capture "${selector}": ${shot.error} Make sure it is rendered with a non-zero size, pick another selector, or capture the page with --full.`);
+      }
       return fail(`Screenshot failed: ${shot.error} ${RECOVERY}`);
     }
     source = shot.path;
@@ -221,8 +246,9 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
 
   const marker = `[image: ${path}]`;
   const size = name.endsWith(".png") ? pngSize(path) : undefined;
-  const prompt = seePrompt(mode, geometry);
-  const data = { path, url: `/my/api/upload-list/${name}`, marker, mode, bytes, ...size, ...geometry, prompt };
+  const prompt = seePrompt(mode, geometry, selector);
+  // `selector` is present only when one was used; page/full/file captures omit it.
+  const data = { path, url: `/my/api/upload-list/${name}`, marker, mode, bytes, ...(selector ? { selector } : {}), ...size, ...geometry, prompt };
   if ((deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };
   // Line 1 is always the bare marker (pipe-safe); the prompt follows a blank line.
   const quiet = args.quiet === true || args.prompt === false;

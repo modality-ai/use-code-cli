@@ -104,8 +104,29 @@ describe("ChatInput pty style", () => {
     const chip = container.querySelector("#chat-pty-chip") as HTMLElement;
     expect(chip.textContent).toContain("terminal");
     expect(chip.className).toContain("text-xs");
+    expect(chip.getAttribute("title")).toContain("started from a terminal");
     expect(el.getAttribute("data-launched-by")).toBe("pty");
     expect(el.getAttribute("aria-label")).toContain("terminal");
+  });
+
+  it("renders the chip in the status row, never inside the input box (no pty height jump)", async () => {
+    const plain = renderToggle();
+    await act();
+    const plainKids = Array.from(box(plain.container).children).map((c) => c.tagName + "." + c.className);
+    cleanup();
+
+    const { container } = renderToggle({ launchedBy: "pty" });
+    await act();
+    const chip = container.querySelector("#chat-pty-chip") as HTMLElement;
+    expect(box(container).contains(chip)).toBe(false);
+    expect(chip.parentElement?.id).toBe("chat-status");
+    // Right after the status text, before any pause/reopen controls.
+    expect(chip.previousElementSibling?.id).toBe("chat-status-text");
+    // The box renders exactly the same children as a non-pty session.
+    expect(Array.from(box(container).children).map((c) => c.tagName + "." + c.className)).toEqual(plainKids);
+    // Compact: fits the status row's min-h-4 so the row does not grow either.
+    for (const t of ["py-px", "leading-none", "shrink-0"]) expect(chip.className.split(/\s+/)).toContain(t);
+    expect(chip.className).not.toContain("py-0.5");
   });
 
   it("keeps the focus ring distinguishable from the pty cue", async () => {
