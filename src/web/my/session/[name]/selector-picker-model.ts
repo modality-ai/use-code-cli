@@ -202,6 +202,13 @@ export function rectMoved(dumped: { x: number; y: number; w: number; h: number }
 
 // ---- overlay geometry --------------------------------------------------------
 
+/**
+ * §3a.1 (OQ-24) D2: the live count while typing is idle-debounced. 400 ms is
+ * long enough that a fast typist produces one request per pause, not one per
+ * character (a CLI round trip already costs more than a keystroke).
+ */
+export const LIVE_COUNT_DEBOUNCE_MS = 400;
+
 /** `button · 320×44`: the read-only hover tag (F1). */
 export const tagLabel = (tag: string, r: { w: number; h: number }) => `${tag} · ${Math.round(r.w)}×${Math.round(r.h)}`;
 
@@ -244,6 +251,23 @@ export function selectorProblem(selector: string): string | null {
   // a line break would split the appended one-line command.
   if (/[\u0000-\u001f\u007f]/.test(s)) return "Selector contains a line break or control character, which breaks the added command.";
   return null;
+}
+
+/**
+ * §3a.1 (OQ-24) D2: should an idle-debounced `get count` fire for this field
+ * text? Only a typed CSS selector that passes validation, is not a picked
+ * selector (the pick's matchCount is authoritative), and while the browser is
+ * reachable and the capture is ready. @ref, empty/invalid text and a browser
+ * that is down never count.
+ */
+export function liveCountEligible(input: {
+  selector: string;
+  fromPick: boolean;
+  browserDown: boolean;
+  captureReady: boolean;
+}): boolean {
+  const s = input.selector.trim();
+  return !!s && !input.fromPick && !input.browserDown && input.captureReady && classify(s) === "css" && selectorProblem(s) === null;
 }
 
 /** POSIX single-quoting, the same quoting `see` echoes. */

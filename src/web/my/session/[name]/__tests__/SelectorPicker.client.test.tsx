@@ -643,6 +643,143 @@ describe("Add to message: exact append strings", () => {
   });
 });
 
+describe("§3a.1 live count while typing (OQ-24)", () => {
+  const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const countCalls = () => calls.filter((c) => c.url === "/my/api/see/count");
+  const note = () => document.querySelector("#selector-picker-field-note")!.textContent ?? "";
+
+  it("D2: debounce collapses N keystrokes to one request, 400ms after the last one", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 3 } });
+    await p.type("bu");
+    await p.type("but");
+    await p.type("button");
+    await wait(200);
+    expect(countCalls()).toHaveLength(0);
+    await wait(400);
+    expect(countCalls()).toEqual([{ url: "/my/api/see/count", body: { selector: "button" } }]);
+    expect(note()).toContain("3 matches");
+    // Advisory only: the count never disables Add.
+    expect(p.button("Add to message")!.disabled).toBe(false);
+  });
+
+  it("D2: a response for old text is dropped and never applied", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/count"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.type("#old");
+    await wait(450);
+    expect(countCalls()).toHaveLength(1);
+    await p.type("#new");
+    await act(async () => { release({ success: true, data: { count: 0 } }); });
+    await settle();
+    expect(note()).not.toContain("0 matches");
+    expect(p.$('[data-state="S6"]')).toBeNull();
+    expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("D4: 'Checking…' while counting, then the match text; N>1 keeps the S5 caution", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/count"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.type("nav a");
+    await wait(450);
+    expect(note()).toContain("Checking…");
+    await act(async () => { release({ success: true, data: { count: 2 } }); });
+    await settle();
+    expect(note()).toContain("2 matches");
+    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 2 elements. Capture uses the first match.");
+  });
+
+  it("D4: N=0 shows the S6 block from the live count; Add anyway stays footer-only", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 0 } });
+    await p.type("#nope");
+    await wait(450);
+    expect(p.$('[data-state="S6"]')!.textContent).toContain('No element matches selector "#nope".');
+    expect(p.button("Add to message")!.disabled).toBe(true);
+    expect(p.button("Add anyway")).toBeTruthy();
+  });
+
+  it("D2: no count for @ref, empty, invalid or a picked selector", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.type("@e12");
+    await wait(450);
+    await p.type("");
+    await wait(450);
+    await p.type("-x");
+    await wait(450);
+    expect(countCalls()).toHaveLength(0);
+    // A pick fills the field with its selector; matchCount is already shown, no count call.
+    await p.clickAt(1100, 1860);
+    await wait(450);
+    expect(countCalls()).toHaveLength(0);
+  });
+
+  it("D2/D4: browser down sends nothing and the note carries the P2 badge suffix", async () => {
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "connect ECONNREFUSED 127.0.0.1:9222" });
+    const q = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    await q.type('[data-testid="send"]');
+    await wait(450);
+    expect(countCalls()).toHaveLength(0);
+    expect(q.$('[data-kind-badge="css"]')!.textContent).toContain("(not checked: browser unreachable)");
+  });
+
+  it("D3: Add still re-checks when the text changed; it reuses a current live count", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    await p.type("#one");
+    await wait(450);
+    expect(countCalls()).toHaveLength(1);
+    // Current live count: Add reuses it (no duplicate request).
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(countCalls()).toHaveLength(1);
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#one'`", "selector");
+
+    // Changed text: Add runs its own authoritative check.
+    cleanup();
+    calls = [];
+    const q = await open();
+    await q.type("#one");
+    await wait(450);
+    const before = countCalls().length;
+    await q.type("#two");
+    await act(async () => { q.button("Add to message")!.click(); });
+    await settle();
+    expect(countCalls().length).toBe(before + 1);
+    expect(countCalls().at(-1)!.body).toEqual({ selector: "#two" });
+  });
+
+  it("D3: the live count never re-enables picking nor dismisses the stale banner (V4)", async () => {
+    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 0 }); // scroll moved: V4
+    const q = await open();
+    expect(q.$('[data-state="V4"]')).toBeTruthy();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 2 } });
+    await q.type("button");
+    await wait(450);
+    expect(q.$('[data-state="V4"]')).toBeTruthy();
+    expect(q.$("[data-picker-region]")!.getAttribute("aria-disabled") === "true" || q.$("[data-picker-region]")!.className.includes("cursor-not-allowed")).toBe(true);
+    expect(note()).toContain("2 matches");
+  });
+
+  it("D4: a server error while typing shows nothing new; the error appears on Add", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: false, error: "Server exploded", code: "server" });
+    await p.type("#boom");
+    await wait(450);
+    expect(note()).not.toContain("Server exploded");
+    expect(p.$('[data-state="S6"]')).toBeNull();
+    expect(p.$('[data-state="S5"]')).toBeNull();
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(note()).toContain("Server exploded");
+  });
+});
+
 describe("S8a browser unreachable (P2)", () => {
   beforeEach(() => {
     routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "Screenshot failed: connect ECONNREFUSED 127.0.0.1:9222 Run `use-cdp-cli connect --auto` (or install use-cdp-cli) and retry." });

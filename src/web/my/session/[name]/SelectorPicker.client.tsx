@@ -16,6 +16,8 @@ import {
   captureImageSize,
   imageToDoc,
   isStale,
+  LIVE_COUNT_DEBOUNCE_MS,
+  liveCountEligible,
   matchesText,
   nearestScroll,
   pageCutOff,
@@ -587,6 +589,11 @@ export default function SelectorPicker({
   const [field, setField] = useState("");
   const [count, setCount] = useState<{ selector: string; n: number } | null>(null);
   const [checking, setChecking] = useState(false);
+  // §3a.1 (OQ-24): the live count while typing. `liveChecking` is its own flag so
+  // the advisory note never disables Add; `liveCountSeq` drops stale responses.
+  const [liveChecking, setLiveChecking] = useState(false);
+  const liveCountSeq = useRef(0);
+  const countTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [attachContext, setAttachContext] = useState(readAttach);
   const [attaching, setAttaching] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -654,6 +661,14 @@ export default function SelectorPicker({
   const resetFlight = () => {
     resetSeq.current++;
     appendAbort.current?.controller.abort();
+  };
+  /** §3a.1 D2: every keystroke/reset cancels the pending count and drops any in-flight one. */
+  const cancelLiveCount = () => {
+    liveCountSeq.current++;
+    if (countTimer.current !== null) {
+      clearTimeout(countTimer.current);
+      countTimer.current = null;
+    }
   };
   const hoverRef = useRef<Hover | null>(null);
   hoverRef.current = hover;
@@ -1466,7 +1481,38 @@ export default function SelectorPicker({
     setFieldError(null);
     setResult(null);
     setCaptureError(null);
+    // §3a.1 D2: a shown count belongs to the old text.
+    setCount(null);
   };
+
+  // ---- §3a.1 (OQ-24): advisory live count while typing -----------------------
+  // One idle-debounced get count per pause (D2). Every keystroke/reset cancels
+  // the pending timer and bumps the sequence, so an in-flight response for old
+  // text is dropped and at most one count is ever in flight. It only writes the
+  // same `count` state the P1 pre-check uses; Add stays authoritative (D3).
+  useEffect(() => {
+    cancelLiveCount();
+    setLiveChecking(false);
+    if (!liveCountEligible({ selector: sel, fromPick, browserDown, captureReady: !!ready })) return;
+    const text = sel;
+    const timer = setTimeout(async () => {
+      countTimer.current = null;
+      const seq = liveCountSeq.current;
+      setLiveChecking(true);
+      const r = await post<{ count: number }>("/my/api/see/count", { selector: text });
+      if (seq !== liveCountSeq.current || !mounted.current) return; // old text: dropped, never applied
+      setLiveChecking(false);
+      if (r.success) {
+        setCount({ selector: text, n: r.data.count });
+        return;
+      }
+      // D4: silent failures. Unreachable flips the P2 badge; invalid/server
+      // errors show nothing new while typing (Add reports them).
+      if (r.code === "unreachable") setBrowserDown(true);
+    }, LIVE_COUNT_DEBOUNCE_MS);
+    countTimer.current = timer;
+    return () => clearTimeout(timer);
+  }, [sel, fromPick, browserDown, ready]);
 
   // ---- overlay geometry ------------------------------------------------------------
   const scale = view.nw ? view.w / view.nw : 0;
@@ -1610,6 +1656,13 @@ export default function SelectorPicker({
           <div id="selector-picker-field-note" className="flex min-h-6 flex-wrap items-center gap-2">
             {sel && !problem && <KindBadge selector={sel} unchecked={typedUnchecked} />}
             {sel && kind === "css" && fromPick && <span className="text-xs text-text-muted">{matchesText(knownCount ?? 0)}</span>}
+            {/* §3a.1 D4: the live count rides the note (aria-describedby), never the live region. */}
+            {sel && kind === "css" && !fromPick && !problem && liveChecking && <span className="text-xs text-text-muted">Checking…</span>}
+            {sel && kind === "css" && !fromPick && !problem && !liveChecking && knownCount !== null && knownCount > 0 && (
+              <span data-live-count="" className="text-xs text-text-muted">
+                {matchesText(knownCount)}
+              </span>
+            )}
             {fieldError && <span className="text-xs text-orange">{fieldError}</span>}
             {!sel && recent && (
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-text-muted">

@@ -46,6 +46,8 @@ import {
   placeTag,
   rectMoved,
   selectorProblem,
+  liveCountEligible,
+  LIVE_COUNT_DEBOUNCE_MS,
   shellQuote,
   step,
   tagLabel,
@@ -254,6 +256,17 @@ describe("selector classification", () => {
     expect(selectorProblem('[data-testid="a\nb"]')).toBe("Selector contains a line break or control character, which breaks the added command.");
     expect(selectorProblem("#a\tb")).toBe("Selector contains a line break or control character, which breaks the added command.");
     expect(selectorProblem("#ok")).toBeNull();
+  });
+  it("§3a.1 D2: the live count is only for typed, valid CSS while the browser is reachable", () => {
+    const ok = { selector: "#ok", fromPick: false, browserDown: false, captureReady: true };
+    expect(liveCountEligible(ok)).toBe(true);
+    expect(liveCountEligible({ ...ok, selector: "  " })).toBe(false);
+    expect(liveCountEligible({ ...ok, selector: "@e12" })).toBe(false);
+    expect(liveCountEligible({ ...ok, selector: "--x" })).toBe(false);
+    expect(liveCountEligible({ ...ok, fromPick: true })).toBe(false);
+    expect(liveCountEligible({ ...ok, browserDown: true })).toBe(false);
+    expect(liveCountEligible({ ...ok, captureReady: false })).toBe(false);
+    expect(LIVE_COUNT_DEBOUNCE_MS).toBe(400);
   });
   it("announces picks per flow §5", () => {
     expect(pickedAnnouncement('[data-testid="send"]', 1)).toBe('Picked [data-testid="send"], measurable, 1 match.');

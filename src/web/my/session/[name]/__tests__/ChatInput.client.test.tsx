@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, act } from "reshow-unit";
 import ChatInput from "../ChatInput.client";
+import { nodes } from "./selector-picker-fixture";
 
 afterEach(() => cleanup());
 
@@ -265,5 +266,105 @@ describe("ChatInput status row layout", () => {
     expect(buttons[buttons.length - 1]).toBe("chat-reopen");
     // The helper line lives outside the row and is not affected.
     expect(container.querySelector("#chat-reopen-reason")?.className).not.toContain("flex-wrap");
+  });
+});
+
+// ---- OQ-23: the 🎯 picker contract at the ChatInput boundary -----------------
+// Minimal contract only: the mount condition, append (never replace), and
+// never-send. Picker internals are owned by SelectorPicker.client.test.tsx.
+describe("ChatInput 🎯 picker contract (OQ-23)", () => {
+  let originalFetch: typeof fetch;
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+  const capture = () => ({
+    success: true,
+    data: {
+      capture: {
+        path: "/u/see-1.png",
+        url: "/my/api/upload-list/see-1.png",
+        marker: "[image: /u/see-1.png]",
+        mode: "page",
+        dpr: 2,
+        scroll: { x: 0, y: 1200 },
+        viewport: { w: 1280, h: 800 },
+        doc: { w: 1280, h: 2000 },
+        capturedAt: "2026-12-10T12:04:31.000Z",
+      },
+      nodes,
+      scrollAfter: { x: 0, y: 1200 },
+    },
+  });
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) =>
+      ({
+        status: 200,
+        json: async () => (url === "/my/api/see/pick-capture" ? capture() : { success: false, error: "no route", code: "server" }),
+      }) as Response) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
+    const chatRef = React.createRef<HTMLTextAreaElement>();
+    const onSend = mock(() => {});
+    const { container } = render(
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} onPause={() => {}} paused={false} onResume={() => {}} {...props} />,
+    );
+    const pick = () => container.querySelector("#chat-pick") as HTMLButtonElement | null;
+    const picker = () => document.querySelector("#selector-picker");
+    return { container, chatRef, onSend, pick, picker };
+  };
+
+  /** Type into the picker's Selector field through the real input event. */
+  const typeSelector = async (value: string) => {
+    const input = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => {
+      input.value = value;
+      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const addButton = () =>
+    Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
+
+  it("mounts the picker only while open", async () => {
+    const { pick, picker } = renderChat();
+    await act();
+    expect(picker()).toBeNull();
+    await act(() => { pick()!.click(); });
+    await settle();
+    expect(picker()).toBeTruthy();
+    expect(pick()!.getAttribute("aria-expanded")).toBe("true");
+    // Esc closes it: the dialog unmounts again.
+    await act(() => { document.dispatchEvent(new (document.defaultView as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(picker()).toBeNull();
+    expect(pick()!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("appends a picker line to the textarea instead of replacing its content", async () => {
+    const { pick, chatRef } = renderChat();
+    await act();
+    chatRef.current!.value = "Existing draft";
+    await act(() => { pick()!.click(); });
+    await settle();
+    await typeSelector("@e12");
+    await act(async () => { addButton().click(); });
+    await settle();
+    expect(chatRef.current!.value).toBe("Existing draft\n`!use-code-cli see '@e12'  # content only: no size check`");
+    // Appended at the end, not replaced: the draft is still the prefix.
+    expect(chatRef.current!.value.startsWith("Existing draft")).toBe(true);
+  });
+
+  it("appending does not send the message", async () => {
+    const { pick, chatRef, onSend } = renderChat();
+    await act();
+    await act(() => { pick()!.click(); });
+    await settle();
+    await typeSelector("@e12");
+    await act(async () => { addButton().click(); });
+    await settle();
+    expect(chatRef.current!.value).not.toBe("");
+    expect(onSend).not.toHaveBeenCalled();
   });
 });
