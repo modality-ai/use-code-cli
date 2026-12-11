@@ -1,0 +1,17 @@
+import { badRequest, readBody, seeApi } from "../see-runner";
+
+/**
+ * POST /my/api/see/capture {selector?, full?} -> see's JSON `data`, or its
+ * verbatim message as `error` plus a `code` (not-found, zero-size,
+ * not-rendered, no-image, too-large, unreachable, …) so the picker can show
+ * S6 / S8e / S8b / S8c / S8d / S8a without parsing text.
+ */
+export async function POST(request: Request): Promise<Response> {
+  const body = await readBody(request);
+  const { selector, full } = body;
+  if (selector !== undefined && typeof selector !== "string") return badRequest("selector must be a string");
+  if (full !== undefined && typeof full !== "boolean") return badRequest("full must be a boolean");
+  const result = await seeApi.see()({ ...(selector !== undefined ? { selector } : {}), full: full === true });
+  if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
+  return Response.json({ success: true, data: result.data });
+}

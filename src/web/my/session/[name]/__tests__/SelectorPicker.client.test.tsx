@@ -1,0 +1,1644 @@
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { cleanup } from "@testing-library/react";
+import React from "react";
+import { act, render } from "reshow-unit";
+import SelectorPicker from "../SelectorPicker.client";
+import ChatInput from "../ChatInput.client";
+import { nodes, selectors } from "./selector-picker-fixture";
+import { contextImageApi } from "../context-image";
+
+type Reply = Record<string, unknown>;
+let calls: { url: string; body: any }[] = [];
+let routes: Record<string, (body: any) => Reply> = {};
+let originalFetch: typeof fetch;
+let originalMatchMedia: unknown;
+let originalClipboard: PropertyDescriptor | undefined;
+const originalContextApi = { ...contextImageApi };
+const ATTACH_KEY = "use-code-cli:selector-picker:attach-context";
+
+const win = () => (globalThis as any).window ?? globalThis;
+const idx = (selector: string) => selectors.indexOf(selector);
+
+const pickCapture = (scrollAfter = { x: 0, y: 1200 }): Reply => ({
+  success: true,
+  data: {
+    capture: {
+      path: "/u/see-1.png",
+      url: "/my/api/upload-list/see-1.png",
+      marker: "[image: /u/see-1.png]",
+      mode: "page",
+      dpr: 2,
+      scroll: { x: 0, y: 1200 },
+      viewport: { w: 1280, h: 800 },
+      doc: { w: 1280, h: 2000 },
+      capturedAt: "2026-12-10T12:04:31.000Z",
+    },
+    nodes,
+    scrollAfter,
+  },
+});
+
+/** A /pick reply for node i (rect from the dump, so no DOM-change V4). */
+const pickReply = (i: number, extra: Reply = {}): Reply => {
+  const [, x, y, w, h] = nodes[i]!;
+  return { success: true, data: { i, selector: selectors[i], kind: "testid", matchCount: 1, tag: "button", rect: { x, y, w, h }, verified: true, adjusted: false, ...extra } };
+};
+
+beforeEach(() => {
+  calls = [];
+  routes = { "/my/api/see/pick-capture": () => pickCapture() };
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, body });
+    const route = routes[url];
+    const reply = route ? route(body) : { success: false, error: "no route", code: "server" };
+    return { status: 200, json: async () => reply } as Response;
+  }) as typeof fetch;
+  originalMatchMedia = win().matchMedia;
+  win().matchMedia = (query: string) => ({ matches: query === "(min-width: 1024px)", media: query, addEventListener() {}, removeEventListener() {} });
+  originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  try {
+    win().localStorage.removeItem("use-code-cli:selector-picker:recent");
+    // Tests before §1b check the bare selector line; the context-image tests turn this back on.
+    win().localStorage.setItem(ATTACH_KEY, "off");
+  } catch {}
+});
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = originalFetch;
+  win().matchMedia = originalMatchMedia;
+  if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+  else delete (navigator as any).clipboard;
+  document.body.style.overflow = "";
+  Object.assign(contextImageApi, originalContextApi);
+});
+
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+
+/**
+ * Fake layout for the image viewport (the test DOM has none): a container of
+ * w×h CSS px whose content is the image at fit-to-width × zoom; scroll offsets
+ * clamp like a browser's. `ratio` = image height / width.
+ */
+function fakeViewport(region: HTMLElement, opts: { w?: number; h?: number; ratio?: number } = {}) {
+  const layout = { w: opts.w ?? 1280, h: opts.h ?? 800, ratio: opts.ratio ?? 0.625, sl: 0, st: 0 };
+  const zoomNow = () => {
+    const canvas = region.querySelector("[data-picker-canvas]") as HTMLElement | null;
+    return canvas ? parseFloat(canvas.style.width) / 100 || 1 : 1;
+  };
+  const sw = () => layout.w * zoomNow();
+  const sh = () => layout.w * layout.ratio * zoomNow();
+  const clamp = (v: number, max: number) => Math.max(0, Math.min(v, Math.max(0, max)));
+  Object.defineProperties(region, {
+    clientWidth: { configurable: true, get: () => layout.w },
+    clientHeight: { configurable: true, get: () => layout.h },
+    clientLeft: { configurable: true, get: () => 0 },
+    clientTop: { configurable: true, get: () => 0 },
+    scrollWidth: { configurable: true, get: sw },
+    scrollHeight: { configurable: true, get: sh },
+    scrollLeft: { configurable: true, get: () => layout.sl, set: (v: number) => (layout.sl = clamp(v, sw() - layout.w)) },
+    scrollTop: { configurable: true, get: () => layout.st, set: (v: number) => (layout.st = clamp(v, sh() - layout.h)) },
+  });
+  region.getBoundingClientRect = () => ({ left: 0, top: 0, width: layout.w, height: layout.h, right: layout.w, bottom: layout.h, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  return layout;
+}
+
+async function open(props: Partial<React.ComponentProps<typeof SelectorPicker>> = {}, viewport: { w?: number; h?: number; ratio?: number } = {}) {
+  const onClose = mock(() => {});
+  const onAppend = mock((_text: string, _what: "selector" | "image") => {});
+  const { container } = render(<SelectorPicker onClose={onClose} onAppend={onAppend} {...props} />);
+  await settle();
+  const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T | null;
+  const button = (label: string) => Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+  // The screenshot is shown at half size: 1280 display px for 2560 image px (dpr 2).
+  const img = $<HTMLImageElement>("#selector-picker img");
+  if (img) img.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 800, right: 1280, bottom: 800, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  const regionEl = $("[data-picker-region]");
+  const layout = regionEl ? fakeViewport(regionEl, viewport) : null;
+  /** Client point for a doc point on the dpr-2 page capture scrolled to y=1200. */
+  const at = (x: number, y: number) => ({ clientX: x, clientY: y - 1200 });
+  const region = () => $("[data-picker-region]")!;
+  const hoverAt = async (x: number, y: number) => {
+    await act(() => { region().dispatchEvent(new (win().PointerEvent)("pointermove", { ...at(x, y), pointerType: "mouse", bubbles: true })); });
+  };
+  const clickAt = async (x: number, y: number) => {
+    await act(() => { region().dispatchEvent(new (win().PointerEvent)("pointerdown", { ...at(x, y), pointerType: "mouse", bubbles: true })); });
+    await act(() => { region().dispatchEvent(new (win().MouseEvent)("click", { ...at(x, y), button: 0, bubbles: true })); });
+    await settle();
+  };
+  const type = async (value: string) => {
+    const input = $<HTMLInputElement>("#selector-picker-field")!;
+    const w = input.ownerDocument.defaultView as any;
+    await act(() => {
+      input.value = value;
+      input.dispatchEvent(new w.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const live = () => $("[data-picker-live]")?.textContent ?? "";
+  return { container, onClose, onAppend, $, button, hoverAt, clickAt, type, live, region, layout };
+}
+
+describe("SelectorPicker V1 → V2 → V3", () => {
+  it("opens with a fresh page capture, shows the screenshot and focuses it", async () => {
+    const p = await open();
+    expect(calls[0]).toEqual({ url: "/my/api/see/pick-capture", body: { mode: "page" } });
+    expect(p.$<HTMLImageElement>("#selector-picker img")!.getAttribute("src")).toBe("/my/api/upload-list/see-1.png");
+    expect(document.activeElement).toBe(p.region());
+    expect(p.region().getAttribute("role")).toBe("application");
+    // The fixture's document (2000px) is taller than its viewport (800px).
+    expect(p.live()).toBe("Captured. Only the visible part of the page is captured.");
+    expect(p.$("#selector-picker")!.className).toContain("w-[min(1024px,calc(100vw-2rem))]");
+    expect(p.$("[data-freshness]")!.textContent).toContain("✓");
+  });
+
+  it("V2: hover draws a box with a read-only tag · size label and no network", async () => {
+    const p = await open();
+    await p.hoverAt(1100, 1860);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("hover");
+    // send label [1060,1852,164,32] → image px (2120,1304) → half scale.
+    const style = p.$<HTMLElement>("[data-picker-box]")!.style;
+    expect([style.left, style.top, style.width, style.height]).toEqual(["1060px", "652px", "164px", "32px"]);
+    expect(p.$("[data-picker-tag]")!.textContent).toBe("div · 164×32");
+    expect(p.$("[data-picker-tag]")!.querySelector("button")).toBeNull();
+    expect(calls.length).toBe(1);
+    expect(p.button("↑ Parent")!.disabled).toBe(true);
+  });
+
+  it("V2: with the dump's tag column the hover tag reads tag · W×H (G2)", async () => {
+    const tagged = nodes.map((n) => [...n.slice(0, 6), n[0] === idx('[data-testid="send"] > span') ? "span" : "div", ...n.slice(7)]);
+    routes["/my/api/see/pick-capture"] = () => {
+      const r = pickCapture() as any;
+      return { ...r, data: { ...r.data, nodes: tagged } };
+    };
+    const p = await open();
+    await p.hoverAt(1100, 1860);
+    expect(p.$("[data-picker-tag]")!.textContent).toBe("span · 164×32");
+  });
+
+  it("V2: ↑ before a pick walks true ancestry; the click keeps that refine", async () => {
+    const p = await open();
+    const send = idx('[data-testid="send"]');
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.hoverAt(1100, 1860);
+    await act(() => { p.region().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowUp", bubbles: true })); });
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("228px");
+    await p.clickAt(1100, 1860);
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: send, x: 1100, y: 1860 } });
+  });
+
+  it("V3: click picks with i+x+y, locks the box and fills the field", async () => {
+    const p = await open();
+    const label = idx('[data-testid="send"] > span');
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i ?? label, { kind: "structural" });
+    await p.clickAt(1100, 1860);
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: label, x: 1100, y: 1860 } });
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("locked");
+    expect(p.$("[data-picker-tag]")!.textContent).toBe('[data-testid="send"] > span');
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe('[data-testid="send"] > span');
+    expect(p.$('[data-state="V3"]')!.textContent).toContain("Works, but may break when layout changes.");
+    expect(p.$('[data-kind-badge="css"]')).toBeTruthy();
+    expect(p.live()).toBe('Picked [data-testid="send"] > span, measurable, 1 match.');
+    // Locked: moving the mouse does not re-hover.
+    await p.hoverAt(100, 1300);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("locked");
+  });
+
+  it("Parent/Child act on the locked pick with i only (never V3a)", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.button("↓ Child")!.disabled).toBe(true);
+    await act(() => { p.button("↑ Parent")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: idx('[data-testid="send"]') } });
+    await act(() => { p.button("↑ Parent")!.click(); });
+    await settle();
+    expect(calls.at(-1)!.body).toEqual({ i: idx('[data-testid="composer"]') });
+    expect(p.button("↓ Child")!.disabled).toBe(false);
+    expect(p.$("[data-adjusted]")).toBeNull();
+  });
+
+  it("V3a: an adjusted pick says so and re-roots Parent at the element on top", async () => {
+    const p = await open();
+    const span = idx("#toast > span");
+    routes["/my/api/see/pick"] = (b) => (b.x !== undefined ? pickReply(span, { adjusted: true, kind: "structural" }) : pickReply(b.i));
+    await p.clickAt(950, 1340); // the naive hit is the hidden inline <code>
+    expect(calls.at(-1)!.body).toEqual({ i: idx("#transcript > article:nth-of-type(9) code"), x: 950, y: 1340 });
+    expect(p.$('[data-state="V3a"]')!.textContent).toContain("Adjusted to the element actually on top.");
+    await act(() => { p.button("↑ Parent")!.click(); });
+    await settle();
+    // F2: true ancestry from the toast text is #toast, not the article <p>.
+    expect(calls.at(-1)!.body).toEqual({ i: idx("#toast") });
+  });
+
+  it("Clear unlocks back to V2 (P3); the card has no Clear pick link any more", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.button("Clear pick")).toBeUndefined();
+    const clear = p.button("Clear")!;
+    await act(() => { clear.click(); });
+    await settle();
+    expect(p.$('[data-state="V3"]')).toBeNull();
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("");
+    await p.hoverAt(1100, 1860);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("hover");
+  });
+
+});
+
+describe("spec v3.3 follow-ups", () => {
+  it("L1: refine row, selected card and actions share one sticky bottom block; dialog max-h-[90dvh]", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    const sticky = p.$("[data-picker-sticky]")!;
+    expect(sticky.className.split(/\s+/)).toEqual(expect.arrayContaining(["sticky", "bottom-0", "bg-surface", "border-t", "border-border"]));
+    for (const label of ["↑ Parent", "↓ Child", "Add to message", "Copy command", "Capture ▶"]) expect(sticky.contains(p.button(label)!)).toBe(true);
+    expect(sticky.contains(p.$('[data-state="V3"]'))).toBe(true);
+    expect(sticky.contains(p.region())).toBe(false);
+    expect(p.$("#selector-picker")!.className).toContain("max-h-[90dvh]");
+  });
+
+  it("a pick scrolls the image viewport (only) so the locked box is visible, nearest-style", async () => {
+    // A 300px-tall viewport: the Send label sits at display y 652..684, below the fold.
+    const p = await open({}, { h: 300 });
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.layout!.st).toBe(652 + 32 - 300);
+    expect(p.layout!.sl).toBe(0);
+  });
+
+  it("plain wheel is left to the image viewport's native scroll; only Alt+wheel refines", async () => {
+    const p = await open();
+    await p.hoverAt(1100, 1860);
+    const plain = new (win().WheelEvent)("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    await act(() => { p.region().dispatchEvent(plain); });
+    expect(plain.defaultPrevented).toBe(false);
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("164px");
+    const alt = new (win().WheelEvent)("wheel", { deltaY: -100, altKey: true, bubbles: true, cancelable: true });
+    // The test DOM's WheelEvent drops altKey from its init dict.
+    if (!alt.altKey) Object.defineProperty(alt, "altKey", { value: true });
+    await act(() => { p.region().dispatchEvent(alt); });
+    expect(alt.defaultPrevented).toBe(true);
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("228px");
+  });
+
+  it("centre seed: with no pointer, the first arrow seeds the centre; then ↑ and Enter work", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    const key = (k: string) => act(() => { p.region().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: k, bubbles: true })); });
+    await key("ArrowDown");
+    await settle();
+    expect(p.live()).toBe("Keyboard picking starts at the centre; use ↑/↓ to change element.");
+    // Image centre (1280, 800) px → doc (640, 1600): article 11, 1200×130.
+    expect(p.$("[data-picker-tag]")!.textContent).toBe("div · 1200×130");
+    await key("ArrowUp");
+    expect(p.$("[data-picker-tag]")!.textContent).toBe("div · 1280×1736"); // #transcript
+    await key("Enter");
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: idx("#transcript"), x: 640, y: 1600 } });
+  });
+});
+
+describe("preview scroll + zoom (long pages, OQ-11 interim)", () => {
+  const fullCapture = (scrollY = 0): Reply => {
+    const r = pickCapture() as any;
+    return { ...r, data: { ...r.data, capture: { ...r.data.capture, mode: "full", dpr: 1, scroll: { x: 0, y: scrollY } }, scrollAfter: { x: 0, y: scrollY } } };
+  };
+  const wheel = (el: Element, init: Record<string, unknown>) => {
+    const e = new (win().WheelEvent)("wheel", { bubbles: true, cancelable: true, ...init });
+    // The test DOM's WheelEvent drops modifier keys from its init dict.
+    for (const k of ["ctrlKey", "metaKey", "altKey", "shiftKey", "clientX", "clientY"]) if (init[k] !== undefined && e[k] !== init[k]) Object.defineProperty(e, k, { value: init[k] });
+    el.dispatchEvent(e);
+    return e;
+  };
+  const key = (el: Element, k: string, extra: Record<string, unknown> = {}) => {
+    const e = new (win().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true, ...extra });
+    if (extra.shiftKey && !e.shiftKey) Object.defineProperty(e, "shiftKey", { value: true });
+    el.dispatchEvent(e);
+  };
+  const ptr = (p: Awaited<ReturnType<typeof open>>, type: string, x: number, y: number, extra: Record<string, unknown> = {}) =>
+    act(() => { p.region().dispatchEvent(new (win().PointerEvent)(type, { clientX: x, clientY: y, bubbles: true, button: 0, pointerType: "mouse", pointerId: 1, ...extra })); });
+
+  it("ctrl/⌘+wheel zooms around the cursor: the element under the pointer stays under it, and a pick there sends the same doc point", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    // Cursor over the Send label: doc (1100, 1860) = client (1100, 660) at fit.
+    await act(() => { wheel(p.region(), { deltaY: -400, ctrlKey: true, clientX: 1100, clientY: 660 }); });
+    await settle();
+    expect(p.$("[data-zoom]")!.textContent).toBe(`${Math.round(Math.exp(1) * 100)}%`);
+    expect(p.layout!.sl).toBeGreaterThan(0);
+    expect(p.layout!.st).toBeGreaterThan(0);
+    await p.hoverAt(1100, 1860); // same client point
+    expect(p.$("[data-picker-tag]")!.textContent).toBe("div · 164×32");
+    await p.clickAt(1100, 1860);
+    const body = calls.at(-1)!.body;
+    expect(body.i).toBe(idx('[data-testid="send"] > span'));
+    expect(body.x).toBeCloseTo(1100, 6);
+    expect(body.y).toBeCloseTo(1860, 6);
+  });
+
+  it("Alt+wheel stays ancestry refine and wins over ctrl (checked first); plain wheel is not prevented", async () => {
+    const p = await open();
+    await p.hoverAt(1100, 1860);
+    const both = wheel(p.region(), { deltaY: -100, altKey: true, ctrlKey: true });
+    await act();
+    expect(both.defaultPrevented).toBe(true);
+    expect(p.$("[data-zoom]")!.textContent).toBe("100%");
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("228px");
+    const plain = wheel(p.region(), { deltaY: 100 });
+    expect(plain.defaultPrevented).toBe(false);
+  });
+
+  it("header zoom controls: 44px labelled −/+/Fit, % readout, bounds", async () => {
+    const p = await open();
+    const out = p.$<HTMLButtonElement>('button[aria-label="Zoom out"]')!;
+    const inn = p.$<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    const fit = p.$<HTMLButtonElement>('button[aria-label="Fit to width"]')!;
+    for (const b of [out, inn, fit]) expect(b.className).toContain("min-h-11");
+    expect([out.disabled, fit.disabled, inn.disabled]).toEqual([true, true, false]);
+    await act(() => { inn.click(); });
+    await act(() => { inn.click(); });
+    expect(p.$("[data-zoom]")!.textContent).toBe("225%");
+    expect(p.$<HTMLElement>("[data-picker-canvas]")!.style.width).toBe("225%");
+    await act(() => { fit.click(); });
+    expect(p.$("[data-zoom]")!.textContent).toBe("100%");
+  });
+
+  it("keyboard parity on the screenshot: + / − / 0 zoom, PageDown/Home scroll, Shift+arrows pan; plain ↑ stays ancestry", async () => {
+    const p = await open({}, { h: 300 });
+    await act(() => { key(p.region(), "+"); });
+    expect(p.$("[data-zoom]")!.textContent).toBe("150%");
+    await act(() => { key(p.region(), "PageDown"); });
+    expect(p.layout!.st).toBeGreaterThan(0);
+    await act(() => { key(p.region(), "Home"); });
+    expect([p.layout!.sl, p.layout!.st]).toEqual([0, 0]);
+    await act(() => { key(p.region(), "ArrowRight", { shiftKey: true }); });
+    await act(() => { key(p.region(), "ArrowDown", { shiftKey: true }); });
+    expect([p.layout!.sl, p.layout!.st]).toEqual([40, 40]);
+    expect(p.$("[data-picker-box]")).toBeNull(); // Shift+↓ panned, it did not seed/refine
+    await act(() => { key(p.region(), "-"); });
+    await act(() => { key(p.region(), "0"); });
+    expect(p.$("[data-zoom]")!.textContent).toBe("100%");
+  });
+
+  it("drag pans whenever the image overflows (even at 1x), with grabbing cursor; the drag never picks, a still click does", async () => {
+    const p = await open({}, { h: 300 }); // 800px-tall image in a 300px viewport
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await ptr(p, "pointerdown", 500, 200);
+    await ptr(p, "pointermove", 500, 195, { buttons: 1 }); // 5px: under the 10px slop
+    expect(p.layout!.st).toBe(0);
+    await ptr(p, "pointermove", 500, 140, { buttons: 1 });
+    expect(p.layout!.st).toBe(60);
+    expect(p.region().className).toContain("cursor-grabbing");
+    await ptr(p, "pointerup", 500, 140);
+    await act(() => { p.region().dispatchEvent(new (win().MouseEvent)("click", { clientX: 500, clientY: 140, button: 0, bubbles: true })); });
+    await settle();
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    expect(p.region().className).toContain("cursor-crosshair");
+    // A click without movement picks, at the scrolled point: client y 140 + scroll 60 = display 200
+    // -> image 400 (fit 0.5) -> doc 400/2 + page scroll 1200 = 1400.
+    await ptr(p, "pointerdown", 500, 140);
+    await ptr(p, "pointerup", 500, 140);
+    await act(() => { p.region().dispatchEvent(new (win().MouseEvent)("click", { clientX: 500, clientY: 140, button: 0, bubbles: true })); });
+    await settle();
+    expect(calls.at(-1)!.body).toMatchObject({ x: 500, y: 1400 });
+  });
+
+  it("long page: a page capture shows the cut-off hint; Scan full page re-runs V1 in full mode in place", async () => {
+    const p = await open();
+    const hint = p.$("[data-cut-off]")!;
+    expect(hint.textContent).toContain("Only the visible part of the page is captured.");
+    routes["/my/api/see/pick-capture"] = () => fullCapture();
+    const scanFull = p.button("Scan full page")!;
+    // OQ-16: "Scan" (not "Capture"), and the accessible name contains the visible label (WCAG 2.5.3).
+    expect(scanFull.getAttribute("aria-label")).toBe("Scan full page to pick below the fold");
+    expect(scanFull.getAttribute("aria-label")!.startsWith(scanFull.textContent!.trim())).toBe(true);
+    expect(p.button("Capture full page")).toBeUndefined();
+    await act(() => { scanFull.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick-capture", body: { mode: "full" } });
+    expect(p.$("[data-cut-off]")).toBeNull();
+    expect(p.live()).toBe("Captured.");
+    // Rescan keeps the mode.
+    await act(() => { p.button("Rescan")!.click(); });
+    await settle();
+    expect(calls.at(-1)!.body).toEqual({ mode: "full" });
+  });
+
+  it("S8d-full: Scan full page over the 10 MB limit shows the final copy; Scan visible part re-runs page mode; Type a selector focuses the field", async () => {
+    const p = await open();
+    const msg = "Image is 14.2 MB; the limit is 10 MB. Use --selector to capture one element, or a smaller viewport.";
+    routes["/my/api/see/pick-capture"] = (b) => (b.mode === "full" ? { success: false, code: "too-large", error: msg } : pickCapture());
+    await act(() => { p.button("Scan full page")!.click(); });
+    await settle();
+    const box = p.$('[data-error-state="S8d-full"]')!;
+    const lines = Array.from(box.children).map((c) => c.textContent);
+    expect(lines.slice(0, 4)).toEqual([
+      "This page is too long to scan at once.",
+      "The full-page image would be over the 10 MB limit. Text pages usually fit up to about 15,000 px tall; pages with many images reach the limit much sooner.",
+      "Scroll the page in your browser to the part you need, then choose Scan visible part. Or type a selector.",
+      msg,
+    ]);
+    expect(p.$("[data-picker-alert]")!.textContent).toBe("This page is too long to scan at once.");
+    expect(p.button("Retry")).toBeUndefined();
+    const visible = p.button("Scan visible part")!;
+    expect(visible.className).toContain("bg-accent-collaboration"); // primary
+    await act(() => { p.button("Type a selector")!.click(); });
+    expect(document.activeElement).toBe(p.$("#selector-picker-field"));
+    await act(() => { visible.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick-capture", body: { mode: "page" } });
+    expect(p.$('[data-error-state="S8d-full"]')).toBeNull();
+    expect(p.$("[data-picker-region]")).toBeTruthy();
+  });
+
+  it("full capture below the fold: scrolled pick maps to doc px, and an unverified pick outside the viewport says so (no V3a)", async () => {
+    routes["/my/api/see/pick-capture"] = () => fullCapture(0);
+    const p = await open({}, { h: 800, ratio: 2000 / 1280 }); // dpr 1: 1280×2000 image, fit 1
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i, { verified: false });
+    await act(() => { p.region().scrollTop = 5000; }); // clamps at the bottom: 2000 - 800
+    expect(p.layout!.st).toBe(1200);
+    // client (1100, 660) + scroll 1200 = doc (1100, 1860): the Send label.
+    await ptr(p, "pointerdown", 1100, 660);
+    await act(() => { p.region().dispatchEvent(new (win().MouseEvent)("click", { clientX: 1100, clientY: 660, button: 0, bubbles: true })); });
+    await settle();
+    expect(calls.at(-1)!.body).toEqual({ i: idx('[data-testid="send"] > span'), x: 1100, y: 1860 });
+    expect(p.$("[data-unverified]")!.textContent).toBe("Not verified (outside the visible area)");
+    expect(p.live()).toBe('Picked [data-testid="send"] > span, measurable, 1 match, not verified.');
+    expect(p.$("[data-adjusted]")).toBeNull();
+  });
+
+  it("a verified in-viewport pick shows no unverified caption", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.$("[data-unverified]")).toBeNull();
+    expect(p.live()).toBe('Picked [data-testid="send"] > span, measurable, 1 match.');
+  });
+
+  it("touch: two fingers pinch-zoom this image and never pick; one finger pans before the hold", async () => {
+    const p = await open({}, { h: 300 });
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    const t = (type: string, id: number, x: number, y: number) =>
+      act(() => { p.region().dispatchEvent(new (win().PointerEvent)(type, { clientX: x, clientY: y, pointerType: "touch", pointerId: id, bubbles: true })); });
+    await t("pointerdown", 1, 400, 150);
+    await t("pointerdown", 2, 600, 150);
+    await t("pointermove", 1, 300, 150);
+    await t("pointermove", 2, 700, 150);
+    await settle();
+    expect(p.$("[data-zoom]")!.textContent).toBe("200%");
+    await t("pointerup", 1, 300, 150);
+    await t("pointerup", 2, 700, 150);
+    await act(async () => { await new Promise((r) => setTimeout(r, 340)); });
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    // One finger moving past the slop before 300ms pans the (now zoomed) image.
+    const st = p.layout!.st;
+    await t("pointerdown", 3, 500, 250);
+    await t("pointermove", 3, 500, 150);
+    expect(p.layout!.st).toBe(st + 100);
+    await t("pointerup", 3, 500, 150);
+    await settle();
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    expect(p.region().className).toContain("[touch-action:none]");
+  });
+});
+
+describe("V4 stale (P5)", () => {
+  it("scroll moved between dump and screenshot: banner, no picking, no Capture", async () => {
+    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 1150 });
+    const p = await open();
+    expect(p.$('[data-state="V4"]')!.textContent).toContain("The page changed since this capture (scrolled or re-rendered).");
+    expect(p.live()).toBe("Page changed. Rescan to pick.");
+    await p.clickAt(1100, 1860);
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    expect(p.button("Capture page")!.disabled).toBe(true);
+    expect(p.button("Capture full")!.disabled).toBe(true);
+  });
+
+  it("a moved element after the pick turns V4 on; the pick survives and Add to message stays on", async () => {
+    const p = await open();
+    const send = idx('[data-testid="send"]');
+    routes["/my/api/see/pick"] = () => pickReply(send, { rect: { x: 1028, y: 1700, w: 228, h: 56 } });
+    await p.clickAt(1100, 1845);
+    expect(p.$('[data-state="V4"]')).toBeTruthy();
+    expect(p.$('[data-state="V3"]')).toBeTruthy();
+    expect(p.button("Capture ▶")!.disabled).toBe(true);
+    expect(p.button("↑ Parent")!.disabled).toBe(true);
+    expect(p.button("Add to message")!.disabled).toBe(false);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"]'\``, "selector");
+  });
+});
+
+describe("Add to message: exact append strings", () => {
+  it("a pick with 1 match appends the plain line, without a count call", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"] > span'\``, "selector");
+    expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
+  });
+
+  it("an ambiguous pick shows S5 and appends the P6 comment with the pick-time N", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = () => ({ success: true, data: { i: 6, selector: "nav a", kind: "ambiguous", matchCount: 3, tag: "a", rect: { x: 1008, y: 12, w: 116, h: 40 }, verified: true, adjusted: false } });
+    await p.clickAt(1100, 1860);
+    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 3 elements. Capture uses the first match.");
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see 'nav a'  # matches 3 elements; first is used`", "selector");
+  });
+
+  it("typed CSS runs get count first (P1): 0 → S6, append blocked, Add anyway appends the P7 comment", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 0 } });
+    await p.type("#send-btn");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/count", body: { selector: "#send-btn" } });
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(p.$('[data-state="S6"]')!.textContent).toContain('No element matches selector "#send-btn".');
+    expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBe("true");
+    expect(p.button("Add to message")!.disabled).toBe(true);
+    await act(() => { p.button("Add anyway")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#send-btn'  # no match when added`", "selector");
+  });
+
+  it("typed CSS with N>1 appends with the P6 comment", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 4 } });
+    await p.type("button.primary");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see 'button.primary'  # matches 4 elements; first is used`", "selector");
+  });
+
+  it("a count check still in flight never appends after Clear or a field edit (P3)", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/count"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.type("button.primary");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await p.type("button.other");
+    await act(async () => { release({ success: true, data: { count: 1 } }); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+
+    await act(async () => { p.button("Add to message")!.click(); });
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await act(async () => { release({ success: true, data: { count: 1 } }); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
+  it("a capture still in flight shows no result after Clear", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/capture"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.type("#send-btn");
+    await act(async () => { p.button("Capture page")!.click(); });
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await act(async () => { release({ success: true, data: { path: "/u/p.png", url: "/u/p.png", marker: "[image: /u/p.png]", mode: "page" } }); });
+    await settle();
+    expect(p.$('[data-state="S7c"]')).toBeNull();
+    expect(p.button("Capture page")!.disabled).toBe(false);
+  });
+
+  it("@ref is never count-checked: pinned notice + content-only comment", async () => {
+    const p = await open();
+    await p.type("@e12");
+    expect(p.$('[data-kind-badge="ref"]')).toBeTruthy();
+    expect(p.$("[data-ref-notice]")!.textContent).toContain("Content only.");
+    expect(p.button("Capture (content only) ▶")).toBeTruthy();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+  });
+
+  it("blocks a leading - with see's wording", async () => {
+    const p = await open();
+    await p.type("-x");
+    expect(p.button("Add to message")!.disabled).toBe(true);
+    expect(p.button("Copy command")!.disabled).toBe(true);
+  });
+
+  it("remembers the last selector under Recent for the next open (P4), without restoring the pick", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.button("Add to message")!.click(); });
+    cleanup();
+    calls = [];
+    const q = await open();
+    expect(calls[0]!.url).toBe("/my/api/see/pick-capture");
+    expect(q.$('[data-state="V3"]')).toBeNull();
+    const recent = document.querySelector('[aria-label^="Use recent selector"]') as HTMLButtonElement;
+    expect(recent.textContent).toBe('[data-testid="send"] > span');
+    await act(() => { recent.click(); });
+    expect(q.$<HTMLInputElement>("#selector-picker-field")!.value).toBe('[data-testid="send"] > span');
+  });
+});
+
+describe("S8a browser unreachable (P2)", () => {
+  beforeEach(() => {
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "Screenshot failed: connect ECONNREFUSED 127.0.0.1:9222 Run `use-cdp-cli connect --auto` (or install use-cdp-cli) and retry." });
+  });
+
+  it("shows the verbatim detail, focuses the field, disables Capture, keeps type + Add to message", async () => {
+    const p = await open();
+    const box = p.$('[data-error-state="S8a"]')!;
+    expect(box.textContent).toContain("Can't reach the browser.");
+    expect(box.textContent).toContain("ECONNREFUSED 127.0.0.1:9222");
+    expect(box.textContent).toContain("Run use-cdp-cli connect --auto, then retry.");
+    expect(document.activeElement).toBe(p.$("#selector-picker-field"));
+    expect(p.$("[data-picker-region]")).toBeNull();
+    await p.type('[data-testid="send"]');
+    expect(p.$('[data-kind-badge="css"]')!.textContent).toContain("(not checked: browser unreachable)");
+    expect(p.button("Capture ▶")!.disabled).toBe(true);
+    expect(p.button("Capture page")!.disabled).toBe(true);
+    expect(p.button("Rescan")!.disabled).toBe(true);
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
+    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"]'  # not checked: browser unreachable\``, "selector");
+  });
+
+  it("Retry runs a fresh capture", async () => {
+    const p = await open();
+    routes["/my/api/see/pick-capture"] = () => pickCapture();
+    await act(() => { p.button("Retry")!.click(); });
+    await settle();
+    expect(p.$('[data-error-state="S8a"]')).toBeNull();
+    expect(p.$("[data-picker-region]")).toBeTruthy();
+  });
+});
+
+describe("Capture results and errors", () => {
+  const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", ...data } });
+
+  it("S7 MATCH → Add to message appends the verbatim marker", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 } });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/capture", body: { selector: "#a" } });
+    expect(p.$('[data-state="S7"]')!.textContent).toContain("✓ MATCH");
+    expect(p.$('[data-state="S7"]')!.textContent).toContain("expected 640×88 px, got 640×88 px");
+    expect(p.$("[data-picker-jpeg]")).toBeNull(); // PNG: today's caption only
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]", "image");
+  });
+
+  it("OQ-17: S7 element capture shows the JPEG caption when see retried as JPEG", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () =>
+      capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 }, jpegQuality: 80 });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7"] [data-picker-jpeg]')!.textContent).toBe("Saved as JPEG (quality 80) to fit the size limit; fine text may look softer.");
+  });
+
+  it("OQ-17: S7c full capture shows the JPEG caption; Add to message appends the marker unchanged", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "full", path: "/u/see-2.jpg", marker: "[image: /u/see-2.jpg]", jpegQuality: 80 });
+    await act(async () => { p.button("Capture full")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7c"] [data-picker-jpeg]')!.textContent).toBe("Saved as JPEG (quality 80) to fit the size limit; fine text may look softer.");
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.jpg]", "image");
+  });
+
+  it("OQ-17: a void S7m capture shows no JPEG caption", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 96 }, jpegQuality: 80 });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7m"]')).toBeTruthy();
+    expect(p.$("[data-picker-jpeg]")).toBeNull();
+  });
+
+  it("S7m MISMATCH disables Add to message; Add command instead appends the line", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 96 } });
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7m"]')!.textContent).toContain("This capture is void.");
+    expect(p.$("[data-picker-alert]")!.textContent).toBe("Mismatch, capture void.");
+    expect(p.button("Add to message")!.disabled).toBe(true);
+    await act(() => { p.button("Add command instead")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#a'`", "selector");
+  });
+
+  it("S7c page and full captures append the marker too", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = (b) => capture({ mode: b.full ? "full" : "page" });
+    await act(async () => { p.button("Capture full")!.click(); });
+    await settle();
+    expect(calls.at(-1)!.body).toEqual({ full: true });
+    expect(p.$('[data-state="S7c"]')!.textContent).toContain("Full page capture · no size check");
+    expect(p.$("[data-picker-jpeg]")).toBeNull();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]", "image");
+  });
+
+  it("maps zero-size and hidden to S8e / S8b, verbatim, without connect advice", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => ({ success: false, code: "zero-size", error: 'Cannot capture "#z": has zero width or height; nothing to capture' });
+    await p.type("#z");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    const e = p.$('[data-error-state="S8e"]')!;
+    expect(e.textContent).toContain("Try ↑ Parent.");
+    expect(e.textContent).toContain("has zero width or height; nothing to capture");
+    routes["/my/api/see/capture"] = () => ({ success: false, code: "not-rendered", error: "not rendered (display:none, visibility:hidden or a hidden ancestor)" });
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-error-state="S8b"]')!.textContent).not.toContain("connect --auto");
+  });
+});
+
+describe("modal mechanics", () => {
+  it("Esc always closes, even with a locked pick (P3), and appends nothing", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
+  it("✕ and the backdrop close", async () => {
+    const p = await open();
+    await act(() => { (p.$('#selector-picker button[aria-label="Close"]') as HTMLButtonElement).click(); });
+    await act(() => { p.$("[data-picker-backdrop]")!.dispatchEvent(new (win().MouseEvent)("mousedown", { bubbles: true })); });
+    expect(p.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("Tab order: field, Paste, tab, Rescan, screenshot, Parent, Child, actions, ✕ last; body scroll locked", async () => {
+    const p = await open();
+    const order = Array.from(document.querySelectorAll<HTMLElement>("#selector-picker button:not([disabled]), #selector-picker input, #selector-picker [tabindex='0']")).map(
+      (el) => el.id || el.getAttribute("aria-label") || el.textContent?.trim(),
+    );
+    expect(order[0]).toBe("selector-picker-field");
+    expect(order[1]).toBe("Paste");
+    expect(order.at(-1)).toBe("Close");
+    const shot = order.indexOf("Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector.");
+    expect(shot).toBeGreaterThan(order.indexOf("Rescan"));
+    expect(order.indexOf("Capture page")).toBeGreaterThan(shot);
+    expect(document.body.style.overflow).toBe("hidden");
+  });
+
+  it("is a bottom sheet below 1024px", async () => {
+    win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+    const p = await open();
+    expect(p.$("#selector-picker")!.getAttribute("data-variant")).toBe("sheet");
+  });
+
+  it("touch: a quick tap picks; a drag past the slop before the hold does not", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    const fire = (type: string, x: number, y: number) =>
+      act(() => { p.region().dispatchEvent(new (win().PointerEvent)(type, { clientX: x, clientY: y - 1200, pointerType: "touch", pointerId: 7, bubbles: true })); });
+    await fire("pointerdown", 1100, 1860);
+    await fire("pointermove", 1100, 1900); // 40px: a pan, not a pick
+    await fire("pointerup", 1100, 1900);
+    await settle();
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    await fire("pointerdown", 1100, 1860);
+    await fire("pointerup", 1102, 1861);
+    await settle();
+    expect(calls.at(-1)!.url).toBe("/my/api/see/pick");
+  });
+
+  it("touch: hold 300ms aims 40px above the finger, lift picks there", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    const fire = (type: string, x: number, y: number) =>
+      act(() => { p.region().dispatchEvent(new (win().PointerEvent)(type, { clientX: x, clientY: y, pointerType: "touch", pointerId: 9, bubbles: true })); });
+    // Finger at client (1100, 700) → aim at client y 660 → doc (1100, 1860), the Send label.
+    await fire("pointerdown", 1100, 700);
+    await act(async () => { await new Promise((r) => setTimeout(r, 340)); });
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("164px");
+    await fire("pointerup", 1100, 700);
+    await settle();
+    expect(calls.at(-1)!.body).toEqual({ i: idx('[data-testid="send"] > span'), x: 1100, y: 1860 });
+  });
+});
+
+describe("ChatInput 🎯 entry point", () => {
+  const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
+    const chatRef = React.createRef<HTMLTextAreaElement>();
+    const { container } = render(
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} {...props} />,
+    );
+    return { container, chatRef, pick: () => container.querySelector("#chat-pick") as HTMLButtonElement | null };
+  };
+
+  it("sits right after 📎 with the spec's label, title and popup semantics", async () => {
+    const { pick } = renderChat();
+    await act();
+    const b = pick()!;
+    expect(b.previousElementSibling?.textContent).toBe("📎");
+    expect(b.textContent).toBe("🎯");
+    expect(b.getAttribute("aria-label")).toBe("Pick an element from the browser");
+    expect(b.getAttribute("title")).toBe("Pick a selector for use-code-cli see");
+    expect(b.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(b.getAttribute("aria-expanded")).toBe("false");
+    expect(b.className).toContain("h-11 w-11 flex items-center justify-center rounded-full");
+  });
+
+  it("is disabled while sending and not rendered when the chat is closed", async () => {
+    const sending = renderChat({ sending: true });
+    await act();
+    expect(sending.pick()!.disabled).toBe(true);
+    cleanup();
+    const closed = renderChat({ chatOpen: false });
+    await act();
+    expect(closed.pick()).toBeNull();
+  });
+
+  it("opens the overlay; Esc closes it and returns focus to 🎯 without touching the text", async () => {
+    const { pick, chatRef } = renderChat();
+    await act();
+    chatRef.current!.value = "draft";
+    await act(() => { pick()!.click(); });
+    await settle();
+    expect(document.querySelector("#selector-picker")).toBeTruthy();
+    expect(pick()!.getAttribute("aria-expanded")).toBe("true");
+    await act(() => { document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.querySelector("#selector-picker")).toBeNull();
+    expect(document.activeElement).toBe(pick());
+    expect(chatRef.current!.value).toBe("draft");
+  });
+
+  it("Add to message appends one line at the end, grows the box, focuses the caret at the end, announces", async () => {
+    const { pick, chatRef, container } = renderChat();
+    await act();
+    const ta = chatRef.current!;
+    ta.value = "Check the send button legibility:";
+    ta.setSelectionRange(0, 5); // a selection is never replaced
+    await act(() => { pick()!.click(); });
+    await settle();
+    const input = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => {
+      input.value = "@e12";
+      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    }, 10);
+    const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
+    await act(async () => { add.click(); });
+    await settle();
+    expect(ta.value).toBe("Check the send button legibility:\n`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(ta.style.height).not.toBe("");
+    expect(document.activeElement).toBe(ta);
+    expect([ta.selectionStart, ta.selectionEnd]).toEqual([ta.value.length, ta.value.length]);
+    expect(document.querySelector("#selector-picker")).toBeNull();
+    const live = container.querySelector("#chat-pick-live")!;
+    expect(live.textContent).toBe("Selector added to the message.");
+    expect(live.closest("#chat-status")?.getAttribute("aria-live")).toBe("polite");
+  });
+});
+
+// ---- Element list (§3c, OQ-13) ----------------------------------------------
+describe("Element list (§3c)", () => {
+  // Page capture scrolled to y=1200 with a 1280×800 viewport: in view = y 1200..2000.
+  const LIST: any[] = [
+    [0, 0, 0, 1280, 3000, -1, "body", "body", "", 0],
+    [1, 0, 1200, 1280, 56, 0, "header", "banner", "", 0],
+    [2, 20, 1210, 80, 20, 1, "a", "link", "Sessions", 1],
+    [3, 0, 1260, 1280, 600, 0, "main", "main", "", 0],
+    [4, 20, 1270, 640, 32, 3, "h1", "heading", "Chat", 0],
+    [5, 340, 1320, 320, 44, 3, "button", "button", "Send", 1],
+    [6, 20, 1320, 300, 44, 3, "div", "div", "plain", 0],
+    [7, 0, 2500, 1280, 120, 0, "footer", "contentinfo", "", 0],
+    [8, 20, 2520, 64, 20, 7, "button", "button", "Load more", 2],
+  ];
+  const listCapture = (mode: "page" | "full" = "page", rows: any[] = LIST, scrollAfter = { x: 0, y: 1200 }): Reply => {
+    const base = pickCapture(scrollAfter) as any;
+    return { success: true, data: { ...base.data, capture: { ...base.data.capture, mode, doc: { w: 1280, h: 3000 } }, nodes: rows } };
+  };
+  const listPick = (b: any, extra: Reply = {}): Reply => {
+    const [, x, y, w, h] = LIST[b.i];
+    return { success: true, data: { i: b.i, selector: `#r${b.i}`, kind: "id", matchCount: 1, tag: LIST[b.i][6], rect: { x, y, w, h }, verified: true, adjusted: false, ...extra } };
+  };
+  const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+  beforeEach(() => {
+    routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode);
+    routes["/my/api/see/rank"] = (b) => ({ success: true, data: { rows: b.is.map((i: number) => (i === 6 ? { i, miss: true } : { i, tag: LIST[i][6], selector: `#r${i}`, kind: "id", matchCount: 1 })) } });
+    routes["/my/api/see/pick"] = (b) => listPick(b);
+  });
+
+  async function openList(mode: "page" | "full" = "page") {
+    const p = await open();
+    if (mode === "full") {
+      await act(async () => { p.$<HTMLButtonElement>('[aria-label="Scan full page to pick below the fold"]')!.click(); });
+      await settle();
+    }
+    await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    const list = () => p.$("[role=listbox]")!;
+    const key = async (k: string) => {
+      await act(() => { list().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: k, bubbles: true })); });
+      await settle();
+    };
+    const options = () => Array.from(document.querySelectorAll("[role=option]")) as HTMLElement[];
+    const activeLabel = () => document.getElementById(list().getAttribute("aria-activedescendant")!)!.getAttribute("aria-label");
+    return { ...p, list, key, options, activeLabel };
+  }
+
+  it("renders the segmented control when the dump has roles; the screenshot label names the list", async () => {
+    const p = await open();
+    const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-selected")]);
+    expect(tabs).toEqual([["Pick on page", "true"], ["Element list", "false"]]);
+    expect(p.$("#selector-picker h3")).toBeNull();
+    expect(p.region().getAttribute("aria-label")).toBe("Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector.");
+    expect(p.$("#selector-picker-panel-page")!.getAttribute("role")).toBe("tabpanel");
+  });
+
+  it("L1: switching focuses the listbox; in-view interesting rows, group rows, notice, live count", async () => {
+    const p = await openList();
+    expect(document.activeElement).toBe(p.list());
+    expect(p.list().getAttribute("aria-label")).toBe("Elements on the page");
+    expect(p.$("[data-picker-frame]")!.className).toContain("hidden");
+    expect(p.$("[data-list-note]")!.textContent).toContain("Showing elements in the visible part of the page.");
+    expect(p.$("[data-list-note] button")!.textContent).toBe("Scan full page");
+    expect(p.options().map((o) => o.getAttribute("aria-label"))).toEqual([
+      "banner, (no name), group",
+      "link, Sessions",
+      "main, (no name), group",
+      "heading 1, Chat, group",
+      "button, Send",
+    ]);
+    expect(p.options().map((o) => [o.getAttribute("aria-posinset"), o.getAttribute("aria-setsize")])).toEqual([["1", "5"], ["2", "5"], ["3", "5"], ["4", "5"], ["5", "5"]]);
+    expect(p.live()).toBe("5 elements listed.");
+    expect(p.activeLabel()).toBe("banner, (no name), group");
+  });
+
+  it("Q-b: one batch /rank for the visible rows; known selectors replace tag · W×H", async () => {
+    const p = await openList();
+    const right = () => p.options().map((o) => o.querySelector("[data-list-right]")!.textContent);
+    await wait(200);
+    expect(calls.filter((c) => c.url === "/my/api/see/rank").map((c) => c.body)).toEqual([{ is: [1, 2, 3, 4, 5] }]);
+    expect(right()).toEqual(["#r1", "#r2", "#r3", "#r4", "#r5"]);
+  });
+
+  it("keyboard: ↓/End/Home move aria-activedescendant, type-ahead jumps, Enter picks verify-only with the row centre", async () => {
+    const p = await openList();
+    await p.key("ArrowDown");
+    expect(p.activeLabel()).toBe("link, Sessions");
+    await p.key("End");
+    expect(p.activeLabel()).toBe("button, Send");
+    await p.key("Home");
+    expect(p.activeLabel()).toBe("banner, (no name), group");
+    await p.key("c");
+    expect(p.activeLabel()).toBe("heading 1, Chat, group");
+    await p.key("ArrowDown");
+    await p.key("Enter");
+    expect(calls.filter((c) => c.url === "/my/api/see/pick").at(-1)!.body).toEqual({ i: 5, keep: true, x: 500, y: 1342 });
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("#r5");
+    expect(p.$("[data-state=V3]")!.textContent).toContain("#r5");
+    expect(p.$("[data-unverified]")).toBeNull();
+    const row = p.$('[data-list-row="5"]')!;
+    expect([row.getAttribute("aria-selected"), row.textContent!.includes("✓")]).toEqual(["true", true]);
+    expect(p.live()).toBe("Picked #r5, measurable, 1 match.");
+  });
+
+  it("verify-only: a covered in-view row keeps the chosen row with 'another element is on top', no V3a", async () => {
+    routes["/my/api/see/pick"] = (b) => listPick(b, { verified: false });
+    const p = await openList();
+    await act(async () => { p.$<HTMLElement>('[data-list-row="5"]')!.click(); });
+    await settle();
+    expect(p.$("[data-unverified]")!.textContent).toBe("Not verified (another element is on top)");
+    expect(p.$("[data-adjusted]")).toBeNull();
+    expect(p.$("[data-state=V3]")).toBeTruthy();
+    expect(p.live()).toBe("Picked #r5, measurable, 1 match, not verified.");
+  });
+
+  it("L2/L3 full capture: two labelled groups; an off-view row sends no point and is 'outside the visible area'", async () => {
+    // The API probes only with a point, so an off-view row is never verified.
+    routes["/my/api/see/pick"] = (b) => listPick(b, { verified: b.x !== undefined });
+    const p = await openList("full");
+    const groups = Array.from(document.querySelectorAll("[role=listbox] [role=group]")).map((g) => g.getAttribute("aria-label"));
+    expect(groups).toEqual(["In view when captured", "Rest of the page"]);
+    expect(p.$("[data-list-note]")).toBeNull();
+    expect(p.options().map((o) => o.getAttribute("aria-label")).slice(-2)).toEqual(["contentinfo, (no name), below the visible part, group", "button, Load more, below the visible part"]);
+    await act(async () => { p.$<HTMLElement>('[data-list-row="8"]')!.click(); });
+    await settle();
+    expect(calls.filter((c) => c.url === "/my/api/see/pick").at(-1)!.body).toEqual({ i: 8, keep: true });
+    expect(p.$("[data-unverified]")!.textContent).toBe("Not verified (outside the visible area)");
+  });
+
+  it("Show all elements toggles aria-pressed, lists every row and announces the new count", async () => {
+    const p = await openList();
+    const toggle = p.button("Show all elements")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => { toggle.click(); });
+    await settle();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(p.options().map((o) => o.dataset.listRow)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
+    expect(p.live()).toBe("7 elements listed.");
+  });
+
+  it("L4: no interesting rows in view → the empty state with Show all elements and Scan full page", async () => {
+    routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, [LIST[0], LIST[6], LIST[7], LIST[8]]);
+    const p = await openList();
+    expect(p.$("[data-list-empty]")!.textContent).toContain("No buttons, links, fields, headings or landmarks in the visible part of the page.");
+    expect(Array.from(p.$("[data-list-empty]")!.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Show all elements", "Scan full page"]);
+    expect(p.live()).toBe("No buttons, links, fields, headings or landmarks in the visible part of the page.");
+    await act(async () => { (p.$("[data-list-empty] button") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.options().map((o) => o.dataset.listRow)).toEqual(["0", "6"]);
+  });
+
+  it("shared pick: a screenshot pick is the selected row when switching to the list", async () => {
+    routes["/my/api/see/pick"] = (b) => listPick({ i: b.i ?? 5 });
+    const p = await open();
+    await p.clickAt(500, 1342);
+    await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    const list = p.$("[role=listbox]")!;
+    expect(list.getAttribute("aria-activedescendant")).toBe("selector-picker-opt-5");
+    expect(p.$('[data-list-row="5"]')!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("V4: a stale capture dims the list and Enter does not pick; a miss marks the capture stale", async () => {
+    routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, LIST, { x: 0, y: 900 });
+    const p = await openList();
+    expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeTruthy();
+    await p.key("Enter");
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+
+    routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode);
+    routes["/my/api/see/pick"] = () => ({ success: false, code: "miss", error: "gone" });
+    await act(async () => { p.button("Rescan")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeNull();
+    await p.key("Enter");
+    expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeTruthy();
+    expect(p.live()).toBe("Page changed. Rescan to pick.");
+  });
+
+  it("cap: 2,000 rows after the filter, cap notice announced; virtualised, End renders the last row", async () => {
+    const many = [LIST[0], ...Array.from({ length: 2100 }, (_, k) => [k + 1, 0, 1200 + (k % 700), 100, 1, 0, "button", "button", `B${k}`, 0])];
+    routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, many);
+    const p = await openList();
+    const notice = "Showing the first 2,000 of 2,100 matching elements. Type a selector, or pick on the page, to reach the rest.";
+    expect(p.$("[data-list-note]")!.textContent).toContain(notice);
+    expect(p.live()).toBe(notice);
+    expect(p.options().length).toBeLessThan(40);
+    expect(p.options()[0]!.getAttribute("aria-setsize")).toBe("2000");
+    await p.key("End");
+    expect(p.activeLabel()).toBe("button, B1999");
+    expect(p.$('[data-list-row="2000"]')!.getAttribute("aria-posinset")).toBe("2000");
+    await wait(200);
+    expect(calls.filter((c) => c.url === "/my/api/see/rank").every((c) => c.body.is.length <= 200)).toBe(true);
+  });
+
+  it("V5: a miss points to the Element list and makes no pick", async () => {
+    routes["/my/api/see/pick"] = () => ({ success: false, code: "miss", error: "gone" });
+    const p = await open();
+    expect(p.$("[role=tablist]")).toBeTruthy();
+    await p.clickAt(300, 1950);
+    expect(p.$('[data-state="V5"]')!.textContent).toBe("Can't identify an element here. Try the Element list, or type a selector.");
+    expect(p.$("[data-picker-alert]")!.textContent).toBe("Can't identify an element here. Try the Element list, or type a selector.");
+    expect(p.$('[data-state="V3"]')).toBeNull();
+  });
+
+  describe("preview pane (§3d)", () => {
+    const pane = () => document.querySelector("[data-list-preview]") as HTMLElement;
+    const loadImg = async () => {
+      const img = document.querySelector("[data-preview-img]")!;
+      await act(() => { img.dispatchEvent(new (win().Event)("load")); });
+      await settle();
+    };
+
+    it("decorative: aria-hidden, nothing focusable, no new live region; shows the active row's crop after load", async () => {
+      const p = await openList();
+      expect(pane().getAttribute("aria-hidden")).toBe("true");
+      expect(pane().querySelectorAll("button, [tabindex], [role]").length).toBe(0);
+      expect(document.querySelectorAll("#selector-picker [role=status], #selector-picker [aria-live]").length).toBe(1);
+      expect(pane().className).toContain("w-[264px]");
+      // the listbox has focus, so the active row (banner) is previewed; skeleton until the image loads
+      expect(pane().dataset.previewState).toBe("loading");
+      expect(pane().querySelector("[data-preview-skeleton]")).toBeTruthy();
+      await loadImg();
+      expect(pane().dataset.previewState).toBe("crop");
+      const img = pane().querySelector("[data-preview-img]") as HTMLImageElement;
+      expect([img.getAttribute("src"), img.getAttribute("alt")]).toEqual(["/my/api/upload-list/see-1.png", ""]);
+      expect(img.style.transform).toMatch(/^translate\(.+px, .+px\) scale\(.+\)$/);
+      expect(pane().querySelector("[data-preview-box]")).toBeTruthy();
+      expect(pane().textContent).toBe("");
+      expect(p.live()).toBe("5 elements listed.");
+    });
+
+    it("follows ↓ and hover (hover wins while the pointer is on the list); one crop at a time", async () => {
+      const p = await openList();
+      await loadImg();
+      const transform = () => (pane().querySelector("[data-preview-img]") as HTMLImageElement).style.transform;
+      const banner = transform();
+      await p.key("End");
+      const send = transform();
+      expect(send).not.toBe(banner);
+      await act(() => { p.$('[data-list-row="2"]')!.dispatchEvent(new (win().MouseEvent)("mouseover", { bubbles: true })); });
+      await settle();
+      expect(transform()).not.toBe(send);
+      await act(() => { p.list().dispatchEvent(new (win().MouseEvent)("mouseout", { bubbles: true, relatedTarget: document.body })); });
+      await settle();
+      expect(transform()).toBe(send);
+      expect(document.querySelectorAll("[data-preview-img]").length).toBe(1);
+      expect(document.activeElement).toBe(p.list());
+    });
+
+    it("before the user reaches the list: the 'Move through the list' hint", async () => {
+      const p = await open();
+      await act(() => { p.$("#selector-picker-tab-page")!.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowRight", bubbles: true })); });
+      await settle();
+      expect(pane().dataset.previewState).toBe("none");
+      expect(pane().textContent).toBe("Move through the list to see each element here.");
+    });
+
+    it("a zero-size row shows the no-size text", async () => {
+      routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, [LIST[0], [1, 20, 1300, 0, 0, 0, "button", "button", "Hidden", 0]]);
+      await openList();
+      expect(pane().dataset.previewState).toBe("nosize");
+      expect(pane().textContent).toBe("This element has no size, so there is nothing to show.");
+    });
+
+    it("clipped rows (body in a page capture) get dashed sides", async () => {
+      const p = await openList();
+      await act(async () => { p.button("Show all elements")!.click(); });
+      await settle();
+      await p.key("Home");
+      await loadImg();
+      expect(pane().querySelector("[data-preview-box]")!.getAttribute("data-preview-clipped")).toBe("top,bottom");
+      const st = (pane().querySelector("[data-preview-box]") as HTMLElement).style;
+      expect([st.borderTopStyle, st.borderRightStyle, st.borderBottomStyle, st.borderLeftStyle]).toEqual(["dashed", "solid", "dashed", "solid"]);
+    });
+
+    it("full capture adds the location strip: viewport box and element tick", async () => {
+      const p = await openList("full");
+      await p.key("End");
+      await loadImg();
+      const strip = pane().querySelector("[data-preview-strip]")!;
+      expect((strip.querySelector("[data-preview-strip-tick]") as HTMLElement).style.top).toBe(`${(2530 / 3000) * 100}%`);
+      expect((strip.querySelector("[data-preview-strip-viewport]") as HTMLElement).style.top).toBe("40%");
+    });
+
+    it("page capture: no location strip; V4 dims the pane with the list", async () => {
+      routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, LIST, { x: 0, y: 900 });
+      await openList();
+      await loadImg();
+      expect(pane().querySelector("[data-preview-strip]")).toBeNull();
+      expect(pane().className).toContain("opacity-60");
+    });
+
+    it("sheet: a 120px strip above the listbox", async () => {
+      win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+      await openList();
+      expect(pane().className).toContain("h-[120px]");
+      expect(pane().compareDocumentPosition(document.querySelector("[role=listbox]")!) & 4).toBe(4);
+    });
+  });
+
+  it("§3e Clear on the list: no selection, first row active, scrolled to top, preview back to its hint; tab and Show all kept", async () => {
+    const p = await openList();
+    await act(async () => { p.button("Show all elements")!.click(); });
+    await settle();
+    await p.key("End");
+    await p.key("Enter");
+    expect(p.$('[role=option][aria-selected="true"]')).toBeTruthy();
+    p.list().scrollTop = 120;
+    await act(async () => { (document.querySelector("[data-picker-clear]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.$('[role=option][aria-selected="true"]')).toBeNull();
+    expect(p.activeLabel()).toBe("body, (no name)");
+    expect(p.list().scrollTop).toBe(0);
+    expect((document.querySelector("[data-list-preview]") as HTMLElement).dataset.previewState).toBe("none");
+    expect(document.activeElement).toBe(p.list());
+    expect(p.button("Show all elements")!.getAttribute("aria-pressed")).toBe("true");
+    expect(p.$("#selector-picker-tab-list")!.getAttribute("aria-selected")).toBe("true");
+    expect(p.live()).toBe("Cleared. Pick an element or type a selector.");
+  });
+
+  it("tablist arrows switch tabs and move focus between them", async () => {
+    const p = await open();
+    const pageTab = p.$<HTMLButtonElement>("#selector-picker-tab-page")!;
+    await act(() => { pageTab.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowRight", bubbles: true })); });
+    await settle();
+    expect(document.activeElement!.id).toBe("selector-picker-tab-list");
+    expect(p.$("[role=listbox]")).toBeTruthy();
+    await act(() => { (document.activeElement as HTMLElement).dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowLeft", bubbles: true })); });
+    await settle();
+    expect(document.activeElement!.id).toBe("selector-picker-tab-page");
+    expect(p.$("[role=listbox]")).toBeNull();
+    expect(p.$("[data-picker-frame]")!.className).not.toContain("hidden");
+  });
+});
+
+// ---- Clear (§3e, OQ-19) and the locked-pick hover outline -------------------
+describe("Clear: reset without closing (§3e)", () => {
+  const clear = () => document.querySelector("[data-picker-clear]") as HTMLButtonElement;
+  const CLEARED = "Cleared. Pick an element or type a selector.";
+
+  it("footer far left, label Clear, name Clear selection; aria-disabled (still focusable) with nothing to clear", async () => {
+    const p = await open();
+    const footer = clear().parentElement!;
+    expect(footer.querySelector("button")).toBe(clear());
+    expect([clear().textContent, clear().getAttribute("aria-label")]).toEqual(["Clear", "Clear selection"]);
+    expect(clear().getAttribute("aria-label")!.startsWith(clear().textContent!)).toBe(true);
+    expect([clear().getAttribute("aria-disabled"), clear().disabled]).toEqual(["true", false]);
+    expect(clear().className).toContain("min-h-11");
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.live()).not.toBe(CLEARED);
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it("resets the pick, field and card; keeps capture, freshness and zoom; focuses the screenshot; announces once", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.$<HTMLButtonElement>('[aria-label="Zoom in"]')!.click(); });
+    expect(clear().getAttribute("aria-disabled")).toBeNull();
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.$('[data-state="V3"]')).toBeNull();
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("");
+    expect(p.$("[data-kind-badge]")).toBeNull();
+    expect(p.$("[data-zoom]")!.textContent).toBe("150%");
+    expect(p.$("[data-freshness]")!.textContent).toContain("Captured");
+    expect(document.activeElement).toBe(p.region());
+    expect(p.live()).toBe(CLEARED);
+    expect(document.querySelectorAll("#selector-picker [aria-live], #selector-picker [role=status]").length).toBe(1);
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(calls.filter((c) => c.url === "/my/api/see/pick-capture").length).toBe(1);
+  });
+
+  it("resets a typed draft with its S6 caution, a capture result (S7) and a pick miss (V5)", async () => {
+    const p = await open();
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 0 } });
+    await p.type("#nope");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S6"]')).toBeTruthy();
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.$('[data-state="S6"]')).toBeNull();
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("");
+
+    routes["/my/api/see/capture"] = () => ({ success: true, data: { path: "/u/see-2.png", url: "/u/see-2.png", marker: "[image: /u/see-2.png]", mode: "full" } });
+    await act(async () => { p.button("Capture full")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7c"]')).toBeTruthy();
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.$('[data-state="S7c"]')).toBeNull();
+    expect(p.button("Capture full")).toBeTruthy();
+
+    routes["/my/api/see/pick"] = () => ({ success: false, code: "miss", error: "x" });
+    await p.clickAt(300, 1950);
+    expect(p.$('[data-state="V5"]')).toBeTruthy();
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.$('[data-state="V5"]')).toBeNull();
+    expect(clear().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("keeps V4: only Rescan fixes a stale capture", async () => {
+    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 900 });
+    const p = await open();
+    await p.type("#a");
+    await act(() => { clear().click(); });
+    await settle();
+    expect(p.$('[data-state="V4"]')).toBeTruthy();
+  });
+
+  it("dashed outline under the pointer while a pick is locked; no tag change, gone on leave", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    const tag = p.$("[data-picker-tag]")!.textContent;
+    await p.hoverAt(300, 1250);
+    const ghost = p.$('[data-picker-box="ghost"]')!;
+    expect(ghost.className).toContain("outline-dashed");
+    expect(ghost.className).toContain("outline-1");
+    expect(ghost.className).not.toContain("shadow");
+    expect(p.$('[data-picker-box="locked"]')).toBeTruthy();
+    expect(p.$("[data-picker-tag]")!.textContent).toBe(tag);
+    // React derives onPointerLeave from pointerout with a relatedTarget outside the region.
+    await act(() => { p.region().dispatchEvent(new (win().PointerEvent)("pointerout", { pointerType: "mouse", bubbles: true, relatedTarget: document.body })); });
+    expect(p.$('[data-picker-box="ghost"]') === null).toBe(true);
+  });
+});
+
+// ---- Context image (§1b, OQ-20) ---------------------------------------------
+describe("context image on Add to message (§1b)", () => {
+  const FAILED = "Couldn't attach the screenshot; the selector was added.";
+  let composed: { url: string; plan: any }[] = [];
+  let uploadedIds: string[] = [];
+  let cancelled: string[] = [];
+  const attachOn = () => win().localStorage.removeItem(ATTACH_KEY);
+  const fakeApi = (opts: { fail?: "compose" | "upload" } = {}) => {
+    composed = [];
+    contextImageApi.compose = async (url: string, plan: any) => {
+      composed.push({ url, plan });
+      if (opts.fail === "compose") throw new Error("no canvas");
+      return new Blob(["jpeg"], { type: "image/jpeg" });
+    };
+    uploadedIds = [];
+    cancelled = [];
+    contextImageApi.upload = async (_blob: Blob, id: string) => {
+      uploadedIds.push(id);
+      if (opts.fail === "upload") throw new Error("413");
+      return "/u/ctx-1.jpg";
+    };
+    contextImageApi.cancel = (id: string) => void cancelled.push(id);
+  };
+  const sendLine = `\`!use-code-cli see '[data-testid="send"] > span'\``;
+
+  it("is on by default: a pick appends the boxed context image, then the unchanged selector line, in one write", async () => {
+    attachOn();
+    fakeApi();
+    const p = await open();
+    expect(p.$<HTMLInputElement>("[data-picker-attach]")!.checked).toBe(true);
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    expect(p.onAppend).toHaveBeenCalledWith(`[image: /u/ctx-1.jpg]\n${sendLine}`, "selector");
+    expect(composed[0]!.url).toBe("/my/api/upload-list/see-1.png");
+    expect(composed[0]!.plan.box).toEqual({ left: 1060, top: 652, width: 164, height: 32 });
+    expect(composed[0]!.plan.label).toBe('[data-testid="send"] > span');
+  });
+
+  it("a typed selector gets the unannotated viewport", async () => {
+    attachOn();
+    fakeApi();
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/ctx-1.jpg]\n`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(composed[0]!.plan.box).toBeNull();
+    expect(composed[0]!.plan.label).toBeNull();
+  });
+
+  for (const fail of ["compose", "upload"] as const) {
+    it(`a ${fail} failure appends the selector line alone and says so once`, async () => {
+      attachOn();
+      fakeApi({ fail });
+      const p = await open();
+      await p.type("@e12");
+      await act(async () => { p.button("Add to message")!.click(); });
+      await settle();
+      expect(p.onAppend).toHaveBeenCalledTimes(1);
+      expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector", FAILED);
+    });
+  }
+
+  it("no capture (S8a): the selector line only, nothing drawn", async () => {
+    attachOn();
+    fakeApi();
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, error: "no browser", code: "unreachable" });
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(composed).toHaveLength(0);
+  });
+
+  it("the opt-out is remembered per browser and sends the selector alone", async () => {
+    attachOn();
+    fakeApi();
+    const p = await open();
+    const box = p.$<HTMLInputElement>("[data-picker-attach]")!;
+    expect(box.closest("label")!.textContent).toBe("Attach a screenshot for context");
+    await act(() => { box.click(); });
+    expect(box.checked).toBe(false);
+    expect(win().localStorage.getItem(ATTACH_KEY)).toBe("off");
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(composed).toHaveLength(0);
+    cleanup();
+    const again = await open();
+    expect(again.$<HTMLInputElement>("[data-picker-attach]")!.checked).toBe(false);
+  });
+
+  it("second guard (resetSeq): an upload that ignores the abort and still answers appends nothing", async () => {
+    attachOn();
+    fakeApi();
+    let release: (path: string) => void = () => {};
+    let seen: AbortSignal | undefined;
+    contextImageApi.upload = (_blob: Blob, id: string, signal?: AbortSignal) => {
+      uploadedIds.push(id);
+      seen = signal;
+      return new Promise<string>((r) => (release = r));
+    };
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.button("Adding…")).toBeTruthy();
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    expect(seen?.aborted).toBe(true);
+    await act(async () => { release("/u/late.jpg"); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(p.button("Add to message")).toBeTruthy();
+  });
+
+  // OQ-21 (§1b.1): every reset aborts the flight; aborts are silent, real failures still notify.
+  const abortable = () => {
+    let uploads = 0;
+    let seen: AbortSignal | undefined;
+    contextImageApi.upload = (_blob: Blob, id: string, signal?: AbortSignal) => {
+      uploads++;
+      uploadedIds.push(id);
+      seen = signal;
+      return new Promise<string>((_, reject) => signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    };
+    return { uploads: () => uploads, signal: () => seen };
+  };
+
+  it("Clear during compose: no upload request is sent, nothing appended, no notice", async () => {
+    attachOn();
+    fakeApi();
+    let release: () => void = () => {};
+    contextImageApi.compose = async (_url: string, _plan: any, signal?: AbortSignal) => {
+      await new Promise<void>((r) => (release = r));
+      if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+      return new Blob(["jpeg"], { type: "image/jpeg" });
+    };
+    const up = abortable();
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await act(async () => { release(); });
+    await settle();
+    expect(up.uploads()).toBe(0);
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(p.$("[data-picker-alert]")!.textContent).not.toContain("Couldn't attach");
+    expect(p.button("Add to message")).toBeTruthy();
+  });
+
+  for (const reset of ["Clear", "field edit", "Rescan"] as const) {
+    it(`${reset} during the upload aborts the request: silent, no append`, async () => {
+      attachOn();
+      fakeApi();
+      const up = abortable();
+      const p = await open();
+      await p.type("@e12");
+      await act(async () => { p.button("Add to message")!.click(); });
+      expect(p.button("Adding…")).toBeTruthy();
+      if (reset === "Clear") await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+      if (reset === "field edit") await p.type("@e13");
+      if (reset === "Rescan") await act(async () => { p.button("Rescan")!.click(); });
+      await settle();
+      expect(up.signal()?.aborted).toBe(true);
+      expect(p.onAppend).not.toHaveBeenCalled();
+      expect(p.button("Adding…")).toBeUndefined();
+    });
+  }
+
+  it("close (Esc → unmount) during the upload aborts it: the chat text and live region stay untouched", async () => {
+    attachOn();
+    fakeApi();
+    const up = abortable();
+    const chatRef = React.createRef<HTMLTextAreaElement>();
+    const { container } = render(
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} />,
+    );
+    await act();
+    chatRef.current!.value = "draft";
+    await act(() => { (container.querySelector("#chat-pick") as HTMLButtonElement).click(); });
+    await settle();
+    const input = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => {
+      input.value = "@e12";
+      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    }, 10);
+    const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
+    await act(async () => { add.click(); });
+    await act(() => { document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect(document.querySelector("#selector-picker")).toBeNull();
+    expect(up.signal()?.aborted).toBe(true);
+    expect(chatRef.current!.value).toBe("draft");
+    expect(container.querySelector("#chat-pick-live")!.textContent).toBe("");
+  });
+
+  it("ChatInput writes both lines in one append and announces the failure line when the image fails", async () => {
+    attachOn();
+    fakeApi({ fail: "upload" });
+    const chatRef = React.createRef<HTMLTextAreaElement>();
+    const { container } = render(
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} />,
+    );
+    await act();
+    const openAndAdd = async () => {
+      await act(() => { (container.querySelector("#chat-pick") as HTMLButtonElement).click(); });
+      await settle();
+      const input = document.querySelector("#selector-picker-field") as HTMLInputElement;
+      await act(() => {
+        input.value = "@e12";
+        input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+      }, 10);
+      const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
+      await act(async () => { add.click(); });
+      await settle();
+    };
+    await openAndAdd();
+    expect(chatRef.current!.value).toBe("`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(container.querySelector("#chat-pick-live")!.textContent).toBe(FAILED);
+
+    fakeApi();
+    chatRef.current!.value = "Look:";
+    await openAndAdd();
+    expect(chatRef.current!.value).toBe("Look:\n[image: /u/ctx-1.jpg]\n`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(container.querySelector("#chat-pick-live")!.textContent).toBe("Selector added to the message.");
+  });
+  // OQ-21 part 2 (§1b.1 fallback): cancel exactly the id that was dropped, never one in the textarea.
+  it("a dropped append (abort) cancels exactly the uploaded id", async () => {
+    attachOn();
+    fakeApi();
+    const up = abortable();
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await settle();
+    expect(up.signal()?.aborted).toBe(true);
+    expect(uploadedIds).toHaveLength(1);
+    expect(uploadedIds[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(cancelled).toEqual(uploadedIds);
+  });
+
+  it("an upload that landed after a reset (resetSeq mismatch) is cancelled by id", async () => {
+    attachOn();
+    fakeApi();
+    let release: (path: string) => void = () => {};
+    contextImageApi.upload = (_blob: Blob, id: string) => {
+      uploadedIds.push(id);
+      return new Promise<string>((r) => (release = r));
+    };
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await act(async () => { release(`/u/ctx-${uploadedIds[0]}.jpg`); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(cancelled).toEqual(uploadedIds);
+  });
+
+  it("a successful append is never cancelled, not even by a later Clear", async () => {
+    attachOn();
+    fakeApi();
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    await p.type("@e13");
+    await act(async () => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await settle();
+    expect(cancelled).toEqual([]);
+  });
+
+  it("each append gets its own id", async () => {
+    attachOn();
+    fakeApi();
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    await p.type("@e13");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(uploadedIds).toHaveLength(2);
+    expect(uploadedIds[0]).not.toBe(uploadedIds[1]);
+  });
+
+  it("a real upload failure appends the line alone and cancels the id it no longer references", async () => {
+    attachOn();
+    fakeApi({ fail: "upload" });
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector", FAILED);
+    expect(cancelled).toEqual(uploadedIds);
+  });
+});

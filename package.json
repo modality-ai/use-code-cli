@@ -8,9 +8,7 @@
   },
   "homepage": "https://github.com/use-code-cli",
   "description": "TODO: description",
-  "keywords": [
-    "use-code-cli"
-  ],
+  "keywords": ["use-code-cli"],
   "author": "Hill <hill@kimo.com>",
   "license": "ISC",
   "git.addAICoAuthor": "off",
@@ -68,11 +66,8 @@
     "start": "bun src/runner/server.ts",
     "dev": "bun tools/dev.ts",
     "watch:css": "bun tools/watch-css.ts",
-    "build:server": "bun tools/build-server.ts"
+    "build:server": "bun tools/build-server.ts",
+    "test:see-it": "bun test ./src/web/my/api/see/__tests__/see.integration.cdp.ts"
   },
-  "files": [
-    "dist",
-    "package.json",
-    "README.md"
-  ]
+  "files": ["dist", "package.json", "README.md"]
 }

@@ -1,12 +1,14 @@
 import { z } from "zod";
 import { isJsonMode, type CLICommand } from "modality-cli-kit";
 import { randomBytes } from "node:crypto";
-import { constants, copyFileSync, openSync, readSync, closeSync, rmSync, statSync } from "node:fs";
+import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
+import { imageSize } from "../../lib/image-size";
 import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
+  target: z.string().optional().describe("CSS selector (or @ref) of one element to capture; same as --selector"),
   full: z.boolean().optional().default(false).describe("Capture the full page instead of the viewport"),
   selector: z.string().optional().describe("CSS selector (or @ref) of one element to capture"),
   file: z.string().optional().describe("Attach an existing image instead of taking a screenshot"),
@@ -15,7 +17,8 @@ const SeeArgsSchema = z.object({
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
 });
 
-type SeeArgs = z.infer<typeof SeeArgsSchema>;
+// Input type: in-process callers (create/aiTool) can skip the schema defaults.
+type SeeArgs = z.input<typeof SeeArgsSchema>;
 type SeeMode = "page" | "full" | "element" | "file";
 
 /** Capture geometry use-cdp-cli reports for element captures (absent for pages). */
@@ -28,8 +31,15 @@ interface CaptureGeometry {
 /** Outcome of one use-cdp-cli screenshot; `path` is the tool's temp file. */
 export type ScreenshotResult = ({ success: true; path: string } & CaptureGeometry) | { success: false; error: string };
 
+/** What to capture; `jpegQuality` asks for a JPEG instead of the default PNG. */
+interface ScreenshotOptions {
+  full: boolean;
+  selector?: string;
+  jpegQuality?: number;
+}
+
 export interface SeeDeps {
-  screenshot?: (options: { full: boolean; selector?: string }) => Promise<ScreenshotResult>;
+  screenshot?: (options: ScreenshotOptions) => Promise<ScreenshotResult>;
   uploadsDir?: () => string;
   copyFile?: (from: string, to: string) => void;
   /** File size in bytes, or null when the path is not a readable file. */
@@ -43,20 +53,47 @@ const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const CDP_BIN = "use-cdp-cli";
 const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and retry.`;
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
+/**
+ * Over-limit PNGs are re-captured as JPEG, best quality first. Measured at dpr 2:
+ * image-heavy pages shrink ~9x at quality 80; text pages only shrink at 60 (~25%).
+ */
+const JPEG_FALLBACK_QUALITIES = [80, 60];
 /** use-cdp-cli's miss wording; a bare /not found/ also matched "use-cdp-cli not found on PATH". */
 const ELEMENT_NOT_FOUND = /element not found/i;
 /**
- * use-cdp-cli found the element but could not capture it (zero size, hidden,
- * or a ref with no image). Reconnecting cannot fix these, so no RECOVERY hint.
+ * use-cdp-cli found the element but could not capture it. Reconnecting cannot
+ * fix these, so no RECOVERY hint; each keeps its own code so a UI can tell a
+ * zero-size element from a hidden one (selector-picker S8e / S8b / S8c).
  */
-const ELEMENT_NOT_CAPTURABLE = /zero width or height|zero size|not rendered|display:\s*none|visibility:\s*hidden|hidden ancestor|produced no image for/i;
+const NOT_CAPTURABLE: ReadonlyArray<[RegExp, SeeErrorCode]> = [
+  [/zero width or height|zero size/i, "zero-size"],
+  [/not rendered|display:\s*none|visibility:\s*hidden|hidden ancestor/i, "not-rendered"],
+  [/produced no image for/i, "no-image"],
+];
 
-async function runCdpScreenshot(options: { full: boolean; selector?: string }): Promise<ScreenshotResult> {
-  const cmd = [CDP_BIN, "screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : []), "--json"];
+/**
+ * Why a `see` call failed, next to the human message. The message text stays
+ * the contract for the CLI; the code lets the web picker pick its state.
+ */
+type SeeErrorCode =
+  | "invalid-args"
+  | "not-found"
+  | "zero-size"
+  | "not-rendered"
+  | "no-image"
+  | "unreachable"
+  | "too-large"
+  | "file-error";
+
+async function runCdpScreenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
+  const cmd = [CDP_BIN, "screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : [])];
+  if (options.jpegQuality !== undefined) cmd.push("--screenshot-format", "jpeg", "--screenshot-quality", String(options.jpegQuality));
+  cmd.push("--json");
   let stdout: string;
   let stderr: string;
   try {
-    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    // env: the current PATH; without it Bun resolves the binary on the PATH it started with.
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
     [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     await proc.exited;
   } catch {
@@ -114,16 +151,19 @@ function reconcileLine(mode: SeeMode, g: CaptureGeometry, selector?: string): st
 /** Step 5: re-capture commands; names the selector actually used so the agent need not guess it. */
 function recaptureLines(selector?: string): string[] {
   const component = selector
-    ? `\`use-code-cli see --selector ${shellQuote(selector)}\` for this same component`
-    : '`use-code-cli see --selector "<css>"` for one component';
+    ? `\`use-code-cli see ${shellQuote(selector)}\` for this same component`
+    : '`use-code-cli see "<css>"` for one component';
   return [
     `5. RE-CAPTURE, DO NOT COMPROMISE. If the capture is wrong (element not rendered, zero size, size mismatch, clipped), fix the cause and capture again: ${component}, \`use-code-cli see --full\` for the whole page, \`use-code-cli see --file <path>\` to re-attach an existing image.`,
-    `   - Need a selector? Run \`${CDP_BIN} snapshot\` and pick a stable CSS selector: [data-testid=...], #id, or a structural selector. A snapshot @ref (\`use-code-cli see --selector '@e5'\`) is fine for a quick content check, but @ref captures are content-only: no rect/dpr/pixels, so no size invariant. Re-capture with a CSS selector for measurable checks.`,
+    `   - Need a selector? Run \`${CDP_BIN} snapshot\` and pick a stable CSS selector: [data-testid=...], #id, or a structural selector. A snapshot @ref (\`use-code-cli see '@e5'\`) is fine for a quick content check, but @ref captures are content-only: no rect/dpr/pixels, so no size invariant. Re-capture with a CSS selector for measurable checks.`,
   ];
 }
 
 /** The visual-verify protocol printed after the marker (product-owned copy). */
-function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string): string {
+function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string, jpegQuality?: number): string {
+  const jpegNote = jpegQuality === undefined
+    ? []
+    : [`   - This capture is a JPEG (quality ${jpegQuality}) because the PNG was over the ${MAX_MB} MB limit. JPEG blurs 1px lines and shifts subtle colours: for pixel-exact or contrast checks, capture a smaller element.`];
   return [
     "How to look at this capture (visual-verify)",
     "",
@@ -134,6 +174,7 @@ function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string): string
     '   - NOT-SEEN: only an "[Image: ...]" marker came back -> do not stop and do not guess. Decode the PNG and read pixels instead (base64 -> canvas -> colour threshold -> ASCII grid), and say in your report which basis you used.',
     `2. RECONCILE. ${reconcileLine(mode, g, selector)}`,
     "3. JUDGE AT REAL SIZE. Measure the feature at the smallest CSS px the product actually renders it (commonly 24-48px), never at the zoomed image size. A sub-pixel feature reads as a contrast drop, not as \"invisible\" or \"visible\".",
+    ...jpegNote,
     "4. STATE A VERDICT against a threshold you name: pass / marginal / fail, or BLOCKED with the reason (e.g. text under ~16px, subtle style harmony). An invented PASS is worse than an honest BLOCKED.",
     ...recaptureLines(selector),
   ].join("\n");
@@ -148,30 +189,36 @@ function defaultFileSize(path: string): number | null {
   }
 }
 
-/** PNG width/height from the IHDR chunk; other formats are left unmeasured. */
-function pngSize(path: string): { width: number; height: number } | undefined {
-  const header = Buffer.alloc(24);
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, "r");
-    if (readSync(fd, header, 0, 24, 0) < 24) return undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-  const PNG_SIGNATURE = "89504e470d0a1a0a";
-  if (header.subarray(0, 8).toString("hex") !== PNG_SIGNATURE || header.toString("ascii", 12, 16) !== "IHDR") return undefined;
-  return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
-}
-
 /** Collision-free upload name; never derived from user input beyond the extension. */
 function uniqueName(ext: string): string {
   return `see-${Date.now()}-${randomBytes(6).toString("hex")}${ext}`;
 }
 
-function fail(message: string) {
-  return { success: false, message };
+/** One use-cdp-cli capture; a throwing runner becomes a failed result. */
+async function takeScreenshot(deps: SeeDeps | undefined, options: ScreenshotOptions): Promise<ScreenshotResult> {
+  try {
+    return await (deps?.screenshot ?? runCdpScreenshot)(options);
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** What to try next when even the JPEG fallback is over the limit. */
+function tooLargeHint(mode: SeeMode): string {
+  switch (mode) {
+    case "file":
+      return "";
+    case "element":
+      return " Capture a smaller element inside it.";
+    case "full":
+      return " Use --selector to capture one element, or drop --full to capture the viewport.";
+    case "page":
+      return " Use --selector to capture one element, or a smaller viewport.";
+  }
+}
+
+function fail(message: string, code: SeeErrorCode) {
+  return { success: false, message, code };
 }
 
 async function see(args: SeeArgs, deps?: SeeDeps) {
@@ -179,15 +226,23 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
   const copyFile = deps?.copyFile ?? ((from: string, to: string) => copyFileSync(from, to, constants.COPYFILE_EXCL));
   const remove = deps?.remove ?? ((path: string) => rmSync(path, { force: true }));
 
-  // In-process callers (create/aiTool) can skip the schema defaults.
   const full = args.full === true;
-  if (args.file !== undefined && (full || args.selector !== undefined)) {
-    return fail("--file attaches an existing image; it cannot be combined with --full or --selector.");
+  if (args.target !== undefined && args.selector !== undefined) {
+    return fail("Use either a positional selector or --selector, not both.", "invalid-args");
   }
-  const selector = args.selector?.trim();
-  if (args.selector !== undefined && !selector) return fail("--selector needs a CSS selector.");
+  const rawSelector = args.target ?? args.selector;
+  if (args.file !== undefined && (full || rawSelector !== undefined)) {
+    return fail("--file attaches an existing image; it cannot be combined with --full or a selector.", "invalid-args");
+  }
+  const selector = rawSelector?.trim();
+  if (rawSelector !== undefined && !selector) return fail("The selector is empty; pass a CSS selector or @ref.", "invalid-args");
   // A leading dash would be parsed by use-cdp-cli as an option, not a selector.
-  if (selector?.startsWith("-")) return fail(`Invalid selector "${selector}": it must not start with "-".`);
+  if (selector?.startsWith("-")) return fail(`Invalid selector "${selector}": it must not start with "-".`, "invalid-args");
+  // use-cdp-cli lets --full win and silently drops the selector, so the pair would
+  // return a whole-page image labelled as the element.
+  if (selector && full) {
+    return fail("--full captures the whole page and would ignore the selector. An element capture already includes the parts outside the viewport: drop --full.", "invalid-args");
+  }
 
   let mode: SeeMode;
   let source: string;
@@ -196,43 +251,56 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
     mode = "file";
     source = resolve(args.file);
     if (!IMAGE_EXTS.has(extname(source).toLowerCase())) {
-      return fail(`--file must be an image (${[...IMAGE_EXTS].join(", ")}).`);
+      return fail(`--file must be an image (${[...IMAGE_EXTS].join(", ")}).`, "invalid-args");
     }
-    if (fileSize(source) === null) return fail(`--file: no readable file at "${args.file}".`);
+    if (fileSize(source) === null) return fail(`--file: no readable file at "${args.file}".`, "file-error");
   } else {
     if (selector) mode = "element";
     else mode = full ? "full" : "page";
-    let shot: ScreenshotResult;
-    try {
-      shot = await (deps?.screenshot ?? runCdpScreenshot)({ full, selector });
-    } catch (err) {
-      shot = { success: false, error: err instanceof Error ? err.message : String(err) };
-    }
+    const shot = await takeScreenshot(deps, { full, selector });
     if (!shot.success) {
-      if (selector && ELEMENT_NOT_FOUND.test(shot.error)) return fail(`No element matches selector "${selector}".`);
-      if (selector && ELEMENT_NOT_CAPTURABLE.test(shot.error)) {
-        return fail(`Cannot capture "${selector}": ${shot.error} Make sure it is rendered with a non-zero size, pick another selector, or capture the page with --full.`);
+      if (selector && ELEMENT_NOT_FOUND.test(shot.error)) return fail(`No element matches selector "${selector}".`, "not-found");
+      const notCapturable = selector ? NOT_CAPTURABLE.find(([pattern]) => pattern.test(shot.error)) : undefined;
+      if (notCapturable) {
+        return fail(`Cannot capture "${selector}": ${shot.error} Make sure it is rendered with a non-zero size, pick another selector, or capture the page with --full.`, notCapturable[1]);
       }
-      return fail(`Screenshot failed: ${shot.error} ${RECOVERY}`);
+      return fail(`Screenshot failed: ${shot.error} ${RECOVERY}`, "unreachable");
     }
     source = shot.path;
     geometry = geometryOf({ ...shot });
   }
 
-  const bytes = fileSize(source);
-  if (bytes === null) return fail("Screenshot file is missing or unreadable.");
+  let bytes = fileSize(source);
+  if (bytes === null) return fail("Screenshot file is missing or unreadable.", "file-error");
+  let jpegQuality: number | undefined;
+  if (mode !== "file") {
+    for (const quality of JPEG_FALLBACK_QUALITIES) {
+      if (bytes <= MAX_UPLOAD_BYTES) break;
+      const retry = await takeScreenshot(deps, { full, selector, jpegQuality: quality });
+      // A failed retry (e.g. a page taller than JPEG's 65,535 px) leaves the size verdict standing.
+      const retryBytes = retry.success ? fileSize(retry.path) : null;
+      if (!retry.success || retryBytes === null) break;
+      source = retry.path;
+      bytes = retryBytes;
+      geometry = geometryOf({ ...retry });
+      jpegQuality = quality;
+    }
+  }
   if (bytes > MAX_UPLOAD_BYTES) {
-    const hint = mode === "file" ? "" : " Use --selector to capture one element, or a smaller viewport.";
-    return fail(`Image is ${(bytes / (1024 * 1024)).toFixed(1)} MB; the limit is ${MAX_MB} MB.${hint}`);
+    // Round up so an over-limit size never reads as "10.0 MB" next to "the limit is 10 MB".
+    const mb = (Math.ceil((bytes * 10) / (1024 * 1024)) / 10).toFixed(1);
+    const format = jpegQuality === undefined ? "" : ` even as JPEG (quality ${jpegQuality})`;
+    return fail(`Image is ${mb} MB${format}; the limit is ${MAX_MB} MB.${tooLargeHint(mode)}`, "too-large");
   }
 
   let dir: string;
   try {
     dir = ensureUploadsDir((deps?.uploadsDir ?? uploadsDir)());
   } catch (err) {
-    return fail(`Cannot use the uploads directory: ${err instanceof Error ? err.message : String(err)}`);
+    return fail(`Cannot use the uploads directory: ${err instanceof Error ? err.message : String(err)}`, "file-error");
   }
-  const name = uniqueName(mode === "file" ? extname(source).toLowerCase() : ".png");
+  // use-cdp-cli names its file after the format it wrote (.png, or .jpeg/.jpg for the fallback).
+  const name = uniqueName(extname(source).toLowerCase());
   const path = join(dir, name);
   try {
     copyFile(source, path);
@@ -241,14 +309,19 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
     if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
       try { remove(path); } catch { /* nothing was written */ }
     }
-    return fail(`Cannot copy the image into uploads: ${err instanceof Error ? err.message : String(err)}`);
+    return fail(`Cannot copy the image into uploads: ${err instanceof Error ? err.message : String(err)}`, "file-error");
   }
 
   const marker = `[image: ${path}]`;
-  const size = name.endsWith(".png") ? pngSize(path) : undefined;
-  const prompt = seePrompt(mode, geometry, selector);
+  const size = imageSize(path);
+  const prompt = seePrompt(mode, geometry, selector, jpegQuality);
   // `selector` is present only when one was used; page/full/file captures omit it.
-  const data = { path, url: `/my/api/upload-list/${name}`, marker, mode, bytes, ...(selector ? { selector } : {}), ...size, ...geometry, prompt };
+  const data = {
+    path, url: `/my/api/upload-list/${name}`, marker, mode, bytes,
+    ...(selector ? { selector } : {}),
+    ...(jpegQuality === undefined ? {} : { jpegQuality }),
+    ...size, ...geometry, prompt,
+  };
   if ((deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };
   // Line 1 is always the bare marker (pipe-safe); the prompt follows a blank line.
   const quiet = args.quiet === true || args.prompt === false;
@@ -262,10 +335,12 @@ export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
   inputSchema: SeeArgsSchema,
   execute: (args) => see(args as SeeArgs),
   create: (deps) => (args) => see(args as SeeArgs, deps),
+  positionalKeys: ["target"],
+  usage: ["use-code-cli see [<selector>] [options]"],
   examples: [
+    "use-code-cli see '#app header'",
     "use-code-cli see",
     "use-code-cli see --full",
-    "use-code-cli see --selector '#app header'",
     "use-code-cli see --file ./mockup.png",
     "use-code-cli see --quiet",
   ],

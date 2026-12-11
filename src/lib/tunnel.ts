@@ -15,6 +15,7 @@ import { open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { useCodeCliDir } from "./state-paths";
 import scheduler from "../scripts/scheduler-second/auto-connect";
+import { ownIntent, writeTunnelIntent, type TunnelIntent } from "./tunnel-intent";
 import { startScheduler as startCronScheduler } from "../runner/scheduler";
 import { TUNNEL_ALIVE_GRACE_MS } from "../config/constants";
 import {
@@ -73,6 +74,11 @@ const PROBE_TIMEOUT_MS = 3_000;
 const PROBE_RETRY_DELAY_MS = 5_000;
 const CLOUDFLARED_COMMAND_TIMEOUT_MS = 30_000;
 const fallbackInstanceId = randomUUID();
+// One per evaluation of this module, independent of USE_CODE_CLI_INSTANCE_ID:
+// bun --hot re-evaluates tunnel.ts inside the same process, and the older
+// evaluation stays alive (its exit handlers still fire), so supervision is
+// claimed by token in the durable intent record (OQ-22).
+const supervisorToken = randomUUID();
 
 /** Deterministic test seam; production defaults to probes 5s apart. */
 function probeDelayMs(deps?: TunnelDeps): number {
@@ -746,8 +752,98 @@ async function isUrlAlive(url: string, deps?: TunnelDeps): Promise<{ ok: boolean
   return { ok: false, detail: `${first.detail}; retry: ${second.detail}` };
 }
 
+/** A cloudflared an earlier evaluation of this module spawned in this same process (bun --hot reload). */
+let adoptedConnectorPid: number | null = null;
+
 function isTunnelAlive(): boolean {
-  return !!activeProc && activeProc.exitCode === null;
+  if (activeProc && activeProc.exitCode === null) return true;
+  return adoptedConnectorPid !== null && isPidAlive(adoptedConnectorPid);
+}
+
+/** Write this process's intent record and claim supervision for this evaluation. */
+function recordIntent(patch: Partial<Pick<TunnelIntent, "connectorPid" | "stopped">> = {}): void {
+  const dir = tunnelStateDir();
+  const prev = ownIntent(dir);
+  writeTunnelIntent(dir, {
+    pid: process.pid,
+    supervisor: supervisorToken,
+    connectorPid: prev?.connectorPid ?? null,
+    stopped: prev?.stopped ?? false,
+    ...patch,
+  });
+}
+
+/** A newer evaluation of this module (bun --hot) supervises the tunnel now; this one must not act. */
+function isStaleEvaluation(): boolean {
+  const intent = ownIntent(tunnelStateDir());
+  return !!intent && intent.supervisor !== supervisorToken;
+}
+
+function processCommand(pid: number, deps?: TunnelDeps): string {
+  try {
+    return (deps?.execFileSync ?? execFileSync)("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  } catch {
+    return "";
+  }
+}
+
+/** ppid + command in one ps call, or null when the row can't be read. */
+function processRow(pid: number, deps?: TunnelDeps): { ppid: number; cmd: string } | null {
+  try {
+    const row = (deps?.execFileSync ?? execFileSync)("ps", ["-o", "ppid=,command=", "-p", String(pid)], { encoding: "utf8" });
+    const m = row.trim().match(/^(\d+)\s(.*)$/s);
+    return m ? { ppid: Number.parseInt(m[1] ?? "", 10), cmd: m[2] ?? "" } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reload adoption: a cold evaluation finds the connector an earlier evaluation
+ * of this same process spawned (detached, but still our child: ppid is us)
+ * still running with our spawn signature, and keeps it instead of starting a
+ * second connector on the same tunnel. The candidate comes from the intent
+ * record, else from cloudflared.pid, so the first reload after upgrading from
+ * code that never wrote the record is covered too. After a real restart the
+ * old connector's parent is gone, so restart adoption stays with the sweep.
+ */
+function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): boolean {
+  let pid = prior?.connectorPid ?? null;
+  if (pid === null) {
+    try {
+      pid = Number.parseInt(readFileSync(cloudflaredPidFile(), "utf8").trim(), 10);
+    } catch {}
+  }
+  if (pid === null || !Number.isInteger(pid) || pid <= 1 || !isPidAlive(pid)) return false;
+  const row = processRow(pid, deps);
+  const cmd = row?.cmd ?? "";
+  const ours = resolveTunnelMode().mode === "named" ? isNamedCloudflaredSpawnSignature(cmd) : isCloudflaredSpawnSignature(cmd);
+  if (!ours || row?.ppid !== process.pid) {
+    tunnelEvent(`initTunnel: connector pid ${pid} is not our running child cloudflared (ppid ${row?.ppid ?? "?"}) — not adopting`);
+    return false;
+  }
+  adoptedConnectorPid = pid;
+  const state = readPersistedState();
+  if (state?.url && isPersistableTunnelUrl(state.url)) {
+    tunnelUrl = state.url;
+    if (typeof state.autoReconnect === "boolean") autoReconnectEnabled = state.autoReconnect;
+    // Ownership moves to this evaluation; liveness fields stay as the probe left them.
+    writePersistedState({ ...state, owner: currentOwner(deps) });
+  }
+  recordIntent({ connectorPid: pid });
+  tunnelEvent(`initTunnel: module reloaded — adopting our running cloudflared pid ${pid} instead of starting another connector`);
+  return true;
+}
+
+/** Stop the adopted connector before a relaunch replaces it (the pid-recycling guard as in stopTunnel). */
+function stopAdoptedConnector(reason: string, deps?: TunnelDeps): void {
+  const pid = adoptedConnectorPid;
+  adoptedConnectorPid = null;
+  if (pid === null || !isPidAlive(pid)) return;
+  const cmd = processCommand(pid, deps);
+  if (!cmd.includes("cloudflared")) return;
+  tunnelEvent(`stopping adopted cloudflared pid ${pid} (${reason})`);
+  try { (deps?.kill ?? process.kill)(pid, "SIGTERM"); } catch {}
 }
 
 // The orphan-kill signature: our spawned cloudflared always targets the local
@@ -1126,6 +1222,12 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   // An explicit stop can race the watchdog's hung-launch relaunch: spawning
   // after the stop would leave an unadopted orphan cloudflared nobody stops.
   if (manualStop) return null;
+  // A reconnect scheduled by a stale bun --hot evaluation must never spawn: the
+  // current evaluation supervises (and may already run) the connector.
+  if (isStaleEvaluation()) {
+    tunnelEvent("launchTunnel: stale module evaluation (replaced by bun --hot) — not launching");
+    return null;
+  }
   // Resolve the transport before mode handling so an invalid value blocks both
   // quick and named paths with no spawn and no silent fallback.
   const transport = resolveTunnelTransportProtocol();
@@ -1171,6 +1273,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
     try { activeProc.kill(); } catch {}
     activeProc = null;
   }
+  stopAdoptedConnector("replaced by a new launch", deps);
 
   let namedSpec: NamedTunnelSpec | null = null;
   let namedTunnelId: string | null = null;
@@ -1248,6 +1351,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
       : `launched cloudflared pid ${proc.pid} → ${projectUrl}`,
   );
   try { writeFileSync(cloudflaredPidFile(), String(proc.pid)); } catch {}
+  recordIntent({ connectorPid: proc.pid, stopped: false });
   const s: TunnelSession = { id, proc, output: [], done: false, exitCode: null, listeners: new Set() };
   pruneSessions();
   sessions.set(id, s);
@@ -1349,7 +1453,12 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
     s.exitCode = await proc.exited;
     procExited = true;
     tunnelEvent(`cloudflared pid ${proc.pid} exited with code ${s.exitCode}`);
-    if (activeProc === proc) {
+    if (activeProc === proc && isStaleEvaluation()) {
+      // A newer evaluation adopted or replaced this connector: no reconnect and
+      // no pruning of the tunnel.json it now owns.
+      activeProc = null;
+      tunnelEvent(`cloudflared pid ${proc.pid}: exit seen by a stale module evaluation — leaving it to the current one`);
+    } else if (activeProc === proc) {
       activeProc = null;
       const shouldReconnect = autoReconnectEnabled && !manualStop && reconnectAttempts < MAX_RECONNECT_ATTEMPTS;
       if (shouldReconnect) {
@@ -1468,6 +1577,7 @@ export async function startTunnel(deps?: TunnelDeps, options: { forceNew?: boole
   tunnelEvent(`startTunnel: manual start requested (forceNew ${options.forceNew === true})`);
   const launchDeps: TunnelDeps = { ...deps, forceNew: options.forceNew === true || deps?.forceNew === true };
   manualStop = false;
+  recordIntent({ stopped: false });
   autoReconnectEnabled = false;
   watchdogDisabled = false;
   clearReconnectTimer();
@@ -1497,6 +1607,9 @@ export async function stopTunnel(deps?: TunnelDeps) {
   const logFile = tunnelLogFile();
   tunnelEvent("stopTunnel: explicit stop requested", logFile);
   manualStop = true;
+  // Survives a bun --hot reload (OQ-22 D4); the recorded daemon is stopped below via cloudflared.pid.
+  adoptedConnectorPid = null;
+  recordIntent({ stopped: true, connectorPid: null });
   autoReconnectEnabled = false;
   clearReconnectTimer();
   watchdogDisabled = true;
@@ -1555,6 +1668,20 @@ export async function initTunnel(
   watchdogDisabled = false;
   scheduler.setWatchdogTick(runWatchdogTick);
   void startCronScheduler();
+  // bun --hot re-runs server.ts (and this call) in the same process with a
+  // fresh, cold module: the durable intent says what the previous evaluation
+  // was doing. A different (restarted) process keeps today's semantics.
+  const prior = ownIntent(tunnelStateDir());
+  const reloaded = !prior || prior.supervisor !== supervisorToken;
+  if (prior && reloaded && prior.stopped) {
+    manualStop = true;
+    watchdogDisabled = true;
+    recordIntent();
+    tunnelEvent("initTunnel: module reloaded after an explicit stop — staying stopped");
+    return;
+  }
+  if (reloaded && !isTunnelAlive() && !manualStop && adoptReloadedConnector(prior, deps)) return;
+  recordIntent();
   const mode = resolveTunnelMode();
   if (mode.mode === "named-error") {
     lastTunnelError = `named-error: ${mode.reason}`;

@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { parseStatus } from "../../../../lib/chat-status";
+import SelectorPicker from "./SelectorPicker.client";
+import { appendText } from "./selector-picker-model";
 
 const MAX_INPUT_HEIGHT = 160;
 
@@ -33,6 +35,11 @@ interface ChatInputProps {
 function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, paused, onResume, pausePending = false, canReopen = false, reopening = false, onReopen, reopenDisabledReason, launchedBy, waiting = false, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  // 🎯 selector picker (phrase-14 §1a): mounted only while open, so each
+  // open is a fresh capture (P4).
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pickLive, setPickLive] = useState("");
+  const pickRef = useRef<HTMLButtonElement>(null);
   // Errors get the same orange + warning glyph as a failed optimistic entry;
   // the text after the prefix stays, so the glyph is never the only signal.
   const { isError: statusIsError, message: statusMessage } = parseStatus(chatStatus);
@@ -47,6 +54,29 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
   // Programmatic value clears (after a successful send) do not fire input
   // events, so sync the height whenever the parent signals a reset.
   useLayoutEffect(() => { autoGrow(); }, [resetSignal]);
+
+  const openPicker = () => {
+    setPickLive("");
+    setPickOpen(true);
+  };
+  // Esc / ✕ / backdrop: nothing is appended; focus returns to 🎯.
+  const closePicker = () => {
+    setPickOpen(false);
+    pickRef.current?.focus();
+  };
+  // The picker's only write into the textarea: append one line at the end
+  // (never replace, never send), through the same input/resize path as typing.
+  const appendFromPicker = (line: string, what: "selector" | "image", notice?: string) => {
+    const el = chatRef.current;
+    setPickOpen(false);
+    if (!el) return;
+    el.value = appendText(el.value, line);
+    const EventCtor = el.ownerDocument.defaultView?.Event ?? Event;
+    el.dispatchEvent(new EventCtor("input", { bubbles: true }));
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+    setPickLive(notice ?? (what === "image" ? "Image marker added to the message." : "Selector added to the message."));
+  };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -107,6 +137,20 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
               aria-label={uploading ? "Uploading image" : "Upload image"}
               title="Attach an image"
             >📎</button>
+            {chatOpen && (
+              <button
+                ref={pickRef}
+                id="chat-pick"
+                type="button"
+                className="shrink-0 h-11 w-11 flex items-center justify-center rounded-full text-text-muted cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                onClick={openPicker}
+                disabled={sending}
+                aria-label="Pick an element from the browser"
+                title="Pick a selector for use-code-cli see"
+                aria-haspopup="dialog"
+                aria-expanded={pickOpen}
+              >🎯</button>
+            )}
             <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} tabIndex={-1} />
             <textarea
               id="chat-input"
@@ -209,7 +253,20 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
             aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
           >{reopening ? "Re-creating…" : "Re-create"}</button>
         )}
+        {/* Picker append confirmation: read out through this one live region, last so the chip stays next to the text
+            (flow §5), not shown (the appended line is the visible result). */}
+        <span id="chat-pick-live" className="sr-only">{pickLive}</span>
       </div>
+      {/* The build splits heavy .client imports into on-demand chunks, so a
+          loading fallback can show while the picker arrives: it lands in this
+          fixed corner, never in the input row. (Never write the name of that
+          React helper in this file, even in a comment: the build step then
+          assumes it is imported and skips adding it.) */}
+      {pickOpen && (
+        <div className="fixed bottom-2 left-2 z-50">
+          <SelectorPicker onClose={closePicker} onAppend={appendFromPicker} />
+        </div>
+      )}
       {/* A disabled Re-create must explain itself: title never shows on focus
           or touch, so the reason is also visible text. */}
       {canReopen && reopenDisabledReason && (

@@ -1,0 +1,2097 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { PickCapture, PickNode, PickResult, RankRow } from "../../../../lib/see-pick";
+import { useMediaQuery } from "./project-sessions";
+import {
+  AIM_OFFSET,
+  HOLD_MS,
+  TAP_SLOP,
+  ancestry,
+  appendNote,
+  chainAt,
+  classify,
+  commandLine,
+  jpegCaption,
+  docRectToImage,
+  errorView,
+  captureImageSize,
+  imageToDoc,
+  isStale,
+  matchesText,
+  nearestScroll,
+  pageCutOff,
+  viewScale,
+  viewToDoc,
+  wheelZoomFactor,
+  zoomAt,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+  type PreviewView,
+  pickedAnnouncement,
+  pickUnverified,
+  placeTag,
+  rectMoved,
+  rectOf,
+  selectorProblem,
+  step,
+  tagLabel,
+  verdictOf,
+  locationStrip,
+  previewCrop,
+  PREVIEW_BOX,
+  PREVIEW_TEXT,
+  type CaptureMeta,
+  buildList,
+  listAnnouncement,
+  listCapNotice,
+  listEmptyText,
+  listPickCaption,
+  listPickRequest,
+  LIST_VISIBLE_NOTE,
+  NOT_VERIFIED_OUTSIDE,
+  NO_NAME,
+  optionName,
+  roleLabel,
+  typeAhead,
+  SECTION_LABEL,
+  type ListItem,
+  type ListModel,
+  type CaptureData,
+  type ErrorView,
+  type Rect,
+  CONTEXT_ATTACH_FAILED,
+  contextAppend,
+  contextPlan,
+} from "./selector-picker-model";
+import { contextImageApi, isAbortError, newContextId } from "./context-image";
+
+/**
+ * Selector picker overlay (phrase-14 spec v3.2, flow §1–§5): pick an element
+ * on a fresh screenshot of the connected browser, get a measurable selector,
+ * and append a `use-code-cli see` line (or a capture's [image: …] marker) to
+ * the chat input. Opened from the 🎯 button in ChatInput; mounted only while
+ * open, so every open is a fresh V1 capture (P4).
+ */
+
+/** V5: the title, then the next step (spec v3.6). */
+const PICK_MISS_TITLE = "Can't identify an element here.";
+const PICK_MISS_TEXT = `${PICK_MISS_TITLE} Try the Element list, or type a selector.`;
+/** Long pages: a page capture holds only the viewport (WANDA wording, interim). */
+const CUT_OFF_TEXT = "Only the visible part of the page is captured.";
+/** Spec v3.3 §8: the centre-seeded keyboard start. */
+const CENTRE_SEED_TEXT = "Keyboard picking starts at the centre; use ↑/↓ to change element.";
+
+type ApiResult<T> = { success: true; data: T } | { success: false; error: string; code?: string };
+
+async function post<T>(url: string, body: unknown): Promise<ApiResult<T>> {
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => null);
+    if (d && typeof d === "object" && typeof d.success === "boolean") return d as ApiResult<T>;
+    return { success: false, error: `The server answered ${r.status} without a result.`, code: "server" };
+  } catch (err) {
+    return { success: false, error: String(err), code: "server" };
+  }
+}
+
+/** P4: the last appended selector is offered under Recent; the pick itself is never restored. */
+const RECENT_KEY = "use-code-cli:selector-picker:recent";
+const storage = (): Storage | null => (typeof window === "undefined" ? null : (window.localStorage ?? null));
+function readRecent(): string | null {
+  try {
+    return storage()?.getItem(RECENT_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+function writeRecent(selector: string) {
+  try {
+    storage()?.setItem(RECENT_KEY, selector);
+  } catch {
+    // private mode: Recent just stays empty
+  }
+}
+
+/** §1b opt-out, default on: stored only when the user turns it off. */
+const ATTACH_KEY = "use-code-cli:selector-picker:attach-context";
+function readAttach(): boolean {
+  try {
+    return storage()?.getItem(ATTACH_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+function writeAttach(on: boolean) {
+  try {
+    storage()?.setItem(ATTACH_KEY, on ? "on" : "off");
+  } catch {
+    // private mode: the choice lasts until the picker closes
+  }
+}
+
+const FOCUSABLE =
+  'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+const BTN =
+  "inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-surface px-3.5 text-sm text-text-primary hover:enabled:bg-border/30 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface";
+const BTN_PRIMARY =
+  "inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-collaboration bg-accent-collaboration px-3.5 text-sm font-semibold text-surface hover:enabled:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface";
+const LINK =
+  "cursor-pointer rounded-sm text-xs text-text-primary underline underline-offset-2 hover:text-accent-collaboration focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
+
+function KindBadge({ selector, unchecked }: { selector: string; unchecked?: boolean }) {
+  if (classify(selector) === "ref") {
+    return (
+      <span
+        data-kind-badge="ref"
+        aria-label="Content only: snapshot reference, size cannot be checked"
+        className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-dashed border-text-muted bg-surface px-1.5 py-0.5 font-code text-xs font-medium text-text-muted"
+      >
+        <span aria-hidden="true">◌</span>Content only · @ref
+      </span>
+    );
+  }
+  return (
+    <span
+      data-kind-badge="css"
+      aria-label={"Measurable: CSS selector, size can be checked" + (unchecked ? " (not checked: browser unreachable)" : "")}
+      className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-accent-collaboration bg-teal-soft px-1.5 py-0.5 font-code text-xs font-semibold text-text-primary"
+    >
+      <span aria-hidden="true" className="text-accent-collaboration">▣</span>Measurable · CSS
+      {unchecked && <span className="font-normal text-text-muted"> (not checked: browser unreachable)</span>}
+    </span>
+  );
+}
+
+function ErrorBox({ view, children }: { view: ErrorView; children?: React.ReactNode }) {
+  return (
+    <div data-error-state={view.state} className="rounded-lg border border-orange px-3 py-2.5 text-sm">
+      <div className="font-semibold text-orange">{view.title}</div>
+      {view.body ? (
+        // S8d-full order: title, body, next step, then the verbatim detail line.
+        <>
+          <div className="mt-1 text-sm text-text-primary">{view.body}</div>
+          {view.hint && <div className="mt-1 text-sm text-text-primary">{view.hint}</div>}
+          {view.detail && <div className="mt-1 break-words font-code text-xs text-text-muted">{view.detail}</div>}
+        </>
+      ) : (
+        <>
+          {view.detail && <div className="mt-1 break-words font-code text-xs text-text-muted">{view.detail}</div>}
+          {view.hint && <div className="mt-1 text-xs text-text-primary">{view.hint}</div>}
+        </>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** V4: the page moved since the capture; picking stays off until Rescan. */
+function StaleBanner({ className = "", onRescan }: { className?: string; onRescan: () => void }) {
+  return (
+    <div data-state="V4" className={"flex items-center gap-2 rounded-lg border border-orange bg-surface px-2.5 py-2 text-sm text-text-primary " + className}>
+      <b aria-hidden="true" className="text-orange">⚠</b>
+      <span>The page changed since this capture (scrolled or re-rendered).</span>
+      <button type="button" className={BTN + " ml-auto min-h-8"} onClick={onRescan}>
+        Rescan
+      </button>
+    </div>
+  );
+}
+
+type Scan =
+  | { status: "scanning" }
+  | { status: "ready"; data: PickCapture }
+  | { status: "error"; view: ErrorView };
+
+interface Hover {
+  path: Rect[];
+  cur: number;
+  point: { x: number; y: number };
+}
+interface Picked {
+  result: PickResult;
+  path: Rect[];
+  /** The clicked doc point (null for Parent/Child steps and list picks). */
+  point: { x: number; y: number } | null;
+  /** List picks (verify-only, §3c): the card's "Not verified (…)" caption, or null when verified. */
+  listCaption?: string | null;
+}
+type CaptureKind = "element" | "page" | "full";
+type ListOption = Extract<ListItem, { kind: "option" }>;
+
+// ---- Element list (spec v3.5.2 §3c): virtualised single-select listbox -------
+const ROW_H = 44; // ≥44px touch targets
+const SECTION_H = 32;
+const OVERSCAN = 6;
+/** Rows before the first layout (and in DOMs with no layout): about one screenful. */
+const FALLBACK_LIST_H = 600;
+const optionId = (i: number) => `selector-picker-opt-${i}`;
+
+function ElementList({
+  model,
+  listRef,
+  pickedI,
+  selectors,
+  disabled,
+  onPick,
+  onNeedSelectors,
+  onPreviewChange,
+  resetKey,
+}: {
+  model: ListModel;
+  listRef: React.RefObject<HTMLDivElement | null>;
+  pickedI: number | null;
+  selectors: ReadonlyMap<number, string>;
+  /** V4: picks are off until Rescan; moving through the rows still works. */
+  disabled: boolean;
+  onPick: (item: ListOption) => void;
+  onNeedSelectors: (is: number[]) => void;
+  /** §3d: the row the preview pane shows (hovered row wins), or null before the user reaches the list. */
+  onPreviewChange: (i: number | null) => void;
+  /** §3e Clear: each change moves the active row to the first row, scrolls to the top and drops the preview. */
+  resetKey: number;
+}) {
+  const { items, options } = model;
+  const tops = useMemo(() => {
+    const out: number[] = [];
+    let y = 0;
+    for (const it of items) {
+      out.push(y);
+      y += it.kind === "section" ? SECTION_H : ROW_H;
+    }
+    out.push(y);
+    return out;
+  }, [items]);
+  const itemIndexOf = useMemo(() => {
+    const m = new Map<number, number>();
+    items.forEach((it, k) => {
+      if (it.kind === "option") m.set(it.i, k);
+    });
+    return m;
+  }, [items]);
+  const optionIndexOf = useMemo(() => new Map(options.map((o, k) => [o.i, k])), [options]);
+  const [active, setActive] = useState(() => (pickedI !== null && optionIndexOf.has(pickedI) ? optionIndexOf.get(pickedI)! : 0));
+  const [win, setWin] = useState({ top: 0, height: 0 });
+  const typed = useRef({ text: "", at: 0 });
+  const [engaged, setEngaged] = useState(false);
+  const [hoverI, setHoverI] = useState<number | null>(null);
+  // Clear focuses the listbox right after resetting it; that focus must not bring the preview back.
+  const skipFocusEngage = useRef(false);
+  const firstReset = useRef(true);
+  useEffect(() => {
+    if (firstReset.current) {
+      firstReset.current = false;
+      return;
+    }
+    setActive(0);
+    setEngaged(false);
+    setHoverI(null);
+    skipFocusEngage.current = true;
+    const el = listRef.current;
+    if (el) el.scrollTop = 0;
+    setWin((w) => ({ ...w, top: 0 }));
+  }, [resetKey]);
+
+  const activeOpt = options[Math.min(active, options.length - 1)] ?? null;
+  const previewI = hoverI ?? (engaged && activeOpt ? activeOpt.i : null);
+  useEffect(() => onPreviewChange(previewI), [previewI]);
+
+  const reveal = (optIndex: number) => {
+    const el = listRef.current;
+    const opt = options[optIndex];
+    if (!el || !opt) return;
+    const k = itemIndexOf.get(opt.i)!;
+    // Keep a section header visible above its first row.
+    const prev = items[k - 1];
+    const top = prev?.kind === "section" ? tops[k - 1]! : tops[k]!;
+    const bottom = tops[k + 1]!;
+    const h = el.clientHeight || FALLBACK_LIST_H;
+    const next = top < el.scrollTop ? top : bottom > el.scrollTop + h ? bottom - h : el.scrollTop;
+    if (next !== el.scrollTop) {
+      el.scrollTop = next;
+      setWin({ top: next, height: el.clientHeight });
+    }
+  };
+  const moveTo = (optIndex: number) => {
+    if (!options.length) return;
+    const k = Math.max(0, Math.min(options.length - 1, optIndex));
+    setActive(k);
+    reveal(k);
+  };
+
+  // A new pick (here, on the screenshot, or Parent/Child) becomes the active row.
+  useEffect(() => {
+    if (pickedI === null) return;
+    const k = optionIndexOf.get(pickedI);
+    if (k !== undefined) {
+      moveTo(k);
+      setEngaged(true);
+    }
+  }, [pickedI, optionIndexOf]);
+  // New rows (rescan, Show all): keep the index in range.
+  useEffect(() => {
+    if (active >= options.length) setActive(Math.max(0, options.length - 1));
+  }, [options.length]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const sync = () => setWin({ top: el.scrollTop, height: el.clientHeight });
+    sync();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, []);
+
+  // The rendered window (+ overscan) and the active row, always rendered for aria-activedescendant.
+  const height = win.height || FALLBACK_LIST_H;
+  let first = 0;
+  while (first < items.length && tops[first + 1]! <= win.top) first++;
+  let last = first;
+  while (last < items.length && tops[last]! < win.top + height) last++;
+  const from = Math.max(0, first - OVERSCAN);
+  const to = Math.min(items.length, last + OVERSCAN);
+  const shown: number[] = [];
+  for (let k = from; k < to; k++) shown.push(k);
+  const activeK = activeOpt ? itemIndexOf.get(activeOpt.i) : undefined;
+  if (activeK !== undefined && (activeK < from || activeK >= to)) {
+    shown.push(activeK);
+    shown.sort((a, b) => a - b);
+  }
+
+  // Q-b: one batch selector request for the visible rows (no verify), after scrolling settles.
+  const visibleKey = shown.join(",");
+  useEffect(() => {
+    const is = shown.map((k) => items[k]!).filter((it): it is ListOption => it.kind === "option" && !selectors.has(it.i)).map((it) => it.i);
+    if (!is.length) return;
+    const t = setTimeout(() => onNeedSelectors(is), 120);
+    return () => clearTimeout(t);
+  }, [visibleKey, items]);
+
+  // Segments: contiguous rendered items of one section; a full-capture section is an ARIA group.
+  const segments: { section: ListItem["section"] | null; ks: number[] }[] = [];
+  for (const k of shown) {
+    const it = items[k]!;
+    const section = it.section ?? null;
+    const seg = segments[segments.length - 1];
+    const prevK = seg?.ks[seg.ks.length - 1];
+    if (seg && prevK === k - 1 && seg.section === section) seg.ks.push(k);
+    else segments.push({ section, ks: [k] });
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const page = Math.max(1, Math.floor((listRef.current?.clientHeight || FALLBACK_LIST_H) / ROW_H) - 1);
+    const keys: Record<string, () => void> = {
+      ArrowDown: () => moveTo(active + 1),
+      ArrowUp: () => moveTo(active - 1),
+      Home: () => moveTo(0),
+      End: () => moveTo(options.length - 1),
+      PageDown: () => moveTo(active + page),
+      PageUp: () => moveTo(active - page),
+      Enter: () => {
+        if (activeOpt && !disabled) onPick(activeOpt);
+      },
+    };
+    const act = keys[e.key];
+    if (act) {
+      e.preventDefault();
+      act();
+      return;
+    }
+    if (e.key.length === 1 && e.key !== " ") {
+      // APG type-ahead on the name; the buffer clears after half a second.
+      const now = Date.now();
+      typed.current = { text: (now - typed.current.at < 500 ? typed.current.text : "") + e.key, at: now };
+      e.preventDefault();
+      moveTo(typeAhead(options, active, typed.current.text));
+    }
+  };
+
+  return (
+    <div
+      ref={listRef}
+      role="listbox"
+      tabIndex={0}
+      aria-label="Elements on the page"
+      aria-activedescendant={activeOpt ? optionId(activeOpt.i) : undefined}
+      aria-describedby="selector-picker-hint"
+      data-picker-list=""
+      onKeyDown={(e) => {
+        setEngaged(true);
+        onKeyDown(e);
+      }}
+      onFocus={() => {
+        if (skipFocusEngage.current) skipFocusEngage.current = false;
+        else setEngaged(true);
+      }}
+      onMouseLeave={() => setHoverI(null)}
+      onScroll={(e) => setWin({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
+      className={
+        "group/list relative min-h-0 flex-auto overflow-auto overscroll-contain rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+        (disabled ? "opacity-60" : "")
+      }
+    >
+      <div className="relative" style={{ height: tops[items.length] }}>
+        {segments.map((seg) => (
+          <div
+            key={seg.ks[0]}
+            role={seg.section ? "group" : "none"}
+            aria-label={seg.section ? SECTION_LABEL[seg.section] : undefined}
+            className="absolute inset-x-0"
+            style={{ top: tops[seg.ks[0]!] }}
+          >
+            {seg.ks.map((k) => {
+              const it = items[k]!;
+              if (it.kind === "section") {
+                return (
+                  <div key={`s-${it.section}`} aria-hidden="true" data-list-section={it.section} className="flex h-8 items-center border-t border-border bg-shell/50 px-3 font-code text-[11px] font-semibold text-text-muted">
+                    {it.label}
+                  </div>
+                );
+              }
+              const sel = selectors.get(it.i);
+              const isPicked = it.i === pickedI;
+              const isActive = it === activeOpt;
+              return (
+                <div
+                  key={it.i}
+                  id={optionId(it.i)}
+                  role="option"
+                  aria-selected={isPicked}
+                  aria-setsize={options.length}
+                  aria-posinset={optionIndexOf.get(it.i)! + 1}
+                  aria-label={optionName(it)}
+                  aria-disabled={disabled || undefined}
+                  data-list-row={it.i}
+                  data-active={isActive || undefined}
+                  onMouseEnter={() => setHoverI(it.i)}
+                  onClick={() => {
+                    moveTo(optionIndexOf.get(it.i)!);
+                    if (!disabled) onPick(it);
+                  }}
+                  className={
+                    "grid h-11 cursor-pointer grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,auto)] items-center gap-2 border-t border-border px-3 font-code text-xs " +
+                    (it.group ? "bg-shell font-semibold " : "") +
+                    (isPicked ? "bg-teal-soft shadow-[inset_3px_0_0_var(--color-accent-collaboration)] " : "") +
+                    (isActive ? "group-focus-visible/list:outline-2 group-focus-visible/list:-outline-offset-2 group-focus-visible/list:outline-accent-collaboration " : "") +
+                    (disabled ? "cursor-not-allowed" : "hover:bg-border/20")
+                  }
+                >
+                  <span className={"truncate text-text-muted " + (it.indent ? "pl-3" : "")}>{roleLabel(it.node)}</span>
+                  <span className={"truncate " + (it.name === NO_NAME ? "text-text-muted" : "text-text-primary")}>
+                    {it.name}
+                    {isPicked && <span aria-hidden="true" className="ml-1 text-accent-collaboration">✓</span>}
+                  </span>
+                  <span className="truncate text-right text-text-muted" data-list-right="">
+                    {sel ?? tagLabel(it.node[6], { w: it.node[3], h: it.node[4] })}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * §3d preview pane: a decorative crop of the SAME capture <img> for one row
+ * (CSS transform in an overflow-hidden box: no canvas, no per-row bitmaps).
+ * aria-hidden, never focusable, no live region: the option name stays the semantics.
+ */
+function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMeta; url: string; node: PickNode | null; sheet: boolean; dimmed: boolean }) {
+  const pane = sheet ? PREVIEW_BOX.sheet : PREVIEW_BOX.dialog;
+  const [loaded, setLoaded] = useState<{ url: string; ok: boolean } | null>(null);
+  const image = captureImageSize(capture);
+  const crop = node ? previewCrop({ x: node[1], y: node[2], w: node[3], h: node[4] }, capture, image, pane) : null;
+  const ready = loaded?.url === url && loaded.ok;
+  const strip = capture.mode === "full" && node && crop?.kind === "crop" ? locationStrip({ y: node[2], h: node[4] }, capture) : null;
+  const state = !node ? "none" : crop!.kind === "crop" ? (ready ? "crop" : "loading") : crop!.kind;
+  const text = state === "none" ? PREVIEW_TEXT.none : state === "nosize" ? PREVIEW_TEXT.nosize : state === "outside" ? PREVIEW_TEXT.outside : null;
+  return (
+    <div
+      aria-hidden="true"
+      data-list-preview=""
+      data-preview-state={state}
+      className={
+        "relative shrink-0 overflow-hidden rounded-lg border border-border bg-shell " +
+        (sheet ? "sticky top-0 z-[1] flex h-[120px] w-full items-center justify-center p-1" : "sticky top-0 flex h-[176px] w-[264px] items-center justify-center self-start px-1 py-2") +
+        (dimmed ? " opacity-60" : "")
+      }
+    >
+      <div className="relative overflow-hidden" style={{ width: pane.w, height: pane.h }}>
+        {/* Always mounted while a crop is possible, so the decoded capture is reused and onLoad fires once. */}
+        {crop?.kind === "crop" && (
+          <img
+            src={url}
+            alt=""
+            draggable={false}
+            onLoad={() => setLoaded({ url, ok: true })}
+            onError={() => setLoaded({ url, ok: false })}
+            data-preview-img=""
+            className={"pointer-events-none absolute left-0 top-0 max-w-none origin-top-left " + (ready ? "" : "invisible")}
+            style={{ width: image.w, height: image.h, transform: `translate(${crop.tx}px, ${crop.ty}px) scale(${crop.scale})` }}
+          />
+        )}
+        {state === "crop" && crop?.kind === "crop" && (
+          <div
+            data-preview-box=""
+            data-preview-clipped={(["top", "right", "bottom", "left"] as const).filter((side) => crop.clipped[side]).join(",") || undefined}
+            className="pointer-events-none absolute rounded-sm border-2 border-accent-collaboration shadow-[0_0_0_3px_var(--color-surface),0_0_0_9999px_rgb(0_0_0/0.25)]"
+            style={{
+              left: crop.box.left,
+              top: crop.box.top,
+              width: crop.box.width,
+              height: crop.box.height,
+              borderStyle: (["top", "right", "bottom", "left"] as const).map((side) => (crop.clipped[side] ? "dashed" : "solid")).join(" "),
+            }}
+          />
+        )}
+        {state === "loading" && <div data-preview-skeleton="" className="absolute inset-0 bg-shell motion-safe:animate-pulse" />}
+        {text && <div className="absolute inset-0 flex items-center justify-center px-3 text-center text-xs text-text-muted">{text}</div>}
+      </div>
+      {strip && ready && (
+        <div data-preview-strip="" className="absolute bottom-1 right-1 top-1 w-5 overflow-hidden rounded-sm border border-border bg-surface">
+          <img src={url} alt="" draggable={false} className="pointer-events-none absolute inset-y-0 left-1/2 h-full w-auto max-w-none -translate-x-1/2" />
+          <div data-preview-strip-viewport="" className="absolute inset-x-0 border border-text-muted" style={{ top: `${strip.viewport.top}%`, height: `${strip.viewport.height}%` }} />
+          <div data-preview-strip-tick="" className="absolute inset-x-0 h-0.5 -translate-y-1/2 bg-accent-collaboration" style={{ top: `${strip.tick}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function SelectorPicker({
+  onClose,
+  onAppend,
+}: {
+  /** Esc / ✕ / backdrop: close without appending (focus returns to 🎯). */
+  onClose: () => void;
+  /**
+   * Add to message: append this exact text to the chat input, then close.
+   * `notice` replaces the default confirmation (the dialog's own live region is gone by then).
+   */
+  onAppend: (text: string, what: "selector" | "image", notice?: string) => void;
+}) {
+  const desktop = useMediaQuery("(min-width: 1024px)");
+  const [scan, setScan] = useState<Scan>({ status: "scanning" });
+  const [stale, setStale] = useState(false);
+  const [browserDown, setBrowserDown] = useState(false);
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [pickBusy, setPickBusy] = useState(false);
+  const [pickMiss, setPickMiss] = useState<string | null>(null);
+  const [pickError, setPickError] = useState<ErrorView | null>(null);
+  const [field, setField] = useState("");
+  const [count, setCount] = useState<{ selector: string; n: number } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [attachContext, setAttachContext] = useState(readAttach);
+  const [attaching, setAttaching] = useState(false);
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState<CaptureKind | null>(null);
+  const [result, setResult] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string } | null>(null);
+  const [captureError, setCaptureError] = useState<ErrorView | null>(null);
+  const [aim, setAim] = useState<{ x: number; y: number } | null>(null);
+  const [view, setView] = useState({ w: 0, h: 0, nw: 0, nh: 0 });
+  const [live, setLive] = useState("");
+  const [alert, setAlert] = useState("");
+  const [recent] = useState(readRecent);
+  // Preview zoom (1 = fit to width) and pan state (OQ-11 interim, client-side only).
+  const [zoom, setZoom] = useState(1);
+  const [panning, setPanning] = useState(false);
+  const zoomRef = useRef(1);
+  const pendingScroll = useRef<{ x: number; y: number } | null>(null);
+  const scanModeRef = useRef<"page" | "full">("page");
+  const drag = useRef<{ id: number; x: number; y: number; sl: number; st: number; panning: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const touches = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; zoom: number; mid: { x: number; y: number }; scroll: { x: number; y: number } } | null>(null);
+  // Element list (§3c).
+  const [tab, setTab] = useState<"page" | "list">("page");
+  const [showAll, setShowAll] = useState(false);
+  const [selectors, setSelectors] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const rankPending = useRef(new Set<number>());
+  const listAnnounced = useRef("");
+  const focusListNext = useRef(false);
+  const revealPick = useRef(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  // §3e: the dashed outline under the pointer while a pick is locked, and the Clear counter.
+  const [ghost, setGhost] = useState<Rect | null>(null);
+  const [clearSeq, setClearSeq] = useState(0);
+  // §3d: the previewed row, coalesced to one update per animation frame.
+  const [previewI, setPreviewI] = useState<number | null>(null);
+  const previewNext = useRef<number | null>(null);
+  const previewFrame = useRef<number | null>(null);
+  const queuePreview = (i: number | null) => {
+    previewNext.current = i;
+    if (previewFrame.current !== null) return;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (f: FrameRequestCallback) => setTimeout(() => f(0), 16) as unknown as number;
+    previewFrame.current = raf(() => {
+      if (previewFrame.current === -1) return;
+      previewFrame.current = null;
+      setPreviewI(previewNext.current);
+    });
+  };
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const regionRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const tagRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stickyRef = useRef<HTMLDivElement>(null);
+  const scanSeq = useRef(0);
+  const pickSeq = useRef(0);
+  // Bumped by every start-over (Rescan, Clear, field edit, close): a count check or
+  // capture still in flight from before must not append or show its result (P3).
+  const resetSeq = useRef(0);
+  // OQ-21: the context append in flight (compose + upload); every start-over aborts it, so no orphan upload.
+  const appendAbort = useRef<{ controller: AbortController; id: string } | null>(null);
+  const mounted = useRef(true);
+  const resetFlight = () => {
+    resetSeq.current++;
+    appendAbort.current?.controller.abort();
+  };
+  const hoverRef = useRef<Hover | null>(null);
+  hoverRef.current = hover;
+  const pointerType = useRef<string>("mouse");
+  const touch = useRef<{ id: number; sx: number; sy: number; x: number; y: number; holding: boolean; moved: boolean; panning: boolean; sl: number; st: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const ready = scan.status === "ready" ? scan.data : null;
+  const nodes = ready?.nodes ?? [];
+  const capture = ready?.capture ?? null;
+  const nodeByI = useMemo(() => new Map(nodes.map((n) => [n[0], n])), [nodes]);
+  const listModel = useMemo(() => (ready ? buildList(ready.nodes, ready.capture, showAll) : null), [ready, showAll]);
+
+  // ---- live regions (flow §5) ------------------------------------------------
+  const announce = (text: string) => {
+    setLive("");
+    setTimeout(() => setLive(text), 30);
+  };
+  const shout = (text: string) => {
+    setAlert("");
+    setTimeout(() => setAlert(text), 30);
+  };
+
+  // ---- V1: fresh page capture + dump on every open (P4) ----------------------
+  const rescan = async (mode: "page" | "full" = scanModeRef.current) => {
+    scanModeRef.current = mode;
+    resetFlight();
+    const seq = ++scanSeq.current;
+    setScan({ status: "scanning" });
+    setStale(false);
+    setHover(null);
+    setPickMiss(null);
+    setPickError(null);
+    setResult(null);
+    setCaptureError(null);
+    // A locked pick survives a Rescan as text only: the dump indexes are new.
+    setPicked(null);
+    setSelectors(new Map());
+    rankPending.current = new Set();
+    listAnnounced.current = "";
+    announce("Capturing the page…");
+    const r = await post<PickCapture>("/my/api/see/pick-capture", { mode });
+    if (seq !== scanSeq.current) return;
+    if (!r.success) {
+      const v = errorView(r.code, r.error, undefined, mode);
+      setScan({ status: "error", view: v });
+      if (v.state === "S8a") setBrowserDown(true);
+      shout(v.title);
+      // S8a: the type-and-append fallback starts in the Selector field (P2).
+      setTimeout(() => fieldRef.current?.focus(), 0);
+      return;
+    }
+    setBrowserDown(false);
+    setScan({ status: "ready", data: r.data });
+    // Every capture starts at fit-to-width, scrolled to the top.
+    zoomRef.current = 1;
+    setZoom(1);
+    pendingScroll.current = { x: 0, y: 0 };
+    const isOld = isStale(r.data.capture, r.data.scrollAfter);
+    setStale(isOld);
+    announce(isOld ? "Page changed. Rescan to pick." : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
+  };
+
+  // ---- modal mechanics: focus in, trap, Esc, scroll lock ---------------------
+  useEffect(() => {
+    void rescan();
+    const body = document.body;
+    const prevOverflow = body.style.overflow;
+    body.style.overflow = "hidden";
+    const focusTimer = window.setTimeout(() => regionRef.current?.focus(), 0);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (event.isComposing) return;
+        // P3: Esc always closes, even with a locked pick. No two-stage Esc.
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !dialog.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      scanSeq.current++;
+      pickSeq.current++;
+      mounted.current = false;
+      resetFlight();
+      window.clearTimeout(focusTimer);
+      if (touch.current) clearTimeout(touch.current.timer);
+      if (previewFrame.current !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(previewFrame.current);
+      previewFrame.current = -1; // a frame already queued must not set state after unmount
+      document.removeEventListener("keydown", onKeyDown);
+      body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  // Element list live region, once per load (capture × Show all): "N elements listed." or the cap notice.
+  useEffect(() => {
+    if (tab !== "list" || !listModel || !capture) return;
+    const key = `${capture.capturedAt}|${capture.mode}|${showAll}`;
+    if (listAnnounced.current === key) return;
+    listAnnounced.current = key;
+    announce(listModel.options.length ? listAnnouncement(listModel, showAll) : listEmptyText(capture.mode));
+  }, [tab, listModel]);
+  // Switching to the tab moves focus to the listbox (§3c).
+  useEffect(() => {
+    if (tab !== "list" || !focusListNext.current) return;
+    focusListNext.current = false;
+    listRef.current?.focus();
+  });
+
+  // ---- coordinates -----------------------------------------------------------
+  const natural = () => {
+    const img = imgRef.current;
+    const fallback = capture ? captureImageSize(capture) : { w: 0, h: 0 };
+    return { w: img?.naturalWidth || fallback.w, h: img?.naturalHeight || fallback.h };
+  };
+  /** The preview's current view; scroll prefers a zoom step not yet applied to the DOM. */
+  const previewView = (): PreviewView | null => {
+    const region = regionRef.current;
+    const n = natural();
+    if (!region || !n.w || !region.clientWidth) return null;
+    const pending = pendingScroll.current;
+    return { fit: region.clientWidth / n.w, zoom: zoomRef.current, scrollX: pending?.x ?? region.scrollLeft, scrollY: pending?.y ?? region.scrollTop };
+  };
+  const measure = () => {
+    const v = previewView();
+    if (!v) return;
+    const n = natural();
+    const s = viewScale(v);
+    const w = n.w * s;
+    const h = n.h * s;
+    setView((p) => (p.w === w && p.h === h && p.nw === n.w && p.nh === n.h ? p : { w, h, nw: n.w, nh: n.h }));
+  };
+  useEffect(() => {
+    if (!ready) return;
+    measure();
+    window.addEventListener("resize", measure);
+    // A scrollbar appearing changes the container width, so watch the box too.
+    const ro = typeof ResizeObserver === "function" && regionRef.current ? new ResizeObserver(() => measure()) : null;
+    if (ro && regionRef.current) ro.observe(regionRef.current);
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [ready]);
+
+  /** Client point -> container point (CSS px from the scroll container's content origin). */
+  const viewPoint = (clientX: number, clientY: number) => {
+    const region = regionRef.current;
+    if (!region) return null;
+    const r = region.getBoundingClientRect();
+    return { vx: clientX - r.left - region.clientLeft, vy: clientY - r.top - region.clientTop };
+  };
+  /** Client point -> document CSS px (zoom and scroll removed first), or null off the screenshot. */
+  const toDoc = (clientX: number, clientY: number) => {
+    if (!capture) return null;
+    const v = previewView();
+    const p = viewPoint(clientX, clientY);
+    if (!v || !p) return null;
+    measure();
+    return viewToDoc(p.vx, p.vy, v, capture, natural());
+  };
+
+  // ---- zoom / pan (client-side transforms only; pick stays doc CSS px) ------------
+  const zoomTo = (next: number, anchor?: { vx: number; vy: number } | null) => {
+    const region = regionRef.current;
+    const v = previewView();
+    if (!region || !v) return;
+    const a = anchor && Number.isFinite(anchor.vx) && Number.isFinite(anchor.vy) ? anchor : { vx: region.clientWidth / 2, vy: region.clientHeight / 2 };
+    const nv = zoomAt(v, next, a.vx, a.vy);
+    if (nv.zoom === v.zoom) return;
+    pendingScroll.current = { x: nv.scrollX, y: nv.scrollY };
+    zoomRef.current = nv.zoom;
+    setZoom(nv.zoom);
+  };
+  // Apply the anchored scroll after the zoomed image has its new size.
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    const pending = pendingScroll.current;
+    if (!region || !pending) return;
+    region.scrollLeft = pending.x;
+    region.scrollTop = pending.y;
+    pendingScroll.current = null;
+    measure();
+  }, [zoom, ready]);
+  const overflows = () => {
+    const region = regionRef.current;
+    return !!region && (region.scrollWidth > region.clientWidth + 1 || region.scrollHeight > region.clientHeight + 1);
+  };
+  const scrollRegionTo = (x: number, y: number) => {
+    const region = regionRef.current;
+    if (!region) return;
+    region.scrollLeft = Math.max(0, x);
+    region.scrollTop = Math.max(0, y);
+  };
+
+  const canPoint = !!ready && !stale;
+
+  // ---- V2 hover / refine -----------------------------------------------------
+  const aimAt = (d: { x: number; y: number } | null): Hover | null => {
+    if (!d || !canPoint) return hoverRef.current;
+    const path = chainAt(nodes, d.x, d.y);
+    const next = path.length ? { path, cur: path[path.length - 1]!.i, point: d } : null;
+    hoverRef.current = next;
+    setHover(next);
+    return next;
+  };
+
+  // ---- V3 pick -----------------------------------------------------------------
+  const doPick = async (i: number | null, point: { x: number; y: number } | null, path: Rect[]) => {
+    const seq = ++pickSeq.current;
+    setPickBusy(true);
+    setPickMiss(null);
+    setPickError(null);
+    setResult(null);
+    setCaptureError(null);
+    const body = i === null ? point : point ? { i, ...point } : { i };
+    const r = await post<PickResult>("/my/api/see/pick", body);
+    if (seq !== pickSeq.current) return;
+    setPickBusy(false);
+    if (!r.success) {
+      if (r.code === "miss") {
+        // V5: no dumped element here (iframe / canvas / shadow DOM).
+        setPicked(null);
+        setPickMiss(PICK_MISS_TEXT);
+        shout(PICK_MISS_TEXT);
+        return;
+      }
+      const v = errorView(r.code, r.error);
+      if (v.state === "S8a") setBrowserDown(true);
+      setPickError(v);
+      shout(v.title);
+      return;
+    }
+    const res = r.data;
+    const nextPath = path.some((n) => n.i === res.i) ? path : ancestry(nodes, res.i);
+    setPicked({ result: res, path: nextPath, point });
+    setHover(null);
+    setField(res.selector);
+    setFieldError(null);
+    announce(pickedAnnouncement(res.selector, res.matchCount, pickUnverified(res, point, capture)) + (res.adjusted ? " Adjusted to the element actually on top." : ""));
+    // R1: the element moved since the dump -> V4; the pick itself survives (P5).
+    const dumped = nodes.find((n) => n[0] === res.i);
+    if (dumped && rectMoved(rectOf(dumped), res.rect)) {
+      setStale(true);
+      announce("Page changed. Rescan to pick.");
+    }
+  };
+
+  const pickHover = (h: Hover | null, point: { x: number; y: number } | null) => {
+    if (!canPoint) return;
+    if (h) void doPick(h.cur, point ?? h.point, h.path);
+    else if (point) void doPick(null, point, []);
+  };
+
+  const stepPick = (dir: "parent" | "child") => {
+    if (picked) {
+      if (stale || pickBusy) return;
+      const next = step(picked.path, picked.result.i, dir);
+      // Parent/Child steps send only i: never verified, never V3a.
+      if (next && next.i !== picked.result.i) void doPick(next.i, null, picked.path);
+      return;
+    }
+    const h = hoverRef.current;
+    if (!h || !canPoint) return;
+    const next = step(h.path, h.cur, dir);
+    if (next && next.i !== h.cur) {
+      const moved = { ...h, cur: next.i };
+      hoverRef.current = moved;
+      setHover(moved);
+      announce(`${dir === "parent" ? "Parent" : "Child"}: ${tagLabel(next.tag, next)}`);
+    }
+  };
+
+  // ---- Element list picks (§3c): verify-only, never adjusted, never scrolls the page ----
+  const pickFromList = async (item: ListOption) => {
+    if (!capture || stale) return;
+    const req = listPickRequest(item.node, capture);
+    const seq = ++pickSeq.current;
+    setPickBusy(true);
+    setPickMiss(null);
+    setPickError(null);
+    setResult(null);
+    setCaptureError(null);
+    const r = await post<PickResult>("/my/api/see/pick", req);
+    if (seq !== pickSeq.current) return;
+    setPickBusy(false);
+    if (!r.success) {
+      if (r.code === "miss") {
+        // The row's index is gone: the DOM changed since the capture (V4).
+        setStale(true);
+        announce("Page changed. Rescan to pick.");
+        return;
+      }
+      const v = errorView(r.code, r.error);
+      if (v.state === "S8a") setBrowserDown(true);
+      setPickError(v);
+      shout(v.title);
+      return;
+    }
+    const res = r.data;
+    setPicked({ result: res, path: ancestry(nodes, res.i), point: null, listCaption: listPickCaption(res.verified, req.x !== undefined) });
+    setHover(null);
+    hoverRef.current = null;
+    setField(res.selector);
+    setFieldError(null);
+    setSelectors((m) => new Map(m).set(res.i, res.selector));
+    announce(pickedAnnouncement(res.selector, res.matchCount, !res.verified));
+    if (rectMoved(rectOf(item.node), res.rect)) {
+      setStale(true);
+      announce("Page changed. Rescan to pick.");
+    }
+  };
+
+  /** Q-b: selectors for the visible rows in one batch request (no verify); rows keep tag · W×H until then. */
+  const requestSelectors = async (is: number[]) => {
+    const want = is.filter((i) => !rankPending.current.has(i)).slice(0, 200);
+    if (!want.length) return;
+    want.forEach((i) => rankPending.current.add(i));
+    const seq = scanSeq.current;
+    const r = await post<{ rows: RankRow[] }>("/my/api/see/rank", { is: want });
+    if (seq !== scanSeq.current) return;
+    if (!r.success) {
+      // Free the rows so the next scroll asks again instead of leaving them unranked until Rescan.
+      want.forEach((i) => rankPending.current.delete(i));
+      return;
+    }
+    setSelectors((m) => {
+      const next = new Map(m);
+      for (const row of r.data.rows) if (!("miss" in row)) next.set(row.i, row.selector);
+      return next;
+    });
+  };
+
+  const switchTab = (next: "page" | "list", focusList = false) => {
+    setTab(next);
+    if (next === "list" && focusList) focusListNext.current = true;
+    if (next === "page") revealPick.current = !!picked;
+  };
+
+  /**
+   * §3e Clear: reset everything made since the capture (pick + chain, field,
+   * cautions, pick/capture errors, capture result, list selection, preview);
+   * keep the capture, V4, zoom/scroll, tab, Show all and Recent.
+   */
+  const clearAll = () => {
+    pickSeq.current++;
+    resetFlight();
+    setPickBusy(false);
+    setPicked(null);
+    hoverRef.current = null;
+    setHover(null);
+    setGhost(null);
+    setField("");
+    setFieldError(null);
+    setCount(null);
+    setPickMiss(null);
+    setPickError(null);
+    setResult(null);
+    setCaptureError(null);
+    previewNext.current = null;
+    setPreviewI(null);
+    setClearSeq((n) => n + 1);
+    announce("Cleared. Pick an element or type a selector.");
+  };
+  // After the reset has rendered (and the list has reset itself), focus the current tab's pick surface.
+  useEffect(() => {
+    if (clearSeq) (tab === "list" ? listRef.current : regionRef.current)?.focus();
+  }, [clearSeq]);
+
+  // Wheel matrix (non-passive so it can stop the browser's own zoom/scroll):
+  // Alt+wheel = ancestry refine, checked first; Ctrl/⌘+wheel (trackpad pinch
+  // arrives as ctrl+wheel) = zoom around the cursor; plain/Shift+wheel = the
+  // browser scrolls this container, and overscroll-behavior stops chaining.
+  useEffect(() => {
+    const region = regionRef.current;
+    if (!region) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.altKey) {
+        e.preventDefault();
+        stepPick(e.deltaY < 0 ? "parent" : "child");
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (ready) zoomTo(zoomRef.current * wheelZoomFactor(e.deltaY), viewPoint(e.clientX, e.clientY));
+      }
+    };
+    region.addEventListener("wheel", onWheel, { passive: false });
+    return () => region.removeEventListener("wheel", onWheel);
+  });
+
+  // ---- pointer: mouse + touch press-and-hold (A1/A2) ---------------------------
+  const cancelTouch = () => {
+    if (touch.current) clearTimeout(touch.current.timer);
+    touch.current = null;
+    setAim(null);
+  };
+  const isTouch = (e: React.PointerEvent) => e.pointerType === "touch" || e.pointerType === "pen";
+  const twoFinger = () => {
+    const [a, b] = Array.from(touches.current.values());
+    if (!a || !b) return null;
+    const mid = viewPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+    return mid ? { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: mid.vx, y: mid.vy } } : null;
+  };
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerType.current = e.pointerType || "mouse";
+    if (!ready) return;
+    const region = e.currentTarget;
+    if (!isTouch(e)) {
+      // Drag-to-pan whenever the image overflows its viewport (even at 1x).
+      if (e.button === 0 && overflows()) {
+        drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, sl: region.scrollLeft, st: region.scrollTop, panning: false };
+        try {
+          region.setPointerCapture(e.pointerId);
+        } catch {
+          // synthetic pointers have no capture
+        }
+      }
+      return;
+    }
+    try {
+      region.setPointerCapture(e.pointerId);
+    } catch {
+      // synthetic pointers have no capture
+    }
+    touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.current.size === 2) {
+      // Second finger: pinch-zoom this image (never a pick).
+      cancelTouch();
+      const f = twoFinger();
+      if (f && f.dist > 0) pinch.current = { dist: f.dist, zoom: zoomRef.current, mid: f.mid, scroll: { x: region.scrollLeft, y: region.scrollTop } };
+      return;
+    }
+    if (touches.current.size > 2) return;
+    cancelTouch();
+    const t = { id: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, holding: false, moved: false, panning: false, sl: region.scrollLeft, st: region.scrollTop, timer: 0 as unknown as ReturnType<typeof setTimeout> };
+    if (canPoint) {
+      t.timer = setTimeout(() => {
+        if (touch.current !== t || t.panning) return;
+        t.holding = true;
+        setPicked(null);
+        setAim({ x: t.x, y: t.y });
+        aimAt(toDoc(t.x, t.y - AIM_OFFSET));
+      }, HOLD_MS);
+    }
+    touch.current = t;
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isTouch(e)) {
+      if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = pinch.current;
+      if (p) {
+        const f = twoFinger();
+        if (!f) return;
+        const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, (p.zoom * f.dist) / p.dist));
+        const k = z / p.zoom;
+        // Keep the pinched image point under the fingers' midpoint as it moves.
+        const next = { x: (p.mid.x + p.scroll.x) * k - f.mid.x, y: (p.mid.y + p.scroll.y) * k - f.mid.y };
+        if (z !== zoomRef.current) {
+          pendingScroll.current = { x: Math.max(0, next.x), y: Math.max(0, next.y) };
+          zoomRef.current = z;
+          setZoom(z);
+        } else scrollRegionTo(next.x, next.y);
+        return;
+      }
+      const t = touch.current;
+      if (!t || e.pointerId !== t.id) return;
+      t.x = e.clientX;
+      t.y = e.clientY;
+      if (Math.hypot(t.x - t.sx, t.y - t.sy) > TAP_SLOP) t.moved = true; // screen px at any zoom
+      if (t.holding) {
+        setAim({ x: t.x, y: t.y });
+        aimAt(toDoc(t.x, t.y - AIM_OFFSET));
+      } else if (t.moved) {
+        // Moving before the hold: one-finger pan of the image, not a pick.
+        clearTimeout(t.timer);
+        t.panning = true;
+        scrollRegionTo(t.sl - (t.x - t.sx), t.st - (t.y - t.sy));
+      }
+      return;
+    }
+    const d = drag.current;
+    if (d && e.pointerId === d.id) {
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.panning && Math.hypot(dx, dy) > TAP_SLOP) {
+        d.panning = true;
+        setPanning(true);
+      }
+      if (d.panning) {
+        scrollRegionTo(d.sl - dx, d.st - dy);
+        return;
+      }
+    }
+    if (picked) {
+      // Locked: the box stays; a light dashed outline shows what the next click would pick (§3e).
+      const d = canPoint ? toDoc(e.clientX, e.clientY) : null;
+      const path = d ? chainAt(nodes, d.x, d.y) : [];
+      setGhost(path[path.length - 1] ?? null);
+      return;
+    }
+    aimAt(toDoc(e.clientX, e.clientY));
+  };
+  const endDrag = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (d?.panning) {
+      suppressClick.current = true; // the click that ends a pan is not a pick
+      setPanning(false);
+    }
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isTouch(e)) {
+      if (drag.current && e.pointerId === drag.current.id) endDrag();
+      return;
+    }
+    touches.current.delete(e.pointerId);
+    if (pinch.current) {
+      if (touches.current.size < 2) pinch.current = null;
+      return; // fingers lifting from a pinch never pick
+    }
+    const t = touch.current;
+    if (!t || e.pointerId !== t.id) return;
+    const { holding, moved } = t;
+    cancelTouch();
+    if (!canPoint) return;
+    if (holding) {
+      const d = toDoc(t.x, t.y - AIM_OFFSET);
+      pickHover(hoverRef.current, d); // lift to pick at the aimed point
+    } else if (!moved) {
+      const d = toDoc(e.clientX, e.clientY); // quick tap picks directly
+      if (d) pickHover(aimAt(d), d);
+    }
+  };
+  const onPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    touches.current.delete(e.pointerId);
+    if (touches.current.size < 2) pinch.current = null;
+    if (drag.current && e.pointerId === drag.current.id) endDrag();
+    cancelTouch();
+  };
+  const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    if (pointerType.current === "touch" || pointerType.current === "pen" || e.button !== 0) return;
+    if (!canPoint) return;
+    const d = toDoc(e.clientX, e.clientY);
+    if (!d) return;
+    // Keep a ↑/↓ refine made at this exact point; otherwise re-aim at the click.
+    const h = hoverRef.current;
+    const same = h && Math.abs(h.point.x - d.x) < 1 && Math.abs(h.point.y - d.y) < 1;
+    pickHover(same ? h : aimAt(d), d);
+  };
+  /**
+   * Keyboard start without a pointer (spec v3.3 §8): seed the hover point at
+   * the screenshot's centre, so ↑/↓/Enter work from the keyboard alone.
+   */
+  const seedCentre = (): boolean => {
+    if (!capture || !canPoint || picked || hoverRef.current) return false;
+    measure();
+    const n = natural();
+    if (!n.w || !n.h) return false;
+    // The centre of what is visible (zoomed/scrolled), else the image centre.
+    const region = regionRef.current;
+    const v = previewView();
+    const seen = v && region && region.clientHeight ? viewToDoc(region.clientWidth / 2, region.clientHeight / 2, v, capture, n) : null;
+    if (!aimAt(seen ?? imageToDoc(n.w / 2, n.h / 2, capture))) return false;
+    announce(CENTRE_SEED_TEXT);
+    return true;
+  };
+  const onRegionFocus = (e: React.FocusEvent<HTMLDivElement>) => {
+    let keyboard = false;
+    try {
+      keyboard = e.currentTarget.matches(":focus-visible");
+    } catch {
+      // older engines: the first arrow/Enter seeds instead
+    }
+    if (keyboard) seedCentre();
+  };
+  const onRegionKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const region = regionRef.current;
+    // Zoom and scroll keys (keyboard parity with wheel/drag); ↑/↓ stay ancestry.
+    if (ready && region && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const page = region.clientHeight * 0.9;
+      const pan = 40;
+      const keys: Record<string, () => void> = {
+        "+": () => zoomTo(zoomRef.current * ZOOM_STEP),
+        "=": () => zoomTo(zoomRef.current * ZOOM_STEP),
+        "-": () => zoomTo(zoomRef.current / ZOOM_STEP),
+        _: () => zoomTo(zoomRef.current / ZOOM_STEP),
+        "0": () => zoomTo(1),
+        PageDown: () => scrollRegionTo(region.scrollLeft, region.scrollTop + page),
+        PageUp: () => scrollRegionTo(region.scrollLeft, region.scrollTop - page),
+        Home: () => scrollRegionTo(0, 0),
+        End: () => scrollRegionTo(region.scrollLeft, region.scrollHeight),
+      };
+      if (e.shiftKey) {
+        Object.assign(keys, {
+          ArrowLeft: () => scrollRegionTo(region.scrollLeft - pan, region.scrollTop),
+          ArrowRight: () => scrollRegionTo(region.scrollLeft + pan, region.scrollTop),
+          ArrowUp: () => scrollRegionTo(region.scrollLeft, region.scrollTop - pan),
+          ArrowDown: () => scrollRegionTo(region.scrollLeft, region.scrollTop + pan),
+        });
+      }
+      const act = keys[e.key];
+      if (act) {
+        e.preventDefault();
+        act();
+        return;
+      }
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Enter") && !picked && !hoverRef.current) {
+      e.preventDefault();
+      seedCentre(); // the first key only places the point; the next one acts
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      stepPick("parent");
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      stepPick("child");
+    } else if (e.key === "Enter" && hoverRef.current && !picked) {
+      e.preventDefault();
+      pickHover(hoverRef.current, null);
+    }
+  };
+
+  // ---- selector field state ------------------------------------------------------
+  const sel = field.trim();
+  const kind = classify(sel);
+  const fromPick = !!picked && sel === picked.result.selector;
+  const knownCount = fromPick ? picked!.result.matchCount : count && count.selector === sel ? count.n : null;
+  const problem = sel ? selectorProblem(sel) : null;
+  const typedUnchecked = browserDown && kind === "css" && !fromPick;
+  const noMatch = kind === "css" && knownCount === 0 && !typedUnchecked; // S6
+  const multi = kind === "css" && knownCount !== null && knownCount > 1; // S5
+  const verdict = result ? verdictOf(result.data) : null;
+
+  const lineFor = (addAnyway = false) =>
+    commandLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }));
+
+  /**
+   * §1b: with a capture loaded and the opt-out on, the selector line goes out with
+   * a context image above it, in the same single append. A picked selector is
+   * boxed and labelled; a typed one gets the unannotated view. Draw or upload
+   * failure appends the line alone and says so.
+   */
+  const appendLine = async (line: string) => {
+    writeRecent(sel);
+    if (!capture || !attachContext) {
+      onAppend(line, "selector");
+      return;
+    }
+    const target = fromPick ? { rect: picked!.result.rect, selector: sel } : null;
+    const plan = contextPlan(capture, natural(), target);
+    const seq = resetSeq.current;
+    appendAbort.current?.controller.abort();
+    const flight = { controller: new AbortController(), id: newContextId() };
+    const { signal } = flight.controller;
+    appendAbort.current = flight;
+    setAttaching(true);
+    let imagePath: string | null = null;
+    let aborted = false;
+    try {
+      imagePath = await contextImageApi.upload(await contextImageApi.compose(capture.url, plan, signal), flight.id, signal);
+    } catch (err) {
+      // An abort is a start-over the user made: silent. Anything else falls through to the failure notice.
+      aborted = isAbortError(err) || signal.aborted;
+    }
+    // Only the current flight ends the busy state; clearing the ref here means a
+    // later Clear/close can never cancel an image that is about to be (or is) in the textarea.
+    const current = appendAbort.current === flight;
+    if (current) {
+      appendAbort.current = null;
+      if (mounted.current) setAttaching(false);
+    }
+    // Dropped (abort, superseded, or a reset after the upload: the resetSeq second guard):
+    // cancel exactly this id, so a file that still landed (tunnels drop disconnects) is removed.
+    if (aborted || !current || seq !== resetSeq.current) {
+      contextImageApi.cancel(flight.id);
+      return;
+    }
+    if (imagePath) {
+      onAppend(contextAppend(imagePath, line), "selector");
+      return;
+    }
+    // A real failure appends the line alone, so this id is never referenced either.
+    contextImageApi.cancel(flight.id);
+    onAppend(line, "selector", CONTEXT_ATTACH_FAILED);
+  };
+  const toggleAttach = (on: boolean) => {
+    setAttachContext(on);
+    writeAttach(on);
+  };
+
+  /** Add to message: the single write point (append-only, never sends). */
+  const addToMessage = async () => {
+    if (result) {
+      if (verdict?.kind === "mismatch") return; // S7m: the capture is void
+      onAppend(result.data.marker, "image");
+      return;
+    }
+    const issue = selectorProblem(sel);
+    if (issue) {
+      setFieldError(issue);
+      shout(issue);
+      fieldRef.current?.focus();
+      return;
+    }
+    if (kind === "css" && !fromPick && !typedUnchecked && knownCount === null) {
+      // P1: typed CSS + reachable browser -> get count first.
+      setChecking(true);
+      const seq = resetSeq.current;
+      const r = await post<{ count: number }>("/my/api/see/count", { selector: sel });
+      setChecking(false);
+      if (seq !== resetSeq.current) return;
+      if (r.success) {
+        setCount({ selector: sel, n: r.data.count });
+        if (r.data.count === 0) {
+          shout(`No element matches selector "${sel}".`);
+          return; // S6: append blocked, Add anyway offered
+        }
+        if (r.data.count > 1) announce(`Matches ${r.data.count} elements; capture uses the first.`);
+        void appendLine(commandLine(sel, appendNote({ selector: sel, matchCount: r.data.count })));
+        return;
+      }
+      if (r.code === "unreachable") {
+        // The browser dropped since the scan: append, honestly marked (P2+P7).
+        setBrowserDown(true);
+        void appendLine(commandLine(sel, appendNote({ selector: sel, unreachable: true })));
+        return;
+      }
+      setFieldError(r.error);
+      shout(r.error);
+      return;
+    }
+    if (noMatch) return;
+    void appendLine(lineFor());
+  };
+
+  const addAnyway = () => {
+    if (!noMatch) return;
+    void appendLine(lineFor(true));
+  };
+
+  // ---- Capture (S7 / S7m / S7c / S6 / S8x) --------------------------------------
+  const runCapture = async (k: CaptureKind) => {
+    if (k === "element" && (!sel || problem)) return;
+    setCapturing(k);
+    setCaptureError(null);
+    setResult(null);
+    announce("Capturing…");
+    const body = k === "element" ? { selector: sel } : k === "full" ? { full: true } : {};
+    const seq = resetSeq.current;
+    const r = await post<CaptureData>("/my/api/see/capture", body);
+    setCapturing(null);
+    if (seq !== resetSeq.current) return;
+    if (!r.success) {
+      const v = errorView(r.code, r.error, k === "element" ? sel : undefined);
+      if (v.state === "S8a") setBrowserDown(true);
+      setCaptureError(v);
+      shout(v.title);
+      return;
+    }
+    setResult({ data: r.data, kind: k, ...(k === "element" ? { selector: sel } : {}) });
+    const v = verdictOf(r.data);
+    if (v.kind === "mismatch") shout("Mismatch, capture void.");
+    else announce(v.kind === "match" ? "Measurable capture, match." : v.kind === "content" ? "Content only capture." : "Page capture, no size check.");
+  };
+
+  const copyCommand = async () => {
+    if (!sel || problem) return;
+    try {
+      await navigator.clipboard.writeText(lineFor());
+      announce("Copied command.");
+    } catch {
+      shout("Copy failed: the browser blocked clipboard access.");
+    }
+  };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) onFieldChange(text.trim());
+    } catch {
+      announce("Paste with Ctrl+V or ⌘V.");
+    }
+    fieldRef.current?.focus();
+  };
+  const onFieldChange = (value: string) => {
+    resetFlight();
+    setField(value);
+    setFieldError(null);
+    setResult(null);
+    setCaptureError(null);
+  };
+
+  // ---- overlay geometry ------------------------------------------------------------
+  const scale = view.nw ? view.w / view.nw : 0;
+  const pickedNode = picked ? nodeByI.get(picked.result.i) : undefined;
+  const shownNode: Rect | null = picked
+    ? (pickedNode ? rectOf(pickedNode) : { i: picked.result.i, tag: picked.result.tag, ...picked.result.rect })
+    : hover
+      ? (hover.path.find((r) => r.i === hover.cur) ?? null)
+      : null;
+  /** Doc CSS rect -> display box over the zoomed screenshot; null while there is nothing to draw on. */
+  const displayBox = (r: Rect | null) => {
+    if (!r || !capture || !scale || stale) return null;
+    const b = docRectToImage(r, capture);
+    return { left: b.x * scale, top: b.y * scale, width: b.w * scale, height: b.h * scale };
+  };
+  const box = displayBox(shownNode);
+  const ghostBox = picked ? displayBox(ghost) : null;
+  const tagText = picked ? picked.result.selector : hover && shownNode ? tagLabel(shownNode.tag, shownNode) : "";
+
+  // After a pick, scroll the image viewport (never the dialog, never the
+  // user's page) the least amount that shows the locked box.
+  const pickedI = picked?.result.i;
+  useEffect(() => {
+    const region = regionRef.current;
+    if (pickedI === undefined || !region || !box) return;
+    // Picked from the list while the screenshot is hidden: reveal it when the tab returns.
+    if (!region.clientWidth && tab === "list") {
+      revealPick.current = true;
+      return;
+    }
+    scrollRegionTo(
+      nearestScroll(box.left, box.width, region.scrollLeft, region.clientWidth),
+      nearestScroll(box.top, box.height, region.scrollTop, region.clientHeight),
+    );
+  }, [pickedI]);
+
+  // Back on Pick on page: re-measure, then show the locked box (nearestScroll).
+  useLayoutEffect(() => {
+    if (tab !== "page") return;
+    measure();
+  }, [tab]);
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    if (!revealPick.current || tab !== "page" || !region || !box) return;
+    revealPick.current = false;
+    scrollRegionTo(
+      nearestScroll(box.left, box.width, region.scrollLeft, region.clientWidth),
+      nearestScroll(box.top, box.height, region.scrollTop, region.clientHeight),
+    );
+  });
+
+  // F4: clamp the read-only tag inside the screenshot after it has a size.
+  useLayoutEffect(() => {
+    const tag = tagRef.current;
+    if (!tag || !box) return;
+    const pos = placeTag(box, { width: tag.offsetWidth, height: tag.offsetHeight }, { width: view.w, height: view.h });
+    tag.style.left = `${pos.left}px`;
+    tag.style.top = `${pos.top}px`;
+  });
+
+  // ---- render ----------------------------------------------------------------------------
+  const scanError = scan.status === "error" ? scan.view : null;
+  const captureBlocked = !ready || stale || browserDown || capturing !== null;
+  const addDisabled = result ? verdict?.kind === "mismatch" : !sel || !!problem || noMatch || checking || pickBusy || attaching;
+  const freshness = capture ? new Date(capture.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "";
+  const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const hint = tab === "list" && ready && !stale
+    ? picked
+      ? "Picked. Use ↑ Parent / ↓ Child to adjust, or pick another row."
+      : "Use ↑/↓ to move through the elements and Enter to pick. Type a name to jump."
+    : !ready
+    ? scan.status === "scanning"
+      ? "Capturing the page…"
+      : "Picking needs a capture. Type a selector instead."
+    : stale
+      ? "Picking is disabled until you rescan."
+      : picked
+        ? "Picked. Use ↑ Parent / ↓ Child to adjust, or click another element."
+        : coarse
+          ? "Hold and drag to aim. Lift to pick. Tap picks directly."
+          : "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.";
+  const canClear = !!picked || field !== "" || !!result || !!captureError || !!pickMiss || !!pickError || !!fieldError;
+  const atTop = picked ? picked.path[0]?.i === picked.result.i : true;
+  const atBottom = picked ? picked.path[picked.path.length - 1]?.i === picked.result.i : true;
+
+  const container = desktop
+    ? "fixed top-[5dvh] left-1/2 z-50 flex max-h-[90dvh] w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md"
+    : "fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-[20px] border-t border-border bg-surface text-text-primary shadow-md";
+
+  return (
+    <>
+      <div aria-hidden="true" data-picker-backdrop="" className="fixed inset-0 z-40 bg-black/40" onMouseDown={onClose} />
+      <div
+        ref={dialogRef}
+        id="selector-picker"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="selector-picker-title"
+        data-variant={desktop ? "dialog" : "sheet"}
+        className={container}
+        style={desktop ? undefined : { paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+      >
+        {!desktop && <div aria-hidden="true" className="mx-auto mt-2 h-1 w-10 rounded-sm bg-border" />}
+        <div className="flex items-center gap-3 border-b border-border py-3 pl-4 pr-16">
+          <h2 id="selector-picker-title" className="font-display text-lg font-semibold">
+            Capture browser
+          </h2>
+        </div>
+
+        <div ref={bodyRef} className="flex min-h-0 flex-auto flex-col gap-2.5 overflow-y-auto px-4 pt-3.5" data-picker-body="">
+          {/* Selector field (A4): typed, pasted, picked or Recent. */}
+          <label htmlFor="selector-picker-field" className="text-xs font-semibold text-text-muted">
+            Selector
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="selector-picker-field"
+              ref={fieldRef}
+              type="text"
+              value={field}
+              // onInput as well as onChange (as the switcher search): both
+              // carry the same value, and onInput also fires under test DOMs.
+              onChange={(e) => onFieldChange(e.target.value)}
+              onInput={(e) => onFieldChange(e.currentTarget.value)}
+              placeholder="CSS selector or @ref (e.g. [data-testid=send], #id, @e5)"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              aria-invalid={noMatch || !!fieldError || undefined}
+              aria-describedby="selector-picker-field-note"
+              className={
+                "min-h-11 min-w-0 flex-1 rounded-lg border bg-surface px-3 font-code text-sm text-text-primary placeholder:font-body placeholder:text-text-muted focus:outline-none focus-visible:border-accent-collaboration focus-visible:ring-2 focus-visible:ring-accent-collaboration/25 " +
+                (noMatch || fieldError ? "border-orange" : "border-border")
+              }
+            />
+            <button type="button" className={BTN} onClick={paste}>
+              Paste
+            </button>
+          </div>
+          <div id="selector-picker-field-note" className="flex min-h-6 flex-wrap items-center gap-2">
+            {sel && !problem && <KindBadge selector={sel} unchecked={typedUnchecked} />}
+            {sel && kind === "css" && fromPick && <span className="text-xs text-text-muted">{matchesText(knownCount ?? 0)}</span>}
+            {fieldError && <span className="text-xs text-orange">{fieldError}</span>}
+            {!sel && recent && (
+              <span className="flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
+                Recent
+                <button type="button" className={LINK + " min-w-0 truncate font-code"} onClick={() => onFieldChange(recent)} aria-label={`Use recent selector ${recent}`}>
+                  {recent}
+                </button>
+              </span>
+            )}
+          </div>
+          {noMatch && (
+            <div data-state="S6" className="text-xs text-orange">
+              No element matches selector "{sel}".{" "}
+              <span className="text-text-muted">Scan the page again: the DOM may have changed since the snapshot.</span>
+            </div>
+          )}
+          {kind === "ref" && sel && (
+            <div role="note" data-ref-notice="" className="rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
+              <b>Content only.</b> @ref captures carry no rect, dpr or pixel size, so there is no size check. Use them to confirm <i>what</i> is shown, not <i>how big</i> it is. For measurable or legibility checks, re-capture with a CSS selector.
+            </div>
+          )}
+          {multi && (
+            <div data-state="S5" className="flex items-center gap-2 rounded-lg border border-orange px-3 py-2 text-sm">
+              <b aria-hidden="true" className="text-orange">⚠</b>
+              <span>This selector matches {knownCount} elements. Capture uses the first match.</span>
+              <button
+                type="button"
+                className={BTN + " ml-auto min-h-8"}
+                onClick={() => {
+                  fieldRef.current?.focus();
+                  fieldRef.current?.select();
+                }}
+              >
+                Narrow it
+              </button>
+            </div>
+          )}
+
+          {scanError && (
+            <ErrorBox view={scanError}>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {scanError.state === "S8d-full" ? (
+                  // Never scroll the user's page: they scroll, then scan what is visible.
+                  <>
+                    <button type="button" className={BTN_PRIMARY + " min-h-9"} onClick={() => void rescan("page")}>
+                      Scan visible part
+                    </button>
+                    <button type="button" className={BTN + " min-h-9"} onClick={() => fieldRef.current?.focus()}>
+                      Type a selector
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className={BTN + " min-h-9"} onClick={() => void rescan()}>
+                    Retry
+                  </button>
+                )}
+                {scanError.state === "S8a" && <span className="text-xs text-text-muted">You can still type a selector and add it to the message.</span>}
+              </div>
+            </ErrorBox>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="tablist" aria-label="How to pick" className="inline-flex rounded-lg border border-border p-0.5" data-picker-tabs="">
+              {(["page", "list"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="tab"
+                  id={`selector-picker-tab-${t}`}
+                  aria-selected={tab === t}
+                  aria-controls={`selector-picker-panel-${t}`}
+                  tabIndex={tab === t ? 0 : -1}
+                  onClick={() => switchTab(t, true)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                    e.preventDefault();
+                    const other = t === "page" ? "list" : "page";
+                    switchTab(other);
+                    document.getElementById(`selector-picker-tab-${other}`)?.focus();
+                  }}
+                  className={
+                    "min-h-10 cursor-pointer rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                    (tab === t ? "bg-teal-soft font-semibold text-text-primary" : "text-text-muted hover:bg-border/30")
+                  }
+                >
+                  {t === "page" ? "Pick on page" : "Element list"}
+                </button>
+              ))}
+            </div>
+            <span className="ml-auto font-code text-xs text-text-muted" data-freshness="">
+              {capture ? `Captured ${freshness}${stale ? "" : " ✓"}` : ""}
+            </span>
+            {/* S8a: Scan is off (P2); the error box's Retry is the way back. */}
+            <button type="button" className={BTN + " min-h-10"} onClick={() => void rescan()} disabled={scan.status === "scanning" || scanError?.state === "S8a"}>
+              Rescan
+            </button>
+            {/* Zoom (client-side view only): 44px targets, keyboard + / − / 0 on the screenshot. */}
+            <div className={(tab === "list" ? "hidden" : "flex") + " items-center gap-1"} role="group" aria-label="Zoom">
+              <button type="button" className={BTN + " px-0"} aria-label="Zoom out" onClick={() => zoomTo(zoomRef.current / ZOOM_STEP)} disabled={!ready || zoom <= ZOOM_MIN}>
+                −
+              </button>
+              <span className="min-w-12 text-center font-code text-xs text-text-muted" data-zoom="" aria-label={`Zoom ${Math.round(zoom * 100)}%`}>
+                {Math.round(zoom * 100)}%
+              </span>
+              <button type="button" className={BTN + " px-0"} aria-label="Zoom in" onClick={() => zoomTo(zoomRef.current * ZOOM_STEP)} disabled={!ready || zoom >= ZOOM_MAX}>
+                +
+              </button>
+              <button type="button" className={BTN} aria-label="Fit to width" onClick={() => zoomTo(1)} disabled={!ready || zoom === 1}>
+                Fit
+              </button>
+            </div>
+          </div>
+          {capture && tab === "page" && pageCutOff(capture) && (
+            <div data-cut-off="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+              <span>{CUT_OFF_TEXT}</span>
+              {/* OQ-16: "Scan", not "Capture" (the footer's Capture buttons take see
+                  screenshots). The accessible name starts with the visible label
+                  (WCAG 2.5.3 label in name). */}
+              <button
+                type="button"
+                className={BTN + " min-h-9"}
+                onClick={() => void rescan("full")}
+                disabled={scan.status === "scanning"}
+                aria-label="Scan full page to pick below the fold"
+              >
+                Scan full page
+              </button>
+            </div>
+          )}
+
+          {/* The screenshot: pointer-first pick surface (role=application, spec §8). */}
+          {scan.status !== "error" && (
+            <div
+              className={(tab === "list" ? "hidden" : "flex") + " relative min-h-40 flex-auto flex-col"}
+              data-picker-frame=""
+              id="selector-picker-panel-page"
+              role="tabpanel"
+              aria-labelledby="selector-picker-tab-page"
+            >
+            <div
+              ref={regionRef}
+              role="application"
+              tabIndex={0}
+              aria-label="Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector."
+              aria-busy={scan.status === "scanning" || undefined}
+              aria-describedby="selector-picker-hint"
+              data-picker-region=""
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerCancel}
+              onPointerLeave={(e) => {
+                if (e.pointerType === "mouse") setGhost(null);
+                if (e.pointerType === "mouse" && !picked) {
+                  hoverRef.current = null;
+                  setHover(null);
+                }
+              }}
+              onClick={onClick}
+              onKeyDown={onRegionKey}
+              onFocus={onRegionFocus}
+              onContextMenu={(e) => {
+                if (touch.current) e.preventDefault();
+              }}
+              className={
+                // The image viewport is the only scroller (nested scroll, v3.4):
+                // flex-auto (basis = image height) + min-h-0 inside the bounded dialog; overscroll-contain
+                // stops wheel chaining; touch-action none so one finger pans and
+                // two fingers pinch THIS image (handled in the pointer code).
+                "relative min-h-0 flex-auto select-none overflow-auto overscroll-contain rounded-lg border border-border bg-shell [touch-action:none] [-webkit-touch-callout:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                (panning ? "cursor-grabbing" : stale || !ready ? "cursor-not-allowed" : "cursor-crosshair")
+              }
+            >
+              {ready ? (
+                <div className="relative" style={{ width: `${zoom * 100}%` }} data-picker-canvas="">
+                  <img
+                    ref={imgRef}
+                    src={ready.capture.url}
+                    alt=""
+                    draggable={false}
+                    onLoad={measure}
+                    className={"pointer-events-none block h-auto w-full " + (stale ? "opacity-60" : "")}
+                  />
+                  {box && (
+                    <div
+                      ref={boxRef}
+                      data-picker-box={picked ? "locked" : "hover"}
+                      className={
+                        "pointer-events-none absolute rounded-sm outline outline-2 outline-accent-collaboration " +
+                        (picked
+                          ? "outline-offset-2 shadow-[0_0_0_5px_var(--color-surface),0_0_0_9999px_rgb(0_0_0/0.25)]"
+                          : "bg-accent-collaboration/10 shadow-[0_0_0_3px_var(--color-surface)]")
+                      }
+                      style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+                    />
+                  )}
+                  {picked && ghost && ghostBox && (
+                    <div
+                      aria-hidden="true"
+                      data-picker-box="ghost"
+                      className="pointer-events-none absolute rounded-sm outline-1 outline-dashed outline-accent-collaboration"
+                      style={{ left: ghostBox.left, top: ghostBox.top, width: ghostBox.width, height: ghostBox.height }}
+                    />
+                  )}
+                  {box && tagText && (
+                    <div
+                      ref={tagRef}
+                      data-picker-tag=""
+                      aria-hidden="true"
+                      className="pointer-events-none absolute whitespace-nowrap rounded-sm bg-text-primary px-1.5 py-0.5 font-code text-[11px] text-surface"
+                      style={{ left: box.left, top: box.top }}
+                    >
+                      {tagText}
+                    </div>
+                  )}
+                  {aim && imgRef.current && (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -ml-5 -mt-5 h-10 w-10 rounded-full border-2 border-white/85 bg-black/20"
+                        style={{ left: aim.x - imgRef.current.getBoundingClientRect().left, top: aim.y - imgRef.current.getBoundingClientRect().top }}
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -ml-1 -mt-1 h-2.5 w-2.5 rounded-full border-2 border-accent-collaboration bg-surface"
+                        style={{ left: aim.x - imgRef.current.getBoundingClientRect().left, top: aim.y - AIM_OFFSET - imgRef.current.getBoundingClientRect().top }}
+                      />
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div data-state="V1" className="aspect-[16/10] w-full motion-safe:animate-pulse" />
+              )}
+            </div>
+            {stale && <StaleBanner className="absolute inset-x-2.5 top-2.5" onRescan={() => void rescan()} />}
+            </div>
+          )}
+
+          {tab === "list" && scan.status !== "error" && (
+            <div
+              id="selector-picker-panel-list"
+              role="tabpanel"
+              aria-labelledby="selector-picker-tab-list"
+              className="flex min-h-40 flex-auto flex-col gap-2"
+              data-picker-list-panel=""
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={showAll}
+                  onClick={() => setShowAll((v) => !v)}
+                  className={BTN + " min-h-10" + (showAll ? " border-accent-collaboration bg-teal-soft" : "")}
+                >
+                  Show all elements
+                </button>
+              </div>
+              {stale && <StaleBanner onRescan={() => void rescan()} />}
+              {!listModel || !capture ? (
+                <div data-state="V1" aria-busy="true" className="flex min-h-40 items-center justify-center rounded-lg border border-border text-sm text-text-muted motion-safe:animate-pulse">
+                  Capturing the page…
+                </div>
+              ) : listModel.options.length === 0 ? (
+                <div data-list-empty="" className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm text-text-muted">
+                  <span>{listEmptyText(capture.mode)}</span>
+                  {!showAll && (
+                    <button type="button" className={BTN + " min-h-9"} onClick={() => setShowAll(true)}>
+                      Show all elements
+                    </button>
+                  )}
+                  {capture.mode === "page" && (
+                    <button type="button" className={BTN + " min-h-9"} onClick={() => void rescan("full")} aria-label="Scan full page to pick below the fold">
+                      Scan full page
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {(listModel.capped || capture.mode === "page") && (
+                    <div data-list-note="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                      <span>{listModel.capped ? listCapNotice(listModel, showAll) : LIST_VISIBLE_NOTE}</span>
+                      {capture.mode === "page" && (
+                        <button type="button" className={BTN + " min-h-9"} onClick={() => void rescan("full")} disabled={scan.status === "scanning"} aria-label="Scan full page to pick below the fold">
+                          Scan full page
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className={"flex min-h-0 flex-auto gap-3 " + (desktop ? "flex-row" : "flex-col")}>
+                  {!desktop && (
+                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet dimmed={stale} />
+                  )}
+                  <ElementList
+                    model={listModel}
+                    listRef={listRef}
+                    pickedI={picked?.result.i ?? null}
+                    selectors={selectors}
+                    disabled={stale || pickBusy}
+                    onPick={(item) => void pickFromList(item)}
+                    onNeedSelectors={(is) => void requestSelectors(is)}
+                    onPreviewChange={queuePreview}
+                    resetKey={clearSeq}
+                  />
+                  {desktop && (
+                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet={false} dimmed={stale} />
+                  )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {captureError && <ErrorBox view={captureError} />}
+          {result && verdict && (
+            <div data-state={verdict.kind === "match" ? "S7" : verdict.kind === "mismatch" ? "S7m" : "S7c"} className="grid grid-cols-[120px_1fr] gap-3 rounded-lg border border-border p-2.5">
+              <img src={result.data.url} alt="Capture result" className="max-h-24 w-full rounded-md border border-border object-contain" />
+              <div className="flex min-w-0 flex-col gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  {result.selector && <KindBadge selector={result.selector} />}
+                  {verdict.kind === "match" && (
+                    <span className="rounded-sm border border-accent-collaboration bg-teal-soft px-1.5 py-0.5 font-code font-semibold">✓ MATCH</span>
+                  )}
+                  {verdict.kind === "mismatch" && (
+                    <span className="rounded-sm border border-orange bg-surface px-1.5 py-0.5 font-code font-semibold text-orange">✕ MISMATCH</span>
+                  )}
+                  {verdict.kind === "content" && <span className="text-text-muted">Content only · no size check</span>}
+                  {verdict.kind === "page" && <span className="text-text-muted">{result.kind === "full" ? "Full page" : "Page"} capture · no size check</span>}
+                </div>
+                <div className="truncate rounded-sm bg-shell px-1.5 py-0.5 font-code" title={result.data.marker}>
+                  {result.data.marker}
+                </div>
+                {verdict.kind !== "mismatch" && jpegCaption(result.data) && (
+                  <div data-picker-jpeg="" className="text-text-muted">
+                    {jpegCaption(result.data)}
+                  </div>
+                )}
+                {(verdict.kind === "match" || verdict.kind === "mismatch") && (
+                  <div className="font-code text-text-muted">
+                    rect {verdict.rect.w}×{verdict.rect.h} at dpr {verdict.dpr} → expected {verdict.expected.w}×{verdict.expected.h} px, got {verdict.got.w}×{verdict.got.h} px
+                  </div>
+                )}
+                {verdict.kind === "mismatch" && (
+                  <div className="text-orange">
+                    <b>This capture is void.</b> Re-capture instead of reasoning on it.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {/* L1 (v3.3): refine row + selected card + actions stay visible in one
+              sticky block while the screenshot scrolls under them. */}
+          <div ref={stickyRef} data-picker-sticky="" className="sticky bottom-0 z-10 -mx-4 mt-auto flex flex-col gap-2.5 border-t border-border bg-surface px-4 py-3">
+            {/* Refine row: Parent/Child act on the locked pick (F1), never on the tag. */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span id="selector-picker-hint" className="min-w-0 flex-1 text-xs text-text-muted">
+                {hint}
+              </span>
+              <button type="button" className={BTN} onClick={() => stepPick("parent")} disabled={!picked || stale || pickBusy || atTop}>
+                ↑ Parent
+              </button>
+              <button type="button" className={BTN} onClick={() => stepPick("child")} disabled={!picked || stale || pickBusy || atBottom}>
+                ↓ Child
+              </button>
+            </div>
+
+            {pickMiss && (
+              <div data-state="V5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
+                <b className="text-orange">{PICK_MISS_TITLE}</b>
+                {pickMiss.slice(PICK_MISS_TITLE.length)}
+              </div>
+            )}
+            {pickError && <ErrorBox view={pickError} />}
+
+            {picked && (
+              <div data-state={picked.result.adjusted ? "V3a" : "V3"} className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-text-muted">Selected</span>
+                  <code className="break-all font-code text-sm font-semibold">{picked.result.selector}</code>
+                  <KindBadge selector={picked.result.selector} />
+                  <span className="text-xs text-text-muted">{matchesText(picked.result.matchCount)}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                  {picked.result.kind === "structural" ? (
+                    <span>Works, but may break when layout changes.</span>
+                  ) : picked.result.kind === "ambiguous" ? null : (
+                    <span>
+                      Recommended: {picked.result.selector}: stable and measurable.
+                    </span>
+                  )}
+                </div>
+                {(picked.listCaption ?? (pickUnverified(picked.result, picked.point, capture) ? NOT_VERIFIED_OUTSIDE : null)) && (
+                  <div data-unverified="" className="text-xs text-text-muted">
+                    {picked.listCaption ?? NOT_VERIFIED_OUTSIDE}
+                  </div>
+                )}
+              {picked.result.adjusted && (
+                  <div data-adjusted="" className="text-xs text-text-primary">
+                    ⓘ Adjusted to the element actually on top.
+                  </div>
+                )}
+              </div>
+            )}
+          <div className="flex flex-wrap justify-end gap-2">
+            {/* §3e: Clear = start over here (stays open); Esc/✕ = leave (P3). aria-disabled keeps it in the tab order. */}
+            <button
+              type="button"
+              className={BTN + " mr-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-45"}
+              aria-label="Clear selection"
+              aria-disabled={!canClear || undefined}
+              onClick={() => {
+                if (canClear) clearAll();
+              }}
+              data-picker-clear=""
+            >
+              Clear
+            </button>
+            <button type="button" className={BTN} onClick={copyCommand} disabled={!sel || !!problem}>
+              Copy command
+            </button>
+            {result ? (
+              <>
+                <button type="button" className={BTN} onClick={() => void runCapture(result.kind)} disabled={captureBlocked}>
+                  Re-capture
+                </button>
+                {verdict?.kind === "mismatch" && (
+                  <button type="button" className={BTN} onClick={() => void appendLine(lineFor())} disabled={!sel || !!problem || noMatch || attaching}>
+                    Add command instead
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button type="button" className={BTN} onClick={() => void runCapture("page")} disabled={captureBlocked}>
+                  {capturing === "page" ? "Capturing…" : "Capture page"}
+                </button>
+                <button type="button" className={BTN} onClick={() => void runCapture("full")} disabled={captureBlocked}>
+                  {capturing === "full" ? "Capturing…" : "Capture full"}
+                </button>
+                <button type="button" className={BTN} onClick={() => void runCapture("element")} disabled={captureBlocked || !sel || !!problem}>
+                  {capturing === "element" ? "Capturing…" : kind === "ref" && sel ? "Capture (content only) ▶" : "Capture ▶"}
+                </button>
+                {noMatch && (
+                  <button type="button" className={BTN} onClick={addAnyway} disabled={attaching}>
+                    Add anyway
+                  </button>
+                )}
+              </>
+            )}
+            {/* §1b opt-out, left of the append action: off = the selector line alone. */}
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
+              <input
+                type="checkbox"
+                checked={attachContext}
+                onChange={(e) => toggleAttach(e.target.checked)}
+                data-picker-attach=""
+                className="h-4 w-4 cursor-pointer accent-accent-collaboration"
+              />
+              Attach a screenshot for context
+            </label>
+            <button type="button" className={BTN_PRIMARY} onClick={() => void addToMessage()} disabled={addDisabled} aria-busy={checking || attaching || undefined}>
+              {checking ? "Checking…" : attaching ? "Adding…" : "Add to message"}
+            </button>
+          </div>
+          </div>
+        </div>
+
+        {/* Last in DOM so Tab reaches it last (flow §4); shown top-right. */}
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className={"absolute right-3 h-11 w-11 cursor-pointer rounded-lg border border-border text-text-muted hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " + (desktop ? "top-1.5" : "top-4")}
+        >
+          ✕
+        </button>
+        <div role="status" aria-live="polite" className="sr-only" data-picker-live="">
+          {live}
+        </div>
+        <div role="alert" className="sr-only" data-picker-alert="">
+          {alert}
+        </div>
+      </div>
+    </>
+  );
+}
+

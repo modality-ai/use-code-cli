@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bu
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { validateCLICommandArgs } from "modality-cli-kit";
 import { MAX_UPLOAD_BYTES } from "../../../config/constants";
 import { isUploaded, uploadsDir } from "../../../lib/uploads";
 import { seeCommand, type SeeDeps } from "../see";
@@ -29,6 +30,10 @@ function pngBytes(width = 3, height = 2): Buffer {
 const tempShot = join(srcDir, "screenshot-1.png");
 writeFileSync(tempShot, pngBytes());
 
+/** A minimal JPEG: SOI, then a SOF0 frame header carrying 5x4. */
+const tempJpeg = join(srcDir, "screenshot-2.jpeg");
+writeFileSync(tempJpeg, Buffer.from("ffd8ffc0000b08000400050301220000", "hex"));
+
 let logSpy: ReturnType<typeof spyOn>;
 beforeEach(() => {
   logSpy = spyOn(console, "log").mockImplementation(() => {});
@@ -43,7 +48,7 @@ afterAll(() => {
   rmSync(testHome, { recursive: true, force: true });
 });
 
-type Call = { full: boolean; selector?: string };
+type Call = { full: boolean; selector?: string; jpegQuality?: number };
 function shooter(result: Awaited<ReturnType<NonNullable<SeeDeps["screenshot"]>>> = { success: true, path: tempShot }) {
   const calls: Call[] = [];
   const screenshot = async (o: Call) => {
@@ -130,6 +135,42 @@ describe("see: screenshot modes", () => {
     expect(r.data.mode).toBe("element");
   });
 
+  it("the CLI maps a bare positional to target and keeps --selector separate", () => {
+    const parse = (...argv: string[]) => validateCLICommandArgs(seeCommand as any, argv).data;
+    expect(parse("#toast").target).toBe("#toast");
+    expect(parse("@e5").target).toBe("@e5");
+    expect(parse("--selector", "#toast")).toMatchObject({ selector: "#toast" });
+    expect(parse("--selector", "#a", "#b")).toMatchObject({ selector: "#a", target: "#b" });
+  });
+
+  it("a positional selector behaves exactly like --selector", async () => {
+    const { calls, screenshot } = shooter();
+    const r = await run({ target: " #app header " }, { screenshot });
+    expect(calls[0]?.selector).toBe("#app header");
+    expect(r.data).toMatchObject({ mode: "element", selector: "#app header" });
+  });
+
+  it("a selector with --full is invalid-args: use-cdp-cli would drop the selector", async () => {
+    const { calls, screenshot } = shooter();
+    for (const args of [{ target: "#a", full: true }, { selector: "#a", full: true }]) {
+      const r = await run(args, { screenshot });
+      expect(r).toMatchObject({ success: false, code: "invalid-args" });
+      expect(r.message).toContain("drop --full");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("a positional and --selector together, or with --file, are invalid-args", async () => {
+    const { calls, screenshot } = shooter();
+    const both = await run({ target: "#a", selector: "#b" }, { screenshot });
+    expect(both).toMatchObject({ success: false, code: "invalid-args" });
+    expect(both.message).toBe("Use either a positional selector or --selector, not both.");
+    const withFile = await run({ target: "#a", file: tempShot }, { screenshot });
+    expect(withFile).toMatchObject({ success: false, code: "invalid-args" });
+    for (const bad of ["   ", "-x"]) expect(await run({ target: bad }, { screenshot })).toMatchObject({ success: false, code: "invalid-args" });
+    expect(calls).toEqual([]);
+  });
+
   it("--selector matching nothing names the selector", async () => {
     const { screenshot } = shooter({ success: false, error: 'Element not found for selector "#nope"' });
     const r = await run({ selector: "#nope" }, { screenshot });
@@ -163,6 +204,25 @@ describe("see: screenshot modes", () => {
       expect(uploadsFiles()).toEqual([]);
     });
   }
+
+  // The selector picker branches on `code` (spec S6 / S8e / S8b / S8c / S8d / S8a); the message stays verbatim.
+  it("every failure class carries its own code", async () => {
+    const shot = (error: string) => shooter({ success: false, error }).screenshot;
+    const cases: [string, Record<string, unknown>, SeeDeps][] = [
+      ["not-found", { selector: "#gone" }, { screenshot: shot('Element not found for selector "#gone"') }],
+      ["zero-size", { selector: "#zero" }, { screenshot: shot('Element "#zero" has zero width or height; nothing to capture') }],
+      ["not-rendered", { selector: "#hidden" }, { screenshot: shot('Element "#hidden" is not rendered (display:none, visibility:hidden or a hidden ancestor); nothing to capture') }],
+      ["no-image", { selector: "@e11" }, { screenshot: shot('Screenshot produced no image for "@e11"') }],
+      ["unreachable", { selector: "#app" }, { screenshot: shot("use-cdp-cli not found on PATH.") }],
+      ["unreachable", {}, { screenshot: shot("No browser connected") }],
+      ["too-large", { full: true }, { screenshot: shooter().screenshot, fileSize: () => MAX_UPLOAD_BYTES + 1 }],
+      ["invalid-args", { selector: "--full" }, { screenshot: shooter().screenshot }],
+      ["file-error", { file: join(srcDir, "missing.png") }, {}],
+    ];
+    const codes = [];
+    for (const [, args, deps] of cases) codes.push((await run(args, deps)).code);
+    expect(codes).toEqual(cases.map(([code]) => code));
+  });
 
   it("rejects a selector that would parse as an option", async () => {
     const { calls, screenshot } = shooter();
@@ -251,6 +311,51 @@ describe("see: failures", () => {
     expect(uploadsFiles()).toEqual([]);
   });
 
+  it("an over-limit PNG is re-captured as JPEG, best quality first", async () => {
+    const calls: Call[] = [];
+    const screenshot = async (o: Call) => {
+      calls.push(o);
+      return { success: true as const, path: o.jpegQuality === undefined ? tempShot : tempJpeg };
+    };
+    const fileSize = (path: string) => (path === tempShot ? MAX_UPLOAD_BYTES + 1 : 2048);
+    const r = await run({ full: true }, { screenshot, fileSize, isJsonMode: () => true });
+    expect(calls).toEqual([{ full: true, selector: undefined }, { full: true, selector: undefined, jpegQuality: 80 }]);
+    expect(r.data).toMatchObject({ mode: "full", jpegQuality: 80, bytes: 2048, width: 5, height: 4 });
+    expect(r.data.path).toEndWith(".jpeg");
+    expect(r.data.prompt).toContain("This capture is a JPEG (quality 80) because the PNG was over the 10 MB limit.");
+  });
+
+  it("an element still over the limit as JPEG says so and suggests a smaller element", async () => {
+    const { calls, screenshot } = shooter();
+    const r = await run({ selector: "#huge" }, { screenshot, fileSize: () => 12 * 1024 * 1024 });
+    expect(calls.map((c) => c.jpegQuality)).toEqual([undefined, 80, 60]);
+    expect(r).toMatchObject({ success: false, code: "too-large" });
+    expect(r.message).toBe("Image is 12.0 MB even as JPEG (quality 60); the limit is 10 MB. Capture a smaller element inside it.");
+  });
+
+  it("a failed JPEG retry keeps the PNG too-large verdict instead of an unreachable error", async () => {
+    const calls: Call[] = [];
+    const screenshot = async (o: Call) => {
+      calls.push(o);
+      return o.jpegQuality === undefined ? { success: true as const, path: tempShot } : { success: false as const, error: "JPEG too tall" };
+    };
+    const r = await run({}, { screenshot, fileSize: () => MAX_UPLOAD_BYTES + 1 });
+    expect(calls).toHaveLength(2);
+    expect(r).toMatchObject({ success: false, code: "too-large" });
+    expect(r.message).toBe("Image is 10.1 MB; the limit is 10 MB. Use --selector to capture one element, or a smaller viewport.");
+  });
+
+  it("rounds the oversize MB figure up, so it never reads as within the limit", async () => {
+    const { screenshot } = shooter();
+    const shown = [];
+    // 10,507,728 B is the OQ-15 measurement that used to read "10.0 MB".
+    for (const bytes of [MAX_UPLOAD_BYTES + 1, 10_507_728, 14_889_779, 12 * 1024 * 1024 + 1]) {
+      const r = await run({ full: true }, { screenshot, fileSize: () => bytes });
+      shown.push(/Image is (\S+) MB even as JPEG \(quality 60\); the limit is 10 MB\. Use --selector/.exec(r.message)?.[1]);
+    }
+    expect(shown).toEqual(["10.1", "10.1", "14.2", "12.1"]);
+  });
+
   it("a failed copy leaves no partial file behind", async () => {
     const { screenshot } = shooter();
     const r = await run({}, {
@@ -283,7 +388,7 @@ describe("see: selector echo and discovery", () => {
     expect(r.data.selector).toBe("body#socrates");
     const out = printed();
     expect(out).toContain('This is an element capture (selector: "body#socrates"): rect 923x4465.5');
-    expect(out).toContain("`use-code-cli see --selector 'body#socrates'` for this same component");
+    expect(out).toContain("`use-code-cli see 'body#socrates'` for this same component");
     expect(out).not.toContain('--selector "<css>"');
   });
 
@@ -292,7 +397,7 @@ describe("see: selector echo and discovery", () => {
     const r = await run({ selector: "[data-testid='hero']" }, { screenshot, isJsonMode: () => true });
     expect(r.message).toBe(r.data.marker);
     expect(r.data.selector).toBe("[data-testid='hero']");
-    expect(r.data.prompt).toContain(`\`use-code-cli see --selector '[data-testid='\\''hero'\\'']'\``);
+    expect(r.data.prompt).toContain(`\`use-code-cli see '[data-testid='\\''hero'\\'']'\``);
   });
 
   it("page, full, and file captures carry no selector field and keep the generic hint", async () => {
@@ -304,7 +409,7 @@ describe("see: selector echo and discovery", () => {
     for (const r of [page, full, file]) {
       expect(r.success).toBe(true);
       expect("selector" in r.data).toBe(false);
-      expect(r.data.prompt).toContain('`use-code-cli see --selector "<css>"` for one component');
+      expect(r.data.prompt).toContain('`use-code-cli see "<css>"` for one component');
     }
   });
 

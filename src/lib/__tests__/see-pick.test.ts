@@ -1,0 +1,463 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import {
+  countMatches,
+  evalInPage,
+  isStableId,
+  NODE_FLAG_STABLE_ID,
+  NODE_FLAG_TESTID,
+  pageScript,
+  pickCapture,
+  pickElement,
+  pickerPage,
+  rankElements,
+  type CdpRunner,
+  type PickNode,
+  type SeeRunner,
+} from "../see-pick";
+
+type Rect = [number, number, number, number];
+
+// happy-dom windows share Element.prototype: put the real layout stub back so it never leaks into other test files.
+const realRect = new Window().Element.prototype.getBoundingClientRect;
+afterEach(() => {
+  new Window().Element.prototype.getBoundingClientRect = realRect;
+});
+
+/**
+ * A page whose layout is given per element (data-r="x,y,w,h", viewport CSS px)
+ * since happy-dom has no layout engine. `top` decides elementFromPoint.
+ */
+function page(body: string, opts: { scroll?: { x: number; y: number }; top?: (x: number, y: number) => Element | null } = {}) {
+  const win = new Window({ width: 1000, height: 800 });
+  const doc = win.document;
+  doc.write(`<!doctype html><html><head><title>t</title><style>p{}</style></head><body data-r="0,0,1000,3000">${body}<script>1</script></body></html>`);
+  doc.documentElement.setAttribute("data-r", "0,0,1000,3000");
+  const scroll = opts.scroll ?? { x: 0, y: 0 };
+  Object.defineProperty(win, "scrollX", { value: scroll.x, configurable: true });
+  Object.defineProperty(win, "scrollY", { value: scroll.y, configurable: true });
+  Object.defineProperty(win, "devicePixelRatio", { value: 2, configurable: true });
+  win.Element.prototype.getBoundingClientRect = function (this: Element) {
+    const [x, y, w, h] = (this.getAttribute("data-r") ?? "0,0,0,0").split(",").map(Number) as Rect;
+    return { left: x, top: y, width: w, height: h, x, y, right: x + w, bottom: y + h, toJSON() {} } as DOMRect;
+  };
+  (doc as unknown as { elementFromPoint: (x: number, y: number) => Element | null }).elementFromPoint = opts.top ?? (() => null);
+  return { win: win as unknown as globalThis.Window, doc: doc as unknown as Document };
+}
+
+const run = (win: globalThis.Window, request: Parameters<typeof pageScript>[0]) => pickerPage(win, isStableId, request) as any;
+
+describe("isStableId", () => {
+  it("keeps hand-written ids", () => {
+    for (const id of ["composer", "send-btn", "top", "main_nav", "h1", "step2", "jump-latest"]) expect([id, isStableId(id)]).toEqual([id, true]);
+  });
+  it("rejects generated ids (React useId, library prefixes, hashes, uuids, long numbers)", () => {
+    for (const id of [":r1:", "«r1»", ":R2a:", "ember123", "radix-:r3:-content", "headlessui-menu-button-4", "mui-42", "react-select-2-input", "a3f9c2e1d4", "123e4567-e89b-12d3-a456-426614174000", "item-12345", "x7k2p9", "", "two words"]) {
+      expect([id, isStableId(id)]).toEqual([id, false]);
+    }
+  });
+});
+
+describe("dump (pick-capture rows)", () => {
+  const body = `
+    <main id="transcript" data-r="0,64,1000,1700">
+      <article data-r="40,100,900,130"><p data-r="56,140,800,24">text <code data-r="600,140,80,24">bun</code></p></article>
+    </main>
+    <div id="toast" data-r="560,130,300,72"><span data-r="576,150,250,20">Copied</span></div>`;
+
+  it("returns meta plus [i,x,y,w,h,parent,tag] rows in DOM order, in document px, skipping head/script", () => {
+    const { win } = page(body, { scroll: { x: 0, y: 1200 } });
+    const dump = run(win, { op: "dump" });
+    expect(dump.dpr).toBe(2);
+    expect(dump.scroll).toEqual({ x: 0, y: 1200 });
+    expect(dump.viewport).toEqual({ w: 1000, h: 800 });
+    expect(Object.keys(dump.doc)).toEqual(["w", "h"]);
+    // html, body, main, article, p, code, div#toast, span: head/title/style/script are skipped.
+    expect(dump.nodes.map((n: PickNode) => n.slice(0, 7))).toEqual([
+      [0, 0, 1200, 1000, 3000, -1, "html"],
+      [1, 0, 1200, 1000, 3000, 0, "body"],
+      [2, 0, 1264, 1000, 1700, 1, "main"],
+      [3, 40, 1300, 900, 130, 2, "article"],
+      [4, 56, 1340, 800, 24, 3, "p"],
+      [5, 600, 1340, 80, 24, 4, "code"],
+      [6, 560, 1330, 300, 72, 1, "div"],
+      [7, 576, 1350, 250, 20, 6, "span"],
+    ]);
+  });
+
+  it("role, name and flags columns (§3c): approximate role, 40-char name, presence-only flags", () => {
+    const { win } = page(`
+      <nav aria-label="Primary"><a href="#a">Home</a><a>No href</a></nav>
+      <h2 id="title">Release notes</h2>
+      <section aria-label="Notes"><p>${"word ".repeat(30)}</p></section><section>plain</section>
+      <input placeholder="Search" type="search"><input type="checkbox"><input type="submit" value="Go"><input type="email"><input type="date">
+      <select><option>One</option></select><textarea aria-label="Message"></textarea>
+      <button data-testid="send" id=":r1:">  Send\n  now </button><div role="tab button">Tab</div><summary>More</summary>
+      <header>Top</header><footer>End</footer><aside>Side</aside><main>Body</main><form>F</form><div data-testid="">empty testid</div>`);
+    const rows: PickNode[] = run(win, { op: "dump" }).nodes;
+    // Row i is the i-th element in DOM order, once head and its contents are skipped.
+    const order = Array.from(win.document.querySelectorAll("*")).filter((e) => !e.closest("head"));
+    const at = (selector: string) => rows[order.indexOf(win.document.querySelector(selector)!)]!.slice(7);
+    expect(at("nav")).toEqual(["navigation", "Primary", 0]);
+    expect(at("a[href]")).toEqual(["link", "Home", 0]);
+    expect(at("nav a:not([href])")).toEqual(["a", "No href", 0]);
+    expect(at("h2")).toEqual(["heading", "Release notes", NODE_FLAG_STABLE_ID]);
+    expect(at("section[aria-label]")).toEqual(["region", "Notes", 0]);
+    expect(at("section:not([aria-label])")).toEqual(["section", "plain", 0]);
+    expect(at("section p")[1]).toBe("word ".repeat(8).trim());
+    expect(at("input[type=search]")).toEqual(["searchbox", "Search", 0]);
+    expect(at("input[type=checkbox]")[0]).toBe("checkbox");
+    expect(at("input[type=submit]")[0]).toBe("button");
+    expect(at("input[type=email]")[0]).toBe("textbox");
+    expect(at("input[type=date]")[0]).toBe("input");
+    expect(at("select")[0]).toBe("combobox");
+    expect(at("textarea")).toEqual(["textbox", "Message", 0]);
+    // Generated id (:r1:) does not set the stable-id bit; whitespace collapses.
+    expect(at("button")).toEqual(["button", "Send now", NODE_FLAG_TESTID]);
+    expect(at("[role]")[0]).toBe("tab");
+    expect(at("summary")[0]).toBe("button");
+    expect(["header", "footer", "aside", "main", "form"].map((t) => at(t)[0])).toEqual(["banner", "contentinfo", "complementary", "main", "form"]);
+    expect(at("div[data-testid]")[2]).toBe(0);
+  });
+
+  it("names skip <style>/<script> text, so <html> and <body> read as visible text", () => {
+    const { win } = page(`<style>.x{color:red}</style><p>Hello</p><script>var secret = 1;</script> world`);
+    const rows: PickNode[] = run(win, { op: "dump" }).nodes;
+    expect(rows[0]![8]).toBe("Hello world");
+    expect(rows[1]![8]).toBe("Hello world");
+  });
+
+  it("the in-page flag bits match the exported constants", () => {
+    const { win } = page(`<div data-testid="a" id="stable-box">x</div>`);
+    const row = (run(win, { op: "dump" }).nodes as PickNode[]).find((n) => n[6] === "div")!;
+    expect(row[9]).toBe(NODE_FLAG_TESTID | NODE_FLAG_STABLE_ID);
+    expect([NODE_FLAG_TESTID, NODE_FLAG_STABLE_ID]).toEqual([1, 2]);
+  });
+
+  it("F2: the parent column is true DOM ancestry, not rect containment", () => {
+    const { win } = page(body);
+    const nodes: PickNode[] = run(win, { op: "dump" }).nodes;
+    const span = nodes[7]!;
+    const p = nodes[4]!;
+    // By area the toast text sits inside the article <p>; its DOM parent is #toast.
+    const inside = (a: PickNode, b: PickNode) => a[1] >= b[1] && a[2] >= b[2] && a[1] + a[3] <= b[1] + b[3] && a[2] + a[4] <= b[2] + b[4];
+    expect(inside(span, nodes[3]!)).toBe(true);
+    expect(span[5]).toBe(6);
+    expect(p[5]).toBe(3);
+    // Every parent comes before its child, so a client can walk up without a lookup.
+    for (const n of nodes) expect(n[5]).toBeLessThan(n[0]);
+  });
+
+  it("scroll op returns the current scroll only", () => {
+    const { win } = page(body, { scroll: { x: 5, y: 1150 } });
+    expect(run(win, { op: "scroll" })).toEqual({ x: 5, y: 1150 });
+  });
+});
+
+describe("pick: ranker", () => {
+  const body = `
+    <form data-testid="composer" data-r="0,600,1000,200">
+      <button data-testid="send" data-r="800,640,180,50"><span data-r="820,650,100,30">Send</span></button>
+      <button id="composer" data-r="20,640,100,50">Attach</button>
+      <button id=":r1:" data-r="140,640,100,50">Gen</button>
+    </form>
+    <nav id="radix-:r5:" data-r="0,0,1000,40"><a data-r="0,0,100,40">A</a><a data-r="100,0,100,40">B</a></nav>
+    <ul data-testid="dup" data-r="0,100,10,10"></ul><ul data-testid="dup" data-r="0,120,10,10"><li data-r="0,120,10,10">x</li></ul>`;
+  // Dump order: html, body, then body's descendants (the trailing <script> is skipped).
+  const pickTag = (win: globalThis.Window, doc: Document, el: Element) =>
+    run(win, { op: "pick", i: [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))].indexOf(el) });
+
+  it("rank batch (§3c): the same selectors as single picks, in request order, with no verify and a miss for unknown rows", () => {
+    let probes = 0;
+    const { win, doc } = page(body, { top: () => (probes++, null) });
+    const order = [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
+    const is = ['[data-testid="send"]', "#composer", 'nav a:nth-of-type(2)', '[id=":r1:"]'].map((sel) => order.indexOf(doc.querySelector(sel)!));
+    const rows = run(win, { op: "rank", is: [...is, 9999] });
+    const single = is.map((i) => {
+      const { selector, kind, matchCount, tag } = run(win, { op: "pick", i });
+      return { i, tag, selector, kind, matchCount };
+    });
+    expect(rows).toEqual([...single, { i: 9999, miss: true }]);
+    expect(rows.map((r: { kind: string }) => r.kind)).toEqual(["testid", "id", "structural", "structural", undefined]);
+    expect(probes).toBe(0);
+  });
+
+  it("data-testid first", () => {
+    const { win, doc } = page(body);
+    const out = pickTag(win, doc, doc.querySelector('[data-testid="send"]')!);
+    expect([out.selector, out.kind, out.matchCount, out.tag]).toEqual(['[data-testid="send"]', "testid", 1, "button"]);
+  });
+
+  it("stable #id next", () => {
+    const { win, doc } = page(body);
+    const out = pickTag(win, doc, doc.getElementById("composer")!);
+    expect([out.selector, out.kind, out.matchCount]).toEqual(["#composer", "id", 1]);
+  });
+
+  it("a generated id is rejected: structural nth-of-type anchored at the nearest stable ancestor", () => {
+    const { win, doc } = page(body);
+    const out = pickTag(win, doc, doc.getElementById(":r1:")!);
+    expect([out.selector, out.kind, out.matchCount]).toEqual(['[data-testid="composer"] > button:nth-of-type(3)', "structural", 1]);
+    expect(doc.querySelectorAll(out.selector)[0]).toBe(doc.getElementById(":r1:"));
+  });
+
+  it("structural under a generated-id ancestor walks up to body; single-of-type steps get no nth", () => {
+    const { win, doc } = page(body);
+    const a = doc.querySelectorAll("nav a")[1]!;
+    const out = pickTag(win, doc, a);
+    expect([out.selector, out.kind]).toEqual(["body > nav > a:nth-of-type(2)", "structural"]);
+    const span = pickTag(win, doc, doc.querySelector('[data-testid="send"] span')!);
+    expect(span.selector).toBe('[data-testid="send"] > span');
+  });
+
+  it("a duplicated data-testid is not unique, so structural wins over it", () => {
+    const { win, doc } = page(body);
+    const li = pickTag(win, doc, doc.querySelector("li")!);
+    expect([li.selector, li.kind]).toEqual(["body > ul:nth-of-type(2) > li", "structural"]);
+    const ul = pickTag(win, doc, doc.querySelectorAll("ul")[1]!);
+    expect([ul.selector, ul.kind]).toEqual(["body > ul:nth-of-type(2)", "structural"]);
+  });
+
+  it("ambiguous only when no unique selector exists: best candidate with its real matchCount", () => {
+    // In light DOM a structural path is always unique, so this is the fallback
+    // for documents where querySelectorAll cannot single the element out.
+    const { win, doc } = page(body);
+    const send = doc.querySelector('[data-testid="send"]')!;
+    const twin = doc.createElement("button");
+    doc.querySelectorAll = (() => [send, twin]) as never;
+    const out = pickTag(win, doc, send);
+    expect([out.selector, out.kind, out.matchCount]).toEqual(['[data-testid="send"]', "ambiguous", 2]);
+  });
+
+  it("a point resolving outside the dump (shadow content) is a miss, not a guess", () => {
+    const { win, doc } = page(body);
+    const inner = doc.createElement("a");
+    doc.body.appendChild(doc.createElement("div")).attachShadow({ mode: "open" }).appendChild(inner);
+    doc.elementFromPoint = () => inner;
+    expect(run(win, { op: "pick", x: 1, y: 1 })).toEqual({ miss: true });
+  });
+});
+
+describe("pick: elementFromPoint verify (V3 / V3a)", () => {
+  const body = `
+    <article data-r="40,100,900,130"><p data-r="56,140,800,24">text <code id="code" data-r="600,140,80,24">bun</code></p></article>
+    <div id="toast" data-r="560,130,300,72"><span data-r="576,150,250,20">Copied</span></div>`;
+  // DOM order: 0 html, 1 body, 2 article, 3 p, 4 code, 5 div#toast, 6 span
+  const CODE = 4;
+
+  it("the element on top at the point is the pick: verified, not adjusted", () => {
+    const view = page(body, { top: (x, y) => (x === 610 && y === 145 ? view.doc.getElementById("code") : null) });
+    const out = run(view.win, { op: "pick", i: CODE, x: 610, y: 145 });
+    expect([out.i, out.selector, out.verified, out.adjusted]).toEqual([CODE, "#code", true, false]);
+    expect(out.rect).toEqual({ x: 600, y: 140, w: 80, h: 24 });
+  });
+
+  it("a covered element is swapped for the one actually on top (V3a)", () => {
+    const view = page(body, { top: () => view.doc.querySelector("#toast span") });
+    const out = run(view.win, { op: "pick", i: CODE, x: 610, y: 155 });
+    expect([out.i, out.selector, out.tag, out.verified, out.adjusted]).toEqual([6, "#toast > span", "span", true, true]);
+  });
+
+  it("walking up to a parent on purpose is kept: the parent contains what is on top", () => {
+    const view = page(body, { top: () => view.doc.getElementById("code") });
+    const out = run(view.win, { op: "pick", i: 3, x: 610, y: 145 });
+    expect([out.i, out.verified, out.adjusted]).toEqual([3, true, false]);
+  });
+
+  it("uses viewport coordinates: document y minus scroll", () => {
+    const seen: number[][] = [];
+    const view = page(body, { scroll: { x: 0, y: 1000 }, top: (x, y) => (seen.push([x, y]), view.doc.getElementById("code")) });
+    run(view.win, { op: "pick", i: CODE, x: 610, y: 1145 });
+    expect(seen).toEqual([[610, 145]]);
+  });
+
+  it("no point (Parent/Child step) or a point outside the viewport (full capture): unverified, never adjusted", () => {
+    let calls = 0;
+    const view = page(body, { top: () => (calls++, view.doc.querySelector("#toast span")) });
+    expect([run(view.win, { op: "pick", i: CODE }).verified, run(view.win, { op: "pick", i: CODE }).adjusted]).toEqual([false, false]);
+    const far = run(view.win, { op: "pick", i: CODE, x: 610, y: 2500 });
+    expect([far.i, far.verified, far.adjusted]).toEqual([CODE, false, false]);
+    expect(calls).toBe(0);
+  });
+
+  it("full mode: a point past any viewport edge is returned unverified without probing elementFromPoint", () => {
+    // Viewport 1000x800 scrolled to (100, 1000): visible doc x in [100, 1100), y in [1000, 1800).
+    const probes: number[][] = [];
+    const view = page(body, { scroll: { x: 100, y: 1000 }, top: (x, y) => (probes.push([x, y]), view.doc.querySelector("#toast span")) });
+    for (const [x, y] of [[99, 1400], [500, 999], [1100, 1400], [500, 1800]]) {
+      const out = run(view.win, { op: "pick", i: CODE, x, y });
+      expect([x, y, out.i, out.selector, out.verified, out.adjusted]).toEqual([x, y, CODE, "#code", false, false]);
+    }
+    expect(probes).toEqual([]);
+    // The first and last in-view points do probe, in viewport coordinates.
+    run(view.win, { op: "pick", i: CODE, x: 100, y: 1000 });
+    run(view.win, { op: "pick", i: CODE, x: 1099, y: 1799 });
+    expect(probes).toEqual([[0, 0], [999, 799]]);
+  });
+
+  it("keep (§3c list picks, verify-only): a covered row stays the pick, unverified and never adjusted", () => {
+    const view = page(body, { top: () => view.doc.querySelector("#toast span") });
+    const out = run(view.win, { op: "pick", i: CODE, x: 610, y: 155, keep: true });
+    expect([out.i, out.selector, out.tag, out.verified, out.adjusted]).toEqual([CODE, "#code", "code", false, false]);
+  });
+
+  it("keep: verified when the row is on top, or contains what is on top", () => {
+    const view = page(body, { top: () => view.doc.getElementById("code") });
+    const self = run(view.win, { op: "pick", i: CODE, x: 610, y: 145, keep: true });
+    const parent = run(view.win, { op: "pick", i: 3, x: 610, y: 145, keep: true });
+    expect([self.i, self.verified, self.adjusted, parent.i, parent.verified, parent.adjusted]).toEqual([CODE, true, false, 3, true, false]);
+  });
+
+  it("keep: an off-view row or an empty point is unverified without probing; an unknown row is a miss, never the element on top", () => {
+    let probes = 0;
+    const view = page(body, { top: () => (probes++, null) });
+    const far = run(view.win, { op: "pick", i: CODE, x: 610, y: 2500, keep: true });
+    expect([far.i, far.verified, far.adjusted, probes]).toEqual([CODE, false, false, 0]);
+    expect(run(view.win, { op: "pick", i: CODE, x: 610, y: 145, keep: true }).verified).toBe(false);
+    const covered = page(body, { top: () => covered.doc.getElementById("code") });
+    expect(run(covered.win, { op: "pick", i: 999, x: 610, y: 145, keep: true })).toEqual({ miss: true });
+  });
+
+  it("G5: an iframe on top is itself a dumped element, so the click picks the iframe, not a miss", () => {
+    const view = page(`${body}<iframe class="preview" data-r="24,300,600,52"></iframe>`, { top: () => view.doc.querySelector("iframe") });
+    const out = run(view.win, { op: "pick", i: CODE, x: 30, y: 310 });
+    expect([out.tag, out.selector, out.kind, out.verified, out.adjusted]).toEqual(["iframe", "body > iframe", "structural", true, true]);
+  });
+
+  it("a point alone picks the element on top; nothing there is a miss (V5)", () => {
+    const view = page(body, { top: () => view.doc.getElementById("toast") });
+    const out = run(view.win, { op: "pick", x: 600, y: 140 });
+    expect([out.selector, out.verified, out.adjusted]).toEqual(["#toast", true, false]);
+    const empty = page(body);
+    expect(run(empty.win, { op: "pick", x: 1, y: 1 })).toEqual({ miss: true });
+    expect(run(empty.win, { op: "pick", i: 999 })).toEqual({ miss: true });
+  });
+});
+
+describe("pageScript", () => {
+  it("is a self-contained function expression, called the way use-cdp-cli eval calls it", () => {
+    const view = page(`<button data-testid="send" data-r="1,2,3,4">x</button>`, { top: () => view.doc.querySelector("button") });
+    // evaluate_script: fn = eval(`(${script})`); fn(). Only `window` is in scope.
+    const evaluate = (req: Parameters<typeof pageScript>[0]) => new Function("window", `return (${pageScript(req)})()`)(view.win);
+    expect(evaluate({ op: "dump" })).toEqual(run(view.win, { op: "dump" }));
+    expect(evaluate({ op: "pick", x: 2, y: 3 })).toMatchObject({ selector: '[data-testid="send"]', kind: "testid", verified: true });
+  });
+
+  it("reports an in-page exception as pageError instead of throwing", () => {
+    const view = page("");
+    view.win.Element.prototype.getBoundingClientRect = () => {
+      throw new Error("layout gone");
+    };
+    expect(run(view.win, { op: "dump" })).toEqual({ pageError: "Error: layout gone" });
+  });
+});
+
+// use-cdp-cli output, recorded from v0.1.0 against a throwaway browser.
+const evalOut = (value: unknown) => JSON.stringify({ success: true, result: `Script ran on page and returned:\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`` });
+const runner = (...outs: (string | Error)[]): CdpRunner & { calls: string[][] } => {
+  const calls: string[][] = [];
+  const fn = (async (args: string[]) => {
+    calls.push(args);
+    const next = outs.shift();
+    if (next instanceof Error) throw next;
+    return { stdout: next ?? "", stderr: "" };
+  }) as CdpRunner & { calls: string[][] };
+  fn.calls = calls;
+  return fn;
+};
+
+describe("evalInPage / countMatches (cdp output parsing)", () => {
+  it("unwraps eval's fenced JSON value", async () => {
+    const r = runner(evalOut({ x: 0, y: 12 }));
+    expect(await evalInPage(r, { op: "scroll" })).toEqual({ success: true, value: { x: 0, y: 12 } });
+    expect(r.calls[0]![0]).toBe("eval");
+    expect(r.calls[0]![1]).toContain('{"op":"scroll"}');
+  });
+
+  it("every cdp failure is unreachable with its text verbatim", async () => {
+    const cases: [string | Error, string][] = [
+      [new Error("ENOENT"), "use-cdp-cli not found on PATH."],
+      [JSON.stringify({ success: false, error: "No browser connected. Run use-cdp-cli connect" }), "No browser connected. Run use-cdp-cli connect"],
+      [JSON.stringify({ success: true, result: "Error: boom" }), "Error: boom"],
+      ["not json", "not json"],
+      [evalOut({ pageError: "TypeError: x" }), "TypeError: x"],
+    ];
+    for (const [out, error] of cases) {
+      expect(await evalInPage(runner(out), { op: "dump" })).toEqual({ success: false, error, code: "unreachable" });
+    }
+  });
+
+  it("get count returns the number; an invalid selector is its own code", async () => {
+    const ok = runner(JSON.stringify({ success: true, result: { count: 3, selector: "nav a" } }));
+    expect(await countMatches(ok, "nav a")).toEqual({ success: true, value: 3 });
+    expect(ok.calls[0]).toEqual(["get", "count", "nav a"]);
+    expect(await countMatches(runner(JSON.stringify({ success: true, result: { count: 0, selector: "#nope" } })), "#nope")).toEqual({ success: true, value: 0 });
+    const invalid = JSON.stringify({
+      success: true,
+      result: { success: true, tool: "evaluate_script", result: "Error: SyntaxError: Failed to execute 'querySelectorAll' on 'Document': 'div[' is not a valid selector." },
+    });
+    expect(await countMatches(runner(invalid), "div[")).toEqual({
+      success: false,
+      error: `Invalid selector "div[": Failed to execute 'querySelectorAll' on 'Document': 'div[' is not a valid selector.`,
+      code: "invalid-selector",
+    });
+    expect((await countMatches(runner(new Error("x")), "a")) as unknown).toMatchObject({ code: "unreachable" });
+  });
+});
+
+describe("pickCapture / pickElement", () => {
+  const meta = { dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0]];
+  const shot: SeeRunner = async () => ({ success: true, data: { path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "page" } });
+
+  it("dumps, captures through see, then reads scroll again", async () => {
+    const order: string[] = [];
+    const r = runner(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }));
+    const see: SeeRunner = async (args) => (order.push(`see:${JSON.stringify(args)}`), shot(args));
+    const wrapped: CdpRunner = async (args) => (order.push(`eval:${JSON.parse(/\{"op":"(\w+)"/.exec(args[1]!)![0] + "}").op}`), r(args));
+    const out = await pickCapture("full", wrapped, see);
+    expect(order).toEqual(["eval:dump", 'see:{"full":true}', "eval:scroll"]);
+    if (!out.success) throw new Error(out.error);
+    expect(out.data.nodes).toEqual(nodes);
+    expect(out.data.scrollAfter).toEqual({ x: 0, y: 1150 });
+    const { capturedAt, ...capture } = out.data.capture;
+    expect(capture).toEqual({ path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "full", ...meta });
+    expect(Number.isNaN(Date.parse(capturedAt))).toBe(false);
+  });
+
+  it("passes see's jpegQuality into capture only when the JPEG retry was used", async () => {
+    const jpeg: SeeRunner = async () => ({ success: true, data: { path: "/u/see-2.jpg", url: "/my/api/upload-list/see-2.jpg", marker: "[image: /u/see-2.jpg]", mode: "full", jpegQuality: 60 } });
+    const out = await pickCapture("full", runner(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1200 })), jpeg);
+    if (!out.success) throw new Error(out.error);
+    expect(out.data.capture.jpegQuality).toBe(60);
+    // The PNG path (see test above) asserts the capture with toEqual, so the key is absent there.
+  });
+
+  it("passes see's verbatim message and code through; a dump failure stops before the screenshot", async () => {
+    const failing: SeeRunner = async () => ({ success: false, message: "Image is 12.0 MB; the limit is 10 MB.", code: "too-large" });
+    expect(await pickCapture("full", runner(evalOut({ ...meta, nodes })), failing)).toEqual({ success: false, error: "Image is 12.0 MB; the limit is 10 MB.", code: "too-large" });
+    let shots = 0;
+    const counted: SeeRunner = async (a) => (shots++, shot(a));
+    expect(await pickCapture("page", runner(new Error("x")), counted)).toEqual({ success: false, error: "use-cdp-cli not found on PATH.", code: "unreachable" });
+    expect(shots).toBe(0);
+  });
+
+  it("rankElements sends one rank op and returns its rows", async () => {
+    const rows = [{ i: 4, tag: "a", selector: "#top > a", kind: "structural", matchCount: 1 }, { i: 99, miss: true }];
+    const calls: string[][] = [];
+    const out = await rankElements(async (args) => (calls.push(args), runner(evalOut(rows))(args)), [4, 99]);
+    expect(out).toEqual({ success: true, data: { rows } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toContain('{"op":"rank","is":[4,99]}');
+  });
+
+  it("pickElement maps a miss to the V5 copy", async () => {
+    expect(await pickElement(runner(evalOut({ miss: true })), { x: 1, y: 1 })).toEqual({
+      success: false,
+      error: "Can't identify an element here. Try typing a selector.",
+      code: "miss",
+    });
+    const hit = { i: 3, selector: "#a", kind: "id", matchCount: 1, tag: "a", rect: { x: 0, y: 0, w: 1, h: 1 }, verified: true, adjusted: false };
+    expect(await pickElement(runner(evalOut(hit)), { i: 3, x: 0, y: 0 })).toEqual({ success: true, data: hit } as never);
+  });
+});
