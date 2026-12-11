@@ -46,12 +46,15 @@ export async function POST(request: Request): Promise<Response> {
   if (!command) return Response.json({ success: false, error: "missing command" }, { status: 400 });
 
   if (background) {
+    // The job must outlive this server process: a detached pty-host owns the
+    // PTY (detachOwner "cli"), not an in-process spawnPty. watchScreen is
+    // plumbed to the host so an early exit still has a final frame.
     const result = (await aiTool.execute({
       command: "project-run",
       project: name,
       cmd: command,
       detach: true,
-      keepAlive: true,
+      detachOwner: "cli",
       watchScreen: true,
     })) as {
       success?: boolean;

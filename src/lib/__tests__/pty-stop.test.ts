@@ -44,6 +44,61 @@ describe("stopJob", () => {
     expect(sleeps).toEqual([]);
   });
 
+  it("asks the owning host to stop over its control socket", async () => {
+    const signals: string[] = [];
+    let stoppedPath: string | undefined;
+    const result = await stopJob("pty-host-1", {
+      localProc: () => undefined,
+      listJobs: async () => [{
+        jobId: "pty-host-1",
+        pid: 99,
+        startedAt: 0,
+        live: true,
+        status: "running",
+        approvable: true,
+        controlPath: "/tmp/pty-control/pty-host-1.sock",
+      }] as any,
+      exists: () => true,
+      stopViaControl: async (controlPath) => { stoppedPath = controlPath; return { ok: true }; },
+      kill: (_pid, signal) => { signals.push(String(signal)); },
+      sleep: () => {},
+    });
+    expect(result).toEqual({ ok: true, jobId: "pty-host-1", pid: 99 });
+    expect(stoppedPath).toBe("/tmp/pty-control/pty-host-1.sock");
+    // No pid kill when the owner handled it.
+    expect(signals).toEqual([]);
+  });
+
+  it("falls back to the pid path when the control stop is unreachable", async () => {
+    const signals: string[] = [];
+    let polls = 0;
+    const result = await stopJob("pty-host-2", {
+      localProc: () => undefined,
+      listJobs: async () => [{
+        jobId: "pty-host-2",
+        pid: 98,
+        startedAt: 0,
+        live: true,
+        status: "running",
+        approvable: true,
+        controlPath: "/tmp/pty-control/pty-host-2.sock",
+      }] as any,
+      exists: () => true,
+      stopViaControl: async () => null,
+      kill: (_pid, signal) => {
+        signals.push(String(signal));
+        if (signal === 0) {
+          polls++;
+          if (polls < 2) return;
+          throw new Error("ESRCH");
+        }
+      },
+      sleep: () => {},
+    });
+    expect(result).toEqual({ ok: true, jobId: "pty-host-2", pid: 98 });
+    expect(signals).toContain("SIGTERM");
+  });
+
   it("falls back to listJobs and polling for remote jobs", async () => {
     const sleeps: number[] = [];
     const signals: string[] = [];

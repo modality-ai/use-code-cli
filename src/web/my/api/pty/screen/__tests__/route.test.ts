@@ -6,6 +6,11 @@ let screen: string | null = null;
 let finalScreen: string | null = null;
 let screenError: unknown = null;
 let screenCalls: Array<{ full?: boolean } | undefined> = [];
+let target: { pid: number; controlPath: string; approvable: boolean; logPath?: string } | undefined;
+let remoteScreen: string | null = null;
+let remoteScreenCalls: string[] = [];
+let sidecar: { screen: string; at: number; exitCode?: number | null } | null = null;
+let sidecarCalls: string[] = [];
 
 const resetPty = await bunMockModule(
   new URL("../../../../../../lib/pty", import.meta.url).pathname,
@@ -17,12 +22,28 @@ const resetPty = await bunMockModule(
       return screen;
     },
     getFinalScreen: () => finalScreen,
+    getControlTarget: async () => target,
+    readJobScreen: async (controlPath: string) => {
+      remoteScreenCalls.push(controlPath);
+      return remoteScreen;
+    },
+  }),
+);
+
+const resetFinalFrame = await bunMockModule(
+  new URL("../../../../../../lib/pty-final-frame", import.meta.url).pathname,
+  () => ({
+    readFinalScreenSidecar: (logPath: string) => {
+      sidecarCalls.push(logPath);
+      return sidecar;
+    },
   }),
 );
 
 const { GET } = await import("../route");
 
 afterAll(() => {
+  resetFinalFrame();
   resetPty();
 });
 
@@ -32,6 +53,11 @@ beforeEach(() => {
   finalScreen = null;
   screenError = null;
   screenCalls = [];
+  target = undefined;
+  remoteScreen = null;
+  remoteScreenCalls = [];
+  sidecar = null;
+  sidecarCalls = [];
 });
 
 function request(jobId?: string): Request {
@@ -109,6 +135,49 @@ describe("GET /my/api/pty/screen", () => {
       screen: "last words",
       live: false,
     });
+  });
+
+  it("reads a job owned by a detached host over its control socket", async () => {
+    // No local job: the owner is a pty-host process.
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: true, logPath: "/tmp/pty-9.log" };
+    remoteScreen = "host-owned frame";
+    const res = await GET(request("pty-9-42"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      success: true,
+      screen: "host-owned frame",
+      live: true,
+    });
+    expect(remoteScreenCalls).toEqual(["/tmp/pty-control/pty-9-42.sock"]);
+    expect(screenCalls).toHaveLength(0);
+  });
+
+  it("marks a finished host-owned job as not live", async () => {
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    remoteScreen = "final host frame";
+    const res = await GET(request("pty-9-42"));
+    expect(await res.json()).toEqual({ success: true, screen: "final host frame", live: false });
+  });
+
+  it("falls back to the pty-host final-frame sidecar once the owner has exited", async () => {
+    // The socket is gone (owner exited) but the journal record remains.
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    remoteScreen = null;
+    sidecar = { screen: "sidecar frame", at: Date.now(), exitCode: 0 };
+    const res = await GET(request("pty-9-42"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({ success: true, screen: "sidecar frame", live: false });
+    expect(sidecarCalls).toEqual(["/tmp/pty-9.log"]);
+  });
+
+  it("returns 404 when neither the owner nor the sidecar has a frame", async () => {
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    remoteScreen = null;
+    sidecar = null;
+    const res = await GET(request("pty-9-42"));
+    expect(res.status).toBe(404);
+    expect((await res.json()).success).toBe(false);
   });
 
   it("returns a generic 500 without leaking the internal error", async () => {

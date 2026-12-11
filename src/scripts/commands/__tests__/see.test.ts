@@ -135,6 +135,34 @@ describe("see: screenshot modes", () => {
     expect(r.data.mode).toBe("element");
   });
 
+  it("§3f.9.4: a >>> path is pre-resolved: an honest error stops before any capture", async () => {
+    const { calls, screenshot } = shooter();
+    const resolveShadow = async () => ({ success: false as const, error: '"#closed" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.', code: "not-found" });
+    const r = await run({ selector: "#closed >>> b" }, { screenshot, resolveShadow });
+    expect(calls).toEqual([]); // never captured, and never the host
+    expect(r.success).toBe(false);
+    expect(r.message).toContain("no accessible shadow root");
+    expect(r.code).toBe("not-found");
+  });
+
+  it("§3f.9.4: a resolvable >>> path proceeds to the capture (measurable only once upstream learns >>>)", async () => {
+    const { calls, screenshot } = shooter();
+    const seen: string[] = [];
+    const resolveShadow = async (s: string) => (seen.push(s), { success: true as const, data: { count: 1, tag: "button" } });
+    const r = await run({ selector: "#host >>> button" }, { screenshot, resolveShadow });
+    expect(seen).toEqual(["#host >>> button"]);
+    expect(calls[0]?.selector).toBe("#host >>> button");
+    expect(r.data.mode).toBe("element");
+  });
+
+  it("a plain selector never calls the resolver", async () => {
+    const { screenshot } = shooter();
+    let called = 0;
+    const resolveShadow = async () => (called++, { success: true as const, data: { count: 1, tag: "a" } });
+    await run({ selector: "#app" }, { screenshot, resolveShadow });
+    expect(called).toBe(0);
+  });
+
   it("the CLI maps a bare positional to target and keeps --selector separate", () => {
     const parse = (...argv: string[]) => validateCLICommandArgs(seeCommand as any, argv).data;
     expect(parse("#toast").target).toBe("#toast");

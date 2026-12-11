@@ -13,7 +13,7 @@ import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
-import { type PeerSummary, isCurrent, middleTruncate, recallPeers, rememberPeers, useNow, usePeerSessions } from "./project-sessions";
+import { type PeerSummary, hydrateCurrentPeer, isCurrent, middleTruncate, recallPeers, rememberPeers, useNow, usePeerSessions } from "./project-sessions";
 import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
@@ -918,8 +918,17 @@ export default function SessionView(props: BootProps) {
   const barEntry: Entry | undefined =
     bar && barOpen === bar.index ? shown[bar.index] : undefined;
 
-  // Same-project session switcher (strip + sheet/dialog + header nav).
-  const project = usePeerSessions(peers, identity.cwd);
+  // Same-project session switcher (strip + sheet/dialog + header nav). The
+  // current session's chip takes its status from `meta` (same SSE snapshot as
+  // the badge), not from the peers list the server caches for
+  // SESSION_PEERS_TTL_MS; unchanged overlay output keeps the peers identity.
+  const project = usePeerSessions(
+    useMemo(
+      () => hydrateCurrentPeer(peers, { sessionId: identity.sessionId, name, status: meta.status, waitingFor: meta.waitingFor, online: meta.online }),
+      [peers, identity.sessionId, name, meta.status, meta.waitingFor, meta.online],
+    ),
+    identity.cwd,
+  );
   const now = useNow();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Element that opened the switcher (click target); focus returns here on

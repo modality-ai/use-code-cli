@@ -4,7 +4,17 @@
  * no sibling .client imports. Parent/Child walk the dump's parent index
  * (true DOM ancestry, F2).
  */
-import { NODE_FLAG_STABLE_ID, NODE_FLAG_TESTID, type PageMeta, type PickCapture, type PickNode } from "../../../../lib/see-pick";
+import {
+  ADVISORY_BOX_CAP,
+  NODE_FLAG_STABLE_ID,
+  NODE_FLAG_TESTID,
+  type PageMeta,
+  type PickCapture,
+  type PickNode,
+} from "../../../../lib/see-pick";
+
+// The client derives its `+N more` cap from the same constant the route applies.
+export { ADVISORY_BOX_CAP };
 
 /** Touch tuning (OQ-10: tuned with synthetic pointers only; retune on real devices). */
 export const HOLD_MS = 300;
@@ -124,6 +134,54 @@ export function outsideViewport(cap: Pick<CaptureMeta, "scroll" | "viewport">, p
 /** A page capture holds only the viewport; the document continues below or beside it. */
 export const pageCutOff = (cap: CaptureMeta) => cap.mode === "page" && (cap.doc.h > cap.viewport.h + 1 || cap.doc.w > cap.viewport.w + 1);
 
+// ---- OQ-25 (§3a.2): advisory boxes over the still ---------------------------
+
+/** A drawable advisory box, in display px relative to the image canvas. */
+export interface AdvisoryBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The advisory group for typed text (OQ-25, §3a.2 D1): one box per on-image
+ * match, all equal (no rank, no mask, no tag). Rect x/y/w/h are document CSS px
+ * from the rect route; `image` is the still's pixel size. A rect is dropped
+ * when it is entirely off the image; a partially visible one is clipped to the
+ * image edge, exactly as the user sees it. Nothing is drawn while a pick or
+ * hover box owns the still, while the still is stale, or with no capture/scale.
+ * The cap (ADVISORY_BOX_CAP) is applied server-side; off-image adds no text.
+ */
+export function advisoryBoxes(input: {
+  rects: ReadonlyArray<{ x: number; y: number; w: number; h: number }> | null;
+  capture: CaptureMeta | null;
+  scale: number;
+  image: { w: number; h: number };
+  stale: boolean;
+  picked: boolean;
+  hover: boolean;
+}): AdvisoryBox[] {
+  const { rects, capture, scale, image, stale, picked, hover } = input;
+  if (!rects || !capture || !scale || !image.w || !image.h || stale || picked || hover) return [];
+  const boxes: AdvisoryBox[] = [];
+  for (const r of rects) {
+    const e = docRectToImage(r, capture);
+    const ax = Math.max(e.x, 0);
+    const ay = Math.max(e.y, 0);
+    const bx = Math.min(e.x + e.w, image.w);
+    const by = Math.min(e.y + e.h, image.h);
+    if (ax >= bx || ay >= by) continue;
+    boxes.push({ left: ax * scale, top: ay * scale, width: (bx - ax) * scale, height: (by - ay) * scale });
+  }
+  return boxes;
+}
+
+/** The `+N more` suffix when the server cap hid matches; empty otherwise (§3a.2 D4). */
+export function capMoreText(count: number, cap: number = ADVISORY_BOX_CAP): string {
+  return count > cap ? `+${count - cap} more` : "";
+}
+
 // ---- hit-test and ancestry --------------------------------------------------
 
 export const rectOf = (n: PickNode): Rect => ({ i: n[0], x: n[1], y: n[2], w: n[3], h: n[4], tag: n[6] });
@@ -230,14 +288,43 @@ export function placeTag(
 
 // ---- selector text -----------------------------------------------------------
 
-type SelectorKind = "css" | "ref";
+export type SelectorKind = "css" | "ref" | "shadow";
 
-/** `@e12` = snapshot ref (content only); anything else = CSS (measurable). */
+/** `@e12` = snapshot ref (content only); `host >>> inner` = cross-root (§3f); anything else = CSS. */
 const REF_RE = /^@e\d+$/;
+/** The cross-root separator (§3f.2 A): not valid CSS, so it never collides with a real selector. */
+export const SHADOW_SEP = ">>>";
 
-/** The kind badge derives from the selector text, never from the path that produced it (flow §7). */
+/**
+ * The kind badge derives from the selector text, never from the path that
+ * produced it (flow §7). `shadow` is a `>>>` path; whether it is measurable is
+ * decided by `resolverAvailable()`, not by the kind alone.
+ */
 export function classify(selector: string): SelectorKind {
-  return REF_RE.test(selector.trim()) ? "ref" : "css";
+  const s = selector.trim();
+  if (REF_RE.test(s)) return "ref";
+  if (s.includes(SHADOW_SEP)) return "shadow";
+  return "css";
+}
+
+/**
+ * §3f.8 capability branch: is a root-aware resolver available to `get count` /
+ * `see`? Variant A adds it; Variant B ships without one. The append token, the
+ * badge and the note text are all derived from this single flag, so flipping
+ * it when A lands needs no other change.
+ */
+export function resolverAvailable(): boolean {
+  // §3f.9.6 flip criteria, both now met by the pinned use-cdp-cli: count resolves
+  // (§3f.9.3) AND a `>>>` capture is measurable (rect/dpr/pixels of the inner
+  // element, live-verified upstream). Flipped 2026-12-11 (JAMES-f5).
+  //
+  // Constant `true` per confirmed Q2 and WANDA's upstream ruling: a route-based
+  // probe is structurally blind (the count route intercepts `>>>` itself before
+  // use-cdp-cli is ever called), so it must never be the flip evidence. If a
+  // probe is wanted later it must call use-cdp-cli DIRECTLY (countMatches with a
+  // `>>>` selector), distinguish not-found from invalid-selector, and cache the
+  // answer per session.
+  return true;
 }
 
 /** Typed-selector validation (flow A4): empty blocked; a leading "-" blocked with see's wording. */
@@ -267,7 +354,10 @@ export function liveCountEligible(input: {
   captureReady: boolean;
 }): boolean {
   const s = input.selector.trim();
-  return !!s && !input.fromPick && !input.browserDown && input.captureReady && classify(s) === "css" && selectorProblem(s) === null;
+  const kind = classify(s);
+  // §3f.9.5: a >>> path live-counts too once the resolver is available.
+  const countable = kind === "css" || (kind === "shadow" && resolverAvailable());
+  return !!s && !input.fromPick && !input.browserDown && input.captureReady && countable && selectorProblem(s) === null;
 }
 
 /** POSIX single-quoting, the same quoting `see` echoes. */
@@ -279,20 +369,81 @@ type AppendNote =
   | { kind: "none" }
   | { kind: "multi"; count: number }
   | { kind: "ref" }
+  | { kind: "shadow" }
   | { kind: "no-match" }
   | { kind: "unreachable" };
 
 const NOTE_TEXT = {
   ref: "content only: no size check",
+  shadow: "content only: no size check (shadow DOM)",
   "no-match": "no match when added",
   unreachable: "not checked: browser unreachable",
 } as const;
 
+/** Collapse whitespace/control chars and strip backticks so the value stays inside the one-line # comment. */
+export function sanitizeContextText(value: string): string {
+  return value.replace(/[`\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Page URL for the # comment: keep query, strip userinfo and fragment noise is kept only as-is;
+ * userinfo is removed so credentials never leak into chat. Returns "" when unusable.
+ */
+export function sanitizePageUrl(raw: string | undefined | null): string {
+  if (!raw) return "";
+  const clean = sanitizeContextText(raw);
+  if (!clean) return "";
+  try {
+    const u = new URL(clean);
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    // Not a parseable absolute URL: still return the sanitized text (no userinfo-stripping possible).
+    return clean.replace(/\/\/[^@/\s]+@/g, "//");
+  }
+}
+
+export interface PageRequestContext {
+  method?: string;
+  target?: string;
+}
+
+/** "POST /path" / "GET https://..." / "method unknown"; honest, never guessed from tag. */
+export function formatPageRequest(req: PageRequestContext | null | undefined): string {
+  if (!req) return "";
+  const method = sanitizeContextText(req.method ?? "");
+  const target = sanitizeContextText(req.target ?? "");
+  if (method && target) return `${method.toUpperCase()} ${target}`;
+  if (target) return target;
+  if (method) return `${method.toUpperCase()} (target unknown)`;
+  return "";
+}
+
+/**
+ * OQ-26: the page-context segment appended inside the existing # comment.
+ * "at <url>" always comes from the capture meta (captured page, not a live fetch).
+ * The request part is present only when the picked element yielded one (form/anchor);
+ * otherwise the method is omitted/unknown — never guessed from tag. No capture => "".
+ */
+export function pageContextSegment(input: { pageUrl?: string | null; pageRequest?: PageRequestContext | null }): string {
+  const url = sanitizePageUrl(input.pageUrl);
+  if (!url) return "";
+  const req = formatPageRequest(input.pageRequest);
+  return req ? `at ${url} · ${req}` : `at ${url}`;
+}
+
 /** The exact line Add to message appends (spec §1a, flow §4): `!use-code-cli see '<sel>'  # note`. Two spaces before "#". */
-export function commandLine(selector: string, note: AppendNote = { kind: "none" }): string {
+export function commandLine(
+  selector: string,
+  note: AppendNote = { kind: "none" },
+  context?: { pageUrl?: string | null; pageRequest?: PageRequestContext | null } | null,
+): string {
   const base = `!use-code-cli see ${shellQuote(selector.trim())}`;
-  const comment =
-    note.kind === "none" ? "" : note.kind === "multi" ? `  # matches ${note.count} elements; first is used` : `  # ${NOTE_TEXT[note.kind]}`;
+  const noteText = note.kind === "none" ? "" : note.kind === "multi" ? `matches ${note.count} elements; first is used` : NOTE_TEXT[note.kind];
+  const page = context ? pageContextSegment(context) : "";
+  const parts = [noteText, page].filter(Boolean);
+  const comment = parts.length > 0 ? `  # ${parts.join(" · ")}` : "";
   // Claude Code command syntax: the whole line, comment included, inside one backtick span.
   return "`" + base + comment + "`";
 }
@@ -303,7 +454,11 @@ export function commandLine(selector: string, note: AppendNote = { kind: "none" 
  * N>1 -> matches N (P6). N is the pick-time / get-count value, never refreshed.
  */
 export function appendNote(input: { selector: string; matchCount?: number | null; unreachable?: boolean; addAnyway?: boolean }): AppendNote {
-  if (classify(input.selector) === "ref") return { kind: "ref" };
+  const kind = classify(input.selector);
+  if (kind === "ref") return { kind: "ref" };
+  // A cross-root path is content-only until a resolver exists; once it does the
+  // normal CSS notes apply, so the branch is on capability, not on the text.
+  if (kind === "shadow" && !resolverAvailable()) return { kind: "shadow" };
   if (input.unreachable) return { kind: "unreachable" };
   if (input.addAnyway) return { kind: "no-match" };
   if (typeof input.matchCount === "number" && input.matchCount > 1) return { kind: "multi", count: input.matchCount };
@@ -403,11 +558,39 @@ export function errorView(code: string | undefined, error: string, selector?: st
 
 export const matchesText = (n: number) => `${n} match${n === 1 ? "" : "es"}`;
 
+/**
+ * The pinned content-only notice for the field, derived from the selector kind
+ * plus the resolver capability (§3f.8): an `@ref` is always content-only; a
+ * `>>>` path is content-only only while `resolverAvailable()` is false (the
+ * real state today is true, so this is the unreachable capability fallback).
+ */
+export function contentOnlyNotice(selector: string): string | null {
+  const kind = classify(selector);
+  if (kind === "ref") {
+    return "@ref captures carry no rect, dpr or pixel size, so there is no size check. Use them to confirm what is shown, not how big it is. For measurable or legibility checks, re-capture with a CSS selector.";
+  }
+  if (kind === "shadow" && !resolverAvailable()) {
+    return "Shadow-DOM captures carry no rect, dpr or pixel size while the root-aware resolver is disabled, so there is no size check. Use them to confirm what is shown, not how big it is.";
+  }
+  return null;
+}
+
+/** The kind badge label (§5), derived from the selector kind. */
+export function kindBadgeLabel(selector: string): { icon: "measurable" | "content"; text: string } {
+  const kind = classify(selector);
+  if (kind === "ref") return { icon: "content", text: "Content only · @ref" };
+  if (kind === "shadow" && !resolverAvailable()) return { icon: "content", text: "Content only · shadow" };
+  return { icon: "measurable", text: "Measurable · CSS" };
+}
+
 /** The V3 live-region line (flow §5). */
 export function pickedAnnouncement(selector: string, matchCount: number, unverified = false): string {
   // The "Not verified (outside the visible area)" caption, for screen readers too.
   const tail = unverified ? ", not verified." : ".";
-  return classify(selector) === "ref" ? `Picked ${selector}, content only${tail}` : `Picked ${selector}, measurable, ${matchesText(matchCount)}${tail}`;
+  const kind = classify(selector);
+  if (kind === "ref") return `Picked ${selector}, content only${tail}`;
+  if (kind === "shadow" && !resolverAvailable()) return `Picked ${selector}, content only${tail}`;
+  return `Picked ${selector}, measurable, ${matchesText(matchCount)}${tail}`;
 }
 
 /** The pick was not verified because its point lies outside the capture's viewport (full-capture picks below the fold). */
@@ -557,6 +740,19 @@ export function listPickRequest(n: PickNode, cap: Pick<CaptureMeta, "scroll" | "
 
 export const NOT_VERIFIED_OUTSIDE = "Not verified (outside the visible area)";
 const NOT_VERIFIED_COVERED = "Not verified (another element is on top)";
+
+/**
+ * OQ-9 stage 1: the picked element is a shadow host with an open root, so a
+ * pick aimed inside its shadow content landed here instead. Informational
+ * only: the host pick is legitimate when aimed AT the host, and the pick is
+ * kept either way. Placeholder copy (WANDA may refine).
+ */
+export const SHADOW_HOST_CAPTION = "This is a shadow host — elements inside its shadow root are not selectable.";
+
+/** The shadow-host caption for a pick, or null (the API only sets shadowHost for open roots). */
+export function shadowHostCaption(result: { shadowHost?: true }): string | null {
+  return result.shadowHost ? SHADOW_HOST_CAPTION : null;
+}
 
 /** The list card caption: covered when a point was sent and not verified; outside when none was sent. */
 export function listPickCaption(verified: boolean, sentPoint: boolean): string | null {

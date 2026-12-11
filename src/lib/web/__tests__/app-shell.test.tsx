@@ -152,4 +152,22 @@ describe("AppShell", () => {
     expect(container.querySelector("[data-item]")?.getAttribute("data-item")).toBe("3");
     expect(win().location.pathname).toBe("/my/items/3");
   });
+
+  it("navigating to the page already shown is a no-op: no fetch, no scroll, no remount", async () => {
+    const scrolls: Array<[number, number]> = [];
+    const originalScrollTo = win().scrollTo;
+    win().scrollTo = (x: number, y: number) => { scrolls.push([x, y]); };
+    try {
+      await mountShell();
+      // Pressing the session switcher again while already on that session.
+      await act(() => navigateTo("/my/items/1"), 30);
+
+      expect(requests).toHaveLength(0);
+      expect(scrolls).toEqual([]);
+      expect(mounts).toEqual(["1"]);
+      expect(win().location.pathname).toBe("/my/items/1");
+    } finally {
+      win().scrollTo = originalScrollTo;
+    }
+  });
 });

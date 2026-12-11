@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   backgroundLogPath,
   cleanEnv,
+  countLiveJobs,
   liveJobCount,
   MAX_LIVE_JOBS,
   registerJob,
@@ -61,12 +62,14 @@ interface DetachedHostInput {
   command: string;
   resultPath: string;
   kind?: string;
+  watchScreen?: boolean;
 }
 
 export interface ProjectRunDeps {
   spawnDetachedHost?: (input: DetachedHostInput) => Promise<{ jobId: string; pid: number }>;
   spawnPtyImpl?: typeof spawnPty;
   registerJobImpl?: typeof registerJob;
+  countLiveJobsImpl?: typeof countLiveJobs;
 }
 
 function ptyHostEntry(): string {
@@ -97,6 +100,7 @@ async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: str
       input.command,
       input.resultPath,
       input.kind ?? "",
+      ...(input.watchScreen ? ["--watch-screen"] : []),
     ],
     {
       cwd: input.cwd,
@@ -160,14 +164,6 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
     };
   }
 
-  if (liveJobCount() >= MAX_LIVE_JOBS) {
-    return {
-      success: false,
-      message: "too many live jobs; wait for one to finish",
-      data: { statusCode: 429 },
-    };
-  }
-
   if (args.detach) {
     const logPath = backgroundLogPath();
     const startedAt = Date.now();
@@ -177,6 +173,19 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
       args.detachOwner === "server" ||
       args.detachOwner === "web" ||
       args.detachOwner === "keepalive";
+
+    // Background jobs are owned by a detached pty-host, so the process-local
+    // registry says nothing about them; enforce the cap from the journal.
+    const detachLiveCount = serverOwned
+      ? liveJobCount()
+      : await (deps?.countLiveJobsImpl ?? countLiveJobs)();
+    if (detachLiveCount >= MAX_LIVE_JOBS) {
+      return {
+        success: false,
+        message: "too many live jobs; wait for one to finish",
+        data: { statusCode: 429 },
+      };
+    }
 
     if (serverOwned) {
       const queue: Uint8Array[] = [];
@@ -198,6 +207,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         background: true,
         kind: args.kind,
         watchScreen: args.watchScreen === true,
+        owner: "server",
       });
 
       const header =
@@ -229,6 +239,7 @@ export async function runProjectCommand(args: ProjectRunArgs, deps?: ProjectRunD
         command,
         resultPath,
         kind: args.kind,
+        watchScreen: args.watchScreen === true,
       });
       return detachedResult(proj.cwd, started.jobId, started.pid, logPath);
     } catch (e) {

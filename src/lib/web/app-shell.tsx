@@ -108,6 +108,11 @@ export default function AppShell({ themePath, Component, props, location }: AppS
         window.location.assign(url.href);
         return;
       }
+      // Already on this page: navigating again would refetch the same props,
+      // keep the same remount key (so the page never re-runs its mount
+      // effects) and then scroll to top in the callback. Switching to the
+      // session you are already on must be a no-op instead.
+      if (pathOf(url.href) === pageRef.current.key) return;
       ajaxDispatch("ajaxGet", { url: url.href, updateUrl: true, scrollBack: false });
     };
     ajaxDispatch({

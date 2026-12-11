@@ -402,6 +402,14 @@ function formatElapsed(startedAt: number, finishedAt: number | undefined, now: n
   return `${hh}:${mm}:${ss}`;
 }
 
+// Jobs from before the pty-host migration have no owner field but were owned
+// by the web server process.
+function psOwnerLabel(job: { owner?: string; controlPath?: string }): string {
+  if (job.owner === "cli") return "cli";
+  if (job.owner === "server") return "server";
+  return job.controlPath ? "cli" : "server (legacy)";
+}
+
 function psCommandLabel(job: { command?: string; log?: string }): string {
   if (typeof job.command === "string" && job.command.trim()) return job.command;
   if (typeof job.log === "string" && job.log.trim()) return job.log;
@@ -428,6 +436,7 @@ type PsJobDetail = {
   command?: string;
   log?: string;
   controlPath?: string;
+  owner?: string;
   [key: string]: unknown;
 };
 
@@ -448,6 +457,7 @@ function formatPsDetail(job: PsJobDetail, now = Date.now()): { message: string; 
     ["COMMAND", psCommandLabel(job)],
     ["LOG", typeof job.log === "string" && job.log ? job.log : "-"],
     ["CONTROL", typeof job.controlPath === "string" && job.controlPath ? job.controlPath : "-"],
+    ["OWNER", psOwnerLabel(job)],
   ];
   const labelWidth = Math.max(...fields.map(([label]) => label.length));
   const message = fields.map(([label, value]) => `${label.padEnd(labelWidth)}  ${value}`).join("\n");

@@ -212,10 +212,55 @@ export function rememberPeers(peers: PeerSummary[] | null | undefined): void {
   if (typeof window !== "undefined" && Array.isArray(peers)) lastPeers = peers;
 }
 
-/** The remembered list, only when it contains `cur` (same project). */
+/**
+ * The remembered list, only when it contains `cur` (same project). The
+ * current session's entry stays (the strip needs it for the current chip and
+ * for neighbor/hasOthers math), but its status is cleared: that snapshot is
+ * from the previous page and may be up to SESSION_PEERS_TTL_MS old. The chip
+ * then takes its status from this page's meta (hydrateCurrentPeer).
+ */
 export function recallPeers(cur: CurrentRef): PeerSummary[] | null {
   if (typeof window === "undefined" || !lastPeers) return null;
-  return lastPeers.some((p) => isCurrent(p, cur)) ? lastPeers : null;
+  if (!lastPeers.some((p) => isCurrent(p, cur))) return null;
+  return lastPeers.map((p) => {
+    if (!isCurrent(p, cur)) return p;
+    const { status: _status, waitingFor: _waitingFor, ...rest } = p;
+    return rest;
+  });
+}
+
+/** The current session's live status, from the same snapshot as the badge. */
+export interface CurrentLive {
+  sessionId?: string | null;
+  name?: string | null;
+  status?: string | null;
+  waitingFor?: string | null;
+  online?: boolean;
+}
+
+/**
+ * Overlay the current session's chip entry with its live status: the peers
+ * list is server-cached (SESSION_PEERS_TTL_MS), while `live` comes from every
+ * SSE push, so the current chip stays as fresh as the status badge.
+ *
+ * Returns the same array when nothing changed, so the caller's identity guard
+ * keeps the view from re-rendering on unchanged pushes.
+ */
+export function hydrateCurrentPeer(
+  peers: PeerSummary[] | null | undefined,
+  live: CurrentLive,
+): PeerSummary[] | null | undefined {
+  if (!Array.isArray(peers)) return peers;
+  const ref: CurrentRef = { sessionId: live.sessionId ?? null, name: live.name ?? null };
+  const index = peers.findIndex((p) => isCurrent(p, ref));
+  if (index < 0) return peers;
+  const peer = peers[index]!;
+  const status = live.online === false ? "offline" : live.status || peer.status;
+  const waitingFor = status === "waiting" ? live.waitingFor ?? peer.waitingFor : undefined;
+  if (peer.status === status && peer.waitingFor === waitingFor) return peers;
+  const next = peers.slice();
+  next[index] = { ...peer, status, waitingFor };
+  return next;
 }
 
 /** Tests: start each case from a fresh page load. */

@@ -1,9 +1,19 @@
 import { appendFileSync, writeFileSync } from "node:fs";
-import { registerJob, spawnPty } from "../lib/pty";
+import {
+  getFinalScreen,
+  registerJob,
+  spawnPty,
+  whenJobFinalized,
+} from "../lib/pty";
+import { writeFinalScreenSidecar } from "../lib/pty-final-frame";
 
-const [logPath, cwd, command, resultPath, kind] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+// <log> <cwd> <command> <result> [kind] [--watch-screen]
+const watchScreen = argv.includes("--watch-screen");
+const positional = argv.filter((arg) => arg !== "--watch-screen");
+const [logPath, cwd, command, resultPath, kind] = positional;
 if (!logPath || !cwd || !command || !resultPath) {
-  console.error("pty-host: expected <log> <cwd> <command> <result>");
+  console.error("pty-host: expected <log> <cwd> <command> <result> [kind] [--watch-screen]");
   process.exit(1);
 }
 
@@ -43,6 +53,8 @@ const jobId = await registerJob(proc, logPath, {
   background: true,
   spawnMode: "shell",
   kind: kind || undefined,
+  watchScreen,
+  owner: "cli",
 });
 
 writeFileSync(logPath,
@@ -60,5 +72,16 @@ writeFileSync(resultPath, JSON.stringify({ jobId, pid: proc.pid }));
 
 // Holding this promise keeps the host (and its control socket) alive until the
 // detached PTY exits. The parent CLI has already unref'd the host process.
-await proc.exited;
+const exitCode = await proc.exited;
 flushPending();
+
+// Let the exit finalize (final frame capture, journal exit update) land before
+// this process disappears, then persist the frame beside the log so the web
+// screen route can still serve it after the host is gone.
+await whenJobFinalized(jobId);
+if (watchScreen) {
+  const screen = getFinalScreen(jobId);
+  if (screen !== null) {
+    writeFinalScreenSidecar(logPath, { screen, at: Date.now(), exitCode });
+  }
+}

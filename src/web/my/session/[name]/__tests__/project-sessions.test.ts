@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   filterSessions,
+  hydrateCurrentPeer,
   formatAgo,
   hasOthers,
   isPo,
@@ -13,6 +14,7 @@ import {
   sortStable,
   statusDetail,
   statusWord,
+  type PeerSummary,
   type ProjectSession,
 } from "../project-sessions";
 
@@ -216,5 +218,52 @@ describe("isPo / PO label", () => {
     const po = s("my-po", { hero: "SARAH", status: "busy" });
     expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), Running, current session");
     expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("Product Owner");
+  });
+});
+
+describe("hydrateCurrentPeer", () => {
+  const peer = (name: string, extra: Partial<PeerSummary> = {}): PeerSummary => ({
+    name,
+    sessionId: `id-${name}`,
+    cwd: CWD,
+    status: "idle",
+    ...extra,
+  });
+
+  it("overlays the live status onto the current entry while peers still say idle", () => {
+    const peers = [peer("alpha"), peer("beta")];
+    const next = hydrateCurrentPeer(peers, { sessionId: "id-alpha", name: "alpha", status: "busy", online: true });
+    expect(next?.map((p) => p.status)).toEqual(["busy", "idle"]);
+    // The stale peers array itself is never mutated.
+    expect(peers[0]!.status).toBe("idle");
+  });
+
+  it("matches by route name when the session id is not known yet", () => {
+    const peers = [peer("alpha"), peer("beta")];
+    const next = hydrateCurrentPeer(peers, { sessionId: null, name: "beta", status: "waiting", waitingFor: "approval", online: true });
+    expect(next?.[1]).toMatchObject({ status: "waiting", waitingFor: "approval" });
+  });
+
+  it("keeps array identity when nothing changed (no re-render churn)", () => {
+    const peers = [peer("alpha", { status: "busy" })];
+    expect(hydrateCurrentPeer(peers, { sessionId: "id-alpha", name: "alpha", status: "busy", online: true })).toBe(peers);
+  });
+
+  it("keeps array identity when the current session is not in the list", () => {
+    const peers = [peer("alpha")];
+    expect(hydrateCurrentPeer(peers, { sessionId: "id-elsewhere", name: "elsewhere", status: "busy" })).toBe(peers);
+    expect(hydrateCurrentPeer(null, { sessionId: "id-alpha", status: "busy" })).toBeNull();
+  });
+
+  it("reports the session offline instead of keeping a stale online status", () => {
+    const peers = [peer("alpha", { status: "busy" })];
+    const next = hydrateCurrentPeer(peers, { sessionId: "id-alpha", name: "alpha", status: "idle", online: false });
+    expect(next?.[0]?.status).toBe("offline");
+  });
+
+  it("keeps waitingFor only while the status is waiting", () => {
+    const peers = [peer("alpha", { status: "waiting", waitingFor: "approval" })];
+    const busy = hydrateCurrentPeer(peers, { sessionId: "id-alpha", name: "alpha", status: "busy", waitingFor: "approval" });
+    expect(busy?.[0]?.waitingFor).toBeUndefined();
   });
 });

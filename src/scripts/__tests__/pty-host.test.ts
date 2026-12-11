@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnv } from "../../lib/pty";
+import { finalScreenPath } from "../../lib/pty-final-frame";
 
 const home = mkdtempSync(join(tmpdir(), "pty-host-"));
 
@@ -75,5 +76,152 @@ describe("pty host", () => {
     expect(body).toContain("chunk-one");
     expect(body.indexOf("chunk-two")).toBeGreaterThan(body.indexOf("chunk-one"));
     expect(body).toContain("chunk-onechunk-two");
+  });
+
+  it("--watch-screen materializes the buffer and writes the final-frame sidecar before exit", async () => {
+    const logPath = join(home, "watch.log");
+    const resultPath = join(home, "watch-result.json");
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "printf fast-exit-frame", resultPath, "", "--watch-screen"],
+      {
+        cwd: home,
+        env: { ...cleanEnv(), HOME: home },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    await child.exited;
+
+    // The host awaits job finalization before exiting, so the sidecar exists
+    // as soon as the process is gone.
+    const sidecarPath = finalScreenPath(logPath);
+    expect(existsSync(sidecarPath)).toBe(true);
+    const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8"));
+    expect(sidecar.screen).toContain("fast-exit-frame");
+    expect(typeof sidecar.at).toBe("number");
+    expect(sidecar.exitCode).toBe(0);
+  });
+
+  it("without --watch-screen leaves no final-frame sidecar", async () => {
+    const logPath = join(home, "nowatch.log");
+    const resultPath = join(home, "nowatch-result.json");
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "printf no-watch", resultPath],
+      {
+        cwd: home,
+        env: { ...cleanEnv(), HOME: home },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    await child.exited;
+    expect(existsSync(finalScreenPath(logPath))).toBe(false);
+  });
+
+  it("survives the parent process exiting (restart survival)", async () => {
+    const logPath = join(home, "survive.log");
+    const resultPath = join(home, "survive-result.json");
+    // Spawn the host detached exactly like project-run does, then let the
+    // "server" (this spawner) go away while the job keeps running.
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "sleep 1; printf survived", resultPath, "", "--watch-screen"],
+      {
+        cwd: home,
+        env: { ...cleanEnv(), HOME: home },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+      },
+    );
+    let started: { jobId: string; pid: number } | undefined;
+    for (let i = 0; i < 100 && !started; i++) {
+      try { started = JSON.parse(readFileSync(resultPath, "utf8")); } catch {}
+      if (!started) await Bun.sleep(20);
+    }
+    expect(started?.jobId).toContain("pty-");
+    // The host owns its own session/process group; this process is not it.
+    expect(started!.pid).not.toBe(process.pid);
+
+    // Wait for the host to finish on its own, then confirm the exit landed.
+    await child.exited;
+    const journal = readFileSync(join(home, ".use-code-cli", "pty-jobs.journal.ndjson"), "utf8");
+    expect(journal).toContain(started!.jobId);
+    const sidecar = JSON.parse(readFileSync(finalScreenPath(logPath), "utf8"));
+    expect(sidecar.screen).toContain("survived");
+  });
+
+  it("records the journal exit code before the host exits", async () => {
+    const logPath = join(home, "exitcode.log");
+    const resultPath = join(home, "exitcode-result.json");
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "exit 7", resultPath],
+      {
+        cwd: home,
+        env: { ...cleanEnv(), HOME: home },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    await child.exited;
+    const journal = readFileSync(join(home, ".use-code-cli", "pty-jobs.journal.ndjson"), "utf8");
+    const records = new Map<string, any>();
+    for (const line of journal.split("\n").filter((line) => line.trim() !== "")) {
+      const event = JSON.parse(line);
+      if (event.op === "upsert") records.set(event.record.jobId, event.record);
+      if (event.op === "snapshot") for (const record of event.records) records.set(record.jobId, record);
+    }
+    const finished = [...records.values()].filter((record) => record.command === "exit 7");
+    expect(finished.length).toBeGreaterThan(0);
+    expect(finished[0].exitCode).toBe(7);
+    expect(typeof finished[0].finishedAt).toBe("number");
+    expect(finished[0].owner).toBe("cli");
+  });
+
+  it("a control 'stop' terminates the job and journals its exit code", async () => {
+    const logPath = join(home, "stop.log");
+    const resultPath = join(home, "stop-result.json");
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "sleep 30", resultPath],
+      {
+        cwd: home,
+        env: { ...cleanEnv(), HOME: home },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    let started: { jobId: string; pid: number } | undefined;
+    for (let i = 0; i < 100 && !started; i++) {
+      try { started = JSON.parse(readFileSync(resultPath, "utf8")); } catch {}
+      if (!started) await Bun.sleep(20);
+    }
+    expect(started?.jobId).toContain("pty-");
+    const controlPath = join(home, ".use-code-cli", "pty-control", `${started!.jobId}.sock`);
+    // Wait for the control socket to exist.
+    for (let i = 0; i < 100 && !existsSync(controlPath); i++) await Bun.sleep(20);
+    expect(existsSync(controlPath)).toBe(true);
+
+    const { stopJobViaControl } = await import("../../lib/pty");
+    const stopped = await stopJobViaControl(controlPath);
+    expect(stopped).toEqual({ ok: true });
+
+    // The host exits because its PTY died, and the journal records the exit.
+    const code = await Promise.race([child.exited, Bun.sleep(5000).then(() => "timeout" as const)]);
+    expect(code).not.toBe("timeout");
+    await Bun.sleep(100);
+    const journal = readFileSync(join(home, ".use-code-cli", "pty-jobs.journal.ndjson"), "utf8");
+    const records = new Map<string, any>();
+    for (const line of journal.split("\n").filter((line) => line.trim() !== "")) {
+      const event = JSON.parse(line);
+      if (event.op === "upsert") records.set(event.record.jobId, event.record);
+      if (event.op === "snapshot") for (const record of event.records) records.set(record.jobId, record);
+    }
+    const record = records.get(started!.jobId);
+    expect(typeof record.finishedAt).toBe("number");
+    expect(record.exitCode).not.toBeUndefined();
   });
 });

@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../../../../config/constants";
 import type { CdpRunner } from "../../../../../lib/see-pick";
 import type { ScreenshotResult, SeeDeps } from "../../../../../scripts/commands/see";
+import { ADVISORY_BOX_CAP } from "../../../../../lib/see-pick";
 import { POST as capture } from "../capture/route";
 import { POST as count } from "../count/route";
 import { POST as pick } from "../pick/route";
+import { POST as rect } from "../rect/route";
 import { POST as pickCapture } from "../pick-capture/route";
 import { POST as rank } from "../rank/route";
 import { seeApi, seeAsJson } from "../see-runner";
@@ -219,5 +221,127 @@ describe("POST /my/api/see/count", () => {
       const res = await post(count, body);
       expect([res.status, (await res.json()).code]).toEqual([400, "invalid-args"]);
     }
+  });
+
+  it("§3f.9.3: a >>> path resolves per root by one eval, not get count", async () => {
+    seeApi.cdp = cdp(evalOut({ ok: true, count: 2, tag: "button" }));
+    expect(await (await post(count, { selector: " #host >>> button.a " })).json()).toEqual({ success: true, data: { count: 2 } });
+    expect(cdpCalls).toHaveLength(1);
+    expect(cdpCalls[0]![0]).toBe("eval");
+    expect(cdpCalls[0]![1]).toContain('"#host >>> button.a"');
+  });
+
+  it("§3f.9.3: an invalid path is 400 with the honest code; a missing host is 404", async () => {
+    seeApi.cdp = cdp(evalOut({ ok: false, code: "invalid-selector", error: 'Invalid selector "a >>>": empty segment in a >>> path.' }));
+    const invalid = await post(count, { selector: "a >>>" });
+    expect([invalid.status, await invalid.json()]).toEqual([400, { success: false, code: "invalid-selector", error: 'Invalid selector "a >>>": empty segment in a >>> path.' }]);
+    seeApi.cdp = cdp(evalOut({ ok: false, code: "not-found", error: '"#nope" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.' }));
+    const missing = await post(count, { selector: "#nope >>> b" });
+    expect([missing.status, (await missing.json()).code]).toEqual([404, "not-found"]);
+    // @ref stays rejected before any browser call.
+    const before = cdpCalls.length;
+    const ref = await post(count, { selector: "@e12" });
+    expect([ref.status, cdpCalls.length]).toEqual([400, before]);
+  });
+});
+
+describe("POST /my/api/see/rect (OQ-25 advisory highlight)", () => {
+  const one = { x: 10, y: 20, w: 100, h: 40 };
+  /** A plain-CSS eval answer, as the route's one eval returns it. */
+  const cssOut = (value: unknown) => evalOut(value);
+
+  it("plain CSS: one eval returns {count, rects} in the pick's document CSS px", async () => {
+    seeApi.cdp = cdp(cssOut({ count: 1, rects: [one] }));
+    const res = await post(rect, { selector: " #send " });
+    expect([res.status, await res.json()]).toEqual([200, { success: true, data: { count: 1, rects: [one] } }]);
+    expect(cdpCalls).toHaveLength(1);
+    expect(cdpCalls[0]![0]).toBe("eval");
+    expect(cdpCalls[0]![1]).toContain('"#send"');
+    // The cap is applied in-page, so the document query never returns more.
+    expect(cdpCalls[0]![1]).toContain(String(ADVISORY_BOX_CAP));
+  });
+
+  it("N > 1 returns every match's rect (no first-rect field, so no first-match box)", async () => {
+    const rects = [one, { x: 10, y: 70, w: 100, h: 40 }, { x: 10, y: 120, w: 100, h: 40 }];
+    seeApi.cdp = cdp(cssOut({ count: 3, rects }));
+    const json = await (await post(rect, { selector: "nav a" })).json();
+    expect(json).toEqual({ success: true, data: { count: 3, rects } });
+    // The response shape has no privileged single rect.
+    expect(Object.keys(json.data).sort()).toEqual(["count", "rects"]);
+  });
+
+  it("N = 0 is {count: 0, rects: []}", async () => {
+    seeApi.cdp = cdp(cssOut({ count: 0, rects: [] }));
+    expect(await (await post(rect, { selector: "#nope" })).json()).toEqual({ success: true, data: { count: 0, rects: [] } });
+  });
+
+  it(`a match list over the cap stays ${ADVISORY_BOX_CAP} rects in DOM order, with the whole count`, async () => {
+    const rects = Array.from({ length: ADVISORY_BOX_CAP }, (_, n) => ({ x: n, y: 0, w: 10, h: 10 }));
+    seeApi.cdp = cdp(cssOut({ count: 57, rects }));
+    const json = await (await post(rect, { selector: "div" })).json();
+    expect([json.data.count, json.data.rects.length]).toEqual([57, ADVISORY_BOX_CAP]);
+    // DOM order preserved: the first rect is still the first match.
+    expect(json.data.rects[0]).toEqual({ x: 0, y: 0, w: 10, h: 10 });
+    expect(json.data.rects.at(-1)).toEqual({ x: ADVISORY_BOX_CAP - 1, y: 0, w: 10, h: 10 });
+  });
+
+  it("an invalid selector is 400 invalid-selector with the count route's wording", async () => {
+    seeApi.cdp = cdp(cssOut({ error: "'div[' is not a valid selector" }));
+    const res = await post(rect, { selector: "div[" });
+    expect([res.status, await res.json()]).toEqual([
+      400,
+      { success: false, error: `Invalid selector "div[": 'div[' is not a valid selector`, code: "invalid-selector" },
+    ]);
+  });
+
+  it(">>>: reuses the per-root walk and returns the LAST segment's rects, never the host's", async () => {
+    seeApi.cdp = cdp(evalOut({ ok: true, count: 2, tag: "button", rects: [one, { x: 10, y: 70, w: 100, h: 40 }] }));
+    const json = await (await post(rect, { selector: " #host >>> button.a " })).json();
+    expect(json).toEqual({ success: true, data: { count: 2, rects: [one, { x: 10, y: 70, w: 100, h: 40 }] } });
+    expect(cdpCalls).toHaveLength(1);
+    expect(cdpCalls[0]![1]).toContain('"#host >>> button.a"');
+    expect(cdpCalls[0]![1]).toContain(String(ADVISORY_BOX_CAP));
+  });
+
+  it(">>>: a single-match path returns exactly one rect (N = 1 is rects.length === 1)", async () => {
+    seeApi.cdp = cdp(evalOut({ ok: true, count: 1, tag: "span", rects: [one] }));
+    expect(await (await post(rect, { selector: "#host >>> #inner" })).json()).toEqual({ success: true, data: { count: 1, rects: [one] } });
+  });
+
+  it(">>>: a swallowed rects key still answers {count, rects: []} rather than undefined", async () => {
+    // An older in-page result without rects must never leave the client with undefined.
+    seeApi.cdp = cdp(evalOut({ ok: true, count: 4, tag: "a" }));
+    expect(await (await post(rect, { selector: "#host >>> a" })).json()).toEqual({ success: true, data: { count: 4, rects: [] } });
+  });
+
+  it(">>>: error codes and statuses mirror the count route (400 bad path, 404 missing host/tree)", async () => {
+    seeApi.cdp = cdp(evalOut({ ok: false, code: "invalid-selector", error: 'Invalid selector "a >>>": empty segment in a >>> path.' }));
+    const invalid = await post(rect, { selector: "a >>>" });
+    expect([invalid.status, (await invalid.json()).code]).toEqual([400, "invalid-selector"]);
+    seeApi.cdp = cdp(evalOut({ ok: false, code: "not-found", error: '"#nope" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.' }));
+    const missing = await post(rect, { selector: "#nope >>> b" });
+    expect([missing.status, (await missing.json()).code]).toEqual([404, "not-found"]);
+  });
+
+  it("validation matches the count route: @ref, empty, option-like and a non-string never reach the browser", async () => {
+    for (const selector of ["", "  ", "@e12", "--full"]) {
+      const res = await post(rect, { selector });
+      expect([JSON.stringify(selector), res.status, (await res.json()).code]).toEqual([JSON.stringify(selector), 400, "invalid-selector"]);
+    }
+    const bad = await post(rect, { selector: 5 });
+    expect([bad.status, (await bad.json()).code]).toEqual([400, "invalid-args"]);
+    expect(cdpCalls).toEqual([]);
+  });
+
+  it("@ref is rejected with the count route's exact message", async () => {
+    const viaRect = await (await post(rect, { selector: "@e12" })).json();
+    const viaCount = await (await post(count, { selector: "@e12" })).json();
+    expect(viaRect).toEqual(viaCount);
+  });
+
+  it("unreachable is passed through verbatim, not turned into a 404", async () => {
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
+    const res = await post(rect, { selector: "#send" });
+    expect([res.status, await res.json()]).toEqual([200, { success: false, error: "No browser connected", code: "unreachable" }]);
   });
 });

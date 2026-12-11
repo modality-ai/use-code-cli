@@ -339,6 +339,7 @@ describe("ps", () => {
           command: "bash -lic 'claude'",
           log: "/Users/hill/.use-code-cli/pty-logs/pty-1-4242.log",
           controlPath: "/Users/hill/.use-code-cli/pty-control/pty-1-4242.sock",
+          owner: "cli",
           live: true,
           approvable: true,
         }],
@@ -354,6 +355,7 @@ describe("ps", () => {
       expect(result.message).toContain("COMMAND  bash -lic 'claude'");
       expect(result.message).toContain("LOG      /Users/hill/.use-code-cli/pty-logs/pty-1-4242.log");
       expect(result.message).toContain("CONTROL  /Users/hill/.use-code-cli/pty-control/pty-1-4242.sock");
+      expect(result.message).toContain("OWNER    cli");
       expect(Array.isArray(result.data)).toBe(false);
       expect((result.data as any).jobId).toBe("pty-1-4242");
       expect((result.data as any).state).toBe("R");
@@ -361,6 +363,19 @@ describe("ps", () => {
     } finally {
       Date.now = originalNow;
     }
+  });
+
+  it("labels a legacy job without an owner field as server-owned", async () => {
+    const result = await psCommand.create({
+      listJobs: async () => [{
+        jobId: "pty-legacy-1",
+        pid: 4243,
+        status: "exited",
+        startedAt: Date.now() - 1000,
+        live: false,
+      }],
+    })({ target: "pty-legacy-1" } as any);
+    expect(result.message).toContain("OWNER    server (legacy)");
   });
 
   it("shows the exit code for an exited job detail", async () => {

@@ -9,6 +9,15 @@ import type {
   ScheduleEntry,
   ScheduleStoreRead,
 } from "../../lib/schedule-store";
+import {
+  appendScheduleNote,
+  formatMissedNote,
+  GAP_THRESHOLD_MS,
+  missedOccurrences,
+  readSchedulerHeartbeat,
+  writeSchedulerHeartbeat,
+  type SchedulerHeartbeat,
+} from "../../lib/schedule-observability";
 import { createTickLogger } from "../../lib/tick-logger";
 import { aiTool } from "../index";
 
@@ -541,28 +550,126 @@ async function dispatchManual(
   });
 }
 
+/** The heartbeat a tick reads and writes; injectable so tests stay off HOME. */
+export interface HeartbeatStore {
+  read: () => SchedulerHeartbeat | null;
+  write: (heartbeat: SchedulerHeartbeat) => Promise<void>;
+}
+
+export interface RunCounts {
+  due: number;
+  dispatched: number;
+  skipped: number;
+  failed: number;
+  /** Occurrences found inside a tick gap that never ran. */
+  missed: number;
+}
+
+/**
+ * Occurrences that fell inside a tick gap: the cron matched, but no dispatch
+ * marker of any state exists, so nothing sent them and nothing will retry
+ * them. Each affected entry gets one note in its session transcript naming
+ * the reason, and the occurrences are marked `failed` with attempts at the
+ * cap so they are not re-reported every tick (a manual run stays possible).
+ */
+async function recordMissedOccurrences(
+  deps: { mutateStore: typeof mutateActiveScheduleStore; log: (line: string) => void },
+  entries: ScheduleEntry[],
+  previous: SchedulerHeartbeat,
+  now: Date,
+): Promise<number> {
+  const missedByEntry = new Map<string, string[]>();
+  let total = 0;
+  for (const entry of entries) {
+    const missed = missedOccurrences(entry, new Date(previous.at), now);
+    if (missed.length === 0) continue;
+    missedByEntry.set(entry.id, missed);
+    total += missed.length;
+  }
+  if (missedByEntry.size === 0) return 0;
+
+  const notes = new Map<string, string>();
+  for (const entry of entries) {
+    const missed = missedByEntry.get(entry.id);
+    if (!missed) continue;
+    notes.set(entry.id, formatMissedNote(entry, missed, previous, now));
+    deps.log(`missed ${entry.id} occurrences=${missed.join(",")}`);
+  }
+
+  try {
+    await deps.mutateStore((storeEntries) => {
+      for (const entry of storeEntries) {
+        const missed = missedByEntry.get(entry.id);
+        if (!missed) continue;
+        for (const occurrence of missed) {
+          if (entry.dispatches[occurrence]) continue;
+          entry.dispatches[occurrence] = {
+            state: "failed",
+            at: now.toISOString(),
+            sessionId: entry.sessionId ?? entry.sessionIdOrName ?? entry.project,
+            attempts: MAX_ATTEMPTS,
+            lastError: "scheduler tick gap: occurrence was never dispatched",
+          };
+        }
+      }
+    });
+  } catch (error) {
+    deps.log(`missed-marker-failed ${messageOf(error)}`);
+  }
+
+  for (const entry of entries) {
+    const note = notes.get(entry.id);
+    const sessionId = entry.sessionId;
+    if (!note || !sessionId) continue;
+    try {
+      if (!(await appendScheduleNote(sessionId, note))) {
+        deps.log(`missed-note-failed ${entry.id} session=${sessionId}`);
+      }
+    } catch (error) {
+      deps.log(`missed-note-failed ${entry.id} ${messageOf(error)}`);
+    }
+  }
+  return total;
+}
+
 export async function runOnce(deps: {
   readStore: () => Promise<ScheduleStoreRead>;
   mutateStore: typeof mutateActiveScheduleStore;
   aiTool: AiToolLike;
   now?: Date;
   log?: (line: string) => void;
-}): Promise<{ due: number; dispatched: number; skipped: number; failed: number }> {
+  heartbeat?: HeartbeatStore;
+}): Promise<RunCounts> {
   const log = deps.log ?? console.log;
   const now = deps.now ?? new Date();
+  const heartbeat: HeartbeatStore = deps.heartbeat ?? {
+    read: () => readSchedulerHeartbeat(),
+    write: (beat) => writeSchedulerHeartbeat(beat),
+  };
 
   let read: ScheduleStoreRead;
   try {
     read = await deps.readStore();
   } catch (error) {
     logLine(log, `skipped store-read-failed ${messageOf(error)}`);
-    return { due: 0, dispatched: 0, skipped: 0, failed: 0 };
+    return { due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 };
   }
 
   if (read.recovery.writesPaused || read.recovery.state === "corrupt") {
     logLine(log, `skipped store-${read.recovery.state}`);
-    return { due: 0, dispatched: 0, skipped: 0, failed: 0 };
+    return { due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 };
   }
+
+  let missed = 0;
+  const previous = heartbeat.read();
+  if (previous && now.getTime() - previous.at > GAP_THRESHOLD_MS) {
+    try {
+      missed = await recordMissedOccurrences({ mutateStore: deps.mutateStore, log }, read.entries, previous, now);
+    } catch (error) {
+      logLine(log, `missed-scan-failed ${messageOf(error)}`);
+    }
+  }
+  await heartbeat.write({ at: now.getTime(), pid: process.pid });
 
   const plan = planDueEntries(read.entries, now);
   const routineSkips = new Set<SkipReason>([
@@ -597,7 +704,7 @@ export async function runOnce(deps: {
     logLine(log, `failed ${candidate?.entry.id ?? "unknown"} unhandled ${messageOf(outcome.reason)}`);
   });
 
-  const counts = { due: plan.due.length, dispatched, skipped, failed };
+  const counts = { due: plan.due.length, dispatched, skipped, failed, missed };
   logLine(log, `due=${counts.due} dispatched=${counts.dispatched} skipped=${counts.skipped} failed=${counts.failed}`);
   return counts;
 }

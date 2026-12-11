@@ -7,6 +7,12 @@ import {
   NODE_FLAG_STABLE_ID,
   NODE_FLAG_TESTID,
   pageScript,
+  isShadowSelector,
+  shadowParts,
+  shadowResolve,
+  shadowScript,
+  resolveShadow,
+  rectsScript,
   pickCapture,
   pickElement,
   pickerPage,
@@ -97,7 +103,8 @@ describe("dump (pick-capture rows)", () => {
     const rows: PickNode[] = run(win, { op: "dump" }).nodes;
     // Row i is the i-th element in DOM order, once head and its contents are skipped.
     const order = Array.from(win.document.querySelectorAll("*")).filter((e) => !e.closest("head"));
-    const at = (selector: string) => rows[order.indexOf(win.document.querySelector(selector)!)]!.slice(7);
+    // slice(7, 10): role, name, flags (index 10 is the shadow-root column, -1 on a page without roots).
+    const at = (selector: string) => rows[order.indexOf(win.document.querySelector(selector)!)]!.slice(7, 10);
     expect(at("nav")).toEqual(["navigation", "Primary", 0]);
     expect(at("a[href]")).toEqual(["link", "Home", 0]);
     expect(at("nav a:not([href])")).toEqual(["a", "No href", 0]);
@@ -151,6 +158,215 @@ describe("dump (pick-capture rows)", () => {
   it("scroll op returns the current scroll only", () => {
     const { win } = page(body, { scroll: { x: 5, y: 1150 } });
     expect(run(win, { op: "scroll" })).toEqual({ x: 5, y: 1150 });
+  });
+});
+
+describe("shadow DOM (§3f)", () => {
+  const body = `
+    <div id="host" data-r="0,100,400,200"><p id="light" data-r="0,100,100,20">light</p></div>
+    <div id="closed" data-r="0,400,400,100"></div>`;
+
+  function shadowPage() {
+    const view = page(body);
+    const host = view.doc.getElementById("host")!;
+    const root = host.attachShadow({ mode: "open" });
+    root.innerHTML = `<button id="inner-btn" data-r="10,120,120,40">Inner</button><span id="deep" data-r="10,170,60,20"><em id="leaf" data-r="15,175,20,10">x</em></span>`;
+    const nestedHost = view.doc.createElement("div");
+    nestedHost.id = "nested-host";
+    nestedHost.setAttribute("data-r", "10,200,200,60");
+    root.appendChild(nestedHost);
+    const nested = nestedHost.attachShadow({ mode: "open" });
+    nested.innerHTML = `<a id="nested-link" data-r="20,210,80,30">deep</a>`;
+    view.doc.getElementById("closed")!.attachShadow({ mode: "closed" }).innerHTML = `<b>hidden</b>`;
+    return view;
+  }
+
+  it("the dump walks the composed tree: shadow children follow their host, with the host as parent and the root index", () => {
+    const view = shadowPage();
+    const rows: PickNode[] = run(view.win, { op: "dump" }).nodes;
+    const byTag = (tag: string) => rows.filter((n) => n[6] === tag);
+    const btn = rows.find((n) => n[6] === "button")!;
+    const leaf = rows.find((n) => n[6] === "em")!;
+    const nestedLink = rows.find((n) => n[6] === "a")!;
+    // The host is whatever row is the button's parent.
+    const hostRow = rows.find((n) => n[0] === btn[5])!;
+    // The shadow root is its own tree index (>= 0; -1 is the document), and the
+    // host is the parent of its top-level children.
+    expect(btn[10]).toBeGreaterThanOrEqual(0);
+    expect(btn[5]).toBe(hostRow[0]);
+    expect(leaf[10]).toBe(btn[10]);
+    expect(nestedLink[10]).toBeGreaterThan(btn[10]);
+    // Closed roots are never entered: no <b> row.
+    expect(byTag("b")).toHaveLength(0);
+    // Light DOM still there, with root -1.
+    expect(rows.find((n) => n[6] === "p")![10]).toBe(-1);
+    // A page without shadow roots gains only the constant column.
+    const plain: PickNode[] = run(page(`<div data-r="0,0,10,10"></div>`).win, { op: "dump" }).nodes;
+    expect(plain.every((n) => n[10] === -1)).toBe(true);
+  });
+
+  it("per-root rank: an element in a shadow root is ranked against its own root, not the document", () => {
+    const view = shadowPage();
+    const rows: PickNode[] = run(view.win, { op: "dump" }).nodes;
+    const btnI = rows.find((n) => n[6] === "button")![0];
+    // #inner-btn is unique inside the shadow root; the document cannot see it at all.
+    expect(view.doc.querySelector("#inner-btn")).toBeNull();
+    const out = run(view.win, { op: "pick", i: btnI });
+    expect([out.selector, out.kind, out.matchCount]).toEqual(["#inner-btn", "id", 1]);
+    expect(out.shadowSelector).toBe("#host >>> #inner-btn");
+  });
+
+  it("nested roots chain their hosts in the display selector", () => {
+    const view = shadowPage();
+    const rows: PickNode[] = run(view.win, { op: "dump" }).nodes;
+    const linkI = rows.find((n) => n[6] === "a")![0];
+    const out = run(view.win, { op: "pick", i: linkI });
+    expect(out.shadowSelector).toBe("#host >>> #nested-host >>> #nested-link");
+  });
+
+  it("the hit-test recurses into open roots with the same coordinates", () => {
+    const view = shadowPage();
+    const inner = view.doc.getElementById("host")!.shadowRoot!.getElementById("inner-btn")!;
+    const seen: number[][] = [];
+    view.doc.elementFromPoint = (x, y) => {
+      seen.push([x, y]);
+      // The document only ever sees the host; the root sees the button.
+      return view.doc.getElementById("host");
+    };
+    const hostRoot = view.doc.getElementById("host")!.shadowRoot!;
+    (hostRoot as unknown as { elementFromPoint: (x: number, y: number) => Element | null }).elementFromPoint = () => inner;
+    const out = run(view.win, { op: "pick", x: 50, y: 150 });
+    expect(out.tag).toBe("button");
+    expect(out.i).toBe(run(view.win, { op: "dump" }).nodes.find((n: PickNode) => n[6] === "button")![0]);
+    expect(seen).toEqual([[50, 150]]);
+  });
+
+  it("a closed root stops the recursion at its host (out of scope, honest host)", () => {
+    const view = shadowPage();
+    const closedHost = view.doc.getElementById("closed")!;
+    view.doc.elementFromPoint = () => closedHost;
+    const out = run(view.win, { op: "pick", x: 10, y: 410 });
+    expect(out.tag).toBe("div");
+    expect(out.shadowHost).toBeUndefined(); // closed roots read null, so they are never flagged
+  });
+
+  it("rank batch marks shadow rows with their display path", () => {
+    const view = shadowPage();
+    const rows: PickNode[] = run(view.win, { op: "dump" }).nodes;
+    const btnI = rows.find((n) => n[6] === "button")![0];
+    const pI = rows.find((n) => n[6] === "p")![0];
+    const out = run(view.win, { op: "rank", is: [btnI, pI] });
+    expect(out[0].shadowSelector).toBe("#host >>> #inner-btn");
+    expect(out[1].shadowSelector).toBeUndefined();
+  });
+
+  it("shadow parts split on the separator and only a >>> selector is a shadow selector", () => {
+    expect(shadowParts("#host >>> #inner >>> a")).toEqual(["#host", "#inner", "a"]);
+    expect(isShadowSelector("#host >>> #inner")).toBe(true);
+    expect(isShadowSelector("#host > #inner")).toBe(false);
+  });
+});
+
+describe(">>> resolver (§3f.9.2 parser grammar)", () => {
+  function resolverPage() {
+    const view = page(`<div id="host" data-r="0,0,10,10"></div><div id="closed" data-r="0,20,10,10"></div><div id="plain" data-r="0,40,10,10"></div><two id="twins"></two><two></two>`);
+    view.doc.getElementById("host")!.attachShadow({ mode: "open" }).innerHTML = `<button class="a">one</button><button class="a">two</button><span id="inner"></span>`;
+    view.doc.getElementById("closed")!.attachShadow({ mode: "closed" }).innerHTML = `<b>x</b>`;
+    return view;
+  }
+  const resolve = (view: ReturnType<typeof resolverPage>, sel: string) => shadowResolve(view.win, sel);
+
+  it("returns the last segment's count in its root", () => {
+    const view = resolverPage();
+    expect(resolve(view, "#host >>> button.a")).toEqual({ ok: true, count: 2, tag: "button" });
+    // A plain CSS path still resolves through the document (one root, no separator).
+    expect(resolve(view, "two")).toEqual({ ok: true, count: 2, tag: "two" });
+    expect(resolve(view, "#host >>> #inner")).toEqual({ ok: true, count: 1, tag: "span" });
+  });
+
+  it("empty segment: trailing and leading separators", () => {
+    const view = resolverPage();
+    for (const sel of ["#host >>>", ">>> #inner"]) {
+      expect(resolve(view, sel)).toEqual({ ok: false, code: "invalid-selector", error: `Invalid selector "${sel}": empty segment in a >>> path.` });
+    }
+    // 'a >>>> b' splits on '>>>' into ['a', '> b'], so the second segment is invalid CSS
+    // and is named with its position, not reported as an empty segment.
+    const doubled = resolve(view, "#host >>>> #inner");
+    expect(doubled.ok).toBe(false);
+    if (!doubled.ok) expect([doubled.code, doubled.error.startsWith('Invalid selector "#host >>>> #inner": ')]).toEqual(["invalid-selector", true]);
+  });
+
+  it("segment is not valid CSS, named with its 1-based position", () => {
+    const view = resolverPage();
+    const out = resolve(view, "#host >>> div[");
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.code).toBe("invalid-selector");
+    expect(out.error).toStartWith('Invalid selector "#host >>> div[": ');
+    expect(out.error).toEndWith("(segment 2).");
+    expect(out.error).toContain("is not a valid selector");
+  });
+
+  it("host missing, ambiguous, and no accessible root are each honest, never the host", () => {
+    const view = resolverPage();
+    expect(resolve(view, "#nope >>> span")).toEqual({ ok: false, code: "not-found", error: 'No element matches "#nope": shadow host not found.' });
+    expect(resolve(view, "two >>> span")).toEqual({ ok: false, code: "invalid-selector", error: 'Shadow host "two" matches 2 elements; use a more specific host selector.' });
+    // One message covers a closed root and an absent root (§3f.9.2, WANDA): in the
+    // DOM both read shadowRoot === null, and the host is never what gets captured.
+    expect(resolve(view, "#closed >>> b")).toEqual({
+      ok: false,
+      code: "not-found",
+      error: '"#closed" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.',
+    });
+    expect(resolve(view, "#plain >>> span")).toEqual({
+      ok: false,
+      code: "not-found",
+      error: '"#plain" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.',
+    });
+  });
+
+  it("shadowScript is a self-contained function expression around the resolver", () => {
+    const view = resolverPage();
+    const evaluate = (sel: string) => new Function("window", `return (${shadowScript(sel)})()`)(view.win);
+    expect(evaluate("#host >>> button.a")).toEqual(shadowResolve(view.win, "#host >>> button.a"));
+    expect(evaluate("#nope >>> b")).toMatchObject({ ok: false, code: "not-found" });
+  });
+
+  it("no rectsCap -> no rects key at all, so the count route's shape is unchanged", () => {
+    const view = resolverPage();
+    const out = resolve(view, "#host >>> button.a");
+    expect(out.ok).toBe(true);
+    expect("rects" in out).toBe(false);
+  });
+
+  it("rectsCap collects the LAST segment's rects in DOM order, in document px, capped", () => {
+    const view = resolverPage();
+    // The resolver page's buttons carry data-r; scroll shifts them into doc px.
+    Object.defineProperty(view.win, "scrollY", { value: 100, configurable: true });
+    const out = shadowResolve(view.win, "#host >>> button.a", 50);
+    expect(out).toMatchObject({ ok: true, tag: "button" });
+    if (!out.ok) return;
+    // Both inner buttons, never the host's rect, and the scroll added (happy-dom's
+    // stubbed getBoundingClientRect yields 0×0 here, so only the shape is pinned).
+    expect(out.rects).toHaveLength(2);
+    expect(out.rects![0]).toMatchObject({ x: expect.any(Number), y: expect.any(Number), w: expect.any(Number), h: expect.any(Number) });
+    // Capped at the count that fits, whole count still reported.
+    const capped = shadowResolve(view.win, "#host >>> button.a", 1);
+    expect(capped).toMatchObject({ ok: true, count: 2 });
+    if (!capped.ok) return;
+    expect(capped.rects).toHaveLength(1);
+  });
+
+  it("rectsScript resolves plain CSS in the document with the same cap", () => {
+    const view = resolverPage();
+    const evaluate = (sel: string, cap?: number) => new Function("window", `return (${rectsScript(sel, cap)})()`)(view.win);
+    // 'two' matches the two <two> elements (never a >>> path).
+    const out = evaluate("two", 50);
+    expect(out).toMatchObject({ count: 2 });
+    expect(out.rects).toHaveLength(2);
+    expect(evaluate("two", 1).rects).toHaveLength(1);
+    // A CSS SyntaxError is reported, never a silent zero.
+    expect(evaluate("div[")).toMatchObject({ error: expect.any(String) });
   });
 });
 
@@ -210,6 +426,31 @@ describe("pick: ranker", () => {
     expect(span.selector).toBe('[data-testid="send"] > span');
   });
 
+  it("OQ-26: picked element inside a form reports the form method + action target (default GET)", () => {
+    const { win, doc } = page(`
+      <form id="f1" action="https://example.com/submit?x=1" method="post" data-r="0,600,400,200">
+        <button id="pay" type="submit" data-r="10,610,80,30">Pay</button>
+      </form>
+      <form id="f2" action="/search?q=hi" data-r="0,900,400,100"><input id="q" data-r="10,910,80,30" /></form>`);
+    const post = pickTag(win, doc, doc.getElementById("pay")!);
+    expect(post.pageRequest.method).toBe("POST");
+    expect(post.pageRequest.target).toContain("/submit?x=1");
+    // method omitted => HTML default GET
+    const get = pickTag(win, doc, doc.getElementById("q")!);
+    expect(get.pageRequest.method).toBe("GET");
+    expect(get.pageRequest.target).toContain("/search?q=hi");
+  });
+
+  it("OQ-26: picked anchor reports GET + href; non-link/non-form yields no pageRequest (never guessed)", () => {
+    const { win, doc } = page(`
+      <a id="doc" href="https://example.com/docs?tab=api" data-r="0,600,100,30">Docs</a>
+      <div id="plain" data-r="0,700,100,30">just a div</div>`);
+    const a = pickTag(win, doc, doc.getElementById("doc")!);
+    expect(a.pageRequest).toEqual({ method: "GET", target: "https://example.com/docs?tab=api" });
+    const div = pickTag(win, doc, doc.getElementById("plain")!);
+    expect(div.pageRequest).toBeUndefined();
+  });
+
   it("a duplicated data-testid is not unique, so structural wins over it", () => {
     const { win, doc } = page(body);
     const li = pickTag(win, doc, doc.querySelector("li")!);
@@ -229,11 +470,22 @@ describe("pick: ranker", () => {
     expect([out.selector, out.kind, out.matchCount]).toEqual(['[data-testid="send"]', "ambiguous", 2]);
   });
 
-  it("a point resolving outside the dump (shadow content) is a miss, not a guess", () => {
+  it("a point resolving into open shadow content picks the inner element (§3f), not a miss", () => {
     const { win, doc } = page(body);
     const inner = doc.createElement("a");
-    doc.body.appendChild(doc.createElement("div")).attachShadow({ mode: "open" }).appendChild(inner);
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    host.attachShadow({ mode: "open" }).appendChild(inner);
     doc.elementFromPoint = () => inner;
+    const out = run(win, { op: "pick", x: 1, y: 1 });
+    expect(out.tag).toBe("a");
+    expect(out.shadowSelector).toBe("body > div >>> a");
+    expect(out.shadowHost).toBeUndefined();
+  });
+
+  it("a point resolving outside the dump is still a miss", () => {
+    const { win, doc } = page(body);
+    doc.elementFromPoint = () => doc.createElement("section");
     expect(run(win, { op: "pick", x: 1, y: 1 })).toEqual({ miss: true });
   });
 });
@@ -316,6 +568,26 @@ describe("pick: elementFromPoint verify (V3 / V3a)", () => {
     expect(run(view.win, { op: "pick", i: CODE, x: 610, y: 145, keep: true }).verified).toBe(false);
     const covered = page(body, { top: () => covered.doc.getElementById("code") });
     expect(run(covered.win, { op: "pick", i: 999, x: 610, y: 145, keep: true })).toEqual({ miss: true });
+  });
+
+  it("a pick that stops at an open shadow host is flagged shadowHost; closed roots and plain elements are not", () => {
+    // No inner element at the point: elementFromPoint returns the host itself,
+    // so the recursion has nothing deeper to resolve and the host is the honest pick.
+    let topEl: Element | null = null;
+    const view = page(`${body}<div id="open-host" data-r="0,400,300,100"></div><div id="closed-host" data-r="0,520,300,100"></div>`, { top: () => topEl });
+    const openHost = view.doc.getElementById("open-host")!;
+    openHost.attachShadow({ mode: "open" });
+    const closedHost = view.doc.getElementById("closed-host")!;
+    closedHost.attachShadow({ mode: "closed" });
+    topEl = openHost;
+    const open = run(view.win, { op: "pick", x: 10, y: 410 });
+    expect([open.i, open.verified, open.shadowHost]).toEqual([7, true, true]);
+    topEl = closedHost;
+    const closed = run(view.win, { op: "pick", x: 10, y: 530 });
+    expect([closed.i, closed.verified, "shadowHost" in closed]).toEqual([8, true, false]);
+    topEl = view.doc.getElementById("code");
+    const plain = run(view.win, { op: "pick", x: 610, y: 145 });
+    expect([plain.i, "shadowHost" in plain]).toEqual([CODE, false]);
   });
 
   it("G5: an iframe on top is itself a dumped element, so the click picks the iframe, not a miss", () => {
@@ -402,6 +674,19 @@ describe("evalInPage / countMatches (cdp output parsing)", () => {
       code: "invalid-selector",
     });
     expect((await countMatches(runner(new Error("x")), "a")) as unknown).toMatchObject({ code: "unreachable" });
+  });
+
+  it("resolveShadow unwraps the resolver value; an honest error keeps its code, a cdp failure is unreachable", async () => {
+    const ok = runner(evalOut({ ok: true, count: 2, tag: "button" }));
+    expect(await resolveShadow(ok, "#host >>> button")).toEqual({ success: true, value: { count: 2, tag: "button" } });
+    expect(ok.calls[0]![1]).toContain('"#host >>> button"');
+    expect(await resolveShadow(runner(evalOut({ ok: false, code: "not-found", error: "host gone" })), "#h >>> b")).toEqual({
+      success: false,
+      error: "host gone",
+      code: "not-found",
+    });
+    expect(await resolveShadow(runner(new Error("ENOENT")), "#h >>> b")).toEqual({ success: false, error: "use-cdp-cli not found on PATH.", code: "unreachable" });
+    expect(await resolveShadow(runner("not json"), "#h >>> b")).toMatchObject({ success: false, code: "unreachable" });
   });
 });
 

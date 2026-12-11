@@ -102,6 +102,18 @@ describe("POST /my/api/pty/resize", () => {
     }
   });
 
+  it("resizes a job owned by a detached host over its control socket", async () => {
+    const d = deps({
+      getControlTarget: async (jobId) => {
+        expect(jobId).toBe("pty-host-1");
+        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", approvable: true };
+      },
+    });
+    const res = await resizeJob(post({ jobId: "pty-host-1", cols: 100, rows: 30 }), d.deps);
+    expect(res.status).toBe(200);
+    expect(d.calls).toEqual([{ controlPath: "/tmp/pty-control/pty-host-1.sock", cols: 100, rows: 30 }]);
+  });
+
   it("returns 404 when the job has no control target", async () => {
     const d = deps({ getControlTarget: async () => undefined });
     const res = await resizeJob(post({ jobId: "missing", cols: 80, rows: 24 }), d.deps);

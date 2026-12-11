@@ -666,7 +666,7 @@ describe("schedule-dispatch executor", () => {
       log: (line) => logs.push(line),
     });
 
-    expect(counts).toEqual({ due: 2, dispatched: 2, skipped: 0, failed: 0 });
+    expect(counts).toEqual({ due: 2, dispatched: 2, skipped: 0, failed: 0, missed: 0 });
     expect(maxActiveCreates).toBe(2);
     expect(first.dispatches[OCCURRENCE]?.state).toBe("sent");
     expect(second.dispatches[OCCURRENCE]?.state).toBe("sent");
@@ -694,7 +694,7 @@ describe("schedule-dispatch executor", () => {
       log: (line) => logs.push(line),
     });
 
-    expect(counts).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0 });
+    expect(counts).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
     expect(calls).toHaveLength(0);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("[schedule-dispatch]");
@@ -728,8 +728,8 @@ describe("schedule-dispatch executor", () => {
       log: (line) => logs.push(line),
     });
 
-    expect(readFailed).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0 });
-    expect(corrupt).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0 });
+    expect(readFailed).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
+    expect(corrupt).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
     expect(calls).toHaveLength(0);
     expect(logs.some((line) => line.includes("skipped store-read-failed"))).toBe(true);
     expect(logs.some((line) => line.includes("skipped store-corrupt"))).toBe(true);
@@ -822,8 +822,106 @@ describe("schedule-dispatch executor", () => {
       log: (line) => logs.push(line),
     });
 
-    expect(counts).toEqual({ due: 1, dispatched: 1, skipped: 1, failed: 0 });
+    expect(counts).toEqual({ due: 1, dispatched: 1, skipped: 1, failed: 0, missed: 0 });
     expect(logs.some((line) => line.endsWith("[schedule-dispatch] due=1 dispatched=1 skipped=1 failed=0"))).toBe(true);
+  });
+
+  it("records occurrences that fell inside a tick gap instead of losing them", async () => {
+    // The 08:30 daily run: the last tick was before it and the next one is
+    // after it, so nothing ever marked that occurrence.
+    // Asia/Taipei: 08:30 local is 00:30Z, between the two ticks.
+    const entry = routineEntry("gap-entry", "30 8 * * *", { timeZone: "Asia/Taipei" });
+    entry.sessionId = "session-gap";
+    const { mutateStore, readStore } = harness([entry]);
+    const { aiTool, calls } = fakeAiTool(() => {
+      throw new Error("should not be called");
+    });
+    const logs: string[] = [];
+    const beats: Array<{ at: number; pid: number }> = [
+      { at: Date.parse("2026-12-10T00:22:00Z"), pid: process.pid },
+    ];
+
+    const counts = await runOnce({
+      readStore,
+      mutateStore,
+      aiTool,
+      now: new Date("2026-12-10T00:37:00Z"),
+      log: (line) => logs.push(line),
+      heartbeat: {
+        read: () => beats[beats.length - 1]!,
+        write: async (beat) => { beats.push(beat); },
+      },
+    });
+
+    expect(counts.missed).toBe(1);
+    expect(entry.dispatches["2026-12-10T08:30"]).toMatchObject({
+      state: "failed",
+      attempts: 3,
+      lastError: "scheduler tick gap: occurrence was never dispatched",
+    });
+    expect(logs.some((line) => line.includes("missed") && line.includes("2026-12-10T08:30"))).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(beats[beats.length - 1]?.at).toBe(Date.parse("2026-12-10T00:37:00Z"));
+
+    // The recorded marker keeps the next tick from reporting it again.
+    const next = await runOnce({
+      readStore,
+      mutateStore,
+      aiTool,
+      now: new Date("2026-12-10T00:38:00Z"),
+      log: (line) => logs.push(line),
+      heartbeat: {
+        read: () => beats[beats.length - 1]!,
+        write: async (beat) => { beats.push(beat); },
+      },
+    });
+    expect(next.missed).toBe(0);
+  });
+
+  it("does not report a gap when the previous tick is recent", async () => {
+    const entry = routineEntry("no-gap", "30 8 * * *");
+    const { mutateStore, readStore } = harness([entry]);
+    const { aiTool } = fakeAiTool(() => ({ success: true }));
+
+    const counts = await runOnce({
+      readStore,
+      mutateStore,
+      aiTool,
+      now: new Date("2026-12-10T00:31:00Z"),
+      log: () => {},
+      heartbeat: {
+        read: () => ({ at: Date.parse("2026-12-10T00:30:00Z"), pid: process.pid }),
+        write: async () => {},
+      },
+    });
+
+    expect(counts.missed).toBe(0);
+  });
+
+  it("does not report an occurrence that already has a marker", async () => {
+    const entry = routineEntry("marked", "30 8 * * *");
+    entry.dispatches["2026-12-10T08:30"] = {
+      state: "pending",
+      at: "2026-12-10T00:30:00.000Z",
+      sessionId: "alpha",
+      attempts: 1,
+    };
+    const { mutateStore, readStore } = harness([entry]);
+    const { aiTool } = fakeAiTool(() => ({ success: true }));
+
+    const counts = await runOnce({
+      readStore,
+      mutateStore,
+      aiTool,
+      now: new Date("2026-12-10T00:37:00Z"),
+      log: () => {},
+      heartbeat: {
+        read: () => ({ at: Date.parse("2026-12-10T00:22:00Z"), pid: process.pid }),
+        write: async () => {},
+      },
+    });
+
+    expect(counts.missed).toBe(0);
   });
 });
 

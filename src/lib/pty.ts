@@ -24,6 +24,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "./file-lock";
+import { removeFinalScreenSidecar } from "./pty-final-frame";
 
 // Live PTY jobs: jobId -> { proc, log? }. Both foreground (streamed) and
 // background (logged) jobs register here so the browser can send keystrokes
@@ -157,6 +158,12 @@ const JOB_RETENTION_MS = 60 * 60 * 1000;
 
 let exitFlushPromise: Promise<void> | null = null;
 
+// Per-job promise that settles once the exit finalize (final frame capture,
+// screen dispose, journal exit update) is done. A detached pty-host awaits it
+// before exiting, otherwise the journal can miss the exit code and the
+// final-frame sidecar is written after the host is already gone.
+const finalizedJobs = new Map<string, Promise<void>>();
+
 export const MAX_LIVE_JOBS = 16;
 
 let logSeq = 0;
@@ -248,6 +255,9 @@ interface PtyJobRecord {
   // whole session; they do not count against MAX_LIVE_JOBS.
   kind?: string;
   controlPath?: string;
+  // Who owns the PTY: "cli" (detached pty-host) or "server" (in-process spawnPty,
+  // legacy). Additive/optional so older journal records stay valid.
+  owner?: "cli" | "server";
 }
 
 type TerminalConstructor = new (
@@ -312,7 +322,8 @@ type ControlRequest =
   | { type: "input"; data: string }
   | { type: "stream"; cursor: number }
   | { type: "subscribe"; cursor: number }
-  | { type: "resize"; cols: number; rows: number };
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "stop" };
 
 export type JobStreamResult =
   | { kind: "frame"; cursor: number; data: Uint8Array; reset: boolean }
@@ -341,10 +352,12 @@ interface JobResizeResult {
   message?: string;
 }
 
-interface ControlTarget {
+export interface ControlTarget {
   pid: number;
   controlPath: string;
   approvable: boolean;
+  // Job log beside which a detached host writes its final-frame sidecar.
+  logPath?: string;
 }
 
 export interface StopJobDeps {
@@ -354,6 +367,8 @@ export interface StopJobDeps {
   localProc?: () =>
     | { pid: number; exitCode: number | null; exited: Promise<number> }
     | undefined;
+  stopViaControl?: typeof stopJobViaControl;
+  exists?: (path: string) => boolean;
 }
 
 type StopJobResult =
@@ -1438,6 +1453,22 @@ async function startControlSocket(
             proc.terminal.write("y\r");
             return reply(socket, { ok: true });
           }
+          if (request.type === "stop") {
+            // The owner knows the real pid and can kill the whole group; the
+            // caller may only have the journal's bash child pid.
+            try {
+              if (typeof process.kill === "function" && proc.pid > 0) {
+                try {
+                  process.kill(-proc.pid, "SIGTERM");
+                } catch {
+                  process.kill(proc.pid, "SIGTERM");
+                }
+              }
+              return reply(socket, { ok: true });
+            } catch {
+              return reply(socket, { ok: false, reason: "kill-failed" });
+            }
+          }
           reply(socket, { ok: false, reason: "unsupported" });
         } catch {
           reply(socket, { ok: false });
@@ -1819,6 +1850,8 @@ export async function registerJob(
     // Materialize the xterm buffer now so a command that exits before the
     // first screen poll still has a frame for captureFinalScreen to retain.
     watchScreen?: boolean;
+    // "cli" = detached pty-host owns the PTY; "server" = in-process spawnPty.
+    owner?: "cli" | "server";
   }
 ): Promise<string> {
   const jobId = `pty-${++jobSeq}-${proc.pid}`;
@@ -1835,6 +1868,7 @@ export async function registerJob(
     spawnMode: meta?.spawnMode,
     kind: meta?.kind,
     controlPath: control?.path,
+    owner: meta?.owner,
   };
   queuePersistedUpdate((records) => {
     records.push(record);
@@ -1867,7 +1901,8 @@ export async function registerJob(
       if (jobs.get(jobId)?.screen === screen) jobs.delete(jobId);
       void markPersistedJobExited(jobId, code);
     };
-    void finalize();
+    finalizedJobs.set(jobId, finalize());
+    void finalizedJobs.get(jobId)!.finally(() => finalizedJobs.delete(jobId));
   };
   proc.exited.then(
     (code) => finish(code ?? null),
@@ -1915,7 +1950,10 @@ function pruneExpiredJobs(
   return records.filter((r) => {
     if (isAlive(r)) return true;
     const finished = r.finishedAt ?? r.startedAt;
-    return now - finished <= JOB_RETENTION_MS;
+    if (now - finished <= JOB_RETENTION_MS) return true;
+    // The record is gone for good; its final-frame sidecar goes with it.
+    if (r.log) removeFinalScreenSidecar(r.log);
+    return false;
   });
 }
 
@@ -2003,6 +2041,30 @@ export function liveJobCount(): number {
   return live;
 }
 
+// Cross-process counterpart of liveJobCount: a web server owns no jobs after
+// the pty-host migration, so the limit must be read from the persisted journal.
+export async function countLiveJobs(
+  listJobsFn: typeof listJobs = listJobs
+): Promise<number> {
+  const records = await listJobsFn();
+  return records.filter((r) => r.live && !r.kind?.startsWith("session")).length;
+}
+
+// Resolves once the job's exit finalize has completed (already resolved for a
+// job whose finalize is done or that never registered). Bounded so a stuck
+// capture can never keep a detached host alive forever.
+export function whenJobFinalized(
+  jobId: string,
+  timeoutMs = CONTROL_TIMEOUT_MS
+): Promise<void> {
+  const pending = finalizedJobs.get(jobId);
+  if (!pending) return Promise.resolve();
+  return Promise.race([
+    pending.catch(() => {}),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
 function evictStaleJobs(max = 50): void {
   if (jobs.size <= max) return;
   for (const [id, job] of jobs) {
@@ -2066,6 +2128,7 @@ export async function getControlTarget(
       pid: local.proc.pid,
       controlPath: local.control.path,
       approvable: local.proc.exitCode === null,
+      logPath: local.log,
     };
   }
   if (perfStatsEnabled) perfStats.controlFallbacks++;
@@ -2075,6 +2138,7 @@ export async function getControlTarget(
     pid: record.pid,
     controlPath: record.controlPath,
     approvable: record.approvable,
+    logPath: record.log,
   };
 }
 
@@ -2142,6 +2206,15 @@ export async function stopJob(
       message: `Job ${jobId} is already exited.`,
     };
 
+  // A live owner can terminate its own process group and journal the exit
+  // code; the recorded pid is only the bash child, which can leave orphans.
+  const socketExists = deps?.exists ?? existsSync;
+  if (job.controlPath && socketExists(job.controlPath)) {
+    const stopped = await (deps?.stopViaControl ?? stopJobViaControl)(job.controlPath);
+    if (stopped?.ok) return { ok: true, jobId, pid: job.pid };
+    // kill-failed falls through to the pid path; null (unreachable) does too.
+  }
+
   try {
     // Wake a SIGSTOP'd process so the terminate signal is actually delivered.
     try {
@@ -2172,6 +2245,26 @@ export async function stopJob(
     };
   }
   return { ok: true, jobId, pid: job.pid };
+}
+
+// Preferred stop path for a job owned by another process: ask the owner to
+// terminate its process group, so the exit code lands in the journal and a
+// SIGSTOP'd job is reached. Returns null when no owner is reachable, letting
+// the caller fall back to the pid-kill path in stopJob.
+export async function stopJobViaControl(
+  controlPath: string
+): Promise<{ ok: true } | { ok: false; reason: "kill-failed" } | null> {
+  try {
+    const reply = await requestControlRaw<{ ok: boolean; reason?: string }>(
+      controlPath,
+      { type: "stop" }
+    );
+    if (!reply) return null;
+    if (reply.ok) return { ok: true };
+    return { ok: false, reason: "kill-failed" };
+  } catch {
+    return null;
+  }
 }
 
 // Counter suffix keeps two logs created in the same millisecond distinct.

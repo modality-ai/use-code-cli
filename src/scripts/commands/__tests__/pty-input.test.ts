@@ -27,6 +27,33 @@ describe("pty-input", () => {
     expect(sent).toBe("q");
   });
 
+  it("routes input to a pty-host-owned job when no local registry entry exists", async () => {
+    // The web server owns nothing after the migration; the owner is pty-host.
+    const getJobCalls: string[] = [];
+    let sent = "";
+    const result = await ptyInputCommand.create({
+      getJob: (jobId) => { getJobCalls.push(jobId); return undefined; },
+      listJobs: async () => [{
+        jobId: "pty-host-7",
+        pid: 77,
+        log: "/tmp/pty-7.log",
+        controlPath: "/tmp/pty-control/pty-host-7.sock",
+        owner: "cli",
+        live: true,
+        status: "running",
+        approvable: true,
+      }] as any,
+      sendInput: async (controlPath, data) => {
+        expect(controlPath).toBe("/tmp/pty-control/pty-host-7.sock");
+        sent = data;
+        return true;
+      },
+    })({ jobId: "pty-host-7", data: "ls\n" } as any);
+    expect(result.success).toBe(true);
+    expect(getJobCalls).toEqual(["pty-host-7"]);
+    expect(sent).toBe("ls\n");
+  });
+
   it("rejects oversized input before touching a job", async () => {
     const result = await ptyInputCommand.execute({ jobId: "pty-1", data: "x".repeat(65_537) } as any);
     expect(result.success).toBe(false);

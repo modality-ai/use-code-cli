@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { act, render } from "reshow-unit";
 import SelectorPicker from "../SelectorPicker.client";
+import { ADVISORY_BOX_CAP } from "../selector-picker-model";
 import ChatInput from "../ChatInput.client";
 import { nodes, selectors } from "./selector-picker-fixture";
 import { contextImageApi } from "../context-image";
@@ -231,6 +232,26 @@ describe("SelectorPicker V1 → V2 → V3", () => {
     await settle();
     // F2: true ancestry from the toast text is #toast, not the article <p>.
     expect(calls.at(-1)!.body).toEqual({ i: idx("#toast") });
+  });
+
+  it("a pick on an open shadow host keeps the host pick and captions it honestly (OQ-9 stage 1)", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i, { shadowHost: true });
+    await p.clickAt(1100, 1860);
+    expect(p.$('[data-state="V3"]')).toBeTruthy();
+    expect(p.$("[data-shadow-host]")!.textContent).toContain("This is a shadow host — elements inside its shadow root are not selectable.");
+    expect(p.$("[data-adjusted]")).toBeNull();
+    // Informational only: the field, the pick and Add are unaffected.
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).not.toBe("");
+    expect(p.button("Add to message")!.disabled).toBe(false);
+  });
+
+  it("a normal pick has no shadow-host caption", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.$('[data-state="V3"]')).toBeTruthy();
+    expect(p.$("[data-shadow-host]")).toBeNull();
   });
 
   it("Clear unlocks back to V2 (P3); the card has no Clear pick link any more", async () => {
@@ -544,11 +565,30 @@ describe("Add to message: exact append strings", () => {
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
   });
 
+  it("§3f: a shadow pick shows the >>> path, a content-only badge, and appends the shadow comment", async () => {
+    const p = await open();
+    // The API ranks the inner element in its own root and returns the cross-root display path.
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i, { selector: "#inner-btn", kind: "id", shadowSelector: "#host >>> #inner-btn", appendSelector: "#host >>> #inner-btn" });
+    await p.clickAt(1100, 1860);
+    // The V3 card shows the shadow path, not the bare per-root CSS.
+    expect(p.$('[data-state="V3"]')!.textContent).toContain("#host >>> #inner-btn");
+    // Flipped (§3f.9.9): a >>> path is measurable now, so the badge renders in
+    // its measurable form (the "shadow" kind only labels the content-only state).
+    expect(p.$('[data-kind-badge="css"]')).toBeTruthy();
+    expect(p.$('[data-kind-badge="css"]')!.textContent).toContain("Measurable · CSS");
+    // No pinned content-only notice: the path is measurable.
+    expect(p.$("[data-ref-notice]")).toBeNull();
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#host >>> #inner-btn'`", "selector");
+    // A >>> path is never count-checked (P1 degrades to not-checked, §3f.6).
+    expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
+  });
+
   it("an ambiguous pick shows S5 and appends the P6 comment with the pick-time N", async () => {
     const p = await open();
     routes["/my/api/see/pick"] = () => ({ success: true, data: { i: 6, selector: "nav a", kind: "ambiguous", matchCount: 3, tag: "a", rect: { x: 1008, y: 12, w: 116, h: 40 }, verified: true, adjusted: false } });
     await p.clickAt(1100, 1860);
-    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 3 elements. Capture uses the first match.");
+    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 3 elements. Every match is boxed on the screenshot; the capture takes the first match.");
     await act(() => { p.button("Add to message")!.click(); });
     expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see 'nav a'  # matches 3 elements; first is used`", "selector");
   });
@@ -643,59 +683,99 @@ describe("Add to message: exact append strings", () => {
   });
 });
 
-describe("§3a.1 live count while typing (OQ-24)", () => {
+describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)", () => {
   const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  /**
+   * Wait for the debounced probe to actually land, instead of sleeping past the
+   * 400ms window. A fixed 450ms margin is only 50ms of slack: under load the
+   * timer can fire late, which would make the "never fires" assertions below
+   * pass vacuously. Poll the observable outcome, then let the render settle.
+   */
+  const waitForProbe = async (count = 1) => {
+    for (let i = 0; i < 100 && probeCalls().length < count; i++) await wait(10);
+    await settle();
+  };
+  // The live probe is one request that answers count AND rects (OQ-25 D2).
+  const probeCalls = () => calls.filter((c) => c.url === "/my/api/see/rect");
+  // Add's authoritative pre-check stays the count route (D3 unchanged).
   const countCalls = () => calls.filter((c) => c.url === "/my/api/see/count");
   const note = () => document.querySelector("#selector-picker-field-note")!.textContent ?? "";
+  const boxes = () => Array.from(document.querySelectorAll('[data-picker-box="advisory"]')) as HTMLElement[];
+  /**
+   * The test DOM has no layout engine: `open()` installs a fake viewport after the
+   * mount effect has already measured, and a typed selector sends no pointer event
+   * (hover runs `measure` on every move). One resize event is what a real browser
+   * gets from onLoad/ResizeObserver, so the still has a scale before boxes draw.
+   */
+  const remeasure = async () => { await act(async () => { win().dispatchEvent(new (win() as any).Event("resize")); }); };
+  // The fixture still: dpr 2, scrolled to y=1200, drawn at half its pixel size, so
+  // a doc rect maps to a display box at (x, y−1200) with the same w/h.
+  const onStill = { x: 1060, y: 1852, w: 164, h: 32 };
 
   it("D2: debounce collapses N keystrokes to one request, 400ms after the last one", async () => {
     const p = await open();
-    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 3 } });
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects: [] } });
     await p.type("bu");
     await p.type("but");
     await p.type("button");
     await wait(200);
-    expect(countCalls()).toHaveLength(0);
+    expect(probeCalls()).toHaveLength(0);
     await wait(400);
-    expect(countCalls()).toEqual([{ url: "/my/api/see/count", body: { selector: "button" } }]);
+    expect(probeCalls()).toEqual([{ url: "/my/api/see/rect", body: { selector: "button" } }]);
     expect(note()).toContain("3 matches");
     // Advisory only: the count never disables Add.
     expect(p.button("Add to message")!.disabled).toBe(false);
+    // No second request: count and rects come from the one answer.
+    expect(countCalls()).toHaveLength(0);
   });
 
   it("D2: a response for old text is dropped and never applied", async () => {
     const p = await open();
     let release: (reply: Reply) => void = () => {};
-    routes["/my/api/see/count"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
     await p.type("#old");
-    await wait(450);
-    expect(countCalls()).toHaveLength(1);
+    await waitForProbe();
+    expect(probeCalls()).toHaveLength(1);
     await p.type("#new");
-    await act(async () => { release({ success: true, data: { count: 0 } }); });
+    await act(async () => { release({ success: true, data: { count: 0, rects: [] } }); });
     await settle();
     expect(note()).not.toContain("0 matches");
     expect(p.$('[data-state="S6"]')).toBeNull();
     expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBeNull();
   });
 
+  it("§3a.2 D2: rects for old text are dropped with the count (one answer, one text)", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.type("#old");
+    await waitForProbe();
+    await p.type("#new");
+    await act(async () => { release({ success: true, data: { count: 1, rects: [onStill] } }); });
+    await settle();
+    // The answer was for "#old": neither its count nor its box may label "#new".
+    expect(boxes()).toHaveLength(0);
+    expect(p.$("[data-live-count]")).toBeNull();
+  });
+
   it("D4: 'Checking…' while counting, then the match text; N>1 keeps the S5 caution", async () => {
     const p = await open();
     let release: (reply: Reply) => void = () => {};
-    routes["/my/api/see/count"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
     await p.type("nav a");
-    await wait(450);
+    await waitForProbe();
     expect(note()).toContain("Checking…");
-    await act(async () => { release({ success: true, data: { count: 2 } }); });
+    await act(async () => { release({ success: true, data: { count: 2, rects: [] } }); });
     await settle();
     expect(note()).toContain("2 matches");
-    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 2 elements. Capture uses the first match.");
+    expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 2 elements. Every match is boxed on the screenshot; the capture takes the first match.");
   });
 
   it("D4: N=0 shows the S6 block from the live count; Add anyway stays footer-only", async () => {
     const p = await open();
-    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 0 } });
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 0, rects: [] } });
     await p.type("#nope");
-    await wait(450);
+    await waitForProbe();
     expect(p.$('[data-state="S6"]')!.textContent).toContain('No element matches selector "#nope".');
     expect(p.button("Add to message")!.disabled).toBe(true);
     expect(p.button("Add anyway")).toBeTruthy();
@@ -703,54 +783,56 @@ describe("§3a.1 live count while typing (OQ-24)", () => {
 
   it("D2: no count for @ref, empty, invalid or a picked selector", async () => {
     const p = await open();
-    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     await p.type("@e12");
-    await wait(450);
+    await waitForProbe();
     await p.type("");
-    await wait(450);
+    await waitForProbe();
     await p.type("-x");
-    await wait(450);
-    expect(countCalls()).toHaveLength(0);
-    // A pick fills the field with its selector; matchCount is already shown, no count call.
+    await waitForProbe();
+    expect(probeCalls()).toHaveLength(0);
+    // A pick fills the field with its selector; matchCount is already shown, no probe call.
     await p.clickAt(1100, 1860);
-    await wait(450);
-    expect(countCalls()).toHaveLength(0);
+    await waitForProbe();
+    expect(probeCalls()).toHaveLength(0);
+    expect(boxes()).toHaveLength(0);
   });
 
   it("D2/D4: browser down sends nothing and the note carries the P2 badge suffix", async () => {
     routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "connect ECONNREFUSED 127.0.0.1:9222" });
     const q = await open();
-    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     await q.type('[data-testid="send"]');
-    await wait(450);
-    expect(countCalls()).toHaveLength(0);
+    await waitForProbe();
+    expect(probeCalls()).toHaveLength(0);
     expect(q.$('[data-kind-badge="css"]')!.textContent).toContain("(not checked: browser unreachable)");
   });
 
   it("D3: Add still re-checks when the text changed; it reuses a current live count", async () => {
     const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
     await p.type("#one");
-    await wait(450);
-    expect(countCalls()).toHaveLength(1);
-    // Current live count: Add reuses it (no duplicate request).
+    await waitForProbe();
+    expect(probeCalls()).toHaveLength(1);
+    // Current live count: Add reuses it (no authoritative count request either).
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(countCalls()).toHaveLength(1);
+    expect(countCalls()).toHaveLength(0);
     expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#one'`", "selector");
 
-    // Changed text: Add runs its own authoritative check.
+    // Changed text: Add runs its own authoritative check on the count route.
     cleanup();
     calls = [];
     const q = await open();
     await q.type("#one");
-    await wait(450);
-    const before = countCalls().length;
+    await waitForProbe();
+    expect(countCalls()).toHaveLength(0);
     await q.type("#two");
     await act(async () => { q.button("Add to message")!.click(); });
     await settle();
-    expect(countCalls().length).toBe(before + 1);
+    expect(countCalls()).toHaveLength(1);
     expect(countCalls().at(-1)!.body).toEqual({ selector: "#two" });
   });
 
@@ -758,25 +840,161 @@ describe("§3a.1 live count while typing (OQ-24)", () => {
     routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 0 }); // scroll moved: V4
     const q = await open();
     expect(q.$('[data-state="V4"]')).toBeTruthy();
-    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 2 } });
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [onStill] } });
     await q.type("button");
-    await wait(450);
+    await waitForProbe();
     expect(q.$('[data-state="V4"]')).toBeTruthy();
     expect(q.$("[data-picker-region]")!.getAttribute("aria-disabled") === "true" || q.$("[data-picker-region]")!.className.includes("cursor-not-allowed")).toBe(true);
     expect(note()).toContain("2 matches");
+    // §3a.2: a live rect on a stale still lies about what is where, so no box.
+    expect(boxes()).toHaveLength(0);
   });
 
   it("D4: a server error while typing shows nothing new; the error appears on Add", async () => {
     const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: false, error: "Server exploded", code: "server" });
     routes["/my/api/see/count"] = () => ({ success: false, error: "Server exploded", code: "server" });
     await p.type("#boom");
-    await wait(450);
+    await waitForProbe();
     expect(note()).not.toContain("Server exploded");
     expect(p.$('[data-state="S6"]')).toBeNull();
     expect(p.$('[data-state="S5"]')).toBeNull();
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
     expect(note()).toContain("Server exploded");
+  });
+
+  it("§3a.2 D1: N=1 draws one dashed advisory box at the resolved rect", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
+    await p.type("#send-btn");
+    await waitForProbe();
+    await remeasure();
+    const drawn = boxes();
+    expect(drawn).toHaveLength(1);
+    expect([drawn[0]!.style.left, drawn[0]!.style.top, drawn[0]!.style.width, drawn[0]!.style.height]).toEqual(["1060px", "652px", "164px", "32px"]);
+    // Decoration only: hidden from AT, not focusable, no tag.
+    expect(drawn[0]!.getAttribute("aria-hidden")).toBe("true");
+    expect(drawn[0]!.querySelector("[data-picker-tag]")).toBeNull();
+    expect(p.$("[data-picker-tag]")).toBeNull();
+    // One primary: no locked pick yet, so this is V2's visual family.
+    expect(p.$('[data-picker-box="locked"]')).toBeNull();
+  });
+
+  it("§3a.2 D1: N>1 draws one equal box per match, in DOM order, with no rank", async () => {
+    const p = await open();
+    const rects = [onStill, { x: 1060, y: 1752, w: 164, h: 32 }, { x: 500, y: 1300, w: 40, h: 20 }];
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects } });
+    await p.type("nav a");
+    await waitForProbe();
+    await remeasure();
+    const drawn = boxes();
+    expect(drawn).toHaveLength(3);
+    expect(drawn.map((b) => [b.style.left, b.style.top, b.style.width, b.style.height])).toEqual([
+      ["1060px", "652px", "164px", "32px"],
+      ["1060px", "552px", "164px", "32px"],
+      ["500px", "100px", "40px", "20px"],
+    ]);
+    // Every box carries the identical class treatment: no index labels, no emphasis.
+    expect(new Set(drawn.map((b) => b.className)).size).toBe(1);
+  });
+
+  it("§3a.2 D1: an off-image match draws no box; its on-image siblings still do", async () => {
+    const p = await open();
+    // Above the captured viewport (scroll 1200) and past the document's end.
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects: [{ x: 0, y: 20, w: 100, h: 40 }, onStill, { x: 0, y: 9000, w: 100, h: 40 }] } });
+    await p.type("nav a");
+    await waitForProbe();
+    await remeasure();
+    expect(boxes()).toHaveLength(1);
+    expect(boxes()[0]!.style.left).toBe("1060px");
+  });
+
+  it("§3a.2 D1: no boxes for N=0, and the note still shows 0 as the S6 block", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 0, rects: [] } });
+    await p.type("#nope");
+    await waitForProbe();
+    expect(boxes()).toHaveLength(0);
+    expect(p.$('[data-state="S6"]')).toBeTruthy();
+  });
+
+  it("§3a.2 D1: a locked pick outranks the advisory group (one primary)", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
+    await p.clickAt(1100, 1860);
+    expect(p.$('[data-picker-box="locked"]')).toBeTruthy();
+    // The locked box is the pick's own; the typed text equals it, so the probe
+    // never fires (fromPick) and the advisory group stays empty either way.
+    expect(boxes()).toHaveLength(0);
+  });
+
+  it("§3a.2 D1: a hover box suppresses the advisory group", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
+    await p.type("#send-btn");
+    await waitForProbe();
+    await remeasure();
+    expect(boxes()).toHaveLength(1);
+    await p.hoverAt(1100, 1860);
+    expect(p.$('[data-picker-box="hover"]')).toBeTruthy();
+    expect(boxes()).toHaveLength(0);
+  });
+
+  it("§3a.2 D4: the note appends '+N more' only when the cap hid matches", async () => {
+    const p = await open();
+    const rects = Array.from({ length: ADVISORY_BOX_CAP }, (_, n) => ({ x: 0, y: 1200 + n, w: 10, h: 10 }));
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 57, rects } });
+    await p.type("div");
+    await waitForProbe();
+    await remeasure();
+    expect(note()).toContain("57 matches");
+    expect(p.$("[data-cap-more]")!.textContent.trim()).toBe("+7 more");
+    // The cap bounds the draw: 50 boxes, not 57.
+    expect(boxes()).toHaveLength(ADVISORY_BOX_CAP);
+  });
+
+  it("§3a.2 D4: no '+N more' below the cap", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [onStill, { x: 0, y: 1300, w: 10, h: 10 }] } });
+    await p.type("nav a");
+    await waitForProbe();
+    expect(note()).toContain("2 matches");
+    expect(p.$("[data-cap-more]")).toBeNull();
+  });
+
+  it("§3a.2 D4: a >>> path's count is now shown (the note widens past kind === css)", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
+    await p.type("#host >>> #inner-btn");
+    await waitForProbe();
+    await remeasure();
+    expect(probeCalls()).toEqual([{ url: "/my/api/see/rect", body: { selector: "#host >>> #inner-btn" } }]);
+    // It is measurable now, so the badge is the measurable form and the count shows.
+    expect(p.$('[data-kind-badge="css"]')).toBeTruthy();
+    expect(note()).toContain("1 match");
+    expect(p.$("[data-ref-notice]")).toBeNull();
+    expect(boxes()).toHaveLength(1);
+  });
+
+  it("§3a.2: Clear and a field edit drop the advisory boxes", async () => {
+    const p = await open();
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
+    await p.type("#send-btn");
+    await waitForProbe();
+    await remeasure();
+    expect(boxes()).toHaveLength(1);
+    await act(() => { (document.querySelector("[data-picker-clear]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(boxes()).toHaveLength(0);
+    const before = probeCalls().length;
+    await p.type("#send-btn");
+    await waitForProbe(before + 1);
+    await remeasure();
+    expect(boxes()).toHaveLength(1);
+    await p.type("#other");
+    expect(boxes()).toHaveLength(0); // cleared on the keystroke, before the next answer
   });
 });
 
@@ -1527,6 +1745,62 @@ describe("context image on Add to message (§1b)", () => {
     expect(p.onAppend).toHaveBeenCalledWith("[image: /u/ctx-1.jpg]\n`!use-code-cli see '@e12'  # content only: no size check`", "selector");
     expect(composed[0]!.plan.box).toBeNull();
     expect(composed[0]!.plan.label).toBeNull();
+  });
+
+  it("OQ-26: appends page URL + picked form request into the # comment (marker unchanged)", async () => {
+    attachOn();
+    fakeApi();
+    // Seed capture with pageUrl (captured-page truth).
+    const baseCap = pickCapture() as any;
+    routes["/my/api/see/pick-capture"] = () => ({
+      ...baseCap,
+      data: { ...baseCap.data, capture: { ...baseCap.data.capture, pageUrl: "https://alice:secret@example.com/checkout?step=pay#frag" } },
+    });
+    const p = await open();
+    // Pick returns a form request context.
+    routes["/my/api/see/pick"] = (b) => {
+      const base = pickReply(b.i) as any;
+      return { ...base, data: { ...base.data, pageRequest: { method: "POST", target: "https://example.com/submit?step=pay" } } };
+    };
+    await p.clickAt(1100, 1860);
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    const text = (p.onAppend.mock.calls[0] as any[])[0] as string;
+    // Marker line unchanged, first.
+    expect(text.startsWith("[image: /u/ctx-1.jpg]\n`!use-code-cli see ")).toBe(true);
+    // Page context sits inside the existing # comment, joined by " · "; userinfo stripped, query kept.
+    expect(text).toContain("  # at https://example.com/checkout?step=pay#frag · POST https://example.com/submit?step=pay`");
+    expect(text).not.toContain("alice:secret@");
+  });
+
+  it("OQ-26: typed selector (no picked element) keeps captured page URL but omits method (honest)", async () => {
+    attachOn();
+    fakeApi();
+    const baseCap = pickCapture() as any;
+    routes["/my/api/see/pick-capture"] = () => ({
+      ...baseCap,
+      data: { ...baseCap.data, capture: { ...baseCap.data.capture, pageUrl: "https://example.com/orders?tab=open" } },
+    });
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    const text = (p.onAppend.mock.calls[0] as any[])[0] as string;
+    expect(text).toContain("  # content only: no size check · at https://example.com/orders?tab=open`");
+    expect(text).not.toContain("POST");
+    expect(text).not.toContain("GET");
+  });
+
+  it("OQ-26: no capture => no page-context segment, marker/line unchanged", async () => {
+    attachOn();
+    fakeApi();
+    routes["/my/api/see/pick-capture"] = () => ERR;
+    const p = await open();
+    await p.type("@e12");
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
   });
 
   for (const fail of ["compose", "upload"] as const) {

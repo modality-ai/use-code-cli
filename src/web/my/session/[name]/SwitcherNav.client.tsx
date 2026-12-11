@@ -26,10 +26,20 @@ export const navigate = { to: (href: string) => navigateTo(href) };
  * bottom chip strip and its "N ▴" button):
  *   Alt+K         open the switcher overlay
  *   Ctrl+← / →    previous / next same-project session (in place)
+ *   Alt+1 … Alt+9 jump to the 1st … 9th session in the strip order
+ *   Alt+0         jump to the 10th session
  * Never while typing (isEditableTarget). While the overlay is open it owns
  * Ctrl+←/→ for card selection (SessionSwitcher), so these stand down. Matching
  * uses `event.code` so the macOS Option-composed "˚" still triggers Alt+K.
+ * The digit shortcuts use `event.code` too: on macOS Alt+1 produces "¡".
  */
+
+/** Alt+1…Alt+9 → index 0…8, Alt+0 → index 9; null for any other key. */
+export function digitShortcutIndex(code: string): number | null {
+  if (code === "Digit0") return 9;
+  if (/^Digit[1-9]$/.test(code)) return Number(code.slice(5)) - 1;
+  return null;
+}
 export function useSwitcherShortcuts({
   list,
   cur,
@@ -42,20 +52,27 @@ export function useSwitcherShortcuts({
   onOpen: (opener?: HTMLElement | null) => void;
 }): void {
   const { prev, next } = neighbors(list, cur);
-  const live = useRef({ prev, next, onOpen, expanded, can: hasOthers(list, cur) });
-  live.current = { prev, next, onOpen, expanded, can: hasOthers(list, cur) };
+  const live = useRef({ prev, next, onOpen, expanded, can: hasOthers(list, cur), list });
+  live.current = { prev, next, onOpen, expanded, can: hasOthers(list, cur), list };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
-      const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can } = live.current;
+      const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can, list: sessions } = live.current;
       if (!can) return;
       const altOnly = e.altKey && !e.ctrlKey && !e.metaKey;
       // Exact modifier: Ctrl+Shift/Alt/Cmd+Arrow belong to the browser/OS.
       const ctrlOnly = !overlayOpen && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+      const digit = altOnly ? digitShortcutIndex(e.code) : null;
       if (altOnly && e.code === "KeyK") {
         e.preventDefault();
         open();
+      } else if (digit != null) {
+        const target = sessions[digit];
+        if (target) {
+          e.preventDefault();
+          navigate.to(sessionHref(target));
+        }
       } else if (ctrlOnly && e.code === "ArrowLeft" && p) {
         e.preventDefault();
         navigate.to(sessionHref(p));

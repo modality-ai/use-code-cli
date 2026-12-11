@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PtyProc } from "../../../lib/pty";
-import { setPtyJobPersistenceEnabled } from "../../../lib/pty";
+import { MAX_LIVE_JOBS, setPtyJobPersistenceEnabled } from "../../../lib/pty";
 import { ProjectRunArgsSchema, type ProjectRunArgs, type ProjectRunDeps } from "../../../lib/project-run";
 import { projectRunCommand } from "../project-run";
 
@@ -185,6 +185,49 @@ describe("project run (in-process command)", () => {
     const res = await h.run({ detach: true, cmd: "echo detach-sep" });
     expect(res.success).toBe(true);
     expect(res.message).toContain("Started in background");
+  });
+
+  it("detached web path never spawns the PTY in-process", async () => {
+    const h = setup();
+    let spawnCalls = 0;
+    let registered = 0;
+    const res = await projectRunCommand.create({
+      spawnDetachedHost: async ({ logPath, cwd, command }) => {
+        writeFileSync(logPath, `Command: ${command}\nCwd: ${cwd}\n---\n`);
+        return { jobId: "pty-detached-1", pid: 5150 };
+      },
+      spawnPtyImpl: (() => { spawnCalls++; throw new Error("must not spawn in-process"); }) as any,
+      registerJobImpl: (async () => { registered++; return "local"; }) as any,
+    })(args({ project: h.home, detach: true, detachOwner: "cli", cmd: "echo detached" }));
+    expect(res.success).toBe(true);
+    expect(spawnCalls).toBe(0);
+    expect(registered).toBe(0);
+  });
+
+  it("passes watchScreen and kind through to the detached host", async () => {
+    const h = setup();
+    let received: Record<string, unknown> | undefined;
+    const res = await projectRunCommand.create({
+      spawnDetachedHost: async (input) => {
+        received = input as unknown as Record<string, unknown>;
+        writeFileSync(input.logPath, `Command: ${input.command}\nCwd: ${input.cwd}\n---\n`);
+        return { jobId: "pty-detached-2", pid: 5151 };
+      },
+    })(args({ project: h.home, detach: true, cmd: "echo watch", watchScreen: true, kind: "session" }));
+    expect(res.success).toBe(true);
+    expect(received?.watchScreen).toBe(true);
+    expect(received?.kind).toBe("session");
+  });
+
+  it("enforces MAX_LIVE_JOBS from the journal for detached jobs", async () => {
+    const h = setup();
+    const res = await projectRunCommand.create({
+      countLiveJobsImpl: async () => MAX_LIVE_JOBS,
+      spawnDetachedHost: async () => { throw new Error("must not spawn past the limit"); },
+    })(args({ project: h.home, detach: true, cmd: "echo over-limit" }));
+    expect(res.success).toBe(false);
+    expect(res.message).toContain("too many live jobs");
+    expect(res.data?.statusCode).toBe(429);
   });
 
   it("reports a detached host that fails to start", async () => {

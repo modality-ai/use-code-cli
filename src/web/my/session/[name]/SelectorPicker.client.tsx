@@ -1,15 +1,20 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PickCapture, PickNode, PickResult, RankRow } from "../../../../lib/see-pick";
+import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import {
   AIM_OFFSET,
   HOLD_MS,
   TAP_SLOP,
+  ADVISORY_BOX_CAP,
+  advisoryBoxes,
   ancestry,
   appendNote,
+  capMoreText,
   chainAt,
   classify,
   commandLine,
+  contentOnlyNotice,
+  kindBadgeLabel,
   jpegCaption,
   docRectToImage,
   errorView,
@@ -51,6 +56,7 @@ import {
   listPickRequest,
   LIST_VISIBLE_NOTE,
   NOT_VERIFIED_OUTSIDE,
+  shadowHostCaption,
   NO_NAME,
   optionName,
   roleLabel,
@@ -142,14 +148,17 @@ const LINK =
   "cursor-pointer rounded-sm text-xs text-text-primary underline underline-offset-2 hover:text-accent-collaboration focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
 
 function KindBadge({ selector, unchecked }: { selector: string; unchecked?: boolean }) {
-  if (classify(selector) === "ref") {
+  // The label is derived from the selector kind (classify), never hardcoded per
+  // call site, so an unresolved shadow path reads content-only exactly like @ref.
+  const { icon, text } = kindBadgeLabel(selector);
+  if (icon === "content") {
     return (
       <span
-        data-kind-badge="ref"
-        aria-label="Content only: snapshot reference, size cannot be checked"
+        data-kind-badge={classify(selector)}
+        aria-label="Content only: no size check for this selector kind"
         className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-dashed border-text-muted bg-surface px-1.5 py-0.5 font-code text-xs font-medium text-text-muted"
       >
-        <span aria-hidden="true">◌</span>Content only · @ref
+        <span aria-hidden="true">◌</span>{text}
       </span>
     );
   }
@@ -159,7 +168,7 @@ function KindBadge({ selector, unchecked }: { selector: string; unchecked?: bool
       aria-label={"Measurable: CSS selector, size can be checked" + (unchecked ? " (not checked: browser unreachable)" : "")}
       className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-accent-collaboration bg-teal-soft px-1.5 py-0.5 font-code text-xs font-semibold text-text-primary"
     >
-      <span aria-hidden="true" className="text-accent-collaboration">▣</span>Measurable · CSS
+      <span aria-hidden="true" className="text-accent-collaboration">▣</span>{text}
       {unchecked && <span className="font-normal text-text-muted"> (not checked: browser unreachable)</span>}
     </span>
   );
@@ -486,7 +495,15 @@ function ElementList({
                     {isPicked && <span aria-hidden="true" className="ml-1 text-accent-collaboration">✓</span>}
                   </span>
                   <span className="truncate text-right text-text-muted" data-list-right="">
-                    {sel ?? tagLabel(it.node[6], { w: it.node[3], h: it.node[4] })}
+                    {sel ? (
+                      <>
+                        {/* Content-only kinds (unresolved >>> today, @ref) are marked, not styled as measurable. */}
+                        {classify(sel) !== "css" && <span aria-hidden="true">◌ </span>}
+                        {sel}
+                      </>
+                    ) : (
+                      tagLabel(it.node[6], { w: it.node[3], h: it.node[4] })
+                    )}
                   </span>
                 </div>
               );
@@ -588,6 +605,9 @@ export default function SelectorPicker({
   const [pickError, setPickError] = useState<ErrorView | null>(null);
   const [field, setField] = useState("");
   const [count, setCount] = useState<{ selector: string; n: number } | null>(null);
+  // §3a.2 (OQ-25): the advisory rects for the field text, from the same probe
+  // answer as `count`; cleared exactly like it and honoured only for that text.
+  const [rects, setRects] = useState<{ selector: string; list: ShadowRect[] } | null>(null);
   const [checking, setChecking] = useState(false);
   // §3a.1 (OQ-24): the live count while typing. `liveChecking` is its own flag so
   // the advisory note never disables Add; `liveCountSeq` drops stale responses.
@@ -662,13 +682,15 @@ export default function SelectorPicker({
     resetSeq.current++;
     appendAbort.current?.controller.abort();
   };
-  /** §3a.1 D2: every keystroke/reset cancels the pending count and drops any in-flight one. */
+  /** §3a.1 D2 / §3a.2: every keystroke/reset cancels the pending probe and drops any in-flight one. */
   const cancelLiveCount = () => {
     liveCountSeq.current++;
     if (countTimer.current !== null) {
       clearTimeout(countTimer.current);
       countTimer.current = null;
     }
+    // §3a.2 D2: the advisory rects belong to the old text exactly like the count.
+    setRects(null);
   };
   const hoverRef = useRef<Hover | null>(null);
   hoverRef.current = hover;
@@ -922,9 +944,11 @@ export default function SelectorPicker({
     const nextPath = path.some((n) => n.i === res.i) ? path : ancestry(nodes, res.i);
     setPicked({ result: res, path: nextPath, point });
     setHover(null);
-    setField(res.selector);
+    // What gets appended (§3f capability branch): a shadow pick's cross-root path,
+    // else the ranked CSS. res.selector keeps the per-root CSS for measurement.
+    setField(res.appendSelector ?? res.selector);
     setFieldError(null);
-    announce(pickedAnnouncement(res.selector, res.matchCount, pickUnverified(res, point, capture)) + (res.adjusted ? " Adjusted to the element actually on top." : ""));
+    announce(pickedAnnouncement(res.appendSelector ?? res.selector, res.matchCount, pickUnverified(res, point, capture)) + (res.adjusted ? " Adjusted to the element actually on top." : ""));
     // R1: the element moved since the dump -> V4; the pick itself survives (P5).
     const dumped = nodes.find((n) => n[0] === res.i);
     if (dumped && rectMoved(rectOf(dumped), res.rect)) {
@@ -988,10 +1012,14 @@ export default function SelectorPicker({
     setPicked({ result: res, path: ancestry(nodes, res.i), point: null, listCaption: listPickCaption(res.verified, req.x !== undefined) });
     setHover(null);
     hoverRef.current = null;
-    setField(res.selector);
+    // The field holds what gets appended (§3f capability branch); the per-root CSS
+    // stays on the result for measurement and the context-image box.
+    setField(res.appendSelector ?? res.selector);
     setFieldError(null);
-    setSelectors((m) => new Map(m).set(res.i, res.selector));
-    announce(pickedAnnouncement(res.selector, res.matchCount, !res.verified));
+    setSelectors((m) => new Map(m).set(res.i, res.shadowSelector ?? res.selector));
+    // Spec §3b: what is announced must equal what is selected, so a shadow row
+    // announces the same cross-root path the field/appended line carries.
+    announce(pickedAnnouncement(res.appendSelector ?? res.selector, res.matchCount, !res.verified));
     if (rectMoved(rectOf(item.node), res.rect)) {
       setStale(true);
       announce("Page changed. Rescan to pick.");
@@ -1013,7 +1041,9 @@ export default function SelectorPicker({
     }
     setSelectors((m) => {
       const next = new Map(m);
-      for (const row of r.data.rows) if (!("miss" in row)) next.set(row.i, row.selector);
+      // A row inside a shadow root shows its cross-root path (the per-root CSS
+      // alone would not describe it); the marker comes from the selector kind.
+      for (const row of r.data.rows) if (!("miss" in row)) next.set(row.i, row.shadowSelector ?? row.selector);
       return next;
     });
   };
@@ -1323,10 +1353,16 @@ export default function SelectorPicker({
   const typedUnchecked = browserDown && kind === "css" && !fromPick;
   const noMatch = kind === "css" && knownCount === 0 && !typedUnchecked; // S6
   const multi = kind === "css" && knownCount !== null && knownCount > 1; // S5
+  // §3a.2 D4: the note shows the count for every measurable kind (CSS and an
+  // available >>>), never for @ref; the S5/S6 blocks above stay CSS-only.
+  const noteCount = kind !== "ref";
   const verdict = result ? verdictOf(result.data) : null;
 
+  const pageCtx = capture?.pageUrl
+    ? { pageUrl: capture.pageUrl, pageRequest: fromPick ? picked!.result.pageRequest ?? null : null }
+    : null;
   const lineFor = (addAnyway = false) =>
-    commandLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }));
+    commandLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }), pageCtx);
 
   /**
    * §1b: with a capture loaded and the opt-out on, the selector line goes out with
@@ -1409,14 +1445,14 @@ export default function SelectorPicker({
           shout(`No element matches selector "${sel}".`);
           return; // S6: append blocked, Add anyway offered
         }
-        if (r.data.count > 1) announce(`Matches ${r.data.count} elements; capture uses the first.`);
-        void appendLine(commandLine(sel, appendNote({ selector: sel, matchCount: r.data.count })));
+        if (r.data.count > 1) announce(`Matches ${r.data.count} elements, all boxed on the screenshot; capture takes the first.`);
+        void appendLine(commandLine(sel, appendNote({ selector: sel, matchCount: r.data.count }), pageCtx));
         return;
       }
       if (r.code === "unreachable") {
         // The browser dropped since the scan: append, honestly marked (P2+P7).
         setBrowserDown(true);
-        void appendLine(commandLine(sel, appendNote({ selector: sel, unreachable: true })));
+        void appendLine(commandLine(sel, appendNote({ selector: sel, unreachable: true }), pageCtx));
         return;
       }
       setFieldError(r.error);
@@ -1481,15 +1517,17 @@ export default function SelectorPicker({
     setFieldError(null);
     setResult(null);
     setCaptureError(null);
-    // §3a.1 D2: a shown count belongs to the old text.
+    // §3a.1 D2 / §3a.2: a shown count and its boxes belong to the old text.
     setCount(null);
+    setRects(null);
   };
 
-  // ---- §3a.1 (OQ-24): advisory live count while typing -----------------------
-  // One idle-debounced get count per pause (D2). Every keystroke/reset cancels
-  // the pending timer and bumps the sequence, so an in-flight response for old
-  // text is dropped and at most one count is ever in flight. It only writes the
-  // same `count` state the P1 pre-check uses; Add stays authoritative (D3).
+  // ---- §3a.1 (OQ-24) + §3a.2 (OQ-25): advisory count and boxes while typing --
+  // One idle-debounced probe per pause (D2). Every keystroke/reset cancels the
+  // pending timer and bumps the sequence, so an in-flight response for old text
+  // is dropped and at most one probe is ever in flight. The one request returns
+  // count AND rects from the same moment (/my/api/see/rect), so the note and the
+  // boxes can never disagree; Add stays authoritative (D3).
   useEffect(() => {
     cancelLiveCount();
     setLiveChecking(false);
@@ -1499,11 +1537,12 @@ export default function SelectorPicker({
       countTimer.current = null;
       const seq = liveCountSeq.current;
       setLiveChecking(true);
-      const r = await post<{ count: number }>("/my/api/see/count", { selector: text });
+      const r = await post<{ count: number; rects: ShadowRect[] }>("/my/api/see/rect", { selector: text });
       if (seq !== liveCountSeq.current || !mounted.current) return; // old text: dropped, never applied
       setLiveChecking(false);
       if (r.success) {
         setCount({ selector: text, n: r.data.count });
+        setRects({ selector: text, list: r.data.rects ?? [] });
         return;
       }
       // D4: silent failures. Unreachable flips the P2 badge; invalid/server
@@ -1531,6 +1570,18 @@ export default function SelectorPicker({
   const box = displayBox(shownNode);
   const ghostBox = picked ? displayBox(ghost) : null;
   const tagText = picked ? picked.result.selector : hover && shownNode ? tagLabel(shownNode.tag, shownNode) : "";
+  // §3a.2 D1: the advisory group — typed text's on-image matches, only while no
+  // pick/hover box owns the still (one primary). Same guards as displayBox
+  // (capture, scale, stale) so a V4 still shows nothing. All boxes are equal.
+  const advisory = advisoryBoxes({
+    rects: rects && rects.selector === sel ? rects.list : null,
+    capture,
+    scale,
+    image: { w: view.nw, h: view.nh },
+    stale,
+    picked: !!picked,
+    hover: !!hover,
+  });
 
   // After a pick, scroll the image viewport (never the dialog, never the
   // user's page) the least amount that shows the locked box.
@@ -1655,12 +1706,15 @@ export default function SelectorPicker({
           </div>
           <div id="selector-picker-field-note" className="flex min-h-6 flex-wrap items-center gap-2">
             {sel && !problem && <KindBadge selector={sel} unchecked={typedUnchecked} />}
-            {sel && kind === "css" && fromPick && <span className="text-xs text-text-muted">{matchesText(knownCount ?? 0)}</span>}
+            {/* §3a.2 D4: the count text is gated on kind !== "ref", so a >>> path's
+                count (fetched but never shown before) is visible too. S5/S6 stay CSS-only. */}
+            {sel && noteCount && fromPick && <span className="text-xs text-text-muted">{matchesText(knownCount ?? 0)}</span>}
             {/* §3a.1 D4: the live count rides the note (aria-describedby), never the live region. */}
-            {sel && kind === "css" && !fromPick && !problem && liveChecking && <span className="text-xs text-text-muted">Checking…</span>}
-            {sel && kind === "css" && !fromPick && !problem && !liveChecking && knownCount !== null && knownCount > 0 && (
+            {sel && noteCount && !fromPick && !problem && liveChecking && <span className="text-xs text-text-muted">Checking…</span>}
+            {sel && noteCount && !fromPick && !problem && !liveChecking && knownCount !== null && knownCount > 0 && (
               <span data-live-count="" className="text-xs text-text-muted">
                 {matchesText(knownCount)}
+                {knownCount > ADVISORY_BOX_CAP && <span data-cap-more="" className="text-text-muted"> {capMoreText(knownCount)}</span>}
               </span>
             )}
             {fieldError && <span className="text-xs text-orange">{fieldError}</span>}
@@ -1679,15 +1733,15 @@ export default function SelectorPicker({
               <span className="text-text-muted">Scan the page again: the DOM may have changed since the snapshot.</span>
             </div>
           )}
-          {kind === "ref" && sel && (
-            <div role="note" data-ref-notice="" className="rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
-              <b>Content only.</b> @ref captures carry no rect, dpr or pixel size, so there is no size check. Use them to confirm <i>what</i> is shown, not <i>how big</i> it is. For measurable or legibility checks, re-capture with a CSS selector.
+          {sel && contentOnlyNotice(sel) && (
+            <div role="note" data-ref-notice="" data-notice-kind={kind} className="rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
+              <b>Content only.</b> {contentOnlyNotice(sel)}
             </div>
           )}
           {multi && (
             <div data-state="S5" className="flex items-center gap-2 rounded-lg border border-orange px-3 py-2 text-sm">
               <b aria-hidden="true" className="text-orange">⚠</b>
-              <span>This selector matches {knownCount} elements. Capture uses the first match.</span>
+              <span>This selector matches {knownCount} elements. Every match is boxed on the screenshot; the capture takes the first match.</span>
               <button
                 type="button"
                 className={BTN + " ml-auto min-h-8"}
@@ -1867,6 +1921,16 @@ export default function SelectorPicker({
                       style={{ left: ghostBox.left, top: ghostBox.top, width: ghostBox.width, height: ghostBox.height }}
                     />
                   )}
+                  {/* §3a.2: one equal dashed box per on-image match, no fill/mask/tag. */}
+                  {advisory.map((b, n) => (
+                    <div
+                      key={n}
+                      aria-hidden="true"
+                      data-picker-box="advisory"
+                      className="pointer-events-none absolute rounded-sm outline-1 outline-dashed outline-accent-collaboration shadow-[0_0_0_3px_var(--color-surface)]"
+                      style={{ left: b.left, top: b.top, width: b.width, height: b.height }}
+                    />
+                  ))}
                   {box && tagText && (
                     <div
                       ref={tagRef}
@@ -2039,14 +2103,20 @@ export default function SelectorPicker({
               <div data-state={picked.result.adjusted ? "V3a" : "V3"} className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-text-muted">Selected</span>
-                  <code className="break-all font-code text-sm font-semibold">{picked.result.selector}</code>
-                  <KindBadge selector={picked.result.selector} />
+                  {/* A shadow pick shows its cross-root path; the measured CSS stays in the field. */}
+                  <code className="break-all font-code text-sm font-semibold">{picked.result.shadowSelector ?? picked.result.selector}</code>
+                  <KindBadge selector={picked.result.shadowSelector ?? picked.result.selector} />
                   <span className="text-xs text-text-muted">{matchesText(picked.result.matchCount)}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
                   {picked.result.kind === "structural" ? (
                     <span>Works, but may break when layout changes.</span>
-                  ) : picked.result.kind === "ambiguous" ? null : (
+                  ) : picked.result.kind === "ambiguous" ? null : picked.result.shadowSelector ? (
+                    <span>
+                      Recommended: {picked.result.shadowSelector}: a cross-root {">>>"} path, so it stays measurable
+                      and keeps working when the inner markup moves.
+                    </span>
+                  ) : (
                     <span>
                       Recommended: {picked.result.selector}: stable and measurable.
                     </span>
@@ -2060,6 +2130,11 @@ export default function SelectorPicker({
               {picked.result.adjusted && (
                   <div data-adjusted="" className="text-xs text-text-primary">
                     ⓘ Adjusted to the element actually on top.
+                  </div>
+                )}
+              {shadowHostCaption(picked.result) && (
+                  <div data-shadow-host="" className="text-xs text-text-muted">
+                    ⓘ {shadowHostCaption(picked.result)}
                   </div>
                 )}
               </div>

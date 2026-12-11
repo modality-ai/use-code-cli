@@ -106,6 +106,20 @@ describe("GET /my/api/pty/stream", () => {
     });
   });
 
+  it("streams a job owned by a detached host through its control socket", async () => {
+    // The web process has no local job; the target comes from the journal.
+    const d = deps({
+      getControlTarget: async (jobId) => {
+        expect(jobId).toBe("pty-host-1");
+        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", approvable: true };
+      },
+    });
+    const res = await streamJob(get("?jobId=pty-host-1&cursor=3"), d.deps);
+    expect(res.status).toBe(200);
+    expect(d.calls).toEqual([{ controlPath: "/tmp/pty-control/pty-host-1.sock", cursor: 3 }]);
+    res.body!.cancel().catch(() => {});
+  });
+
   it("defaults the cursor to 0 when absent", async () => {
     const d = deps();
     const res = await streamJob(get("?jobId=j1"), d.deps);

@@ -364,6 +364,40 @@ describe("session switcher — SessionView integration", () => {
     expect(dialog()).not.toBeNull();
   });
 
+  it("Alt+1…9 / Alt+0 jump to the Nth session in strip order, but not while typing", async () => {
+    const visits: string[] = [];
+    navigate.to = (href) => visits.push(href);
+    const { container } = await mountWith(PROJECT);
+    // Strip order is stable by name: arch-review, james-tunnel, peter,
+    // po-use-code-cli, shell-71.
+    await key(document.body, { code: "Digit1", key: "¡", altKey: true });
+    await key(document.body, { code: "Digit3", key: "£", altKey: true });
+    expect(visits).toEqual(["/my/session/id-arch-review", "/my/session/id-peter"]);
+
+    // Beyond the list, no session to jump to.
+    await key(document.body, { code: "Digit0", key: "º", altKey: true });
+    expect(visits).toHaveLength(2);
+
+    // Exact modifier only.
+    await key(document.body, { code: "Digit2", key: "@", altKey: true, ctrlKey: true });
+    await key(document.body, { code: "Digit2", key: "2" });
+    expect(visits).toHaveLength(2);
+
+    // Typing a digit (or Alt+digit) belongs to the textarea.
+    const textarea = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    await key(textarea, { code: "Digit2", key: "™", altKey: true });
+    expect(visits).toHaveLength(2);
+  });
+
+  it("Alt+0 reaches the tenth session", async () => {
+    const visits: string[] = [];
+    navigate.to = (href) => visits.push(href);
+    const ten = Array.from({ length: 10 }, (_, i) => sess(`s${String(i).padStart(2, "0")}`));
+    await mountWith(ten);
+    await key(document.body, { code: "Digit0", key: "º", altKey: true });
+    expect(visits).toEqual(["/my/session/id-s09"]);
+  });
+
   it("Ctrl+←/→ selects cards instead of navigating sessions while the switcher is open", async () => {
     const visits: string[] = [];
     navigate.to = (href) => visits.push(href);
@@ -1129,7 +1163,10 @@ describe("strip placeholder: no layout jump while peers load", () => {
   it("rememberPeers/recallPeers: keeps same-project peers across switches and resets on foreign project or forget", () => {
     const cur = { sessionId: "id-peter", name: "peter" };
     rememberPeers(PROJECT);
+    // The current entry stays (neighbor math needs it) but its stale status
+    // is cleared; the current chip takes its status from the page meta.
     expect(recallPeers(cur)?.map((p) => p.sessionId)).toEqual(PROJECT.map((p) => p.sessionId));
+    expect(recallPeers(cur)?.find((p) => p.sessionId === cur.sessionId)?.status).toBeUndefined();
     expect(recallPeers({ sessionId: "id-elsewhere", name: "elsewhere" })).toBeNull();
     forgetPeers();
     expect(recallPeers(cur)).toBeNull();
@@ -1267,8 +1304,55 @@ describe("strip placeholder: no layout jump while peers load", () => {
     expect(placeholder(container)).toBeNull();
     const s = strip(container)!;
     expect(s).not.toBeNull();
-    expect(s.querySelector('[aria-current="page"]')?.getAttribute("data-session-chip")).toBe("id-arch-review");
+    const current = s.querySelector('[aria-current="page"]');
+    expect(current?.getAttribute("data-session-chip")).toBe("id-arch-review");
     expect(s.querySelectorAll("[data-session-chip]")).toHaveLength(PROJECT.length);
+    // The current chip never shows the previous page's status: it is seeded
+    // from this page's meta (idle here), not from the recalled snapshot.
+    expect(current?.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("idle");
+  });
+
+  it("a single SSE push flipping the badge to busy flips the current chip too", async () => {
+    const { container } = await mountWith(PROJECT);
+    const chip = () => strip(container)!.querySelector('[aria-current="page"]') as HTMLElement;
+    expect(chip().querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("idle");
+
+    // The peers list still says idle for the current session (server caches
+    // it for SESSION_PEERS_TTL_MS); only the meta status flips.
+    await act(() => {
+      sessionStream()?.push({
+        success: true,
+        data: { status: "busy", online: true, peers: PROJECT.map((p) => ({ ...p, status: p.sessionId === "id-peter" ? "idle" : p.status })) },
+      });
+    }, 20);
+
+    expect(chip().querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("busy");
+    expect(chip().getAttribute("aria-label")).toContain("Running");
+  });
+
+  it("switch path: remembered busy, new page boots idle -> the current chip renders idle", async () => {
+    // Page 1: the stream reports peter as busy (this is what get remembered).
+    const first = await mountWith(PROJECT.map((p) => (p.sessionId === "id-peter" ? { ...p, status: "busy" } : p)));
+    first.unmount();
+    expect(recallPeers({ sessionId: "id-peter", name: "peter" })?.find((p) => p.sessionId === "id-peter")?.status).toBeUndefined();
+
+    // In-app switch to the same session: the new page's own meta says idle and
+    // no stream push has arrived yet.
+    const { container } = render(<SessionView name="peter" initial={bootInitial as any} />);
+    const chip = strip(container)!.querySelector('[aria-current="page"]') as HTMLElement;
+    expect(chip.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("idle");
+    expect(chip.getAttribute("aria-label")).toContain("Idle");
+  });
+
+  it("switch path: remembered idle, new page boots busy -> the current chip renders busy", async () => {
+    const first = await mountWith(PROJECT);
+    first.unmount();
+
+    const busy = { success: true, data: { ...bootInitial.data, status: "busy" } };
+    const { container } = render(<SessionView name="peter" initial={busy as any} />);
+    const chip = strip(container)!.querySelector('[aria-current="page"]') as HTMLElement;
+    expect(chip.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("busy");
+    expect(chip.getAttribute("aria-label")).toContain("Running");
   });
 
   it("in-app switch to another project does not reuse the old chips", async () => {

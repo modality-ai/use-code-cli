@@ -87,14 +87,17 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     expect(body.jobId).toBe("job-2");
     expect(body.pid).toBe(123);
     expect(body.log).toBe("/tmp/log");
+    // The web route must hand the job to a detached pty-host, never to an
+    // in-process spawnPty that dies with the server.
     expect(calls[0]).toEqual({
       command: "project-run",
       project: "proj",
       cmd: "sleep 2",
       detach: true,
-      keepAlive: true,
+      detachOwner: "cli",
       watchScreen: true,
     });
+    expect(calls[0]).not.toHaveProperty("keepAlive");
   });
 
   it("maps too many live jobs to 429", async () => {

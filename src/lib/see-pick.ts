@@ -8,11 +8,12 @@
  */
 
 /**
- * `[i, x, y, w, h, parent, tag, role, name, flags]`: document CSS px; parent =
- * DOM parent's index, -1 for the root; tag = lower-case tag name for the hover
- * label (F1); role/name/flags feed the element list (§3c).
+ * `[i, x, y, w, h, parent, tag, role, name, flags, root]`: document CSS px;
+ * parent = DOM parent's index, -1 for the root; tag = lower-case tag name for
+ * the hover label (F1); role/name/flags feed the element list (§3c); root =
+ * the shadow-root index the node belongs to, -1 for the light DOM (§3f.3).
  */
-export type PickNode = [number, number, number, number, number, number, string, string, string, number];
+export type PickNode = [number, number, number, number, number, number, string, string, string, number, number];
 
 /** `flags` bits: presence only; the ranker checks uniqueness at pick time. */
 export const NODE_FLAG_TESTID = 1;
@@ -23,6 +24,8 @@ export interface PageMeta {
   scroll: { x: number; y: number };
   viewport: { w: number; h: number };
   doc: { w: number; h: number };
+  /** Captured page URL (location.href) at dump time; optional for older fixtures. */
+  pageUrl?: string;
 }
 
 interface PageDump extends PageMeta {
@@ -30,6 +33,19 @@ interface PageDump extends PageMeta {
 }
 
 type PickKind = "testid" | "id" | "structural" | "ambiguous";
+
+/** The cross-root separator (§3f.2 A): not valid CSS, so it never collides with a real selector. */
+export const SHADOW_SEP = ">>>";
+
+/** Split a cross-root selector into its per-root parts (`a >>> b >>> c` -> [a, b, c]). */
+export function shadowParts(selector: string): string[] {
+  return selector.split(SHADOW_SEP).map((part) => part.trim());
+}
+
+/** True when the selector crosses at least one shadow boundary. */
+export function isShadowSelector(selector: string): boolean {
+  return selector.includes(SHADOW_SEP);
+}
 
 export interface PickResult {
   /** Index of the returned element in the dump (differs from the request when adjusted). */
@@ -43,6 +59,29 @@ export interface PickResult {
   verified: boolean;
   /** The requested element was not on top, so the one on top was returned instead (V3a). */
   adjusted: boolean;
+  /**
+   * The picked element is a shadow host with an OPEN root: a pick aimed inside
+   * its shadow content is retargeted here, and the picker captions that
+   * honestly (OQ-9 stage 1). Absent otherwise; closed roots read shadowRoot
+   * null, so they are not flagged (documented detection boundary).
+   */
+  shadowHost?: true;
+  /**
+   * The selector that actually gets appended: today the `>>>` display path for
+   * a shadow pick (the root-aware resolver is available), so it equals
+   * `shadowSelector`. Absent for a light-DOM pick, where the ranked `selector`
+   * is appended directly. The UI derives its badge and comments from this
+   * field's kind, never from the display text.
+   */
+  appendSelector?: string;
+  /** Display selector shown for a shadow pick (`host >>> inner`); the CSS `selector` stays for measurement. */
+  shadowSelector?: string;
+  /**
+   * Captured-page request context for the picked element (OQ-26): nearest
+   * ancestor form => its method + action target; anchor => GET + href. Absent
+   * when neither applies (never guessed from the element's tag).
+   */
+  pageRequest?: { method: string; target: string };
 }
 
 /**
@@ -52,8 +91,14 @@ export interface PickResult {
 export type PickRequest = { i?: number; x?: number; y?: number; keep?: boolean };
 type PageOp = { op: "dump" } | { op: "scroll" } | ({ op: "pick" } & PickRequest) | { op: "rank"; is: number[] };
 
-/** One row of a batch rank (§3c visible rows): the ranker's selector, no verify; `miss` when i is not in the dump. */
-export type RankRow = { i: number; tag: string; selector: string; kind: PickKind; matchCount: number } | { i: number; miss: true };
+/**
+ * One row of a batch rank (§3c visible rows): the ranker's selector, no verify;
+ * `miss` when i is not in the dump. `shadowSelector` is the cross-root display
+ * path for a row inside an open shadow root (§3f).
+ */
+export type RankRow =
+  | { i: number; tag: string; selector: string; kind: PickKind; matchCount: number; shadowSelector?: string }
+  | { i: number; miss: true };
 
 /**
  * Rejects ids a framework generated per render: React useId (`:r1:`, `«r1»`),
@@ -146,37 +191,60 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
   const flagsOf = (el: Element) =>
     (el.getAttribute("data-testid") ? 1 : 0) | (el.id && stableId(el.id) ? 2 : 0);
 
-  /** Rendered-tree elements in DOM order (parents before children), with the dump rows. */
+  /**
+   * Rendered-tree elements in DOM order (parents before children), with the
+   * dump rows. The walk is the composed tree (§3f.1): an element's light
+   * children, then its OPEN shadow root's children, the host being their
+   * parent index. roots[r] is the ShadowRoot of root index r (index 0 = the
+   * document); every row carries its root index so the ranker can query the
+   * tree the node actually lives in.
+   */
   function walk(withRects: boolean) {
     const els: Element[] = [];
     const nodes: (number | string)[][] = [];
+    // Shadow roots by root index; -1 (the document) is not in the list (§3f.3).
+    const roots: ShadowRoot[] = [];
+    const elsRoot: number[] = [];
     const { x: sx, y: sy } = scroll();
-    const visit = (el: Element, parent: number) => {
+    const visit = (el: Element, parent: number, root: number) => {
       if (SKIP.has(el.tagName.toUpperCase())) return;
       const i = els.length;
       els.push(el);
+      elsRoot.push(root);
       if (withRects) {
         const r = el.getBoundingClientRect();
         const rect = [Math.round(r.left + sx), Math.round(r.top + sy), Math.round(r.width), Math.round(r.height)];
-        nodes.push([i, ...rect, parent, el.localName, roleOf(el), nameOf(el), flagsOf(el)]);
+        nodes.push([i, ...rect, parent, el.localName, roleOf(el), nameOf(el), flagsOf(el), root]);
       }
-      for (const child of Array.from(el.children)) visit(child, i);
+      for (const child of Array.from(el.children)) visit(child, i, root);
+      // Closed roots read null, so they are skipped: the honest host row only.
+      const shadow = el.shadowRoot;
+      if (shadow) {
+        roots.push(shadow);
+        const inner = roots.length - 1;
+        for (const child of Array.from(shadow.children)) visit(child, i, inner);
+      }
     };
-    visit(doc.documentElement, -1);
-    return { els, nodes };
+    visit(doc.documentElement, -1, -1);
+    const rootOf = (root: number): Document | ShadowRoot => (root < 0 ? doc : (roots[root] ?? doc));
+    return { els, nodes, roots, elsRoot, rootOf };
   }
 
   const cssEscape = (value: string) => (win as Window & { CSS: { escape(v: string): string } }).CSS.escape(value);
   const attrValue = (value: string) => `"${value.replace(/["\\]/g, "\\$&").replace(/\n/g, "\\a ")}"`;
-  const matches = (selector: string): Element[] | null => {
+  /**
+   * Query one tree (the document or a shadow root). A plain selector never
+   * pierces a shadow boundary, which is exactly why ranking is per-root (§3f.1).
+   */
+  const matchesIn = (root: Document | ShadowRoot, selector: string): Element[] | null => {
     try {
-      return Array.from(doc.querySelectorAll(selector));
+      return Array.from(root.querySelectorAll(selector));
     } catch {
       return null;
     }
   };
-  const uniqueTo = (selector: string, el: Element) => {
-    const found = matches(selector);
+  const uniqueTo = (root: Document | ShadowRoot, selector: string, el: Element) => {
+    const found = matchesIn(root, selector);
     return found !== null && found.length === 1 && found[0] === el;
   };
   const testidSelector = (el: Element) => {
@@ -185,10 +253,10 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
   };
   const idSelector = (el: Element) => (el.id && stableId(el.id) ? `#${cssEscape(el.id)}` : null);
 
-  /** A selector that pins `el` on its own, used as the left end of a structural path. */
-  function anchor(el: Element): string | null {
+  /** A selector that pins `el` in its own root, used as the left end of a structural path. */
+  function anchor(root: Document | ShadowRoot, el: Element): string | null {
     for (const selector of [testidSelector(el), idSelector(el)]) {
-      if (selector && uniqueTo(selector, el)) return selector;
+      if (selector && uniqueTo(root, selector, el)) return selector;
     }
     const tag = el.localName;
     return tag === "html" || tag === "body" ? tag : null;
@@ -202,10 +270,11 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
     return sameTag.length > 1 ? `${tag}:nth-of-type(${sameTag.indexOf(el) + 1})` : tag;
   }
 
-  function structural(el: Element): string {
+  /** Structural path inside one root: it stops at the root's top-level element (the host is in another tree). */
+  function structural(root: Document | ShadowRoot, el: Element): string {
     const parts: string[] = [];
     for (let node: Element | null = el; node; node = node.parentElement) {
-      const pinned = anchor(node);
+      const pinned = anchor(root, node);
       if (pinned) {
         parts.unshift(pinned);
         break;
@@ -215,21 +284,64 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
     return parts.join(" > ");
   }
 
-  /** Ranker: data-testid > stable #id > structural nth-of-type > ambiguous. */
-  function rank(el: Element): { selector: string; kind: string; matchCount: number } {
+  /** Ranker inside one root: data-testid > stable #id > structural nth-of-type > ambiguous. */
+  function rank(el: Element, root: Document | ShadowRoot): { selector: string; kind: string; matchCount: number } {
     const testid = testidSelector(el);
-    if (testid && uniqueTo(testid, el)) return { selector: testid, kind: "testid", matchCount: 1 };
+    if (testid && uniqueTo(root, testid, el)) return { selector: testid, kind: "testid", matchCount: 1 };
     const id = idSelector(el);
-    if (id && uniqueTo(id, el)) return { selector: id, kind: "id", matchCount: 1 };
-    const path = structural(el);
-    if (uniqueTo(path, el)) return { selector: path, kind: "structural", matchCount: 1 };
-    // Nothing pins it (e.g. inside a shadow root): offer the best candidate with its real count.
+    if (id && uniqueTo(root, id, el)) return { selector: id, kind: "id", matchCount: 1 };
+    const path = structural(root, el);
+    if (uniqueTo(root, path, el)) return { selector: path, kind: "structural", matchCount: 1 };
+    // Nothing pins it: offer the best candidate with its real (per-root) count.
     const selector = testid ?? id ?? path;
-    return { selector, kind: "ambiguous", matchCount: matches(selector)?.length ?? 0 };
+    return { selector, kind: "ambiguous", matchCount: matchesIn(root, selector)?.length ?? 0 };
+  }
+
+  /**
+   * §3f.1 selector generation across roots: rank the node in its own root, then
+   * prefix every shadow host up to the document (`host >>> inner`). The display
+   * selector is readable; the CSS part alone is what a capture can measure.
+   */
+  function shadowRank(el: Element, rootIndex: number, roots: ShadowRoot[]): { display: string; kind: string; matchCount: number } {
+    const ranked = rank(el, roots[rootIndex] ?? doc);
+    const chain: string[] = [ranked.selector];
+    // Walk out host by host: each root knows its host, and the host is ranked in
+    // the tree that contains it (its own root, or the document).
+    for (let idx = rootIndex; idx >= 0; ) {
+      const shadow = roots[idx];
+      const host = shadow?.host;
+      if (!host) break;
+      const hostRoot = host.getRootNode() as Document | ShadowRoot;
+      chain.unshift(rank(host, hostRoot).selector);
+      if (hostRoot === doc) break;
+      const next = roots.findIndex((r) => r === hostRoot);
+      if (next < 0) break;
+      idx = next;
+    }
+    return { display: chain.join(" >>> "), kind: ranked.kind, matchCount: ranked.matchCount };
+  }
+
+  /**
+   * §3f.4 hit-test resolution: elementFromPoint retargets to the shadow host, so
+   * recurse into each open root with the same viewport coordinates and keep the
+   * innermost element. Closed roots read shadowRoot null, so the walk honestly
+   * stops at that host.
+   */
+  function deepHit(vx: number, vy: number): Element | null {
+    let target = doc.elementFromPoint(vx, vy);
+    while (target) {
+      const shadow = target.shadowRoot;
+      // A root without elementFromPoint (very old engines) stops at the host.
+      if (!shadow || typeof shadow.elementFromPoint !== "function") break;
+      const inner = shadow.elementFromPoint(vx, vy);
+      if (!inner || inner === target) break;
+      target = inner;
+    }
+    return target;
   }
 
   function pick(req: PickRequest) {
-    const { els } = walk(false);
+    const { els, roots, elsRoot, rootOf } = walk(false);
     const requested = Number.isInteger(req.i) ? (els[req.i as number] ?? null) : null;
     let el = requested;
     let verified = false;
@@ -237,10 +349,10 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
       const vx = req.x - win.scrollX;
       const vy = req.y - win.scrollY;
       const inView = vx >= 0 && vy >= 0 && vx < win.innerWidth && vy < win.innerHeight;
-      const top = inView ? doc.elementFromPoint(vx, vy) : null;
-      // An <iframe>, <canvas> or shadow host is itself in the dump, so a click on
-      // one picks that element (elementFromPoint does not enter frames and
-      // retargets to the host). A miss (V5) is left for points with nothing there.
+      const top = inView ? deepHit(vx, vy) : null;
+      // An <iframe> or <canvas> is itself in the dump, so a click on one picks
+      // that element (elementFromPoint does not enter frames). Shadow content is
+      // reached by deepHit, so `top` is the inner element when one exists.
       if (req.keep) {
         verified = top !== null && el !== null && (el === top || el.contains(top));
       } else if (top && els.includes(top)) {
@@ -250,23 +362,51 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
       }
     }
     if (!el) return { miss: true };
+    const i = els.indexOf(el);
+    const rootIndex = elsRoot[i] ?? -1;
     const r = el.getBoundingClientRect();
+    const ranked = rank(el, rootOf(rootIndex));
+    const shadow = rootIndex >= 0 ? shadowRank(el, rootIndex, roots) : null;
+    // OQ-26: honest request context for the picked element only (never guessed
+    // from tag). Form wins when the pick is inside one (a submit button, input);
+    // else an anchor gives GET + href. closest() stays within the same root.
+    let pageRequest: { method: string; target: string } | undefined;
+    const form = (el as HTMLElement).closest ? (el as HTMLElement).closest("form") : null;
+    if (form) {
+      const raw = (form.getAttribute("method") ?? "get").trim().toUpperCase();
+      const method = ["GET", "POST", "DIALOG"].includes(raw) ? raw : "GET";
+      pageRequest = { method, target: form.action || form.getAttribute("action") || win.location.href };
+    } else {
+      const a = (el as HTMLElement).closest ? (el as HTMLElement).closest("a[href]") : null;
+      if (a) pageRequest = { method: "GET", target: (a as HTMLAnchorElement).href || a.getAttribute("href") || "" };
+    }
     return {
-      i: els.indexOf(el),
-      ...rank(el),
+      i,
+      ...ranked,
       tag: el.localName,
       rect: { x: Math.round(r.left + win.scrollX), y: Math.round(r.top + win.scrollY), w: Math.round(r.width), h: Math.round(r.height) },
       verified,
       adjusted: requested !== null && el !== requested,
+      // An open shadow root on a host row that was reached from outside: the user
+      // may have aimed inside it, but with no inner element at the point the pick
+      // is still the host. Closed roots read null, so they are never flagged.
+      ...(rootIndex < 0 && el.shadowRoot ? { shadowHost: true } : {}),
+      // A shadow pick shows the cross-root path; its CSS part stays `selector`.
+      ...(shadow ? { shadowSelector: shadow.display, appendSelector: shadow.display } : {}),
+      ...(pageRequest ? { pageRequest } : {}),
     };
   }
 
   /** Selectors for many dump rows in one eval; the list shows them, so nothing is verified. */
   function rankRows(is: number[]) {
-    const { els } = walk(false);
+    const { els, roots, elsRoot, rootOf } = walk(false);
     return is.map((i) => {
       const el = els[i];
-      return el ? { i, tag: el.localName, ...rank(el) } : { i, miss: true };
+      if (!el) return { i, miss: true };
+      const rootIndex = elsRoot[i] ?? -1;
+      const ranked = rank(el, rootOf(rootIndex));
+      const shadow = rootIndex >= 0 ? shadowRank(el, rootIndex, roots) : null;
+      return { i, tag: el.localName, ...ranked, ...(shadow ? { shadowSelector: shadow.display } : {}) };
     });
   }
 
@@ -280,6 +420,7 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
       scroll: scroll(),
       viewport: { w: win.innerWidth, h: win.innerHeight },
       doc: { w: root.scrollWidth, h: root.scrollHeight },
+      pageUrl: win.location.href,
       nodes: walk(true).nodes,
     };
   } catch (err) {
@@ -294,6 +435,203 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
  */
 export function pageScript(request: PageOp): string {
   return `() => (${pickerPage.toString()})(window, ${isStableId.toString()}, ${JSON.stringify(request)})`;
+}
+
+/**
+ * One resolution of a selector path: how many elements the last segment
+ * matched, its tag, and (when asked) their document CSS rects capped at
+ * ADVISORY_BOX_CAP. A single-segment path resolves in the document.
+ */
+export type ShadowResolution =
+  | { ok: true; count: number; tag: string; rects?: ShadowRect[] }
+  | { ok: false; code: ShadowErrorCode; error: string };
+
+/** Advisory rects are capped in DOM order: a model constant so the client's `+N more` and the server agree. */
+export const ADVISORY_BOX_CAP = 50;
+
+/** A matched element's document CSS rect (getBoundingClientRect + scroll), the pick's convention. */
+export interface ShadowRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type AdvisoryResolution =
+  | { ok: true; count: number; tag: string; rects: ShadowRect[] }
+  | { ok: false; code: ShadowErrorCode; error: string };
+
+export type ShadowErrorCode = "invalid-selector" | "not-found";
+
+/** The error copy for each `>>>` failure (§3f.9.2 table, binding). */
+export const SHADOW_ERRORS = {
+  empty: (sel: string) => `Invalid selector "${sel}": empty segment in a >>> path.`,
+  invalid: (sel: string, detail: string, n: number) => `Invalid selector "${sel}": ${detail} (segment ${n}).`,
+  missingHost: (segment: string) => `No element matches "${segment}": shadow host not found.`,
+  ambiguousHost: (segment: string, n: number) => `Shadow host "${segment}" matches ${n} elements; use a more specific host selector.`,
+  // One message for both: in the DOM a closed root and an absent root both read
+  // shadowRoot === null, so the two cases are indistinguishable from outside
+  // (§3f.9.2, WANDA 2026-12-11).
+  noAccessibleRoot: (host: string) => `"${host}" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.`,
+} as const;
+
+/**
+ * The in-page resolver for a `>>>` path (§3f.9.2). Walks left to right: the
+ * first segment in the document, then each next segment in the previous
+ * element's shadow root. Every failure is honest and named: never a silent
+ * fallback to the host (which would repeat OQ-9's silent wrong answer).
+ * `sel` is the original path, kept verbatim in the messages.
+ *
+ * `rectsCap` is opt-in: a positive number collects the last segment's matches'
+ * rects (document CSS px, the pick's convention) capped there, so the OQ-25
+ * advisory route gets count and rects from this one walk. Omitted => no
+ * `rects` key at all, so the count route's response shape is unchanged.
+ */
+export function shadowResolve(win: Window, sel: string, rectsCap?: number): ShadowResolution {
+  const doc = win.document;
+  const segments = sel.split(">>>").map((part) => part.trim());
+  // 'a >>>> b' also produces an empty segment, like a trailing or leading separator.
+  const empty = segments.findIndex((segment) => segment === "");
+  if (empty >= 0) return { ok: false, code: "invalid-selector", error: SHADOW_ERRORS.empty(sel) };
+  let elements: Element[] = [];
+  for (let n = 0; n < segments.length; n++) {
+    const segment = segments[n] as string;
+    const last = n === segments.length - 1;
+    const tree: Document | ShadowRoot = n === 0 ? doc : (elements[n - 1] as Element & { shadowRoot: ShadowRoot }).shadowRoot;
+    let found: Element[];
+    try {
+      found = Array.from(tree.querySelectorAll(segment));
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, code: "invalid-selector", error: SHADOW_ERRORS.invalid(sel, detail, n + 1) };
+    }
+    if (last) {
+      elements[n] = found[0] as Element;
+      if (typeof rectsCap === "number" && rectsCap > 0) {
+        const sx = win.scrollX;
+        const sy = win.scrollY;
+        const rects = found.slice(0, rectsCap).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height) };
+        });
+        return { ok: true, count: found.length, tag: found[0]?.localName ?? "", rects };
+      }
+      return { ok: true, count: found.length, tag: found[0]?.localName ?? "" };
+    }
+    if (found.length === 0) return { ok: false, code: "not-found", error: SHADOW_ERRORS.missingHost(segment) };
+    if (found.length > 1) return { ok: false, code: "invalid-selector", error: SHADOW_ERRORS.ambiguousHost(segment, found.length) };
+    const host = found[0] as Element;
+    // A closed root and an absent root both read null (or undefined on old engines):
+    // one honest message covers both, and the host is never the answer.
+    if (!host.shadowRoot) return { ok: false, code: "not-found", error: SHADOW_ERRORS.noAccessibleRoot(segment) };
+    elements[n] = host;
+  }
+  return { ok: false, code: "invalid-selector", error: SHADOW_ERRORS.empty(sel) };
+}
+
+/** The `use-cdp-cli eval` source for one `>>>` resolution (self-contained, like pageScript). */
+export function shadowScript(selector: string, rectsCap?: number): string {
+  // shadowResolve closes over SHADOW_ERRORS: inline the table's SOURCE, not
+  // JSON.stringify of it, because its entries are functions (stringify drops them).
+  const cap = typeof rectsCap === "number" ? String(rectsCap) : "undefined";
+  return `() => { const SHADOW_ERRORS = ${SHADOW_ERRORS_SRC}; return (${shadowResolve.toString()})(window, ${JSON.stringify(selector)}, ${cap}); }`;
+}
+
+/** The SHADOW_ERRORS object literal as source text, for shadowScript. */
+const SHADOW_ERRORS_SRC = `{
+  empty: (sel) => \`Invalid selector "\${sel}": empty segment in a >>> path.\`,
+  invalid: (sel, detail, n) => \`Invalid selector "\${sel}": \${detail} (segment \${n}).\`,
+  missingHost: (segment) => \`No element matches "\${segment}": shadow host not found.\`,
+  ambiguousHost: (segment, n) => \`Shadow host "\${segment}" matches \${n} elements; use a more specific host selector.\`,
+  noAccessibleRoot: (host) => \`"\${host}" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.\`,
+}`;
+
+/**
+ * Resolve a selector path in the connected page: the last segment's match count
+ * and tag, plus (when `rectsCap` is given) their capped rects, or an honest
+ * error. With no `rectsCap` the returned value keeps its old `{count, tag}`
+ * shape, so the count route is unaffected.
+ */
+export async function resolveShadow(
+  run: CdpRunner,
+  selector: string,
+  rectsCap?: number,
+): Promise<
+  | { success: true; value: { count: number; tag: string; rects?: ShadowRect[] } }
+  | { success: false; error: string; code: CdpErrorCode | "not-found" }
+> {
+  const result = await cdpResult(run, ["eval", shadowScript(selector, rectsCap)]);
+  if (!result.success) return result;
+  const text = typeof result.value === "string" ? result.value : "";
+  const match = EVAL_VALUE.exec(text);
+  if (!match) return unreachable(text.trim() || `${CDP_BIN} eval returned no value`);
+  let value: ShadowResolution;
+  try {
+    value = JSON.parse(match[1] ?? "") as ShadowResolution;
+  } catch {
+    return unreachable(`${CDP_BIN} eval returned unreadable JSON`);
+  }
+  if (!value.ok) return { success: false, error: value.error, code: value.code };
+  return {
+    success: true,
+    value: { count: value.count, tag: value.tag, ...(value.rects ? { rects: value.rects } : {}) },
+  };
+}
+
+/**
+ * The same advisory probe for a plain (single-root) CSS selector: one in-page
+ * eval over the document returning the match count and their capped rects.
+ * `>>>` paths use `resolveShadow` instead, which must not pierce a boundary.
+ * A CSS SyntaxError is `invalid-selector` (matching the count route).
+ */
+export async function resolveRects(run: CdpRunner, selector: string, cap = ADVISORY_BOX_CAP): Promise<
+  | { success: true; value: { count: number; rects: ShadowRect[] } }
+  | { success: false; error: string; code: CdpErrorCode }
+> {
+  const result = await cdpResult(run, ["eval", rectsScript(selector, cap)]);
+  if (!result.success) return result;
+  const text = typeof result.value === "string" ? result.value : "";
+  const match = EVAL_VALUE.exec(text);
+  if (!match) return unreachable(text.trim() || `${CDP_BIN} eval returned no value`);
+  let value: { count?: unknown; rects?: unknown; error?: unknown };
+  try {
+    value = JSON.parse(match[1] ?? "");
+  } catch {
+    return unreachable(`${CDP_BIN} eval returned unreadable JSON`);
+  }
+  if (typeof value.error === "string") {
+    return { success: false, error: `Invalid selector "${selector}": ${value.error}`, code: "invalid-selector" };
+  }
+  if (typeof value.count === "number" && Array.isArray(value.rects)) {
+    return { success: true, value: { count: value.count, rects: value.rects as ShadowRect[] } };
+  }
+  return unreachable(`${CDP_BIN} eval returned no count`);
+}
+
+/**
+ * The document query behind `resolveRects`. It returns `{count, rects}` or
+ * `{error}` for a CSS SyntaxError, mirroring the resolver's honesty (never a
+ * silent zero). Serialized by `toString`, so it must stay self-contained.
+ */
+function documentRects(win: Window, selector: string, cap: number): { count: number; rects: ShadowRect[] } | { error: string } {
+  let found: Element[];
+  try {
+    found = Array.from(win.document.querySelectorAll(selector));
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  const sx = win.scrollX;
+  const sy = win.scrollY;
+  const rects = found.slice(0, cap).map((el) => {
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height) };
+  });
+  return { count: found.length, rects };
+}
+
+/** The `use-cdp-cli eval` source for `resolveRects` (self-contained, like pageScript). */
+export function rectsScript(selector: string, cap = ADVISORY_BOX_CAP): string {
+  return `() => (${documentRects.toString()})(window, ${JSON.stringify(selector)}, ${cap})`;
 }
 
 const CDP_BIN = "use-cdp-cli";

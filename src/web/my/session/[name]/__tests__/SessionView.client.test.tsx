@@ -539,6 +539,36 @@ describe("SessionView tool fold refetch", () => {
   const ID = "123e4567-e89b-42d3-a456-426614174000";
   const PROJECT = "/repo/use-code-cli";
 
+  // `stopped` is NOT carried on SSE pushes (src/web/my/api/session/events/route.ts
+  // payload data omits it), so the Pause/Resume button keeps its own state; the
+  // badge derives from meta. These tests pin the resulting behavior.
+  it("SIGSTOP-style push (status idle) shows idle badge and Resume without a reload", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Resume");
+    await act(() => {
+      sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
+    }, 10);
+    expect(container.querySelector("#session-state")?.textContent).toContain("idle");
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Resume");
+  });
+
+  it("a busy push turns the button into Pause", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Resume");
+    await act(() => {
+      sse.current().push({ success: true, data: { entries: [], online: true, status: "busy" } });
+    }, 10);
+    expect(container.querySelector("#session-state")?.textContent).toContain("busy");
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Pause");
+    expect(container.querySelector("#chat-pause")?.textContent).not.toContain("Resume");
+  });
+
   const mockResume = (resumeOk: boolean) => {
     const calls: Array<{ url: string; body: any }> = [];
     globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {

@@ -1,4 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+// The namespace form is what makes the resolverAvailable() flip stubbable
+// (a local import binding cannot be spied on).
+import * as model from "../selector-picker-model";
 import type { PickNode } from "../../../../../lib/see-pick";
 import { NODE_FLAG_STABLE_ID, NODE_FLAG_TESTID } from "../../../../../lib/see-pick";
 import {
@@ -10,6 +13,8 @@ import {
   listEmptyText,
   listPickCaption,
   listPickRequest,
+  SHADOW_HOST_CAPTION,
+  shadowHostCaption,
   optionName,
   roleLabel,
   typeAhead,
@@ -22,6 +27,9 @@ import {
   contextAppend,
   contextLabel,
   contextPlan,
+  advisoryBoxes,
+  capMoreText,
+  ADVISORY_BOX_CAP,
   type CaptureMeta as ContextCap,
 } from "../selector-picker-model";
 import {
@@ -33,7 +41,14 @@ import {
   appendText,
   chainAt,
   classify,
+  contentOnlyNotice,
+  kindBadgeLabel,
+  resolverAvailable,
   commandLine,
+  formatPageRequest,
+  pageContextSegment,
+  sanitizeContextText,
+  sanitizePageUrl,
   docRectToImage,
   errorView,
   hitTest,
@@ -275,6 +290,60 @@ describe("selector classification", () => {
     expect(pickedAnnouncement('[data-testid="send"]', 1, true)).toBe('Picked [data-testid="send"], measurable, 1 match, not verified.');
     expect(pickedAnnouncement("nav a", 3, true)).toBe("Picked nav a, measurable, 3 matches, not verified.");
   });
+  it("§3f.9.5/§3f.9.7: with the resolver FLIPPED, a >>> path measures, appends plainly and live-counts", () => {
+    // resolverAvailable() is read through the module namespace, so the flip can be
+    // simulated without changing the constant: this is the contract for A day.
+    const flip = spyOn(model, "resolverAvailable").mockReturnValue(true);
+    try {
+      expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "measurable", text: "Measurable · CSS" });
+      expect(contentOnlyNotice("#host >>> #inner")).toBeNull();
+      expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, measurable, 1 match.");
+      expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner", matchCount: 1 }))).toBe("`!use-code-cli see '#host >>> #inner'`");
+      expect(appendNote({ selector: "#host >>> #inner", matchCount: 1 })).toEqual({ kind: "none" });
+      expect(appendNote({ selector: "#host >>> #inner", matchCount: 3 })).toEqual({ kind: "multi", count: 3 });
+      const ok = { selector: "#host >>> #inner", fromPick: false, browserDown: false, captureReady: true };
+      expect(liveCountEligible(ok)).toBe(true);
+      // Unflipped (the real state today) the same input is content-only.
+      flip.mockReturnValue(false);
+      expect(liveCountEligible(ok)).toBe(false);
+    } finally {
+      flip.mockRestore();
+    }
+    // The real flag is now true (flipped §3f.9.9), so the restored state is the flipped one.
+    expect(resolverAvailable()).toBe(true);
+  });
+
+  it("§3f: a >>> path is its own kind, measurable now the resolver is available", () => {
+    expect(classify("#host >>> #inner")).toBe("shadow");
+    expect(classify(" #host >>> a ")).toBe("shadow");
+    // Flipped (§3f.9.9): the upstream resolver landed, so a >>> path measures.
+    expect(resolverAvailable()).toBe(true);
+    expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "measurable", text: "Measurable · CSS" });
+    expect(kindBadgeLabel("#send")).toEqual({ icon: "measurable", text: "Measurable · CSS" });
+    expect(contentOnlyNotice("#host >>> #inner")).toBeNull();
+    expect(contentOnlyNotice("@e12")).toContain("@ref captures carry no rect");
+    expect(contentOnlyNotice("#send")).toBeNull();
+    expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, measurable, 1 match.");
+    expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
+      "`!use-code-cli see '#host >>> #inner'`",
+    );
+  });
+
+  it("§3f: without a resolver the >>> path still degrades honestly to content-only", () => {
+    // The capability branch itself is unchanged: force the old world and the
+    // content-only copy returns (this is what a future probe would fall back to).
+    const flip = spyOn(model, "resolverAvailable").mockReturnValue(false);
+    try {
+      expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "content", text: "Content only · shadow" });
+      expect(contentOnlyNotice("#host >>> #inner")).toContain("no size check");
+      expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, content only.");
+      expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
+        "`!use-code-cli see '#host >>> #inner'  # content only: no size check (shadow DOM)`",
+      );
+    } finally {
+      flip.mockRestore();
+    }
+  });
 });
 
 describe("capture verdict (see reconcile mirror) and error states", () => {
@@ -515,6 +584,10 @@ describe("Element list (§3c)", () => {
     expect(listPickCaption(false, false)).toBe("Not verified (outside the visible area)");
     expect(listPickCaption(true, true)).toBeNull();
   });
+  it("shadow-host caption (OQ-9 stage 1): only when the API flagged an open shadow host", () => {
+    expect(shadowHostCaption({ shadowHost: true })).toBe(SHADOW_HOST_CAPTION);
+    expect(shadowHostCaption({})).toBeNull();
+  });
 });
 
 describe("Element list preview crop (§3d)", () => {
@@ -639,5 +712,180 @@ describe("context image plan (§1b)", () => {
     const line = "`!use-code-cli see '#a'`";
     expect(contextAppend("/u/ctx.jpg", line)).toBe("[image: /u/ctx.jpg]\n`!use-code-cli see '#a'`");
     expect(contextAppend(null, line)).toBe(line);
+  });
+});
+
+describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
+  // The fixture capture: dpr 2, scrolled to y=1200, viewport 1280×800 => image 2560×1600.
+  const cap: ContextCap = { mode: "page", dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const img = { w: 2560, h: 1600 };
+  const scale = 0.5; // the test DOM shows the image at half its pixel size
+  const boxes = (rects: Array<{ x: number; y: number; w: number; h: number }> | null, over: Partial<Parameters<typeof advisoryBoxes>[0]> = {}) =>
+    advisoryBoxes({ rects, capture: cap, scale, image: img, stale: false, picked: false, hover: false, ...over });
+
+  it("N=1 draws exactly that one box, in display px (rect − scroll)·dpr·scale", () => {
+    // doc (1060,1852) -> image (2120,1304) -> display (1060,652) at scale 0.5
+    expect(boxes([{ x: 1060, y: 1852, w: 164, h: 32 }])).toEqual([{ left: 1060, top: 652, width: 164, height: 32 }]);
+  });
+
+  it("N>1 draws one box per match, all exactly equal in treatment (no rank, no differentiation)", () => {
+    const list = [
+      { x: 0, y: 1200, w: 100, h: 40 },
+      { x: 0, y: 1250, w: 100, h: 40 },
+      { x: 0, y: 1300, w: 100, h: 40 },
+    ];
+    const out = boxes(list);
+    expect(out).toHaveLength(3);
+    // Each box is the plain geometry; nothing about it encodes an index.
+    expect(out).toEqual(list.map((r) => ({ left: r.x * 2 * scale, top: (r.y - 1200) * 2 * scale, width: r.w * 2 * scale, height: r.h * 2 * scale })));
+  });
+
+  it("a rect entirely off the image draws no box for it; the others still draw", () => {
+    const onImage = { x: 0, y: 1200, w: 100, h: 40 };
+    const above = { x: 0, y: 100, w: 100, h: 40 }; // above the captured viewport
+    const below = { x: 0, y: 5000, w: 100, h: 40 }; // beyond the document
+    expect(boxes([above, onImage, below])).toEqual([{ left: 0, top: 0, width: 100, height: 40 }]);
+  });
+
+  it("no box at all when NO match is on-image, even though the count shows", () => {
+    expect(boxes([{ x: 0, y: 10, w: 100, h: 40 }, { x: 0, y: 9000, w: 100, h: 40 }])).toEqual([]);
+  });
+
+  it("a partially visible rect is clipped at the image edge, not dropped", () => {
+    // Straddles the capture's left edge (scroll.x = 0) and the bottom edge.
+    const out = boxes([{ x: -50, y: 1900, w: 100, h: 200 }]);
+    // x clipped to 0..(50)·dpr; bottom clipped at image h=1600 => doc y 2000.
+    expect(out).toEqual([{ left: 0, top: (1900 - 1200) * 2 * scale, width: 50 * 2 * scale, height: (2000 - 1900) * 2 * scale }]);
+  });
+
+  it("guards: nothing while stale, picked, hovering, no capture, no scale or fresh (empty rects)", () => {
+    const one = [{ x: 0, y: 1200, w: 100, h: 40 }];
+    expect(boxes(one, { stale: true })).toEqual([]);
+    expect(boxes(one, { picked: true })).toEqual([]);
+    expect(boxes(one, { hover: true })).toEqual([]);
+    expect(boxes(one, { capture: null })).toEqual([]);
+    expect(boxes(one, { scale: 0 })).toEqual([]);
+    expect(boxes(null)).toEqual([]);
+    expect(boxes([])).toEqual([]);
+    // No image measured yet: nothing can be placed.
+    expect(boxes(one, { image: { w: 0, h: 0 } })).toEqual([]);
+  });
+
+  it("a threshold-free group: one empty rect among many adds no box, the rest survive", () => {
+    expect(boxes([{ x: 0, y: 1200, w: 0, h: 0 }, { x: 0, y: 1200, w: 100, h: 40 }])).toHaveLength(1);
+  });
+
+  it("+N more is cap-driven only: the count above the cap names what was dropped, never off-image", () => {
+    expect(capMoreText(57, 50)).toBe("+7 more");
+    expect(capMoreText(57)).toBe("+7 more"); // default cap is the model's ADVISORY_BOX_CAP
+    expect(capMoreText(50, 50)).toBe("");
+    expect(capMoreText(3, 50)).toBe("");
+    // Off-image matches add no text: that is advisoryBoxes' business, not the note's.
+    expect(capMoreText(1, 50)).toBe("");
+  });
+});
+
+describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => {
+  it("sanitizePageUrl keeps query, strips userinfo + credentials, preserves path", () => {
+    expect(sanitizePageUrl("https://alice:secret@example.com:8443/orders/42?tab=items&sort=asc#frag")).toBe(
+      "https://example.com:8443/orders/42?tab=items&sort=asc#frag",
+    );
+  });
+
+  it("sanitizePageUrl collapses whitespace and strips control chars/backticks", () => {
+    const out = sanitizePageUrl("  https://example.com/a`b \n c  ");
+    expect(out).not.toContain("`");
+    expect(out).not.toMatch(/[\u0000-\u001f]/);
+    // whitespace collapsed (no double spaces) and the URL is still a valid absolute URL
+    expect(out).not.toContain("  ");
+    expect(out.startsWith("https://example.com/")).toBe(true);
+    expect(new URL(out).hostname).toBe("example.com");
+  });
+
+  it("sanitizePageUrl returns empty for empty/undefined", () => {
+    expect(sanitizePageUrl(undefined)).toBe("");
+    expect(sanitizePageUrl(null)).toBe("");
+    expect(sanitizePageUrl("   ")).toBe("");
+  });
+
+  it("sanitizeContextText collapses whitespace and neutralizes backticks/control chars", () => {
+    expect(sanitizeContextText("POST  /a`b\n\t c\u0007")).toBe("POST /a b c");
+  });
+
+  it("formatPageRequest: form-like method + target", () => {
+    expect(formatPageRequest({ method: "POST", target: "https://example.com/checkout?x=1" })).toBe(
+      "POST https://example.com/checkout?x=1",
+    );
+  });
+
+  it("formatPageRequest: defaults method-less anchor to GET when caller supplies GET", () => {
+    expect(formatPageRequest({ method: "GET", target: "/docs/page" })).toBe("GET /docs/page");
+  });
+
+  it("formatPageRequest: unknown/absent request yields empty string (never guessed)", () => {
+    expect(formatPageRequest(null)).toBe("");
+    expect(formatPageRequest(undefined)).toBe("");
+    expect(formatPageRequest({})).toBe("");
+  });
+
+  it("formatPageRequest: method present but target missing is explicit, not guessed", () => {
+    expect(formatPageRequest({ method: "POST" })).toBe("POST (target unknown)");
+  });
+
+  it("pageContextSegment: url + method+target joined honestly", () => {
+    expect(pageContextSegment({ pageUrl: "https://example.com/cart?x=1", pageRequest: { method: "POST", target: "https://example.com/checkout?x=1" } }))
+      .toBe("at https://example.com/cart?x=1 · POST https://example.com/checkout?x=1");
+  });
+
+  it("pageContextSegment: url only when request unknown (no method guess)", () => {
+    expect(pageContextSegment({ pageUrl: "https://example.com/cart?x=1", pageRequest: null }))
+      .toBe("at https://example.com/cart?x=1");
+  });
+
+  it("pageContextSegment: no capture url => no segment", () => {
+    expect(pageContextSegment({ pageUrl: undefined, pageRequest: { method: "GET", target: "/" } })).toBe("");
+    expect(pageContextSegment({})).toBe("");
+  });
+
+  it("commandLine appends page context inside the existing # comment, joined by ' · '", () => {
+    expect(commandLine("#btn", { kind: "none" }, { pageUrl: "https://example.com/app?tab=1", pageRequest: { method: "GET", target: "https://example.com/app?tab=1" } }))
+      .toBe("`!use-code-cli see '#btn'  # at https://example.com/app?tab=1 · GET https://example.com/app?tab=1`");
+  });
+
+  it("commandLine joins existing note + page context with ' · ' (keeps note)", () => {
+    expect(commandLine("[data-testid='send']", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/form", pageRequest: { method: "POST", target: "https://example.com/submit" } }))
+      .toBe("`!use-code-cli see '[data-testid='\\''send'\\'']'  # matches 3 elements; first is used · at https://example.com/form · POST https://example.com/submit`");
+  });
+
+  it("commandLine keeps url-only context when method is unknown (honest)", () => {
+    expect(commandLine("#x", { kind: "ref" }, { pageUrl: "https://example.com/x", pageRequest: null }))
+      .toBe("`!use-code-cli see '#x'  # content only: no size check · at https://example.com/x`");
+  });
+
+  it("commandLine emits no # comment segment for no-capture and no note", () => {
+    expect(commandLine("#x", { kind: "none" }, null)).toBe("`!use-code-cli see '#x'`");
+    expect(commandLine("#x", { kind: "none" }, {})).toBe("`!use-code-cli see '#x'`");
+  });
+
+  it("commandLine sanitizes backticks/control chars in context (no comment/command injection)", () => {
+    const line = commandLine("#x", { kind: "none" }, { pageUrl: "https://ex.com/a`b", pageRequest: { method: "GE`T", target: "/t`ar\nget" } });
+    // No raw backtick/control char survives (would break the backtick span or the line).
+    expect(line).not.toContain("\u0000");
+    expect(line).not.toMatch(/[\n\r\t]/);
+    // The command is still one backtick span and carries both segments.
+    expect(line.startsWith("`!use-code-cli see '#x'  # at ")).toBe(true);
+    expect(line.endsWith("`")).toBe(true);
+    expect(line).toContain("· GE T /t ar get");
+    // The backtick was stripped from the URL (URL parsing may percent-encode the gap).
+    expect(line).not.toMatch(/a`b/);
+    expect(line).toMatch(/https:\/\/ex\.com\/a(%20| )?b/);
+  });
+
+  it("page context never touches the [image: path] marker (marker is separate)", () => {
+    const line = commandLine("#x", { kind: "none" }, { pageUrl: "https://example.com", pageRequest: { method: "GET", target: "https://example.com" } });
+    const appended = appendText("", `[image: /u/see-1.png]\n${line}`);
+    expect(appended.startsWith("[image: /u/see-1.png]\n`!use-code-cli see")).toBe(true);
+    expect(appended).toContain("# at https://example.com/ · GET https://example.com");
+    expect(appended.split("\n")[0]).toBe("[image: /u/see-1.png]");
   });
 });

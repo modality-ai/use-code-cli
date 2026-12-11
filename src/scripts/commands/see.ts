@@ -5,6 +5,7 @@ import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { imageSize } from "../../lib/image-size";
+import { defaultCdpRunner, isShadowSelector, resolveShadow } from "../../lib/see-pick";
 import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
@@ -46,6 +47,8 @@ export interface SeeDeps {
   fileSize?: (path: string) => number | null;
   remove?: (path: string) => void;
   isJsonMode?: () => boolean;
+  /** §3f.9.4: resolve a `>>>` path before capture (honest errors, never the host). */
+  resolveShadow?: (selector: string) => Promise<{ success: true; data: { count: number; tag: string } } | { success: false; error: string; code: string }>;
 }
 
 /** Same set the upload-list route serves. */
@@ -257,6 +260,14 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
   } else {
     if (selector) mode = "element";
     else mode = full ? "full" : "page";
+    // §3f.9.4: a >>> path is pre-resolved so a closed root or a missing host is an
+    // honest error BEFORE any capture, and the host is never what gets captured
+    // (the capture below is not measurable until use-cdp-cli learns >>> itself).
+    if (selector && isShadowSelector(selector)) {
+      const resolve = deps?.resolveShadow ?? ((s: string) => resolveShadow(defaultCdpRunner, s));
+      const resolved = await resolve(selector);
+      if (!resolved.success) return fail(resolved.error, resolved.code === "unreachable" ? "unreachable" : resolved.code === "not-found" ? "not-found" : "invalid-args");
+    }
     const shot = await takeScreenshot(deps, { full, selector });
     if (!shot.success) {
       if (selector && ELEMENT_NOT_FOUND.test(shot.error)) return fail(`No element matches selector "${selector}".`, "not-found");
