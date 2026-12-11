@@ -22,6 +22,7 @@ export interface LiveSession {
   messagingSocketPath?: string;
   /** True when the live process is frozen (SIGSTOP); reported as idle. */
   stopped?: boolean;
+  procStart?: string;
 }
 
 /** Who a message is attributed to on the wire. */

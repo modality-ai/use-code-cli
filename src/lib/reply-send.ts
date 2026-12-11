@@ -9,6 +9,7 @@ import {
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
+import { deliveryPending, recordDelivery, type DeliveryMarker } from "./delivery-state";
 import { sessionLabel as label } from "./sessions";
 
 type ReplyHint =
@@ -44,6 +45,10 @@ export interface SendWithReplyDeps {
   ) => Promise<string>;
   interrupt?: (session: LiveSession, reason?: string, deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void }) => Promise<string>;
   label?: (session: LiveSession) => string;
+  /** True when an earlier "next" delivery of ours may still be queued. */
+  deliveryPending?: (session: LiveSession) => Promise<boolean>;
+  /** Record a delivery so the next send does not interrupt it. */
+  recordDelivery?: (marker: DeliveryMarker) => Promise<void>;
 }
 
 /**
@@ -69,6 +74,8 @@ export async function sendWithReply({
   const deliverFn = deps?.deliver ?? deliver;
   const interruptFn = deps?.interrupt ?? interrupt;
   const labelFn = deps?.label ?? label;
+  const deliveryPendingFn = deps?.deliveryPending ?? deliveryPending;
+  const recordDeliveryFn = deps?.recordDelivery ?? recordDelivery;
 
   if (inReplyTo && !force) {
     const previous = await findReplyFn(inReplyTo, session.sessionId);
@@ -105,15 +112,25 @@ export async function sendWithReply({
       ? appendReplyInstruction(message, senderName!, { msgId, inReplyTo })
       : message;
 
-  // A busy session is mid-turn: a queued "next" message would not be seen
-  // until that turn finishes. Interrupt the active turn first so the message
-  // is actually processed, without changing idle behaviour.
+  // A busy session is mid-turn: a queued "next" message sits unseen until that
+  // turn ends, so interrupt it first -- except while a delivery of ours is
+  // still queued, because the interrupt discards that one too (the CLI logs it
+  // as absorbed_mid_turn); then let the turn drain the queue. Idle sessions are
+  // untouched, and the first send of a busy streak still interrupts.
   if (session.status === "busy") {
+    let pending = false;
     try {
-      await interruptFn(session);
-    } catch (err) {
-      // Best-effort: still attempt delivery, but surface the failure.
-      console.error("reply-send: interrupt failed:", (err as Error)?.message ?? err);
+      pending = await deliveryPendingFn(session);
+    } catch {
+      pending = false;
+    }
+    if (!pending) {
+      try {
+        await interruptFn(session);
+      } catch (err) {
+        // Best-effort: still attempt delivery, but surface the failure.
+        console.error("reply-send: interrupt failed:", (err as Error)?.message ?? err);
+      }
     }
   }
 
@@ -129,6 +146,12 @@ export async function sendWithReply({
   } catch (err) {
     return { success: false, message: (err as Error).message };
   }
+  await recordDeliveryFn({
+    pid: session.pid,
+    sessionId: session.sessionId,
+    procStart: session.procStart,
+    at: Date.now(),
+  });
 
   const notes: string[] = [];
   if (replyHint === "skipped-no-sender") {

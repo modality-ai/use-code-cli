@@ -47,6 +47,8 @@ export interface SessionFile {
   waitingFor?: string;
   updatedAt?: number;
   messagingSocketPath?: string;
+  /** Process start stamp; tells a reused pid apart. */
+  procStart?: string;
 }
 
 export interface SessionInfo extends SessionFile {

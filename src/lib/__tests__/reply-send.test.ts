@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { sendWithReply } from "../reply-send";
 import type { LiveSession } from "../peer";
+import { useTempHome } from "./session-fixture";
+
+// A delivery marker left by another test would suppress the interrupt under test.
+useTempHome("rs-");
 
 const session: LiveSession = {
   pid: 42,

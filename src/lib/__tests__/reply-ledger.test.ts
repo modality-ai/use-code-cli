@@ -1,19 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "bun:test";
-import { pruneSelfReplies, type ReplyRecord } from "../reply-ledger";
+import { describe, expect, it } from "bun:test";
+import {
+  findRepliesForTarget,
+  pruneSelfReplies,
+  recordReply,
+  removeReply,
+  type ReplyRecord,
+} from "../reply-ledger";
+import { useTempHome } from "./session-fixture";
 
-const tmpHome = mkdtempSync(join(tmpdir(), "rl-"));
-
-beforeEach(() => {
-  process.env.HOME = tmpHome;
-  try { rmSync(join(tmpHome, ".use-code-cli", "talk-replies.json"), { force: true }); } catch {}
-});
-
-// dynamic imports after env is set are unnecessary now that stateDir is lazy;
-// static import is fine because stateDir() reads env at call time.
-import { findRepliesForTarget, removeReply, recordReply } from "../reply-ledger";
+useTempHome("rl-");
 
 describe("pruneSelfReplies", () => {
   const mk = (target: string): ReplyRecord => ({
