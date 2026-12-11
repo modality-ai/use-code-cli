@@ -1255,9 +1255,43 @@ describe("ChatInput 🎯 entry point", () => {
     expect(document.activeElement).toBe(ta);
     expect([ta.selectionStart, ta.selectionEnd]).toEqual([ta.value.length, ta.value.length]);
     expect(document.querySelector("#selector-picker")).toBeNull();
+    // Announced: the node is in a polite live region whether or not the
+    // error row is on screen (here it is not).
     const live = container.querySelector("#chat-pick-live")!;
     expect(live.textContent).toBe("Selector added to the message.");
-    expect(live.closest("#chat-status")?.getAttribute("aria-live")).toBe("polite");
+    expect(container.querySelector("#chat-status")).toBeNull();
+    expect(live.closest("[aria-live='polite']")).toBe(live);
+    expect(live.getAttribute("role")).toBe("status");
+    expect(live.getAttribute("aria-atomic")).toBe("true");
+    // Exactly one announcement node, never duplicated.
+    expect(container.querySelectorAll("#chat-pick-live").length).toBe(1);
+  });
+
+  it("keeps the announcement polite inside the error row too, without duplicating it", async () => {
+    const { container, pick } = renderChat({ chatStatus: "error: session is offline" });
+    await act();
+    const row = container.querySelector("#chat-status")!;
+    expect(row.getAttribute("aria-live")).toBe("polite");
+    const live = container.querySelector("#chat-pick-live")!;
+    expect(row.contains(live)).toBe(true);
+    // Inside the polite row it is plain text: nested live regions would
+    // announce the same message twice.
+    expect(live.getAttribute("aria-live")).toBeNull();
+    expect(container.querySelectorAll("#chat-pick-live").length).toBe(1);
+    expect(container.querySelectorAll("[role='status'], [aria-live]").length).toBe(1);
+    // A pick made while the error row is up is announced by that one region.
+    await act(() => { pick()!.click(); });
+    await settle();
+    const input = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => {
+      input.value = "@e12";
+      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    }, 10);
+    const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
+    await act(async () => { add.click(); });
+    await settle();
+    expect(document.querySelector("#chat-status #chat-pick-live")!.textContent).toBe("Selector added to the message.");
+    expect(document.querySelectorAll("#chat-pick-live").length).toBe(1);
   });
 });
 

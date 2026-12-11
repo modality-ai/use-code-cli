@@ -32,6 +32,8 @@ writeFileSync(
 let captured: CapturedSseOptions | null = null;
 let resolveTargetCalls = 0;
 let aiToolCalls = 0;
+/** What the `sessions --json` call answers: projectPeers projects from it. */
+let sessionsListing: any[] = [];
 let statusCalls = 0;
 let statusStage = 1;
 let throwStatus = false;
@@ -58,8 +60,11 @@ const resetScripts = await bunMockModule(
   new URL("../../../../../../scripts/index", import.meta.url).pathname,
   () => ({
     aiTool: {
-      execute: async () => {
+      execute: async (args: any) => {
         aiToolCalls++;
+        if (args?.command === "sessions" && args?.json) {
+          return { success: true, data: sessionsListing };
+        }
         return {
           success: true,
           data: { transcriptPath: sessionTranscript, name: "demo", online: true, status: "idle" },
@@ -398,11 +403,31 @@ describe("projectPeers", () => {
     for (const p of peers) {
       expect(p.cwd).toBe("/repo/a");
       expect(Object.keys(p).sort()).toEqual(
-        ["branch", "cwd", "hero", "lastPrompt", "name", "sessionId", "status", "updatedAt", "waitingFor"],
+        ["branch", "cwd", "hero", "lastPrompt", "launchedBy", "name", "sessionId", "status", "updatedAt", "waitingFor"],
       );
       expect("entries" in p).toBe(false);
       expect("transcriptPath" in p).toBe(false);
     }
+  });
+
+  it("carries launchedBy through for every peer, not only the current session", async () => {
+    const { projectPeers } = await import("../route");
+    const { clearSessionsCache } = await import("../../../../../../lib/live");
+    sessionsListing = [
+      { sessionId: "id-a", name: "alpha", cwd: "/repo/a", status: "busy", hero: "JAMES", launchedBy: "pty" },
+      { sessionId: "id-b", name: "beta", cwd: "/repo/a", status: "idle", hero: "PETER", launchedBy: "pty" },
+      { sessionId: "id-c", name: "gamma", cwd: "/repo/a", status: "idle", hero: "SARAH" },
+      { sessionId: "id-d", name: "other", cwd: "/repo/b", status: "idle", hero: "VIPER", launchedBy: "pty" },
+    ];
+    clearSessionsCache();
+    const peers = await projectPeers("/repo/a");
+    expect(peers.map((p) => p.name).sort()).toEqual(["alpha", "beta", "gamma"]);
+    // Every same-project peer carries the field, not only the current session.
+    expect(peers.map((p) => [p.name, p.launchedBy])).toEqual(
+      expect.arrayContaining([["alpha", "pty"], ["beta", "pty"], ["gamma", undefined]]),
+    );
+    sessionsListing = [];
+    clearSessionsCache();
   });
 
   it("returns nothing without a cwd", async () => {

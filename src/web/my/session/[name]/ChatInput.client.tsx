@@ -10,29 +10,20 @@ interface ChatInputProps {
   chatRef: React.RefObject<HTMLTextAreaElement | null>;
   chatStatus: string;
   sending: boolean;
-  busy: boolean;
   uploadedImage: string | null;
   onImageChange: (path: string | null) => void;
   onSend: () => void;
-  onPause: () => void;
-  paused: boolean;
-  onResume: () => void;
-  pausePending?: boolean;
   /** A failed resume offers a Re-create recovery action. */
   canReopen?: boolean;
   reopening?: boolean;
   onReopen?: () => void;
   /** Why Re-create is unavailable (missing session id or project path). */
   reopenDisabledReason?: string;
-  /** "pty" when the session was launched by our pty host. */
-  launchedBy?: "pty" | null;
-  /** The session is waiting on the user; Pause must not read as the action. */
-  waiting?: boolean;
   /** Bump after the parent clears the textarea so its height resets too. */
   resetSignal?: number;
 }
 
-function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedImage, onImageChange, onSend, onPause, paused, onResume, pausePending = false, canReopen = false, reopening = false, onReopen, reopenDisabledReason, launchedBy, waiting = false, resetSignal = 0 }: ChatInputProps) {
+function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, onImageChange, onSend, canReopen = false, reopening = false, onReopen, reopenDisabledReason, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   // 🎯 selector picker (phrase-14 §1a): mounted only while open, so each
@@ -96,20 +87,29 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
     }
   };
 
+  // One node, two homes. Inside #chat-status it inherits that polite region;
+  // alone it must be the region itself (otherwise the append confirmation is
+  // silent for screen readers).
+  const pickLiveRegion = (
+    <span
+      id="chat-pick-live"
+      className="sr-only"
+      role={statusIsError ? undefined : "status"}
+      aria-live={statusIsError ? undefined : "polite"}
+      aria-atomic={statusIsError ? undefined : true}
+    >{pickLive}</span>
+  );
+
   return (
     <>
       <div className={(chatOpen ? "block" : "hidden") + " w-full"} role="group" aria-label="Chat input">
         <div
           id="chat-input-box"
-          data-launched-by={launchedBy ?? undefined}
-          aria-label={launchedBy === "pty" ? "Chat input, launched from the terminal" : undefined}
           className={
-            // The pty cue is a neutral dashed border (same 1px width: no height
-            // cost) plus the "terminal" chip in the status row below, never
-            // the accent hue: accent is reserved for focus (the ring + border
-            // on focus-within), so the permanent state cannot read as focus.
-            "flex flex-col gap-2 rounded-2xl border bg-surface p-3 shadow-sm transition-colors focus-within:ring-2 focus-within:ring-accent-collaboration/25 focus-within:border-accent-collaboration " +
-            (launchedBy === "pty" ? "border-dashed border-text-muted/60" : "border-border")
+            // No pty cue here: the terminal badge rides the session switcher
+            // button now, so the input box keeps its plain border (accent
+            // stays reserved for focus).
+            "flex flex-col gap-2 rounded-2xl border border-border bg-surface p-3 shadow-sm transition-colors focus-within:ring-2 focus-within:ring-accent-collaboration/25 focus-within:border-accent-collaboration"
           }
         >
           {uploadedImage && (
@@ -195,68 +195,39 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, busy, uploadedI
           </div>
         </div>
       </div>
-      <div
-        id="chat-status"
-        role="status"
-        aria-live="polite"
-        // Wraps on narrow screens so the error text and the buttons never
-        // overflow; with room to spare it stays a single centered row.
-        // Re-create is the last child, so it wraps adjacent to the error.
-        className={(chatOpen ? "flex" : "hidden") + " flex-wrap text-xs text-text-muted mt-1 items-center gap-x-2 gap-y-1 min-h-4"}
-      >
-        <span id="chat-status-text" className={statusIsError ? "text-orange" : undefined}>
-          {statusIsError ? `⚠ ${statusMessage}` : chatStatus}
-        </span>
-        {launchedBy === "pty" && (
-          // Lives in the status row, not the input box, so its arrival (meta
-          // comes after mount) never grows the box. py-px + leading-none keeps
-          // it within the row's min-h-4: the row does not grow either.
-          <span
-            id="chat-pty-chip"
-            title="This session's process was started from a terminal"
-            className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border bg-border/20 px-2 py-px leading-none text-xs text-text-muted"
-          >
-            ⌨ terminal
-          </span>
-        )}
-        {(busy || paused || pausePending) && (
-          <button
-            id="chat-pause"
-            type="button"
-            className="shrink-0 min-h-10 px-3 rounded-lg border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-            onClick={paused ? onResume : onPause}
-            disabled={sending || pausePending}
-            aria-label={
-              paused
-                ? "Resume the session"
-                : waiting
-                  ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
-                  : "Pause the session (freeze its process)"
-            }
-            title={waiting && !paused ? "Pause anyway" : undefined}
-          >{paused ? "▶️ Resume" : waiting ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
-        )}
-        {canReopen && (
-          <button
-            id="chat-reopen"
-            type="button"
-            // Emphasized recovery action (same filled accent as send); the
-            // secondary Pause/Resume stays outlined. text-white on the accent
-            // token meets AA, and a disabled Re-create drops to 50% opacity
-            // and a not-allowed cursor so it stays distinguishable.
-            className="shrink-0 min-h-10 px-3 rounded-lg border border-accent-collaboration bg-accent-collaboration text-white font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-            onClick={onReopen}
-            disabled={reopening || !!reopenDisabledReason}
-            aria-busy={reopening}
-            title={reopenDisabledReason || "Re-create this session from its project, name and id"}
-            aria-label={reopenDisabledReason ? `Re-create session unavailable: ${reopenDisabledReason}` : "Re-create this session"}
-            aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
-          >{reopening ? "Re-creating…" : "Re-create"}</button>
-        )}
-        {/* Picker append confirmation: read out through this one live region, last so the chip stays next to the text
-            (flow §5), not shown (the appended line is the visible result). */}
-        <span id="chat-pick-live" className="sr-only">{pickLive}</span>
-      </div>
+      {/* Errors are the only text this row still carries (an error must stay
+          visible). The picker's announcement lives in exactly one node,
+          #chat-pick-live, mounted in both branches: inside this row when it
+          exists (its polite region announces it), or on its own polite region
+          otherwise - so a pick is always announced, error or not. */}
+      {statusIsError && (
+        <div
+          id="chat-status"
+          role="status"
+          aria-live="polite"
+          className={(chatOpen ? "flex" : "hidden") + " flex-wrap text-xs text-text-muted mt-1 items-center gap-x-2 gap-y-1 min-h-4"}
+        >
+          <span id="chat-status-text" className="text-orange">{`⚠ ${statusMessage}`}</span>
+          {canReopen && (
+            <button
+              id="chat-reopen"
+              type="button"
+              // Emphasized recovery action (same filled accent as send); a
+              // disabled Re-create drops to 50% opacity and a not-allowed
+              // cursor so it stays distinguishable.
+              className="shrink-0 min-h-10 px-3 rounded-lg border border-accent-collaboration bg-accent-collaboration text-white font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              onClick={onReopen}
+              disabled={reopening || !!reopenDisabledReason}
+              aria-busy={reopening}
+              title={reopenDisabledReason || "Re-create this session from its project, name and id"}
+              aria-label={reopenDisabledReason ? `Re-create session unavailable: ${reopenDisabledReason}` : "Re-create this session"}
+              aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
+            >{reopening ? "Re-creating…" : "Re-create"}</button>
+          )}
+          {pickLiveRegion}
+        </div>
+      )}
+      {!statusIsError && pickLiveRegion}
       {/* The build splits heavy .client imports into on-demand chunks, so a
           loading fallback can show while the picker arrives: it lands in this
           fixed corner, never in the input row. (Never write the name of that

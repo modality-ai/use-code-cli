@@ -29,115 +29,16 @@ const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {
   return { container, onPause, onResume, button: () => container.querySelector("#chat-pause") as HTMLButtonElement };
 };
 
-describe("ChatInput pause/resume toggle", () => {
-  it("renders Pause and calls onPause while busy and unpaused", async () => {
-    const { button, onPause, onResume } = renderToggle({ busy: true });
+describe("ChatInput no longer owns Pause or the terminal badge", () => {
+  // Both moved to the session page's control row / switcher button: the input
+  // keeps only the error row, so these pin the absence here.
+  it("renders no Pause control and no terminal chip, whatever the props", async () => {
+    const { container } = renderToggle({});
     await act();
-    expect(button()?.textContent).toContain("⏸️ Pause");
-    expect(button()?.getAttribute("aria-label")).toBe("Pause the session (freeze its process)");
-    expect(button()?.disabled).toBe(false);
-    await act(() => { button().click(); });
-    expect(onPause).toHaveBeenCalledTimes(1);
-    expect(onResume).not.toHaveBeenCalled();
-  });
-
-  it("renders Resume and calls onResume when paused even if not busy", async () => {
-    const { button, onPause, onResume } = renderToggle({ paused: true });
-    await act();
-    expect(button()).toBeTruthy();
-    expect(button()?.textContent).toContain("▶️ Resume");
-    expect(button()?.getAttribute("aria-label")).toBe("Resume the session");
-    await act(() => { button().click(); });
-    expect(onResume).toHaveBeenCalledTimes(1);
-    expect(onPause).not.toHaveBeenCalled();
-  });
-
-  it("disables the toggle while sending or pending", async () => {
-    const sending = renderToggle({ busy: true, sending: true });
-    await act();
-    expect(sending.button()?.disabled).toBe(true);
-
-    cleanup();
-
-    const pending = renderToggle({ paused: true, pausePending: true });
-    await act();
-    expect(pending.button()?.disabled).toBe(true);
-  });
-
-  it("keeps the toggle visible while pause is pending even when idle", async () => {
-    const { button } = renderToggle({ pausePending: true });
-    await act();
-    expect([button()?.textContent, button()?.disabled]).toEqual(["⏸️ Pause", true]);
-  });
-
-  it("keeps Resume when busy and paused overlap", async () => {
-    const { button, onPause, onResume } = renderToggle({ busy: true, paused: true });
-    await act();
-    await act(() => { button().click(); });
-    expect([button()?.textContent, onPause.mock.calls.length, onResume.mock.calls.length]).toEqual(["▶️ Resume", 0, 1]);
-  });
-});
-
-describe("ChatInput pty style", () => {
-  const box = (container: HTMLElement) => container.querySelector("#chat-input-box") as HTMLElement;
-
-  it("uses the default border and no chip for a non-pty session", async () => {
-    const { container } = renderToggle();
-    await act();
-    expect(box(container).className).toContain("border-border");
-    expect(box(container).className).not.toContain("border-dashed");
+    expect(container.querySelector("#chat-pause")).toBeNull();
     expect(container.querySelector("#chat-pty-chip")).toBeNull();
-    expect(box(container).getAttribute("aria-label")).toBeNull();
-  });
-
-  it("marks a pty session with a neutral dashed border and a visible chip", async () => {
-    const { container } = renderToggle({ launchedBy: "pty" });
-    await act();
-    const el = box(container);
-    const cls = el.className;
-    // The cue is neutral, never the accent hue (that means focus).
-    expect(cls).toContain("border-dashed");
-    expect(cls).toContain("border-text-muted/60");
-    // No standalone accent border class (only the focus-within: variant).
-    const classes = cls.split(/\s+/);
-    expect(classes.filter((c) => c.startsWith("border-accent-collaboration"))).toEqual([]);
-    // Visible chip, not just a title.
-    const chip = container.querySelector("#chat-pty-chip") as HTMLElement;
-    expect(chip.textContent).toContain("terminal");
-    expect(chip.className).toContain("text-xs");
-    expect(chip.getAttribute("title")).toContain("started from a terminal");
-    expect(el.getAttribute("data-launched-by")).toBe("pty");
-    expect(el.getAttribute("aria-label")).toContain("terminal");
-  });
-
-  it("renders the chip in the status row, never inside the input box (no pty height jump)", async () => {
-    const plain = renderToggle();
-    await act();
-    const plainKids = Array.from(box(plain.container).children).map((c) => c.tagName + "." + c.className);
-    cleanup();
-
-    const { container } = renderToggle({ launchedBy: "pty" });
-    await act();
-    const chip = container.querySelector("#chat-pty-chip") as HTMLElement;
-    expect(box(container).contains(chip)).toBe(false);
-    expect(chip.parentElement?.id).toBe("chat-status");
-    // Right after the status text, before any pause/reopen controls.
-    expect(chip.previousElementSibling?.id).toBe("chat-status-text");
-    // The box renders exactly the same children as a non-pty session.
-    expect(Array.from(box(container).children).map((c) => c.tagName + "." + c.className)).toEqual(plainKids);
-    // Compact: fits the status row's min-h-4 so the row does not grow either.
-    for (const t of ["py-px", "leading-none", "shrink-0"]) expect(chip.className.split(/\s+/)).toContain(t);
-    expect(chip.className).not.toContain("py-0.5");
-  });
-
-  it("keeps the focus ring distinguishable from the pty cue", async () => {
-    const { container } = renderToggle({ launchedBy: "pty" });
-    await act();
-    const cls = box(container).className;
-    // Focus adds the accent ring + solid accent border on top of the dashed cue.
-    expect(cls).toContain("focus-within:ring-2");
-    expect(cls).toContain("focus-within:ring-accent-collaboration/25");
-    expect(cls).toContain("focus-within:border-accent-collaboration");
+    // The picker's live region survives the trimmed row.
+    expect(container.querySelector("#chat-pick-live")).not.toBeNull();
   });
 });
 
@@ -145,14 +46,14 @@ describe("ChatInput Re-create reason", () => {
   const reason = (container: HTMLElement) => container.querySelector("#chat-reopen-reason");
 
   it("shows the visible reason when disabled", async () => {
-    const { container } = renderToggle({ canReopen: true, reopenDisabledReason: "No project path available" });
+    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true, reopenDisabledReason: "No project path available" });
     await act();
     expect(reason(container)?.textContent).toBe("Re-create unavailable: No project path available");
     expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows no reason when enabled", async () => {
-    const { container } = renderToggle({ canReopen: true });
+    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true });
     await act();
     expect(reason(container)).toBeNull();
     expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(false);
@@ -166,50 +67,20 @@ describe("ChatInput Re-create reason", () => {
   });
 });
 
-describe("ChatInput Pause while waiting", () => {
-  it("relabels Pause when the session is waiting", async () => {
-    const { button } = renderToggle({ busy: true, waiting: true });
-    await act();
-    expect(button().textContent).toBe("⏸️ Pause anyway");
-    expect(button().getAttribute("aria-label")).toContain("Pause anyway");
-    expect(button().getAttribute("aria-label")).not.toBe("Pause the session (freeze its process)");
-    expect(button().getAttribute("title")).toBe("Pause anyway");
-  });
-
-  it("keeps plain Pause when busy and not waiting", async () => {
-    const { button } = renderToggle({ busy: true });
-    await act();
-    expect(button().textContent).toBe("⏸️ Pause");
-    expect(button().getAttribute("aria-label")).toBe("Pause the session (freeze its process)");
-  });
-
-  it("keeps Resume when waiting and paused", async () => {
-    const { button } = renderToggle({ busy: true, waiting: true, paused: true });
-    await act();
-    expect(button().textContent).toBe("▶️ Resume");
-    expect(button().getAttribute("aria-label")).toBe("Resume the session");
-  });
-});
-
 describe("ChatInput Re-create emphasis", () => {
-  it("emphasizes Re-create and keeps Pause outlined", async () => {
-    const { container } = renderToggle({ canReopen: true, busy: true });
+  it("emphasizes Re-create (the recovery action) with the filled accent", async () => {
+    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true });
     await act();
     const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
-    const pause = container.querySelector("#chat-pause") as HTMLButtonElement;
     // Filled accent, like the send button.
     expect(reopen.className).toContain("bg-accent-collaboration");
     expect(reopen.className).toContain("text-white");
-    // Pause stays secondary/outlined.
-    expect(pause.className).toContain("bg-surface");
-    expect(pause.className).toContain("border-border");
-    expect(pause.className).not.toContain("bg-accent-collaboration");
     // The focus ring survives the restyle.
     expect(reopen.className).toContain("focus-visible:ring-accent-collaboration");
   });
 
   it("keeps the disabled state distinguishable and the reason visible", async () => {
-    const { container } = renderToggle({ canReopen: true, reopenDisabledReason: "No project path available" });
+    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true, reopenDisabledReason: "No project path available" });
     await act();
     const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
     expect(reopen.disabled).toBe(true);
@@ -231,15 +102,29 @@ describe("ChatInput status styling", () => {
     expect(el.className).toContain("text-orange");
   });
 
-  it("keeps normal statuses muted and unprefixed", async () => {
+  it("renders no row at all for a non-error status (only errors keep it)", async () => {
     for (const chatStatus of ["pausing...", "resumed", "re-creating…", "re-created", "sent"]) {
       const { container } = renderToggle({ chatStatus });
       await act();
-      const el = status(container);
-      expect(el.textContent).toBe(chatStatus);
-      expect(el.className).not.toContain("text-orange");
+      expect(container.querySelector("#chat-status")).toBeNull();
+      expect(status(container)).toBeNull();
+      // The picker's announcement is still mounted.
+      expect(container.querySelector("#chat-pick-live")).not.toBeNull();
       await act(async () => { cleanup(); });
     }
+  });
+
+  it("keeps an error visible while a plain status renders nothing at all", async () => {
+    const plain = renderToggle({ chatStatus: "sent" });
+    await act();
+    expect(plain.container.querySelector("#chat-status")).toBeNull();
+    await act(async () => { cleanup(); });
+    const { container } = renderToggle({ chatStatus: "error: session is offline" });
+    await act();
+    const row = container.querySelector("#chat-status") as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain("⚠ session is offline");
+    expect(container.querySelector("#chat-status-text")?.className).toContain("text-orange");
   });
 
   it("announces the error once (one live region, one text)", async () => {
@@ -253,17 +138,17 @@ describe("ChatInput status styling", () => {
 
 describe("ChatInput status row layout", () => {
   it("wraps on narrow screens without dropping the row layout", async () => {
-    const { container } = renderToggle({ canReopen: true, busy: true, reopenDisabledReason: "No project path available" });
+    const { container } = renderToggle({ canReopen: true, chatStatus: "error: boom", reopenDisabledReason: "No project path available" });
     await act();
+    // The row only exists for an error, so give it one.
     const row = container.querySelector("#chat-status") as HTMLElement;
     expect(row.className).toContain("flex-wrap");
     // Still the same single-row layout when everything fits.
     expect(row.className).toContain("items-center");
     expect(row.className).toContain("gap-x-2");
     expect(row.className).toContain("gap-y-1");
-    // Re-create is the last child of the row, so it wraps next to the error.
-    const buttons = [...row.querySelectorAll("button")].map((b) => b.id);
-    expect(buttons[buttons.length - 1]).toBe("chat-reopen");
+    // Re-create is the only control left in the row.
+    expect([...row.querySelectorAll("button")].map((b) => b.id)).toEqual(["chat-reopen"]);
     // The helper line lives outside the row and is not affected.
     expect(container.querySelector("#chat-reopen-reason")?.className).not.toContain("flex-wrap");
   });

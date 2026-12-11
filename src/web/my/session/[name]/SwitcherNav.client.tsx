@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import PathTail from "../../sessions/PathTail.client";
 import {
   hasOthers,
+  isSameSession,
   neighbors,
   sessionHref,
   type CurrentRef,
@@ -52,13 +53,13 @@ export function useSwitcherShortcuts({
   onOpen: (opener?: HTMLElement | null) => void;
 }): void {
   const { prev, next } = neighbors(list, cur);
-  const live = useRef({ prev, next, onOpen, expanded, can: hasOthers(list, cur), list });
-  live.current = { prev, next, onOpen, expanded, can: hasOthers(list, cur), list };
+  const live = useRef({ prev, next, onOpen, expanded, can: hasOthers(list, cur), list, cur });
+  live.current = { prev, next, onOpen, expanded, can: hasOthers(list, cur), list, cur };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
-      const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can, list: sessions } = live.current;
+      const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can, list: sessions, cur: shown } = live.current;
       if (!can) return;
       const altOnly = e.altKey && !e.ctrlKey && !e.metaKey;
       // Exact modifier: Ctrl+Shift/Alt/Cmd+Arrow belong to the browser/OS.
@@ -71,7 +72,9 @@ export function useSwitcherShortcuts({
         const target = sessions[digit];
         if (target) {
           e.preventDefault();
-          navigate.to(sessionHref(target));
+          // A jump to the session already shown is a no-op (the shell would
+          // otherwise remount the page and scroll the transcript to the top).
+          if (!isSameSession(target, shown)) navigate.to(sessionHref(target));
         }
       } else if (ctrlOnly && e.code === "ArrowLeft" && p) {
         e.preventDefault();

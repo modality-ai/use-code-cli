@@ -172,6 +172,50 @@ describe("session switcher — SessionView integration", () => {
     expect(hrefs).toContain("/my/session/id-peter");
   });
 
+  it("clicking the current chip is a no-op: no navigation, no fetch, no pending highlight", async () => {
+    const visits: string[] = [];
+    navigate.to = (href) => visits.push(href);
+    const { container } = await mountWith(PROJECT);
+    const before = sse.fetchCalls.length;
+    const chip = strip(container)!.querySelector('[data-session-chip="id-peter"]') as HTMLAnchorElement;
+    expect(chip.getAttribute("aria-current")).toBe("page");
+    const event = new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    await act(() => { chip.dispatchEvent(event); }, 20);
+    // The link is cancelled, so neither the shell nor a new page is reached.
+    expect(event.defaultPrevented).toBe(true);
+    expect(visits).toEqual([]);
+    expect(sse.fetchCalls.length).toBe(before);
+    // Still the same page: one current chip, no pending one.
+    expect(strip(container)!.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+  });
+
+  it("clicking a different chip still switches (and keeps the pending highlight)", async () => {
+    const visits: string[] = [];
+    navigate.to = (href) => visits.push(href);
+    const { container } = await mountWith(PROJECT);
+    const chip = strip(container)!.querySelector('[data-session-chip="id-arch-review"]') as HTMLAnchorElement;
+    const event = new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    await act(() => { chip.dispatchEvent(event); }, 20);
+    // Not cancelled: the shell intercepts the link and navigates in place.
+    expect(event.defaultPrevented).toBe(false);
+    expect(visits).toEqual([]);
+    // The clicked chip takes the highlight at once while the swap is pending.
+    expect(strip(container)!.querySelector('[aria-current="page"]')!.getAttribute("data-session-chip")).toBe("id-arch-review");
+  });
+
+  it("modified clicks on the current chip stay normal links (open in a tab)", async () => {
+    const visits: string[] = [];
+    navigate.to = (href) => visits.push(href);
+    const { container } = await mountWith(PROJECT);
+    const chip = strip(container)!.querySelector('[data-session-chip="id-peter"]') as HTMLAnchorElement;
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      const event = new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
+      await act(() => { chip.dispatchEvent(event); }, 10);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(visits).toEqual([]);
+  });
+
   it("says 'Needs you' in words for a waiting session (not colour only)", async () => {
     const { container } = await mountWith(PROJECT);
     const chip = strip(container)!.querySelector('[data-session-chip="id-po-use-code-cli"]')!;
@@ -371,8 +415,11 @@ describe("session switcher — SessionView integration", () => {
     // Strip order is stable by name: arch-review, james-tunnel, peter,
     // po-use-code-cli, shell-71.
     await key(document.body, { code: "Digit1", key: "¡", altKey: true });
+    await key(document.body, { code: "Digit2", key: "™", altKey: true });
+    expect(visits).toEqual(["/my/session/id-arch-review", "/my/session/id-james-tunnel"]);
+    // The digit of the session already shown is a no-op (no remount, no scroll).
     await key(document.body, { code: "Digit3", key: "£", altKey: true });
-    expect(visits).toEqual(["/my/session/id-arch-review", "/my/session/id-peter"]);
+    expect(visits).toHaveLength(2);
 
     // Beyond the list, no session to jump to.
     await key(document.body, { code: "Digit0", key: "º", altKey: true });
@@ -638,6 +685,40 @@ describe("SessionSwitcher content", () => {
     render(<SessionSwitcher open onClose={() => {}} list={[]} cur={cur} state="loading" now={null} cwd={CWD} />);
     await act();
     expect(document.body.textContent).toContain("Loading sessions…");
+  });
+});
+
+describe("switcher button carries no terminal chrome", () => {
+  const cur = { sessionId: "id-peter" };
+  const render = (props: Partial<React.ComponentProps<typeof SwitcherStrip>> = {}) =>
+    renderToStaticMarkup(
+      <SwitcherStrip list={[sess("peter"), sess("arch-review")]} cur={cur} state="ready" now={null} expanded={false} onOpen={() => {}} {...props} />,
+    );
+
+  it("renders no pty chip and keeps the original label", () => {
+    const html = render();
+    expect(html).not.toContain("chat-pty-chip");
+    expect(html).not.toContain("terminal");
+    expect(html).toContain('aria-label="All 2 sessions in this project"');
+    expect(html).toContain('aria-haspopup="dialog"');
+  });
+
+  it("says nothing about a terminal even when the session is pty-launched", () => {
+    // The per-chip badge is the only terminal cue; the button stays untouched.
+    const html = renderToStaticMarkup(
+      <SwitcherStrip list={[sess("peter", { launchedBy: "pty" }), sess("arch-review")]} cur={cur} state="ready" now={null} expanded={false} onOpen={() => {}} />,
+    );
+    expect(html).not.toContain("chat-pty-chip");
+    expect(html).not.toContain("started from a terminal");
+    expect(html).toContain('data-launched-by="pty"');
+  });
+
+  it("renders nothing for a lone session again (no pty exception)", () => {
+    const html = renderToStaticMarkup(
+      <SwitcherStrip list={[sess("peter", { launchedBy: "pty" })]} cur={cur} state="ready" now={null} expanded={false} onOpen={() => {}} />,
+    );
+    expect(html).toBe("");
+    expect(html).not.toContain("data-switcher-open");
   });
 });
 

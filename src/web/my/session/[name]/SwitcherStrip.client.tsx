@@ -6,6 +6,7 @@ import {
   indexOfCurrent,
   isCurrent,
   isPo,
+  isSameSession,
   middleTruncate,
   needsYou,
   placeholderCount,
@@ -78,12 +79,15 @@ function SessionChip({
   current,
   now,
   onSelect,
+  same,
 }: {
   s: ProjectSession;
   current: boolean;
   now: number | null;
   /** Plain click on the chip link (the shell then navigates in place). */
   onSelect?: () => void;
+  /** Plain click would re-enter the page already shown: cancel it instead. */
+  same?: boolean;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
@@ -98,7 +102,14 @@ function SessionChip({
       data-session-chip={sessionKey(s)}
       onClick={(e) => {
         // Only a plain click navigates in place; modified clicks open a tab.
-        if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) onSelect?.();
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        // The chip of the session already shown: cancel the link so the shell
+        // neither refetches nor remounts (a remount scrolls to the top).
+        if (same) {
+          e.preventDefault();
+          return;
+        }
+        onSelect?.();
       }}
       className={
         "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
@@ -106,7 +117,18 @@ function SessionChip({
       }
     >
       <Avatar hero={s.hero} status={s.status} current={current} po={po} />
-      <span className={"truncate" + (!s.hero && !current ? " text-text-muted" : "")}>{middleTruncate(name)}</span>
+      <span className={"min-w-0 truncate" + (!s.hero && !current ? " text-text-muted" : "")}>{middleTruncate(name)}</span>
+      {s.launchedBy === "pty" && (
+        // Terminal-backed session. aria-hidden: sessionLabel() speaks it, and
+        // shrink-0: the name truncates first, this glyph is dropped last.
+        <span
+          aria-hidden="true"
+          data-launched-by="pty"
+          className="shrink-0 rounded-sm border border-dashed border-text-muted/60 bg-border/20 px-1 py-px font-code text-[10px] font-semibold leading-none text-text-muted"
+        >
+          {">_"}
+        </span>
+      )}
       {po && (
         // Ring in the strip's real background (bg-surface) so the tag reads as cut out.
         <span
@@ -186,6 +208,13 @@ export default function SwitcherStrip({
 }) {
   const ulRef = useRef<HTMLUListElement>(null);
   const typing = useTypingOnTouch();
+  // The route segment the page is displayed at (pid, sessionId or fuzzy name):
+  // a chip linking exactly here must not navigate, whatever the shell's
+  // string compare says. SSR and jsdom have no location, hence the guard.
+  const here =
+    typeof window !== "undefined" && window.location
+      ? window.location.pathname.match(/^\/my\/session\/([^/?]+)/)?.[1] ?? null
+      : null;
   // A clicked chip takes the highlight at once; the page swap follows when
   // the target page JSON arrives (this component then remounts).
   const [pendingKey, setPendingKey] = useState<string | null>(null);
@@ -247,7 +276,13 @@ export default function SwitcherStrip({
       >
         {list.map((s, i) => (
           <li key={sessionKey(s, i)} className="shrink-0 snap-start">
-            <SessionChip s={s} current={i === index} now={now} onSelect={() => setPendingKey(sessionKey(s, i))} />
+            <SessionChip
+              s={s}
+              current={i === index}
+              now={now}
+              same={isSameSession(s, cur, here)}
+              onSelect={() => setPendingKey(sessionKey(s, i))}
+            />
           </li>
         ))}
       </ul>

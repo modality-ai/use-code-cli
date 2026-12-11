@@ -5,6 +5,7 @@ import {
   formatAgo,
   hasOthers,
   isPo,
+  isSameSession,
   middleTruncate,
   neighbors,
   needsYouCount,
@@ -177,6 +178,32 @@ describe("formatAgo / sessionHref", () => {
   });
 });
 
+describe("isSameSession", () => {
+  const s = (sessionId: string, name: string): ProjectSession => ({ sessionId, name, cwd: "/repo" });
+  it("matches by identity: sessionId first, then name", () => {
+    const peter = s("id-peter", "peter");
+    expect(isSameSession(peter, { sessionId: "id-peter" })).toBe(true);
+    expect(isSameSession(peter, { name: "peter" })).toBe(true);
+    expect(isSameSession(peter, { sessionId: "id-other" })).toBe(false);
+  });
+  it("matches the route segment the page is displayed at (pid or fuzzy name)", () => {
+    const peter = s("id-peter", "peter");
+    // Reached by a pid: the chip's sessionId link would look different to the shell.
+    expect(isSameSession(peter, {}, "pid-1234")).toBe(false);
+    expect(isSameSession(peter, {}, "id-peter")).toBe(true);
+    expect(isSameSession(peter, { sessionId: "id-peter" }, "pid-1234")).toBe(true);
+    // Encoded segments compare decoded.
+    const spaced = s("id/with space", "spaced");
+    expect(isSameSession(spaced, {}, "id%2Fwith%20space")).toBe(true);
+  });
+  it("never throws on a malformed segment and never matches an empty one", () => {
+    const peter = s("id-peter", "peter");
+    expect(isSameSession(peter, {}, "%E0%A4%A")).toBe(false);
+    expect(isSameSession(peter, {}, "")).toBe(false);
+    expect(isSameSession(peter, {}, null)).toBe(false);
+  });
+});
+
 describe("middleTruncate", () => {
   it("leaves names that fit unchanged", () => {
     expect(middleTruncate("use-code-cli-0f")).toBe("use-code-cli-0f");
@@ -218,6 +245,18 @@ describe("isPo / PO label", () => {
     const po = s("my-po", { hero: "SARAH", status: "busy" });
     expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), Running, current session");
     expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("Product Owner");
+  });
+
+  it("sessionLabel speaks the terminal origin after the PO note", () => {
+    const pty = s("dev", { hero: "JAMES", launchedBy: "pty" });
+    expect(sessionLabel(pty, false, null)).toContain("(launched from a terminal)");
+    // Order: PO note first, then the terminal note.
+    const both = s("my-po", { hero: "SARAH", launchedBy: "pty" });
+    const label = sessionLabel(both, false, null);
+    expect(label.indexOf("(Product Owner)")).toBeLessThan(label.indexOf("(launched from a terminal)"));
+    // Only pty sessions say it.
+    expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("terminal");
+    expect(sessionLabel(s("dev", { hero: "JAMES", launchedBy: null }), false, null)).not.toContain("terminal");
   });
 });
 

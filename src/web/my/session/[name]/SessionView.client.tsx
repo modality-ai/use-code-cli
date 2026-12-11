@@ -1027,15 +1027,38 @@ export default function SessionView(props: BootProps) {
           ))}
         </>
       )}
-      {/* Outside the transcript branch so it also shows while empty, and with
-          a stable key so optimistic reconciliation never remounts it. */}
-      {(meta.status === "busy" || meta.status === "waiting") && (
-        <RunningIndicator
-          key="chat-running"
-          phase={meta.status === "waiting" ? "waiting" : "busy"}
-          reason={meta.waitingFor}
-          className="entry mb-2 text-xs"
-        />
+      {/* The chat window's tail: the running indicator (with Pause after it)
+          in a wrapping row. After the entries and optimistic rows - the spot
+          #chat-running always had - and before the bottom bar, so it scrolls
+          with the conversation. Outside the transcript branch so it also
+          shows while empty, and with a stable key so optimistic
+          reconciliation never remounts it. */}
+      {(meta.status === "busy" || meta.status === "waiting" || paused || pausing || resuming) && (
+        <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2" data-running-row="">
+          <RunningIndicator
+            key="chat-running"
+            phase={meta.status === "waiting" ? "waiting" : "busy"}
+            reason={meta.waitingFor}
+            className="entry min-w-0 flex-1 text-xs"
+          />
+          {(meta.status === "busy" || paused || pausing || resuming) && (
+            <button
+              id="chat-pause"
+              type="button"
+              className="shrink-0 min-h-10 rounded-lg border border-border bg-surface px-3 text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              onClick={paused ? resume : pause}
+              disabled={sending || pausing || resuming}
+              aria-label={
+                paused
+                  ? "Resume the session"
+                  : meta.status === "waiting"
+                    ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
+                    : "Pause the session (freeze its process)"
+              }
+              title={meta.status === "waiting" && !paused ? "Pause anyway" : undefined}
+            >{paused ? "▶️ Resume" : meta.status === "waiting" ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
+          )}
+        </div>
       )}
       <div
         ref={bottomBarRef}
@@ -1109,19 +1132,12 @@ export default function SessionView(props: BootProps) {
           chatRef={chatRef}
           chatStatus={chatStatus}
           sending={sending}
-          busy={meta.status === "busy"}
           uploadedImage={uploadedImage}
           onImageChange={setUploadedImage}
           onSend={send}
-          onPause={pause}
-          paused={paused}
-          onResume={resume}
-          pausePending={pausing || resuming}
           canReopen={canReopen}
           reopening={reopening}
           onReopen={reopen}
-          launchedBy={launchedBy}
-          waiting={meta.status === "waiting"}
           reopenDisabledReason={
             !identity.sessionId
               ? "No session id available"

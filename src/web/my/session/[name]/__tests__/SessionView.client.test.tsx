@@ -59,8 +59,9 @@ describe("SessionView client", () => {
     input.value = "hello";
     const btn = container.querySelector("#chat-send") as HTMLButtonElement;
     await act(() => { btn.click(); }, 50);
-    const status = container.querySelector("#chat-status");
-    expect(status?.textContent).toContain("sent");
+    // The status row is error-only now: "sent" shows through the entry state.
+    expect(container.textContent).toContain("hello");
+    expect(container.querySelector("#chat-status")).toBeNull();
   });
 
   const headerFor = async (data: Record<string, unknown>) => {
@@ -484,6 +485,53 @@ describe("SessionView tool fold refetch", () => {
     expect(container.querySelector("#chat-status #chat-running")).toBeNull();
   });
 
+  it("puts Pause in the same row, after the running indicator, in the chat window", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    const row = container.querySelector("[data-running-row]") as HTMLElement;
+    expect(row).not.toBeNull();
+    const running = row.querySelector("#chat-running") as HTMLElement;
+    const pause = row.querySelector("#chat-pause") as HTMLButtonElement;
+    expect(running).not.toBeNull();
+    expect(pause).not.toBeNull();
+    // DOM order: the indicator comes first, Pause right after it.
+    expect(running.compareDocumentPosition(pause) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pause.getAttribute("aria-label")).toBe("Pause the session (freeze its process)");
+    // The chat window, not the bottom controls: the row follows the last
+    // entry and precedes the bottom bar.
+    const bar = container.querySelector('[role="region"][aria-label="Session controls"]') as HTMLElement;
+    expect(bar.contains(row)).toBe(false);
+    expect(row.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const lastEntry = container.querySelector(".entry[data-entry-key]") as HTMLElement;
+    expect(lastEntry.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Transcript styling, not the bottom-bar button row.
+    expect(running.className).toContain("entry");
+    expect(running.className).toContain("text-xs");
+    // It is not inside the input's status row either.
+    expect(container.querySelector("#chat-status #chat-pause")).toBeNull();
+  });
+
+  it("keeps Pause out while waiting: the indicator explains, Pause is not the answer", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-running")).not.toBeNull();
+    // Same rule as before the move: Pause is only offered while busy/paused.
+    expect(container.querySelector("#chat-pause")).toBeNull();
+  });
+
+  it("offers no Pause when idle and not paused", async () => {
+    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    expect(container.querySelector("#chat-pause")).toBeNull();
+    expect(container.querySelector("[data-running-row]")).toBeNull();
+  });
+
   it("hides the running indicator when idle", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle" } };
     bootInitial = initial;
@@ -608,7 +656,8 @@ describe("SessionView tool fold refetch", () => {
     await act(() => { (container.querySelector("#chat-reopen") as HTMLButtonElement).click(); }, 50);
     const reopen = calls.find((c) => c.url.includes("/reopen"));
     expect(reopen?.body).toEqual({ name: "alpha", id: ID, project: PROJECT });
-    expect(container.querySelector("#chat-status")?.textContent).toContain("re-created");
+    // Success clears the error row (it only carries errors now).
+    expect(container.querySelector("#chat-status")).toBeNull();
     expect(container.querySelector("#chat-reopen")).toBeNull();
   });
 
@@ -618,7 +667,7 @@ describe("SessionView tool fold refetch", () => {
     const { container } = render(<SessionView name="alpha" initial={stoppedInitial as any} />);
     await act();
     await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
-    expect(container.querySelector("#chat-status")?.textContent).toContain("resumed");
+    expect(container.querySelector("#chat-status")).toBeNull();
     expect(container.querySelector("#chat-reopen")).toBeNull();
   });
 

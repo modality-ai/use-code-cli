@@ -36,6 +36,7 @@ export async function projectPeers(cwd: string | null | undefined): Promise<Peer
       cwd: s.cwd,
       branch: s.branch,
       lastPrompt: s.lastPrompt,
+      launchedBy: s.launchedBy,
     }));
 }
 

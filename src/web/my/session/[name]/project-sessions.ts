@@ -28,6 +28,33 @@ export const sessionHref = (s: ProjectSession): string =>
   "/my/session/" + encodeURIComponent(String(s?.sessionId || s?.name || ""));
 
 /**
+ * Whether a link to session `s` would re-enter the page already shown.
+ *
+ * The app shell only compares href strings with the current location, and the
+ * page can be reached by pid or fuzzy name while a chip links to the
+ * sessionId, so a string compare is not identity. Here identity is: the
+ * target's id/name matches the current session id/name, or the target is the
+ * segment the page is already displayed at. Callers then skip navigation
+ * entirely, so the shell neither refetches nor remounts (which scrolled the
+ * transcript to the top).
+ */
+export function isSameSession(s: ProjectSession, cur: CurrentRef, here?: string | null): boolean {
+  if (!s) return false;
+  const target = String(s.sessionId || s.name || "");
+  const at = String(here ?? "").trim();
+  if (at && target) {
+    let segment = at;
+    try {
+      segment = decodeURIComponent(at);
+    } catch {
+      // A malformed escape is not a match; fall through to the identity check.
+    }
+    if (segment === target) return true;
+  }
+  return isCurrent(s, cur);
+}
+
+/**
  * Middle-truncate a session name so its distinguishing suffix survives
  * (default names are `<project>-<suffix>`): "use-code-cli-session-abc" ->
  * "use-code…ion-abc". Names up to `max` characters are returned unchanged.
@@ -172,8 +199,11 @@ function spokenAgo(ago: string): string {
 /** Accessible name shared by chips and cards. */
 export function sessionLabel(s: ProjectSession, current: boolean, now: number | null): string {
   const parts = [
-    // PO is announced in words; the visual chip is aria-hidden.
-    `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}`,
+    // PO is announced in words; the visual chip is aria-hidden. The terminal
+    // badge is aria-hidden too, so its meaning is spoken here, after the PO note.
+    `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}${
+      s.launchedBy === "pty" ? " (launched from a terminal)" : ""
+    }`,
     statusDetail(s),
   ];
   const ago = spokenAgo(formatAgo(s.updatedAt, now));
@@ -286,7 +316,7 @@ interface ProjectSessions {
 /** The peer summaries the session stream multiplexes on the chat page. */
 export type PeerSummary = Pick<
   LiveSession,
-  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "cwd" | "branch" | "lastPrompt"
+  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy"
 >;
 
 /**
