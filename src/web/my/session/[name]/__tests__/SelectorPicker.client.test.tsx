@@ -1676,6 +1676,39 @@ describe("Clear: reset without closing (§3e)", () => {
     expect(p.$('[data-state="V4"]')).toBeTruthy();
   });
 
+  it("a field edit after a pick unlocks: hover aims again and the old locked box is gone", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("locked");
+    const pickedTag = p.$("[data-picker-tag]")!.textContent;
+    // Edit the field: the pick belongs to the old text.
+    await p.type('[data-testid="send"]');
+    expect(p.$('[data-picker-box="locked"]')).toBeNull();
+    // Hover aims again (not the locked/ghost branch), at a different element.
+    await p.hoverAt(300, 1250);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("hover");
+    expect(p.$("[data-picker-tag]")!.textContent).not.toBe(pickedTag);
+    // Arrow keys step the hover ancestry, not the old pick's.
+    const before = p.$<HTMLElement>("[data-picker-box]")!.style.width;
+    await act(() => { p.region().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowUp", bubbles: true })); });
+    expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).not.toBe(before);
+    // Parent/Child buttons are back to their unlocked state.
+    expect(p.button("↑ Parent")!.disabled).toBe(true);
+  });
+
+  it("a pick still in flight never re-locks or overwrites the field after a field edit (P3)", async () => {
+    const p = await open();
+    let release: (reply: Reply) => void = () => {};
+    routes["/my/api/see/pick"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    await p.clickAt(1100, 1860);
+    await p.type("#typed");
+    await act(async () => { release(pickReply(idx('[data-testid="send"] > span'))); });
+    await settle();
+    expect(p.$('[data-picker-box="locked"]')).toBeNull();
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("#typed");
+  });
+
   it("dashed outline under the pointer while a pick is locked; no tag change, gone on leave", async () => {
     const p = await open();
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);

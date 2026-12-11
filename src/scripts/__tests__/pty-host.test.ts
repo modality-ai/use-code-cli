@@ -1,18 +1,18 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnv } from "../../lib/pty";
 import { finalScreenPath } from "../../lib/pty-final-frame";
 
-const home = mkdtempSync(join(tmpdir(), "pty-host-"));
+function mkHome(): string {
+  return mkdtempSync(join(tmpdir(), "pty-host-"));
+}
 
-afterAll(() => {
-  rmSync(home, { recursive: true, force: true });
-});
-
-describe("pty host", () => {
-  it("starts a detached PTY, writes the log, and persists the job", async () => {
+describe.concurrent("pty host", () => {
+  it.concurrent("starts a detached PTY, writes the log, and persists the job", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "run.log");
     const resultPath = join(home, "result.json");
     const child = Bun.spawn(
@@ -47,9 +47,14 @@ describe("pty host", () => {
     expect(jobIds).toContain(started!.jobId);
 
     await child.exited;
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("writes multi-chunk output in order after the header", async () => {
+  it.concurrent("writes multi-chunk output in order after the header", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "multi.log");
     const resultPath = join(home, "multi-result.json");
     const child = Bun.spawn(
@@ -76,9 +81,14 @@ describe("pty host", () => {
     expect(body).toContain("chunk-one");
     expect(body.indexOf("chunk-two")).toBeGreaterThan(body.indexOf("chunk-one"));
     expect(body).toContain("chunk-onechunk-two");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("--watch-screen materializes the buffer and writes the final-frame sidecar before exit", async () => {
+  it.concurrent("--watch-screen materializes the buffer and writes the final-frame sidecar before exit", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "watch.log");
     const resultPath = join(home, "watch-result.json");
     const child = Bun.spawn(
@@ -101,9 +111,14 @@ describe("pty host", () => {
     expect(sidecar.screen).toContain("fast-exit-frame");
     expect(typeof sidecar.at).toBe("number");
     expect(sidecar.exitCode).toBe(0);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("without --watch-screen leaves no final-frame sidecar", async () => {
+  it.concurrent("without --watch-screen leaves no final-frame sidecar", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "nowatch.log");
     const resultPath = join(home, "nowatch-result.json");
     const child = Bun.spawn(
@@ -118,15 +133,20 @@ describe("pty host", () => {
     );
     await child.exited;
     expect(existsSync(finalScreenPath(logPath))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("survives the parent process exiting (restart survival)", async () => {
+  it.concurrent("survives the parent process exiting (restart survival)", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "survive.log");
     const resultPath = join(home, "survive-result.json");
     // Spawn the host detached exactly like project-run does, then let the
     // "server" (this spawner) go away while the job keeps running.
     const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "sleep 1; printf survived", resultPath, "", "--watch-screen"],
+      [process.execPath, join(import.meta.dir, "../pty-host.ts"), logPath, home, "sleep 0.05; printf survived", resultPath, "", "--watch-screen"],
       {
         cwd: home,
         env: { ...cleanEnv(), HOME: home },
@@ -151,9 +171,14 @@ describe("pty host", () => {
     expect(journal).toContain(started!.jobId);
     const sidecar = JSON.parse(readFileSync(finalScreenPath(logPath), "utf8"));
     expect(sidecar.screen).toContain("survived");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("records the journal exit code before the host exits", async () => {
+  it.concurrent("records the journal exit code before the host exits", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "exitcode.log");
     const resultPath = join(home, "exitcode-result.json");
     const child = Bun.spawn(
@@ -179,9 +204,14 @@ describe("pty host", () => {
     expect(finished[0].exitCode).toBe(7);
     expect(typeof finished[0].finishedAt).toBe("number");
     expect(finished[0].owner).toBe("cli");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
-  it("a control 'stop' terminates the job and journals its exit code", async () => {
+  it.concurrent("a control 'stop' terminates the job and journals its exit code", async () => {
+    const home = mkHome();
+    try {
     const logPath = join(home, "stop.log");
     const resultPath = join(home, "stop-result.json");
     const child = Bun.spawn(
@@ -223,5 +253,8 @@ describe("pty host", () => {
     const record = records.get(started!.jobId);
     expect(typeof record.finishedAt).toBe("number");
     expect(record.exitCode).not.toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

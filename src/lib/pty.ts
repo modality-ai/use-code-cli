@@ -2059,10 +2059,13 @@ export function whenJobFinalized(
 ): Promise<void> {
   const pending = finalizedJobs.get(jobId);
   if (!pending) return Promise.resolve();
-  return Promise.race([
-    pending.catch(() => {}),
-    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-  ]);
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    void pending.catch(() => {}).finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 function evictStaleJobs(max = 50): void {

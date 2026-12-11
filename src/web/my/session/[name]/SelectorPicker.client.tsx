@@ -674,6 +674,8 @@ export default function SelectorPicker({
   const pickSeq = useRef(0);
   // Bumped by every start-over (Rescan, Clear, field edit, close): a count check or
   // capture still in flight from before must not append or show its result (P3).
+  // A field edit additionally drops the locked pick (onFieldChange), so the
+  // preview goes back to hover aiming instead of stepping the old ancestry.
   const resetSeq = useRef(0);
   // OQ-21: the context append in flight (compose + upload); every start-over aborts it, so no orphan upload.
   const appendAbort = useRef<{ controller: AbortController; id: string } | null>(null);
@@ -1520,6 +1522,14 @@ export default function SelectorPicker({
     // §3a.1 D2 / §3a.2: a shown count and its boxes belong to the old text.
     setCount(null);
     setRects(null);
+    // A field edit is a start-over (see resetSeq): the locked pick and its ghost
+    // belong to the old text, so drop them and let hover/clicks aim again. An
+    // in-flight pick is dropped too, so it can neither re-lock the box nor
+    // overwrite the text the user is now typing (P3).
+    pickSeq.current++;
+    setPickBusy(false);
+    setPicked(null);
+    setGhost(null);
   };
 
   // ---- §3a.1 (OQ-24) + §3a.2 (OQ-25): advisory count and boxes while typing --
