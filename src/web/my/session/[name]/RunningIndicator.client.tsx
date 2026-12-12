@@ -72,18 +72,29 @@ export default function RunningIndicator({
   className?: string;
 }) {
   const phase: IndicatorPhase | "error" = error ? "error" : workPhase;
-  const seconds = useElapsedSeconds(true);
+  // A stopped turn is not running: no ticking counter at all (it would also
+  // keep the interval alive for nothing).
+  const stopped = phase === "stopped";
+  const seconds = useElapsedSeconds(!stopped);
   const elapsed = formatElapsed(seconds);
   // null on the server and on first paint, so the marker never breaks hydration.
   const now = useNow();
   const waiting = classifyWaiting({ waitingFor: reason, updatedAt, now });
   const visible =
-    phase === "error" ? `⚠ ${error}` : phase === "waiting" ? waitingSummary(waiting) : "Running";
+    phase === "error"
+      ? `⚠ ${error}`
+      : stopped
+        ? "turn stopped"
+        : phase === "waiting"
+          ? waitingSummary(waiting)
+          : "Running";
   // Screen readers and the tooltip get the full reason, never the truncated line.
   const full = waiting.raw;
-  const spoken = phase === "error" ? visible : phase === "waiting" ? waitingFull(waiting) : visible;
-  // An error is not a run: no elapsed time, and no dots pretending it is busy.
-  const announcement = phase === "error" ? spoken : `${spoken}, ${announceElapsed(seconds)} elapsed`;
+  const spoken =
+    phase === "error" || stopped ? visible : phase === "waiting" ? waitingFull(waiting) : visible;
+  // An error or a stopped turn is not a run: no elapsed time, and no dots
+  // pretending it is busy.
+  const announcement = phase === "error" || stopped ? spoken : `${spoken}, ${announceElapsed(seconds)} elapsed`;
   return (
     <span
       id="chat-running"
@@ -93,7 +104,7 @@ export default function RunningIndicator({
       title={phase === "waiting" && full ? full : undefined}
       className={"flex min-w-0 items-center gap-1.5 " + className}
     >
-      {phase !== "error" && (
+      {phase !== "error" && !stopped && (
         <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5">
           <span className="chat-running-dot" />
           <span className="chat-running-dot" />
@@ -106,7 +117,7 @@ export default function RunningIndicator({
       >
         {visible}
       </span>
-      {phase !== "error" && (
+      {phase !== "error" && !stopped && (
         <span aria-hidden="true" className="shrink-0 tabular-nums text-text-muted">
           {elapsed}
         </span>

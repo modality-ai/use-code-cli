@@ -1117,7 +1117,21 @@ export default function SessionView(props: BootProps) {
         <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2" data-running-row="">
           <RunningIndicator
             key="chat-running"
-            phase={meta.status === "waiting" ? "waiting" : "busy"}
+            // A stopped turn is not a running one. Rule: after a confirmed stop
+            // (turnStopped && !paused) the row says "turn stopped" with no dots,
+            // no "Running" and no ticking time, even if the last status snapshot
+            // still says busy - the stop is the freshest fact and the header
+            // (#session-state) keeps showing the server's status, so a lag is
+            // not hidden. A waiting status is kept: it carries an actionable
+            // reason (a permission prompt) and never claims "Running". While
+            // frozen (paused) the existing busy/resume presentation is unchanged.
+            phase={
+              turnStopped && !paused && meta.status !== "waiting"
+                ? "stopped"
+                : meta.status === "waiting"
+                  ? "waiting"
+                  : "busy"
+            }
             reason={meta.waitingFor}
             updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
             error={chatStatusParsed.isError ? chatStatusParsed.message : null}

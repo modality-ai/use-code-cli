@@ -6,7 +6,7 @@ import { isPermissionPromptWaiting } from "./permission-prompt";
  * with the same words and none of them re-reads Claude Code's raw string.
  */
 
-export type IndicatorPhase = "busy" | "waiting";
+export type IndicatorPhase = "busy" | "waiting" | "stopped";
 
 /** The reasons we have wording for; "other" carries anything Claude Code adds later. */
 export type WaitingKind = "permission" | "input" | "dialog" | "worker" | "sandbox" | "other";

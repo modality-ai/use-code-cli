@@ -734,7 +734,7 @@ describe("SessionView tool fold refetch", () => {
 
   // Pause stops the running turn, not the process: the input stays usable and
   // the next message continues the session.
-  const mockPause = (pauseResponse: any) => {
+  const mockPause = (pauseResponse: any, statusAfter?: string) => {
     const calls: Array<{ url: string; body: any }> = [];
     globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {
       const u = String(url);
@@ -747,12 +747,51 @@ describe("SessionView tool fold refetch", () => {
         return { ok: true, json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
       }
       if (u.includes("/my/api/session")) {
-        return { ok: true, json: async () => ({ success: true, data: { online: true, status: "busy" } }) } as any;
+        return { ok: true, json: async () => ({ success: true, data: { online: true, status: statusAfter ?? "busy" } }) } as any;
       }
       return { ok: true, json: async () => ({}) } as any;
     });
     return calls;
   };
+
+  it("after a stopped turn with an idle status the row says turn stopped, not Running", async () => {
+    mockPause({ success: true, paused: false, turnStopped: true, idle: false, via: "terminal" }, "idle");
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    // The post-pause status refresh says idle, so the row must not claim a run.
+    const indicator = container.querySelector("#chat-running") as HTMLElement;
+    expect(indicator).not.toBeNull();
+    expect(indicator.getAttribute("role")).toBe("status");
+    expect(indicator.textContent).toContain("turn stopped");
+    expect(indicator.textContent).not.toContain("Running");
+    expect(indicator.textContent).not.toContain("elapsed");
+    expect(indicator.querySelector(".chat-running-dot")).toBeNull();
+    // The existing marker/hint semantics are untouched.
+    expect(container.querySelector("#turn-stopped")?.textContent).toContain("send a message to continue");
+  });
+
+  it("a waiting status after a stop supersedes the stopped turn", async () => {
+    // Existing rule: a session that becomes busy/waiting again is no longer a
+    // stopped turn. The row explains the wait (never "Running") and the marker
+    // goes away, so the stopped phase applies only while the status is idle.
+    mockPause({ success: true, paused: false, turnStopped: true, idle: false, via: "terminal" }, "idle");
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    expect(container.querySelector("#chat-running")?.textContent).toContain("turn stopped");
+    await act(() => {
+      sse.current().push({ success: true, data: { entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } });
+    }, 10);
+    const indicator = container.querySelector("#chat-running") as HTMLElement;
+    expect(indicator.textContent).toContain("Waiting for approval in the terminal");
+    expect(indicator.textContent).not.toContain("Running");
+    expect(container.querySelector("#turn-stopped")).toBeNull();
+  });
 
   it("Pause stops the turn (not the process) and keeps the input enabled", async () => {
     const calls = mockPause({ success: true, paused: false, turnStopped: true, via: "terminal" });

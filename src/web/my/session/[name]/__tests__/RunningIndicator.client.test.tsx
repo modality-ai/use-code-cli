@@ -182,6 +182,34 @@ describe("RunningIndicator", () => {
     }
   });
 
+  describe("stopped phase", () => {
+    it("says turn stopped with no dots, no Running and no elapsed time", async () => {
+      timers.fake();
+      try {
+        const { container } = renderIndicator({ phase: "stopped", reason: "ignored" });
+        await flush();
+        const indicator = running(container);
+        expect(indicator).not.toBeNull();
+        // Same region contract as always.
+        expect(indicator?.getAttribute("role")).toBe("status");
+        expect(indicator?.textContent).toContain("turn stopped");
+        expect(indicator?.textContent).not.toContain("Running");
+        expect(indicator?.textContent).not.toContain("elapsed");
+        expect(indicator?.textContent).not.toContain("0s");
+        expect(indicator?.querySelector(".chat-running-dot")).toBeNull();
+        // The announcement matches the visible text exactly.
+        expect(indicator?.querySelector(".sr-only")?.textContent).toBe("turn stopped");
+        // No elapsed ticker is left running (useNow's 30s staleness clock is
+        // still armed, so count only 1000ms timers).
+        expect(jest.getTimerCount()).toBe(1);
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        expect(running(container)?.textContent).toBe("turn stoppedturn stopped");
+      } finally {
+        timers.real();
+      }
+    });
+  });
+
   describe("error phase", () => {
     it("says the error instead of the running line, in orange with the warning glyph", async () => {
       timers.fake();
