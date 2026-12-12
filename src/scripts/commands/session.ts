@@ -326,12 +326,35 @@ async function stopTurnResult(s: SessionInfo) {
       ? `Stopped the running turn of session ${label(s)} (pid ${s.pid}) with Escape; the process keeps running and reads the next message.`
       : outcome.via === "interrupt"
         ? `Sent an interrupt to session ${label(s)} (pid ${s.pid}) over its messaging socket; the process keeps running.`
-        : `Froze session ${label(s)} (pid ${s.pid}) with SIGSTOP as a last resort: ${outcome.reason}.`;
+        : outcome.via === "now"
+          ? nowMessage(s, outcome.confirmed)
+          : `Froze session ${label(s)} (pid ${s.pid}) with SIGSTOP as a last resort: ${outcome.reason}.`;
   return {
     success: true,
     message,
-    data: { pid: s.pid, name: label(s), stopped: true, via: outcome.via, frozen: outcome.via === "sigstop" },
+    data: {
+      pid: s.pid,
+      name: label(s),
+      stopped: true,
+      via: outcome.via,
+      frozen: outcome.via === "sigstop",
+      ...(outcome.via === "now" && { confirmed: outcome.confirmed }),
+    },
   };
+}
+
+/**
+ * The "now" abort's wording: what survives, and whether it was seen to work.
+ * The send alone proves nothing, and the abort is step-wise - never call it
+ * cancelled or discarded when the work already done is kept.
+ */
+function nowMessage(s: SessionInfo, confirmed: boolean): string {
+  const head = `Stopped the current step of session ${label(s)} (pid ${s.pid}). Work already done is kept; the rest of this turn was not generated.`;
+  const tool = `A tool call that is running will finish first.`;
+  const tail = confirmed
+    ? `The turn ended.`
+    : `The abort was sent but not confirmed: the session still looked busy afterwards - check its transcript before relying on it.`;
+  return `${head} ${tool} ${tail}`;
 }
 
 async function session(args: SessionArgs, deps?: SessionDeps) {

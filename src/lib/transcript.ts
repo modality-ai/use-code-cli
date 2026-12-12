@@ -18,6 +18,10 @@ export interface TranscriptEntry {
   tools?: TranscriptTool[];
   thinking?: string;
   hasThinking?: boolean;
+  /** The step was aborted: the text ends early and the rest was never
+   *  generated (an interrupted turn keeps a partial answer, not a finished
+   *  one). Nothing in the stored row says so, hence this flag. */
+  truncated?: boolean;
   /** Stable-ish id: physical line index in the transcript file. Survives
    *  append-only growth (existing lines keep their positions); invalidates
    *  cleanly on rewrite/truncation. Used for lazy fetches instead of array
@@ -178,6 +182,23 @@ function textsOnlyContent(content: unknown): boolean {
   return content.every((b) => (b as { type?: unknown } | null)?.type === "text");
 }
 
+/**
+ * True when an assistant row is a step that was aborted mid-stream: it has
+ * text but no stop_reason, and usage says 0 output tokens even though text is
+ * there. A normal tool-call row has stop_reason "tool_use", and a finished one
+ * has a real stop_reason, so neither is flagged.
+ */
+function isAbortedStep(message: any): boolean {
+  if (!message || message.stop_reason != null) return false;
+  const content = message.content;
+  const hasText =
+    typeof content === "string"
+      ? content.length > 0
+      : Array.isArray(content) && content.some((b: any) => b?.type === "text" && b.text);
+  if (!hasText) return false;
+  return Number(message.usage?.output_tokens ?? 0) === 0;
+}
+
 export function parseTranscript(lines: string[]): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
   // map tool_use_id -> index in entries tools for attaching results
@@ -326,6 +347,9 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
         ? thinkMatches.map((m) => m[1]!).join("\n")
         : undefined;
       const text = stripThinkTags(joined);
+      // An aborted step is stored with stop_reason null and output_tokens 0:
+      // nothing in the row says it ended early, so mark it where we render it.
+      const truncated = isAbortedStep(obj.message);
       if (text || tools.length || thinking) {
         // Markdown only for display; text stays the plain fallback.
         entries.push({
@@ -335,6 +359,7 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
           tools: tools.length ? tools : undefined,
           thinking,
           hasThinking: !!thinking,
+          ...(truncated && { truncated }),
           id: entryId,
         });
       }

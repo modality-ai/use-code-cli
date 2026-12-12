@@ -152,6 +152,11 @@ const SCREEN_READY_TIMEOUT_MS = CONTROL_TIMEOUT_MS - 500;
 
 const MAX_CONTROL_INPUT = 131_072;
 
+// Stop escalation: SIGTERM, then SIGKILL if the job is still alive after the
+// grace period. The whole budget stays well inside CONTROL_TIMEOUT_MS.
+const STOP_TERM_GRACE_MS = 400;
+const STOP_POLL_MS = 25;
+
 const MAX_CONTROL_REPLY_BYTES = 8 * 1024 * 1024;
 
 const JOB_RETENTION_MS = 60 * 60 * 1000;
@@ -1321,8 +1326,7 @@ export function spawnPty(
   return proc;
 }
 
-function closeControlSocket(control: ControlSocket | undefined): void {
-  if (!control) return;
+function closeControlSocket(control: ControlSocket | undefined): void {  if (!control) return;
   control.hub?.closeAll();
   try {
     control.server.close();
@@ -1334,6 +1338,50 @@ function closeControlSocket(control: ControlSocket | undefined): void {
 
 function reply(socket: Socket, payload: unknown): void {
   socket.end(`${JSON.stringify(payload)}\n`);
+}
+
+/**
+ * Terminate a PTY job's whole process group, escalating until it is really
+ * gone. One SIGTERM is not enough: an interactive bash that has not exec'd yet
+ * ignores it and hands that ignored disposition to the command it execs, so the
+ * job can survive a stop that was reported as done. So SIGTERM, then SIGKILL
+ * after a short grace period.
+ *
+ * The caller replies immediately instead of awaiting this: the host exits as
+ * soon as the PTY dies, which would tear down the control socket mid-reply.
+ * The escalation is still guaranteed, because the host process lives exactly
+ * as long as the job does -- this work runs inside it.
+ */
+async function terminateJobGroup(proc: PtyProc | Bun.Subprocess): Promise<void> {
+  const signalGroup = (signal: NodeJS.Signals) => {
+    try {
+      process.kill(-proc.pid, signal);
+    } catch {
+      try {
+        process.kill(proc.pid, signal);
+      } catch {
+        // Already gone: the group and its leader both vanished.
+      }
+    }
+  };
+  // Track the exit through the subprocess promise, not the kernel pid. The pid
+  // check covers a group that outlived its leader.
+  let exited = false;
+  void proc.exited.then(
+    () => {
+      exited = true;
+    },
+    () => {
+      exited = true;
+    }
+  );
+  const alive = () => !exited || isPidAlive(proc.pid);
+
+  signalGroup("SIGTERM");
+  for (let waited = 0; waited < STOP_TERM_GRACE_MS && alive(); waited += STOP_POLL_MS) {
+    await Bun.sleep(STOP_POLL_MS);
+  }
+  if (alive()) signalGroup("SIGKILL");
 }
 
 async function startControlSocket(
@@ -1456,18 +1504,17 @@ async function startControlSocket(
           if (request.type === "stop") {
             // The owner knows the real pid and can kill the whole group; the
             // caller may only have the journal's bash child pid.
-            try {
-              if (typeof process.kill === "function" && proc.pid > 0) {
-                try {
-                  process.kill(-proc.pid, "SIGTERM");
-                } catch {
-                  process.kill(proc.pid, "SIGTERM");
-                }
-              }
-              return reply(socket, { ok: true });
-            } catch {
+            if (typeof process.kill !== "function" || proc.pid <= 0) {
               return reply(socket, { ok: false, reason: "kill-failed" });
             }
+            // ok:true is a promise that the job died, so the kill escalates
+            // instead of firing one signal. A single SIGTERM is not enough: if
+            // it lands while the interactive bash is still starting, bash
+            // ignores it, then execs the command with that ignored
+            // disposition still in place -- the job would survive a stop
+            // that reported success.
+            void terminateJobGroup(proc);
+            return reply(socket, { ok: true });
           }
           reply(socket, { ok: false, reason: "unsupported" });
         } catch {

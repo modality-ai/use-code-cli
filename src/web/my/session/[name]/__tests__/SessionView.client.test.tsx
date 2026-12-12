@@ -140,6 +140,42 @@ describe("SessionView entry body order", () => {
     expect(order.indexOf(thinking!)).toBeGreaterThanOrEqual(0);
     expect(order.indexOf(thinking!)).toBeLessThan(order.indexOf(body!));
   });
+
+  it("marks a truncated (aborted) step so the partial text is not read as complete", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "alpha",
+        entries: [{ role: "assistant", text: "1. **Ancient ciphers** Crypto", truncated: true }],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+
+    const marker = container.querySelector('[data-truncated="true"]') as HTMLElement | null;
+    expect(marker).toBeTruthy();
+    expect(marker!.textContent).toContain("the rest of this turn was not generated");
+  });
+
+  it("does not mark a complete answer", async () => {
+    const initial = {
+      success: true,
+      data: {
+        name: "alpha",
+        entries: [{ role: "assistant", text: "done" }],
+        online: true,
+        status: "idle",
+      },
+    };
+    bootInitial = initial;
+    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+
+    expect(container.querySelector('[data-truncated="true"]')).toBeNull();
+  });
 });
 
 describe("SessionView optimistic updates", () => {

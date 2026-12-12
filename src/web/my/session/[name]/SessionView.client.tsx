@@ -58,6 +58,8 @@ interface Entry {
   tools?: any[];
   thinking?: string;
   hasThinking?: boolean;
+  /** The step was aborted: the text ends early, the rest was never generated. */
+  truncated?: boolean;
   id?: number;
 }
 
@@ -120,6 +122,12 @@ function EntryBody({
       ) : e.text ? (
         <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
       ) : null}
+
+      {e.truncated && (
+        <div className="pl-4 text-xs italic text-text-muted" data-truncated="true">
+          ⏹ stopped here - the rest of this turn was not generated
+        </div>
+      )}
 
       {Array.isArray(e.tools) &&
         e.tools.map((t, i) => (

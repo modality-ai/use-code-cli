@@ -231,28 +231,43 @@ describe.concurrent("pty host", () => {
     }
     expect(started?.jobId).toContain("pty-");
     const controlPath = join(home, ".use-code-cli", "pty-control", `${started!.jobId}.sock`);
-    // Wait for the control socket to exist.
-    for (let i = 0; i < 100 && !existsSync(controlPath); i++) await Bun.sleep(20);
-    expect(existsSync(controlPath)).toBe(true);
+    // Wait for the control socket to exist, with a deadline and a clear failure.
+    const socketDeadline = Date.now() + 5_000;
+    while (Date.now() < socketDeadline && !existsSync(controlPath)) await Bun.sleep(20);
+    expect(existsSync(controlPath), `control socket ${controlPath} never appeared`).toBe(true);
 
     const { stopJobViaControl } = await import("../../lib/pty");
     const stopped = await stopJobViaControl(controlPath);
     expect(stopped).toEqual({ ok: true });
 
-    // The host exits because its PTY died, and the journal records the exit.
-    const code = await Promise.race([child.exited, Bun.sleep(5000).then(() => "timeout" as const)]);
-    expect(code).not.toBe("timeout");
-    await Bun.sleep(100);
-    const journal = readFileSync(join(home, ".use-code-cli", "pty-jobs.journal.ndjson"), "utf8");
-    const records = new Map<string, any>();
-    for (const line of journal.split("\n").filter((line) => line.trim() !== "")) {
-      const event = JSON.parse(line);
-      if (event.op === "upsert") records.set(event.record.jobId, event.record);
-      if (event.op === "snapshot") for (const record of event.records) records.set(record.jobId, record);
+    // Wait on the CONDITION (exit recorded in the journal), not a fixed delay:
+    // the host persists the exit asynchronously after the PTY dies.
+    const journalPath = join(home, ".use-code-cli", "pty-jobs.journal.ndjson");
+    const readRecord = (): any => {
+      let journal = "";
+      try { journal = readFileSync(journalPath, "utf8"); } catch { return undefined; }
+      const records = new Map<string, any>();
+      for (const line of journal.split("\n").filter((line) => line.trim() !== "")) {
+        const event = JSON.parse(line);
+        if (event.op === "upsert") records.set(event.record.jobId, event.record);
+        if (event.op === "snapshot") for (const record of event.records) records.set(record.jobId, record);
+      }
+      return records.get(started!.jobId);
+    };
+    const deadline = Date.now() + 10_000;
+    let record = readRecord();
+    while (Date.now() < deadline && (typeof record?.finishedAt !== "number" || record.exitCode === undefined)) {
+      await Bun.sleep(25);
+      record = readRecord();
     }
-    const record = records.get(started!.jobId);
-    expect(typeof record.finishedAt).toBe("number");
-    expect(record.exitCode).not.toBeUndefined();
+    // A clear failure instead of a bare timeout: say what never happened.
+    expect(
+      typeof record?.finishedAt === "number" && record.exitCode !== undefined,
+      `journal never recorded the exit for ${started!.jobId} within 10s (last record: ${JSON.stringify(record)})`,
+    ).toBe(true);
+    // The host process itself must be gone too -- the job really terminated.
+    const code = await Promise.race([child.exited, Bun.sleep(10_000).then(() => "timeout" as const)]);
+    expect(code, "the pty host did not exit within 10s of a successful stop").not.toBe("timeout");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

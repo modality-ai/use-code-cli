@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { createServer } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,7 +88,7 @@ function setup() {
     return { sessionId, path };
   }
 
-  return { addSession, addOffline, run };
+  return { home, sessionsDir, addSession, addOffline, run };
 }
 
 describe("session command", () => {
@@ -297,7 +298,7 @@ describe("session command", () => {
       });
     });
 
-    it("--pause --turn stops the turn instead of freezing the process", async () => {
+    it("--pause --turn freezes with SIGSTOP only as a last resort, when the stop message cannot be delivered", async () => {
       const h = setup();
       const { pid } = h.addSession("po-turn", "busy");
       // `ps` state "T" is a stopped process, on Linux and macOS alike.
@@ -306,9 +307,8 @@ describe("session command", () => {
         return out.trim().startsWith("T");
       };
       const res = await h.run("session", "po-turn", "--pause", "--turn", "--json");
-      // The session's terminal is not a use-code-cli pty job here and this build
-      // serves no interrupt, so the last resort applies: SIGSTOP. An agent that
-      // cannot be stopped at all is worse than a frozen one.
+      // The session is a bare `sleep`: no use-code-cli terminal, no messaging
+      // socket, so the stop message cannot be delivered and the freeze applies.
       const env = JSON.parse(res.out.slice(res.out.indexOf("{")));
       expect(env.success).toBe(true);
       expect(env.data).toMatchObject({ stopped: true, via: "sigstop", frozen: true });
@@ -326,6 +326,46 @@ describe("session command", () => {
       expect(isStopped()).toBe(true);
       await h.run("session", "po-turn", "--unpause", "--json");
       expect(isStopped()).toBe(false);
+    });
+
+    it("--pause --turn reports an unconfirmed now-abort honestly, without freezing", async () => {
+      const h = setup();
+      const { home, sessionsDir } = h;
+      const { pid } = h.addSession("po-now", "busy");
+      // A live messaging socket the CLI can reach: the stop is delivered, but
+      // nothing here ever acts on it, so the turn never ends.
+      const socketPath = join(home, "po-now.sock");
+      const received: string[] = [];
+      const server = createServer((sock) => sock.on("data", (d) => received.push(d.toString())));
+      await new Promise<void>((r) => server.listen(socketPath, () => r()));
+      cleanups.push(() => server.close());
+      // The peer token lives next to the session file; deliver() reads it.
+      writeFileSync(join(sessionsDir, `${pid}.key`), JSON.stringify({ peerToken: "test-token" }));
+      writeFileSync(
+        join(sessionsDir, `${pid}.json`),
+        JSON.stringify({ pid, sessionId: `session-${pid}`, name: "po-now", cwd: "/w/po-now", status: "busy", messagingSocketPath: socketPath, startedAt: Date.now() - 60_000, updatedAt: Date.now() }),
+      );
+
+      const res = await h.run("session", "po-now", "--pause", "--turn", "--json");
+
+      const env = JSON.parse(res.out.slice(res.out.indexOf("{")));
+      expect(env.success).toBe(true);
+      expect(env.data).toMatchObject({ stopped: true, via: "now", confirmed: false, frozen: false });
+      // The wording keeps what survives, says a tool finishes first, and never
+      // claims the turn was cancelled or discarded.
+      expect(env.message).toContain("Stopped the current step");
+      expect(env.message).toContain("Work already done is kept; the rest of this turn was not generated.");
+      expect(env.message).toContain("A tool call that is running will finish first.");
+      expect(env.message).toContain("not confirmed");
+      expect(env.message).not.toContain("cancelled");
+      expect(env.message).not.toContain("discarded");
+      // The abort really was delivered: one priority-"now" frame with the marker.
+      const frame = received.join("");
+      expect(frame).toContain('"priority":"now"');
+      expect(frame).toContain("Stopped by pause --turn.");
+      // Not frozen: the process was never SIGSTOP'd.
+      const stat = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString();
+      expect(stat.trim().startsWith("T")).toBe(false);
     });
 
     it("also finds offline matches next to an online one under plain --delete-all", async () => {

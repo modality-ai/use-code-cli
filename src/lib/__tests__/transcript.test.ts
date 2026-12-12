@@ -527,3 +527,31 @@ describe("parseTranscript promptHistoryOnly entries", () => {
     expect(out.map((e) => e.role)).toEqual(["assistant"]);
   });
 });
+
+describe("parseTranscript aborted steps", () => {
+  const row = (message: Record<string, unknown>) => JSON.stringify({ type: "assistant", message });
+
+  it("marks a partial answer as truncated (stop_reason null, 0 output tokens)", () => {
+    // Exactly what an aborted step looks like on disk.
+    const out = parseTranscript([
+      row({ role: "assistant", content: [{ type: "text", text: "1. **Ancient ciphers** Crypto" }], stop_reason: null, usage: { output_tokens: 0 } }),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.truncated).toBe(true);
+  });
+
+  it("does not mark a finished answer", () => {
+    const out = parseTranscript([
+      row({ role: "assistant", content: [{ type: "text", text: "done" }], stop_reason: "end_turn", usage: { output_tokens: 42 } }),
+    ]);
+    expect(out[0]!.truncated).toBeUndefined();
+  });
+
+  it("does not mark a normal tool-call row", () => {
+    const out = parseTranscript([
+      row({ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }], stop_reason: "tool_use", usage: { output_tokens: 200 } }),
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.truncated).toBeUndefined();
+  });
+});

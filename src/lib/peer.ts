@@ -355,9 +355,20 @@ async function terminalJobId(
   return jobs.find((j) => j.live && j.pid === pid && j.controlPath)?.jobId;
 }
 
+/**
+ * Text a stop delivers as a priority-"now" message when no terminal can take
+ * Escape: the receiver aborts its running model step and this becomes the next
+ * turn. It names the stop so the next turn's transcript says why it ended.
+ */
+export const STOP_MARKER = "Stopped by pause --turn.";
+
 export type StopTurnOutcome =
   /** The turn was stopped in band (Escape to the session's terminal). */
   | { stopped: true; via: "terminal"; jobId: string }
+  /** The running step was aborted with a priority-"now" message. The abort is
+   *  step-wise: completed tool calls and the partial text survive, only the
+   *  un-generated remainder is lost, and a running tool finishes first. */
+  | { stopped: true; via: "now"; msgId: string; confirmed: boolean }
   /** The turn was stopped over the messaging socket (control_request). */
   | { stopped: true; via: "interrupt"; requestId: string }
   /**
@@ -378,11 +389,23 @@ export interface StopTurnDeps {
   sendJobInput?: typeof sendJobInput;
   /** Overrides the socket interrupt; tests pass a stub so no session is touched. */
   interrupt?: (s: LiveSession, reason?: string) => Promise<string>;
+  /** Delivers the priority-"now" stop message; tests pass a stub. */
+  deliverNow?: (s: LiveSession, message: string) => Promise<string>;
+  /**
+   * Checks whether the "now" abort really ended the turn: true once the
+   * session is idle, false if it is still busy, undefined when it cannot be
+   * told. The send itself never proves the abort happened.
+   */
+  confirmStop?: (s: LiveSession) => Promise<boolean | undefined>;
   /** Signal delivery for the SIGSTOP fallback; injectable so tests can stub. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
   /** Re-reads the session's state before sending anything; defaults to reading the live sessions. */
   refresh?: (s: LiveSession) => Promise<LiveSession | undefined>;
 }
+
+/** How long a "now" abort gets to show an effect before it is reported unconfirmed. */
+const CONFIRM_TIMEOUT_MS = 3_000;
+const CONFIRM_POLL_MS = 250;
 
 /**
  * Stop a session's running turn. Paths, tried in order:
@@ -391,8 +414,14 @@ export interface StopTurnDeps {
  *     on CLI 2.1.332, whose messaging socket does not serve control_request.
  *  2. The messaging socket's interrupt frame, when the build serves it and 1
  *     is unavailable.
- *  3. SIGSTOP, as a last resort: the process is frozen and needs Resume. An
- *     agent that cannot be stopped at all is worse than a frozen one.
+ *  3. A priority-"now" message: the receiver aborts its running model step.
+ *     Step-wise, not destructive: completed tool calls and their results and
+ *     the partial text survive, only the un-generated remainder is lost, and
+ *     a running tool finishes first. Whether it worked is checked, never
+ *     assumed - the send alone proves nothing.
+ *  4. SIGSTOP, as a last resort when even the message cannot be delivered:
+ *     the process is frozen and needs Resume. An agent that cannot be stopped
+ *     at all is worse than a frozen one.
  *
  * Escape is only ever sent while a turn is running: a lone Escape on an idle
  * session is not an interrupt, and pressing Pause twice must not turn into a
@@ -424,22 +453,58 @@ export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise
     const requestId = await (deps.interrupt ?? interrupt)(current, "user-stop");
     return { stopped: true, via: "interrupt", requestId };
   }
+  try {
+    const msgId = await (deps.deliverNow ?? deliverNow)(current, STOP_MARKER);
+    const confirm = deps.confirmStop ?? confirmTurnEnded;
+    const confirmed = await confirm(current);
+    return { stopped: true, via: "now", msgId, confirmed: confirmed === true };
+  } catch {
+    // Delivery itself failed: fall through to the freeze.
+  }
   // Last resort: freeze the process. It must be resumed to act again.
   try {
     (deps.kill ?? ((pid, signal) => process.kill(pid, signal)))(s.pid, "SIGSTOP");
     return {
       stopped: true,
       via: "sigstop",
-      reason: `the process was frozen (SIGSTOP) and needs Resume before it can act again${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames`,
+      reason: `the process was frozen (SIGSTOP) and needs Resume before it can act again${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames and the stop message could not be delivered`,
     };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     return {
       stopped: false,
       via: "none",
-      reason: `${jobId ? `the terminal of pty job ${jobId} did not accept input` : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, and SIGSTOP failed: ${why}`,
+      reason: `${jobId ? `the terminal of pty job ${jobId} did not accept input` : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, the stop message could not be delivered, and SIGSTOP failed: ${why}`,
     };
   }
+}
+
+/** Deliver the stop as a priority-"now" message, waking a frozen process first
+ *  (same as deliver: a frozen session cannot read anything). */
+async function deliverNow(s: LiveSession, message: string): Promise<string> {
+  if (s.stopped) {
+    try {
+      process.kill(s.pid, "SIGCONT");
+    } catch {
+      // best-effort: delivery reports its own failure below
+    }
+  }
+  return deliver(s, message, undefined, { priority: "now" });
+}
+
+/**
+ * Whether a "now" abort ended the turn, by watching the session go idle.
+ * undefined when the state cannot be read: that is "unconfirmed", not success.
+ */
+async function confirmTurnEnded(s: LiveSession): Promise<boolean | undefined> {
+  const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const cur = (await liveSessions()).find((x) => x.pid === s.pid);
+    if (!cur) return undefined;
+    if (cur.status === "idle" || cur.status === "shell") return true;
+    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
+  }
+  return false;
 }
 
 /** Feature a build advertises on `peerFeatures` when its messaging socket

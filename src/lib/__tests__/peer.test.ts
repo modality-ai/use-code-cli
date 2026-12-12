@@ -9,6 +9,7 @@ import {
   encodePeerAddress,
   interrupt,
   sanitizePeerName,
+  STOP_MARKER,
   stopTurn,
   type LiveSession,
 } from "../peer";
@@ -490,21 +491,66 @@ describe("stopTurn", () => {
     expect(signals).toEqual([]);
   });
 
-  it("ignores a terminal job that is not this session (a wrapper shell's pid)", async () => {
+  it("aborts with a priority-now message when there is no terminal for this session", async () => {
+    const sent: Array<{ message: string; priority?: string }> = [];
+    const signals: string[] = [];
     const outcome = await stopTurn(session(), {
       refresh: running,
-      kill: () => {},
+      kill: (_pid, signal) => void signals.push(signal),
       listJobs: async () => [liveJob("pty-1-9999", 9999)],
       getControlTarget: async () => {
         throw new Error("must not be reached");
       },
+      deliverNow: async (_s, message) => {
+        sent.push({ message });
+        return "msg-1";
+      },
+      confirmStop: async () => true,
     });
-    // No terminal, no interrupt on this build -> the last resort applied.
-    expect(outcome.stopped).toBe(true);
-    expect(outcome.via).toBe("sigstop");
+    // No terminal, no interrupt on this build -> a real abort, not a freeze.
+    expect(outcome).toEqual({ stopped: true, via: "now", msgId: "msg-1", confirmed: true });
+    expect(sent.map((x) => x.message)).toEqual([STOP_MARKER]);
+    expect(signals).toEqual([]);
   });
 
-  it("falls through to the next path when the terminal's control socket times out", async () => {
+  it("reports an unconfirmed abort as unconfirmed instead of claiming success", async () => {
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      listJobs: async () => [],
+      deliverNow: async () => "msg-2",
+      // The send worked but the session stayed busy: that is not a stop.
+      confirmStop: async () => false,
+    });
+    expect(outcome).toMatchObject({ stopped: true, via: "now", confirmed: false });
+  });
+
+  it("treats an unreadable state as unconfirmed, never as success", async () => {
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      listJobs: async () => [],
+      deliverNow: async () => "msg-3",
+      confirmStop: async () => undefined,
+    });
+    expect(outcome).toMatchObject({ via: "now", confirmed: false });
+  });
+
+  it("falls back to SIGSTOP when the stop message cannot be delivered", async () => {
+    const signals: string[] = [];
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [],
+      deliverNow: async () => {
+        throw new Error("Session 4242 has no messaging socket.");
+      },
+    });
+    expect(outcome.stopped).toBe(true);
+    expect(outcome.via).toBe("sigstop");
+    expect(signals).toEqual(["SIGSTOP"]);
+  });
+
+  it("falls through to the now abort when the terminal's control socket times out", async () => {
+    const sent: string[] = [];
     const signals: string[] = [];
     const outcome = await stopTurn(session(), {
       refresh: running,
@@ -515,10 +561,15 @@ describe("stopTurn", () => {
       sendJobInput: async () => {
         throw new Error("PTY control request timed out");
       },
+      deliverNow: async (_s, message) => {
+        sent.push(message);
+        return "msg-4";
+      },
+      confirmStop: async () => true,
     });
-    expect(outcome.stopped).toBe(true);
-    expect(outcome.via).toBe("sigstop");
-    expect(signals).toEqual(["SIGSTOP"]);
+    expect(outcome).toMatchObject({ via: "now", confirmed: true });
+    expect(sent).toEqual([STOP_MARKER]);
+    expect(signals).toEqual([]);
   });
 
   it("falls back to the socket interrupt when the build serves control_request", async () => {
