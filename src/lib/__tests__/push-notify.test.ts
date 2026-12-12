@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
+import { cleanIt, hideConsoleError } from "reshow-unit";
 import { isUploaded, uploadsDir } from "../uploads";
 import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
 import { readStore } from "../push-inbox";
@@ -113,12 +114,20 @@ describe("push-notify inbox wiring", () => {
     seedSubscriptions([sub("https://e/one")]);
     const storePath = join(tmpHome, ".use-code-cli", "push-inbox.json");
     mkdirSync(storePath, { recursive: true });
+    const errors: string[] = [];
+    hideConsoleError((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
     try {
       await notifyAll("still sends", "body");
     } finally {
+      cleanIt();
       rmSync(storePath, { recursive: true, force: true });
     }
 
+    // The store failure is reported, not swallowed silently…
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("push-notify: inbox record failed:");
+    expect(errors[0]).toContain("EISDIR");
+    // …and it never costs the subscriber the notification itself.
     expect(sendCalls).toHaveLength(1);
     expect(sendCalls[0]!.payload.title).toBe("still sends");
   });
