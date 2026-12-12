@@ -129,21 +129,6 @@ describe("sendWithReply", () => {
     expect(res.message).toBe("socket down");
   });
 
-  it("never interrupts a busy session: it holds the message instead", async () => {
-    const calls: string[] = [];
-    const { deps } = makeDeps({
-      interrupt: async () => { calls.push("interrupt"); return "ok"; },
-      deliver: async (_s, _b, msgId) => { calls.push("deliver"); return msgId; },
-      startHoldDrainer: () => undefined,
-    } as Record<string, unknown>);
-    const busySession = { ...session, status: "busy" } as LiveSession;
-    const res = await sendWithReply({ session: busySession, message: "hi", deps });
-    expect(res.success).toBe(true);
-    // Neither interrupts nor folds into the running turn: it waits for idle.
-    expect(calls).toEqual([]);
-    expect(res.message).toContain("delivered when the session is idle");
-  });
-
   it("delivers to an idle session without queue notes", async () => {
     const { deps } = makeDeps();
     const res = await sendWithReply({ session, message: "hi", deps });

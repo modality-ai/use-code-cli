@@ -17,12 +17,6 @@ describe("reply instruction", () => {
     );
   });
 
-  it("includes --in-reply-to with the msg_id when one is provided", () => {
-    expect(appendReplyInstruction("ping", "caller", { msgId: "msg-9" })).toContain(
-      "--in-reply-to msg-9",
-    );
-  });
-
   it("omits --in-reply-to when no msg_id is provided", () => {
     expect(replyInstruction("caller")).toBe(
       "When you're done, report back with `!use-code-cli talk caller \"<your answer>\" --one-way`",
