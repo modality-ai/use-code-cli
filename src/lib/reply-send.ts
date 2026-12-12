@@ -2,14 +2,12 @@ import { randomUUID } from "node:crypto";
 import {
   currentSession,
   deliver,
-  interrupt,
   liveSessions,
   type LiveSession,
   type SenderIdentity,
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
-import { deliveryPending, recordDelivery, type DeliveryMarker } from "./delivery-state";
 import { sessionLabel as label } from "./sessions";
 
 type ReplyHint =
@@ -43,12 +41,7 @@ export interface SendWithReplyDeps {
     msgId?: string,
     deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; sender?: SenderIdentity | null },
   ) => Promise<string>;
-  interrupt?: (session: LiveSession, reason?: string, deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void }) => Promise<string>;
   label?: (session: LiveSession) => string;
-  /** True when an earlier "next" delivery of ours may still be queued. */
-  deliveryPending?: (session: LiveSession) => Promise<boolean>;
-  /** Record a delivery so the next send does not interrupt it. */
-  recordDelivery?: (marker: DeliveryMarker) => Promise<void>;
 }
 
 /**
@@ -56,6 +49,15 @@ export interface SendWithReplyDeps {
  * instruction unless --one-way, the sender is unknown, or the text already
  * carries one; then record --in-reply-to in the ledger so the same session
  * cannot answer twice. One inbound message, one answer.
+ *
+ * The send path never interrupts the target. A busy session's turn is left
+ * alone: the CLI queues a `priority: "next"` message and folds it into the
+ * running turn (its queue bookkeeping logs the removal of the queued copy as
+ * `absorbed_mid_turn`), so interrupting would only discard queued work. In
+ * Claude Code 2.1.332 the messaging socket also does not serve
+ * control_request frames, so an interrupt over it is a no-op anyway. For a
+ * busy or waiting session the result says the message is queued and its
+ * delivery unconfirmed instead of claiming the agent read it.
  */
 export async function sendWithReply({
   session,
@@ -72,10 +74,7 @@ export async function sendWithReply({
   const currentSessionFn = deps?.currentSession ?? currentSession;
   const liveSessionsFn = deps?.liveSessions ?? liveSessions;
   const deliverFn = deps?.deliver ?? deliver;
-  const interruptFn = deps?.interrupt ?? interrupt;
   const labelFn = deps?.label ?? label;
-  const deliveryPendingFn = deps?.deliveryPending ?? deliveryPending;
-  const recordDeliveryFn = deps?.recordDelivery ?? recordDelivery;
 
   if (inReplyTo && !force) {
     const previous = await findReplyFn(inReplyTo, session.sessionId);
@@ -112,27 +111,8 @@ export async function sendWithReply({
       ? appendReplyInstruction(message, senderName!, { msgId, inReplyTo })
       : message;
 
-  // A busy session is mid-turn: a queued "next" message sits unseen until that
-  // turn ends, so interrupt it first -- except while a delivery of ours is
-  // still queued, because the interrupt discards that one too (the CLI logs it
-  // as absorbed_mid_turn); then let the turn drain the queue. Idle sessions are
-  // untouched, and the first send of a busy streak still interrupts.
-  if (session.status === "busy") {
-    let pending = false;
-    try {
-      pending = await deliveryPendingFn(session);
-    } catch {
-      pending = false;
-    }
-    if (!pending) {
-      try {
-        await interruptFn(session);
-      } catch (err) {
-        // Best-effort: still attempt delivery, but surface the failure.
-        console.error("reply-send: interrupt failed:", (err as Error)?.message ?? err);
-      }
-    }
-  }
+  // Never interrupt here: see the doc comment. A mid-turn message is queued
+  // and consumed by the running turn; cutting it short would drop the queue.
 
   // Attribute the message to the sending session so receivers display the
   // right name and route replies back to it. Without a socket deliver cannot
@@ -146,14 +126,13 @@ export async function sendWithReply({
   } catch (err) {
     return { success: false, message: (err as Error).message };
   }
-  await recordDeliveryFn({
-    pid: session.pid,
-    sessionId: session.sessionId,
-    procStart: session.procStart,
-    at: Date.now(),
-  });
 
   const notes: string[] = [];
+  if (session.status === "busy" || session.status === "waiting") {
+    notes.push(
+      `the session was ${session.status} when this was sent: it is queued (priority "next") and read when the current turn finishes — delivery unconfirmed.`,
+    );
+  }
   if (replyHint === "skipped-no-sender") {
     notes.push("could not determine the sender session — reply instruction skipped.");
   }

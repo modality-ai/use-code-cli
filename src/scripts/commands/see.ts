@@ -5,7 +5,7 @@ import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { imageSize } from "../../lib/image-size";
-import { defaultCdpRunner, isShadowSelector, resolveShadow } from "../../lib/see-pick";
+import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
 import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
@@ -41,6 +41,8 @@ interface ScreenshotOptions {
 
 export interface SeeDeps {
   screenshot?: (options: ScreenshotOptions) => Promise<ScreenshotResult>;
+  /** The focused page's URL, or null when the browser cannot report one. */
+  pageUrl?: () => Promise<string | null>;
   uploadsDir?: () => string;
   copyFile?: (from: string, to: string) => void;
   /** File size in bytes, or null when the path is not a readable file. */
@@ -323,6 +325,13 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
     return fail(`Cannot copy the image into uploads: ${err instanceof Error ? err.message : String(err)}`, "file-error");
   }
 
+  // Page context for page/full captures: read the focused page's URL next to the
+  // screenshot so the picker's marker line can say which page was captured. The
+  // element path is unchanged (its geometry line already carries the context).
+  const pageUrl = mode === "page" || mode === "full"
+    ? await (deps?.pageUrl ?? (() => focusedTabUrl(defaultCdpRunner)))().catch(() => null)
+    : null;
+
   const marker = `[image: ${path}]`;
   const size = imageSize(path);
   const prompt = seePrompt(mode, geometry, selector, jpegQuality);
@@ -331,6 +340,7 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
     path, url: `/my/api/upload-list/${name}`, marker, mode, bytes,
     ...(selector ? { selector } : {}),
     ...(jpegQuality === undefined ? {} : { jpegQuality }),
+    ...(pageUrl ? { pageUrl } : {}),
     ...size, ...geometry, prompt,
   };
   if ((deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };

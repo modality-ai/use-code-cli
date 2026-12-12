@@ -123,9 +123,43 @@ describe("see: screenshot modes", () => {
 
   it("--full passes the full-page flag through", async () => {
     const { calls, screenshot } = shooter();
-    const r = await run({ full: true }, { screenshot });
+    const r = await run({ full: true }, { screenshot, pageUrl: async () => null });
     expect(calls[0]?.full).toBe(true);
     expect(r.data.mode).toBe("full");
+  });
+
+  it("page and full captures carry the focused page URL as pageUrl", async () => {
+    for (const args of [{}, { full: true }]) {
+      const { screenshot } = shooter();
+      const r = await run(args, { screenshot, pageUrl: async () => "https://example.com/app?tab=1", isJsonMode: () => true });
+      expect(r.success).toBe(true);
+      expect(r.data.pageUrl).toBe("https://example.com/app?tab=1");
+    }
+  });
+
+  it("omits pageUrl when the browser cannot report one (never invented)", async () => {
+    for (const args of [{}, { full: true }]) {
+      const { screenshot } = shooter();
+      const r = await run(args, { screenshot, pageUrl: async () => null, isJsonMode: () => true });
+      expect(r.success).toBe(true);
+      expect(Object.hasOwn(r.data, "pageUrl")).toBe(false);
+    }
+  });
+
+  it("a throwing URL read never fails the capture", async () => {
+    const { screenshot } = shooter();
+    const r = await run({}, { screenshot, pageUrl: async () => { throw new Error("cdp gone"); }, isJsonMode: () => true });
+    expect(r.success).toBe(true);
+    expect(Object.hasOwn(r.data, "pageUrl")).toBe(false);
+  });
+
+  it("an element capture never reads the page URL (its line is unchanged)", async () => {
+    let reads = 0;
+    const { screenshot } = shooter(elementShot({ width: 1846, height: 8931 }));
+    const r = await run({ selector: "#app" }, { screenshot, pageUrl: async () => { reads++; return "https://example.com/"; }, isJsonMode: () => true });
+    expect(r.success).toBe(true);
+    expect(reads).toBe(0);
+    expect(Object.hasOwn(r.data, "pageUrl")).toBe(false);
   });
 
   it("--selector passes the selector through and reports element mode", async () => {

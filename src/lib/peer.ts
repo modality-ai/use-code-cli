@@ -5,6 +5,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { parentPid } from "./process-info";
 import {
   readSessionsLive,
+  readTranscriptModel,
   sessionsDir,
   sessionLabel,
   type SessionInfo,
@@ -23,6 +24,9 @@ export interface LiveSession {
   /** True when the live process is frozen (SIGSTOP); reported as idle. */
   stopped?: boolean;
   procStart?: string;
+  /** What this session's messaging socket advertises it serves (session file). */
+  peerFeatures?: string[];
+  peerProtocol?: number;
 }
 
 /** Who a message is attributed to on the wire. */
@@ -150,73 +154,248 @@ export function interruptFrame(requestId: string = randomUUID(), reason = "user-
   });
 }
 
+/** Spelling that resets a session to its default model (CLI 2.1.332 set_model
+ *  schema: "Omitted, null, or 'default' resets to the session default model."). */
+export const DEFAULT_MODEL_KEYWORD = "default";
+
 /**
- * Stop a live session's active turn over its messaging socket, without a
- * signal. Fire-and-forget: the frame is written and the socket is closed
- * without reading a response; the request id is returned for callers that
- * track it out of band. Throws when the session has no socket or the frame
- * cannot be written.
+ * The control-protocol frame that switches a session's model for its next
+ * turns. `model` omitted, null, empty or "default" resets the session to its
+ * default model — the frame then carries no `model` key, which the CLI's
+ * schema documents as the same request as sending "default".
  */
-export async function interrupt(
+export function modelFrame(requestId: string = randomUUID(), model?: string | null): string {
+  const named = typeof model === "string" ? model.trim() : "";
+  const reset = named === "" || named.toLowerCase() === DEFAULT_MODEL_KEYWORD;
+  return JSON.stringify({
+    type: "control_request",
+    request_id: requestId,
+    request: { subtype: "set_model", ...(reset ? {} : { model: named }) },
+  });
+}
+
+/**
+ * The one reply to a control_request, as CLI 2.1.332 defines it: a
+ * `control_response` envelope wrapping either the success payload (`subtype:
+ * "success"`, optional `response` object) or the error payload (`subtype:
+ * "error"`, human-readable `error`, optional additive `error_code`).
+ */
+interface ControlResponse {
+  subtype: "success" | "error";
+  request_id: string;
+  /** Success payload, shaped per the answered subtype (set_model: { model }). */
+  response?: Record<string, unknown>;
+  /** Human-readable failure description (error answers only). */
+  error?: string;
+  /** Why the request was refused; additive, so an unknown value is kept verbatim. */
+  error_code?: string;
+  /** set_model only: the model the next turn runs as of this answer. */
+  model?: string;
+}
+
+/** A control_response for `requestId`, or undefined when the line is anything else. */
+function matchControlResponse(line: string, requestId: string): ControlResponse | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined; // other traffic on the socket is not an answer
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const frame = parsed as { type?: unknown; response?: unknown };
+  if (frame.type !== "control_response" || typeof frame.response !== "object" || frame.response === null) return undefined;
+  const body = frame.response as Record<string, unknown>;
+  if (body.request_id !== requestId) return undefined; // answers for other requests are ignored
+  const subtype = body.subtype === "error" ? "error" : body.subtype === "success" ? "success" : undefined;
+  // Fail closed: an answer whose subtype we cannot read is not a success.
+  if (subtype === undefined) {
+    return { subtype: "error", request_id: requestId, error: `Unreadable control_response subtype: ${JSON.stringify(body.subtype)}` };
+  }
+  return {
+    subtype,
+    request_id: requestId,
+    response: typeof body.response === "object" && body.response !== null ? (body.response as Record<string, unknown>) : undefined,
+    error: typeof body.error === "string" ? body.error : undefined,
+    error_code: typeof body.error_code === "string" ? body.error_code : undefined,
+    model: typeof body.model === "string" ? body.model : undefined,
+  };
+}
+
+/** Timings of one control exchange; the defaults are interrupt's proven ones. */
+interface ControlTiming {
+  deadlineMs?: number;
+  idleMs?: number;
+  settleMs?: number;
+}
+
+/**
+ * Send one control frame over a session's messaging socket on a single
+ * connection: auth first, let queued bytes drain, then the frame — so the
+ * request is never stalled behind a full receive buffer.
+ *
+ * With `awaitRequestId` the socket is also READ and the first
+ * `control_response` carrying that request_id is returned; anything else on
+ * the wire is ignored, and a close or a deadline without a match rejects
+ * (fail closed). Without it the exchange is fire-and-forget: the frame is
+ * written and the socket closed, exactly as `interrupt()` has always behaved.
+ */
+async function controlExchange(
   s: LiveSession,
-  reason?: string,
-  deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; deadlineMs?: number; idleMs?: number; settleMs?: number },
-): Promise<string> {
-  const kill = deps?.kill ?? ((pid, signal) => process.kill(pid, signal));
-  const deadlineMs = deps?.deadlineMs ?? 900;
-  const idleMs = deps?.idleMs ?? 700;
-  const settleMs = deps?.settleMs ?? 150;
+  frame: string,
+  opts: ControlTiming & {
+    awaitRequestId?: string;
+    kill?: (pid: number, signal: NodeJS.Signals) => void;
+  } = {},
+): Promise<ControlResponse | undefined> {
+  const kill = opts.kill ?? ((pid, signal) => process.kill(pid, signal));
+  const awaitRequestId = opts.awaitRequestId;
+  const deadlineMs = opts.deadlineMs ?? (awaitRequestId === undefined ? 900 : DELIVER_TIMEOUT_MS);
+  const idleMs = opts.idleMs ?? 700;
+  const settleMs = opts.settleMs ?? 150;
   if (s.stopped) {
     try { kill(s.pid, "SIGCONT"); } catch { /* best-effort; don't block delivery */ }
   }
   if (!s.messagingSocketPath) throw new Error(`Session ${s.pid} has no messaging socket.`);
   const token = await peerToken(s.pid);
   if (!token) throw new Error(`No peer token found for pid ${s.pid}.`);
+  const payload = frame + "\n";
 
-  const requestId = randomUUID();
-  const frame = interruptFrame(requestId, reason) + "\n";
-
-  // Use a single connection: send auth first, drain queued bytes, then send the
-  // interrupt frame on the same socket so the control_request is not stalled by
-  // a full receive buffer. An absolute deadline caps the whole exchange — the
-  // idle timeout alone would never fire against a peer that streams non-stop.
-  await new Promise<void>((resolve, reject) => {
+  return await new Promise<ControlResponse | undefined>((resolve, reject) => {
     const c = createConnection({ path: s.messagingSocketPath! });
     let sent = false;
     let settled = false;
-    const settle = () => {
+    let answer: ControlResponse | undefined;
+    let buffered = "";
+    const settle = (err?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
       try { c.destroy(); } catch { /* already gone */ }
-      resolve();
+      if (err) reject(err);
+      else if (awaitRequestId !== undefined && answer === undefined) {
+        reject(new Error(
+          `No control_response for request ${awaitRequestId} from pid ${s.pid} within ${deadlineMs}ms. ` +
+          `This build's messaging socket may not serve control_request frames (peerFeatures: ${(s.peerFeatures ?? []).join(", ") || "none"}).`,
+        ));
+      } else resolve(answer);
     };
-    const deadline = setTimeout(settle, deadlineMs);
+    const deadline = setTimeout(() => settle(), deadlineMs);
+    const writeFrame = () => {
+      if (sent) return;
+      sent = true;
+      try { c.write(payload); } catch { /* socket may already be gone */ }
+    };
     c.setTimeout(idleMs, () => {
-      if (!sent) {
-        sent = true;
-        try { c.write(frame); } catch { /* socket may already be gone */ }
+      const first = !sent;
+      writeFrame();
+      // Fire-and-forget hands the bytes over and leaves; an awaited exchange
+      // keeps the socket open for the answer until the deadline.
+      if (first && awaitRequestId === undefined) setTimeout(() => settle(), settleMs);
+    });
+    c.on("error", (e) => settle(e));
+    c.on("data", (chunk) => {
+      if (awaitRequestId === undefined) return; // discard queued bytes
+      buffered += chunk.toString();
+      for (;;) {
+        const nl = buffered.indexOf("\n");
+        if (nl < 0) break;
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        const match = matchControlResponse(line, awaitRequestId);
+        if (match) {
+          answer = match;
+          settle();
+          return;
+        }
       }
-      setTimeout(settle, settleMs);
-    });
-    c.on("error", (e) => {
-      clearTimeout(deadline);
-      c.destroy();
-      reject(e);
-    });
-    c.on("data", () => {
-      // discard queued bytes
     });
     c.on("connect", () => {
       c.write(JSON.stringify({ type: "auth", token }) + "\n");
     });
-    c.on("close", () => {
-      clearTimeout(deadline);
-      settle();
-    });
+    c.on("close", () => settle());
   });
+}
 
+/**
+ * Stop a live session's active turn over its messaging socket, without a
+ * signal. Fire-and-forget: the frame is written and the socket is closed
+ * without reading a response; the request id is returned for callers that
+ * track it out of band. Throws when the session has no socket or the frame
+ * cannot be written.
+ *
+ * Best-effort in Claude Code 2.1.332: the cross-session messaging socket does
+ * not serve control_request frames (only the SDK stream-json, IDE and Remote
+ * Control transports do), so over that socket this is currently a no-op for
+ * interrupt. It stays because it is correct for transports that do serve the
+ * frame, and callers must keep treating it as best-effort.
+ */
+export async function interrupt(
+  s: LiveSession,
+  reason?: string,
+  deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; deadlineMs?: number; idleMs?: number; settleMs?: number },
+): Promise<string> {
+  const requestId = randomUUID();
+  await controlExchange(s, interruptFrame(requestId, reason), { ...deps });
   return requestId;
+}
+
+/** Feature a build advertises on `peerFeatures` when its messaging socket
+ *  serves control_request frames. CLI 2.1.332 (the build pinned by the model
+ *  command's wording) does not: it advertises only notify_idle /
+ *  reply_across_default_dirs / artifact_yield. A build that does serves them. */
+const CONTROL_REQUEST_FEATURE = "control_request";
+
+/** Whether this session's socket claims to serve control_request frames. */
+export function servesControlRequests(s: LiveSession): boolean {
+  return Array.isArray(s.peerFeatures) && s.peerFeatures.includes(CONTROL_REQUEST_FEATURE);
+}
+
+/**
+ * Switch a live session's model for its next turns. Returns the effective
+ * model when the answer names one (aliases expand to a real id); throws with
+ * the session's own rejection wording and `error_code` when it refuses.
+ *
+ * Pre-flight: a session whose `peerFeatures` do not advertise
+ * CONTROL_REQUEST_FEATURE is refused immediately rather than waited out, since
+ * its socket drops the frame unanswered.
+ */
+export async function setModel(
+  s: LiveSession,
+  model?: string | null,
+  deps: ControlTiming & { kill?: (pid: number, signal: NodeJS.Signals) => void } = {},
+): Promise<{ requestId: string; model?: string; response?: Record<string, unknown> }> {
+  if (Array.isArray(s.peerFeatures) && !servesControlRequests(s)) {
+    throw new Error(
+      `Session ${s.pid} (CLI peerProtocol ${s.peerProtocol ?? "?"}) does not serve control_request frames over its messaging socket ` +
+      `— it advertises peerFeatures: ${s.peerFeatures.join(", ") || "none"}. set_model is served on the SDK stream-json, IDE and ` +
+      `Remote Control transports instead.`,
+    );
+  }
+  const requestId = randomUUID();
+  const answer = await controlExchange(s, modelFrame(requestId, model), { ...deps, awaitRequestId: requestId });
+  if (!answer) throw new Error(`No control_response for set_model request ${requestId}.`);
+  if (answer.subtype === "error") {
+    const code = answer.error_code ? ` (${answer.error_code})` : "";
+    throw new Error(`set_model refused by pid ${s.pid}${code}: ${answer.error ?? "no reason given"}`);
+  }
+  const effective = typeof answer.response?.model === "string" ? (answer.response.model as string) : answer.model;
+  return { requestId, model: effective, response: answer.response };
+}
+
+/**
+ * The model a live session is running.
+ *
+ * The control protocol reports `current_model` only in the initialize
+ * handshake (CLI 2.1.332 builds it in `getInitializeState()`), there is no
+ * `get_model` request subtype, and the session file records no model — so the
+ * only local read is the model id on the newest assistant turn of the
+ * transcript.
+ */
+export async function currentModel(
+  s: LiveSession,
+): Promise<{ model?: string; source: "transcript" }> {
+  const model = await readTranscriptModel({ cwd: s.cwd, sessionId: s.sessionId });
+  return { model, source: "transcript" };
 }
 
 /**

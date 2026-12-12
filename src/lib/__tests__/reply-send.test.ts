@@ -3,7 +3,7 @@ import { sendWithReply } from "../reply-send";
 import type { LiveSession } from "../peer";
 import { useTempHome } from "./session-fixture";
 
-// A delivery marker left by another test would suppress the interrupt under test.
+// State under ~/.use-code-cli (reply ledger) is isolated per test.
 useTempHome("rs-");
 
 const session: LiveSession = {
@@ -27,7 +27,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
       delivered.push({ body, msgId });
       return msgId;
     },
-    interrupt: async () => "interrupted",
     label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
     ...overrides,
   };
@@ -129,38 +128,23 @@ describe("sendWithReply", () => {
     expect(res.message).toBe("socket down");
   });
 
-  it("interrupts a busy session before delivery", async () => {
+  it("never interrupts, even for a busy session", async () => {
     const calls: string[] = [];
     const { deps } = makeDeps({
       interrupt: async () => { calls.push("interrupt"); return "ok"; },
       deliver: async (_s, _b, msgId) => { calls.push("deliver"); return msgId; },
-    });
+    } as Record<string, unknown>);
     const busySession = { ...session, status: "busy" } as LiveSession;
     const res = await sendWithReply({ session: busySession, message: "hi", deps });
     expect(res.success).toBe(true);
-    expect(calls).toEqual(["interrupt", "deliver"]);
+    expect(calls).toEqual(["deliver"]);
   });
 
-  it("does not interrupt an idle session", async () => {
-    const interrupted: number[] = [];
-    const { deps } = makeDeps({
-      interrupt: async () => { interrupted.push(1); return "ok"; },
-    });
+  it("delivers to an idle session without queue notes", async () => {
+    const { deps } = makeDeps();
     const res = await sendWithReply({ session, message: "hi", deps });
     expect(res.success).toBe(true);
-    expect(interrupted).toHaveLength(0);
-  });
-
-  it("still delivers when interrupt throws", async () => {
-    const delivered: number[] = [];
-    const { deps } = makeDeps({
-      interrupt: async () => { throw new Error("boom"); },
-      deliver: async (_s, _b, msgId) => { delivered.push(1); return msgId; },
-    });
-    const busySession = { ...session, status: "busy" } as LiveSession;
-    const res = await sendWithReply({ session: busySession, message: "hi", deps });
-    expect(res.success).toBe(true);
-    expect(delivered).toHaveLength(1);
+    expect(res.message).not.toContain("unconfirmed");
   });
 
   it("cleans self-replies for the sender when a sender is present", async () => {

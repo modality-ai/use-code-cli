@@ -731,8 +731,23 @@ type PickCaptureOutcome = { success: true; data: PickCapture } | { success: fals
  * V1: dump meta + rects, take the screenshot through `see`, then read the
  * scroll again. The dump runs first so the screenshot is the newer of the
  * two; a scroll change between them marks the pick data stale.
+ *
+ * `pin` (tab selector §5.3): when set, the tab list is re-read first and the
+ * pin's title fragment re-verified, then Chrome is switched to that tab. A pin
+ * that no longer matches refuses with `tab-gone`; a bad page id (nested
+ * `Error: No page found` under outer success) refuses with `no-page`. No pin
+ * skips all of this: the focused tab, byte for byte as before.
  */
-export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: SeeRunner): Promise<PickCaptureOutcome> {
+export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: SeeRunner, pin?: TabPin | null): Promise<PickCaptureOutcome> {
+  if (pin) {
+    const tabs = await listTabs(run);
+    if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
+    if (tabPinMismatch(pin, tabs.value)) {
+      return { success: false, error: `Tab ${pin.index} is gone or changed.`, code: "tab-gone" };
+    }
+    const switched = await selectTab(run, pin.index);
+    if (!switched.success) return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
+  }
   const dump = await evalInPage<PageDump>(run, { op: "dump" });
   if (!dump.success) return dump;
   const shot = await see({ full: mode === "full" });
@@ -766,4 +781,119 @@ export async function pickElement(run: CdpRunner, request: PickRequest): Promise
   if (!result.success) return result;
   if ("miss" in result.value) return { success: false, error: PICK_MISS, code: "miss" };
   return { success: true, data: result.value };
+}
+
+// ---- browser tab selector (selector-picker-tab-selector.md) -----------------
+// `use-cdp-cli tab --json` returns ONE string, one line per tab:
+//   "* 2. my/session/…\n  3. Example"
+// `* ` marks Chrome's focused tab; there is no URL, id or favicon per row (D1-D3
+// are upstream asks). A pin is {index, titleFragment} because the index is
+// positional: closing a tab shifts every index below it (D2).
+
+/** One tab from the `tab --json` line list. */
+export interface TabRow {
+  index: number;
+  /** The text after `N. `: a title, or a URL path fragment. */
+  titleFragment: string;
+  /** Chrome's focused tab (`* ` prefix). */
+  focused: boolean;
+}
+
+/** A user's tab choice: re-verified against a fresh list before every capture. */
+export interface TabPin {
+  index: number;
+  titleFragment: string;
+}
+
+/**
+ * Parse the `tab --json` result string. `* ` marks focused; `  ` is a plain row.
+ * A line that is not `[* ]<n>. <text>` is skipped (a malformed line never
+ * yields a half-parsed tab), and duplicate indexes keep the first.
+ */
+export function parseTabList(text: string): TabRow[] {
+  const rows: TabRow[] = [];
+  const seen = new Set<number>();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, "");
+    if (!line) continue;
+    const match = /^(\*)?\s*(\d+)\.\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const index = Number(match[2]);
+    if (!Number.isInteger(index) || seen.has(index)) continue;
+    seen.add(index);
+    rows.push({ index, titleFragment: (match[3] ?? "").trim(), focused: match[1] === "*" });
+  }
+  return rows;
+}
+
+/** The focused tab's index, when the list names one. */
+export function focusedTabIndex(rows: readonly TabRow[]): number | null {
+  return rows.find((r) => r.focused)?.index ?? null;
+}
+
+/**
+ * Why a pin no longer matches a fresh list, or null when it does. A different
+ * title at the same index means the index now holds another page (a closed
+ * tab shifted the list): treated as gone, never captured silently.
+ */
+export function tabPinMismatch(pin: TabPin, rows: readonly TabRow[]): "gone" | "changed" | null {
+  const row = rows.find((r) => r.index === pin.index);
+  if (!row) return "gone";
+  return row.titleFragment === pin.titleFragment ? null : "changed";
+}
+
+/** The nested select_page result's failure text, or null. Outer success must never be trusted (1d). */
+export function tabSwitchError(result: unknown): string | null {
+  if (typeof result === "string") {
+    const text = result.trim();
+    // select-page --page-id 99: outer success:true, nested "Error: No page found".
+    if (/^error:/i.test(text)) return text.replace(/^error:\s*/i, "").trim() || text;
+    return null;
+  }
+  // tab <n> / tab new return a nested object with its own `result` text.
+  if (result && typeof result === "object" && "result" in result) {
+    const inner = (result as { result?: unknown }).result;
+    if (typeof inner === "string") {
+      const text = inner.trim();
+      if (/^error:/i.test(text)) return text.replace(/^error:\s*/i, "").trim() || text;
+    }
+  }
+  return null;
+}
+
+type TabOutcome<T> = { success: true; value: T } | { success: false; error: string; code: CdpErrorCode | "switch-failed" };
+
+/** `use-cdp-cli tab --json` as rows; `tab focused` is the fallback when no line carries `*`. */
+export async function listTabs(run: CdpRunner): Promise<TabOutcome<TabRow[]>> {
+  const list = await cdpResult(run, ["tab"]);
+  if (!list.success) return list;
+  if (typeof list.value !== "string") return unreachable(`${CDP_BIN} tab returned no list`);
+  const rows = parseTabList(list.value);
+  if (rows.length && !rows.some((r) => r.focused)) {
+    const focused = await cdpResult(run, ["tab", "focused"]);
+    const m = focused.success && typeof focused.value === "string" ? /Focused tab (\d+)/.exec(focused.value) : null;
+    if (m) for (const r of rows) r.focused = r.index === Number(m[1]);
+  }
+  return { success: true, value: rows };
+}
+
+/**
+ * Switch Chrome to `index`. select-page reports a bad id as outer success with
+ * a nested `Error: No page found`, so the nested text decides, never the flag.
+ * The switch moves the user's real browser focus (1d): documented in the chip.
+ */
+export async function selectTab(run: CdpRunner, index: number): Promise<TabOutcome<null>> {
+  const result = await cdpResult(run, ["select-page", "--page-id", String(index)]);
+  if (!result.success) return result;
+  const error = tabSwitchError(result.value);
+  if (error) return { success: false, error, code: "switch-failed" };
+  return { success: true, value: null };
+}
+
+/** The focused page's URL via `get url`, or null when unavailable (never fetched per row). */
+export async function focusedTabUrl(run: CdpRunner): Promise<string | null> {
+  const result = await cdpResult(run, ["get", "url", "html"]);
+  if (!result.success) return null;
+  const url = (result.value as { url?: unknown } | null)?.url;
+  return typeof url === "string" ? url : null;
 }

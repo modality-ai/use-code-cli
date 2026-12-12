@@ -111,6 +111,68 @@ describe("sessionCreate", () => {
     expect(verifyId).toBe(sid);
   });
 
+  it("created session carries the spawner's jobId into --json and the message", async () => {
+    const verifiedSession = { pid: 6112, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
+    const res = await sessionCreateCommand.create({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async () => ({ success: true, logPath: "/tmp/log", jobId: "pty-1-6112", pid: 6112 }),
+      waitForSpawnedSession: async () => ({ success: true, session: verifiedSession, logPath: "/tmp/log" }),
+    })({ name: "demo" });
+
+    expect(res.success).toBe(true);
+    expect(res.data.jobId).toBe("pty-1-6112");
+    // The human message keeps the session id and name, and adds the real job id.
+    expect(res.message).toContain("gen-id");
+    expect(res.message).toContain("demo");
+    expect(res.message).toContain("pty job pty-1-6112 (pid 6112)");
+  });
+
+  it("resumed session carries the jobId too", async () => {
+    const sid = "123e4567-e89b-42d3-a456-426614174002";
+    const offline = { pid: 42, sessionId: sid, name: "existing-name", cwd, online: false, status: "offline", updatedAt: 10 } as SessionInfo;
+    const live = { ...offline, pid: 7001, online: true, status: "idle" };
+    const res = await sessionCreateCommand.create({
+      ...depsBase,
+      readSessions: async () => [offline],
+      spawnSession: async () => ({ success: true, logPath: "/tmp/resume.log", jobId: "pty-2-7001", pid: 7001 }),
+      waitForSpawnedSession: async () => ({ success: true, session: live as SessionInfo, logPath: "/tmp/resume.log" }),
+    })({ name: "requested-name", id: sid });
+
+    expect(res.success).toBe(true);
+    expect(res.data.jobId).toBe("pty-2-7001");
+    expect(res.message).toContain(`Resumed session ${sid} (existing-name)`);
+    expect(res.message).toContain("pty job pty-2-7001 (pid 7001)");
+  });
+
+  it("omits jobId entirely when the spawner reported none", async () => {
+    const verifiedSession = { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
+    const res = await sessionCreateCommand.create({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
+      waitForSpawnedSession: async () => ({ success: true, session: verifiedSession, logPath: "/tmp/log" }),
+    })({ name: "demo" });
+
+    expect(res.success).toBe(true);
+    expect(Object.hasOwn(res.data, "jobId")).toBe(false);
+    expect(res.message).not.toContain("pty job");
+    expect(res.message).toContain("Created session gen-id (demo)");
+  });
+
+  it("a failed verification still reports the job it left behind", async () => {
+    const res = await sessionCreateCommand.create({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async () => ({ success: true, logPath: "/tmp/log", jobId: "pty-3-9009", pid: 9009 }),
+      waitForSpawnedSession: async () => ({ success: false, message: "Timed out", logPath: "/tmp/log" }),
+    })({ name: "demo" });
+
+    expect(res.success).toBe(false);
+    expect(res.data.jobId).toBe("pty-3-9009");
+    expect(res.data.logPath).toBe("/tmp/log");
+  });
+
   it("verified live session is not resumed", async () => {
     const createdLive = { pid: 7, sessionId: "new-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
     const spawnInputs: Array<{ id: string; name: string; resume?: boolean }> = [];

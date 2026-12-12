@@ -140,6 +140,42 @@ describe("sessions", () => {
     expect(result.data[0].approvable).toBe(false);
   });
 
+  it("--waiting shows the shared waiting wording in the why column, not Claude Code's raw string", async () => {
+    const sess = { pid: 42011, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "input needed: pick a branch" } as any;
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    try {
+      await sessionsCommand.create({
+        readSessions: async () => [sess],
+        listJobs: async () => [] as any,
+      })({ waiting: true, human: true } as SessionsArgs);
+    } finally {
+      console.log = originalLog;
+    }
+    const table = lines.join("\n");
+    expect(table).toContain("why");
+    expect(table).toContain("Waiting for your input in the terminal · input needed: pick a branch");
+    expect(table).not.toMatch(/\bwhy\b[^\n]*\|\s*input needed\s*\|/);
+  });
+
+  it("--waiting detail marks a stale waiting reason instead of dropping it", async () => {
+    const old = Date.now() - 11 * 60 * 1000;
+    const sess = { pid: 42012, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: old, updatedAt: old, online: true, status: "waiting", waitingFor: "permission prompt" } as any;
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    try {
+      await sessionsCommand.create({
+        readSessions: async () => [sess],
+        listJobs: async () => [] as any,
+      })({ waiting: true, human: true } as SessionsArgs);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(lines.join("\n")).toContain("waiting: Waiting for approval in the terminal · permission prompt (maybe stale)");
+  });
+
   it("shows the jobId and approvable column in --waiting human output", async () => {
     const sess = { pid: 42007, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const lines: string[] = [];

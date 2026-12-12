@@ -17,6 +17,13 @@ import {
   pickElement,
   pickerPage,
   rankElements,
+  parseTabList,
+  focusedTabIndex,
+  tabPinMismatch,
+  tabSwitchError,
+  listTabs,
+  selectTab,
+  focusedTabUrl,
   type CdpRunner,
   type PickNode,
   type SeeRunner,
@@ -744,5 +751,141 @@ describe("pickCapture / pickElement", () => {
     });
     const hit = { i: 3, selector: "#a", kind: "id", matchCount: 1, tag: "a", rect: { x: 0, y: 0, w: 1, h: 1 }, verified: true, adjusted: false };
     expect(await pickElement(runner(evalOut(hit)), { i: 3, x: 0, y: 0 })).toEqual({ success: true, data: hit } as never);
+  });
+});
+
+describe("browser tab selector (parseTabList / pin / selectTab)", () => {
+  // The real `use-cdp-cli tab --json` result: ONE string, one line per tab.
+  const twoTabs = "* 2. my/session/6e43e7c5-4870-40f5-8297-5764884ab255\n  3. Example";
+  const meta = { dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0]];
+  const shot: SeeRunner = async () => ({ success: true, data: { path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "page" } });
+
+  it("parses the real tab --json string: multi-line, focused marker, index and fragment", () => {
+    expect(parseTabList(twoTabs)).toEqual([
+      { index: 2, titleFragment: "my/session/6e43e7c5-4870-40f5-8297-5764884ab255", focused: true },
+      { index: 3, titleFragment: "Example", focused: false },
+    ]);
+    expect(focusedTabIndex(parseTabList(twoTabs))).toBe(2);
+  });
+
+  it("skips a malformed line and a duplicate index, never half-parsing", () => {
+    const rows = parseTabList("  2. A\nnot a tab line\n  2. dup\n  x. bad\n  4. B\n");
+    expect(rows).toEqual([
+      { index: 2, titleFragment: "A", focused: false },
+      { index: 4, titleFragment: "B", focused: false },
+    ]);
+  });
+
+  it("an empty list parses to []", () => {
+    expect(parseTabList("")).toEqual([]);
+  });
+
+  it("a pin re-verifies by index AND title fragment: matching, shifted, changed, closed", () => {
+    const rows = parseTabList("  2. A\n  3. B");
+    expect(tabPinMismatch({ index: 3, titleFragment: "B" }, rows)).toBeNull();
+    // Tab 2 closed: the list is now 2: B, so index 3 is gone.
+    expect(tabPinMismatch({ index: 3, titleFragment: "B" }, parseTabList("  2. B"))).toBe("gone");
+    // Same index, another page: the fragment differs.
+    expect(tabPinMismatch({ index: 3, titleFragment: "B" }, parseTabList("  2. A\n  3. C"))).toBe("changed");
+  });
+
+  it("the nested error decides, never the outer success: No page found", () => {
+    const nested = { success: true, operation: "execute", tool: "select_page", params: { pageId: 99 }, result: "Error: No page found" };
+    expect(tabSwitchError(nested)).toBe("No page found");
+    expect(tabSwitchError("Error: No page found")).toBe("No page found");
+    // A successful selection block is a Markdown list, not an error.
+    expect(tabSwitchError({ result: "## Pages\n2: A (http://a/) [selected]" })).toBeNull();
+    expect(tabSwitchError("## Pages\n2: A [selected]")).toBeNull();
+  });
+
+  it("listTabs parses the list and falls back to tab focused when no line marks one", async () => {
+    const r = runner(JSON.stringify({ success: true, result: twoTabs }));
+    expect(await listTabs(r)).toEqual({ success: true, value: parseTabList(twoTabs) });
+    expect(r.calls[0]).toEqual(["tab"]);
+    // No `*` line: one extra call names the focused tab.
+    const r2 = runner(JSON.stringify({ success: true, result: "  2. A\n  3. B" }), JSON.stringify({ success: true, result: "Focused tab 3: B" }));
+    const out = await listTabs(r2);
+    expect(out.success && out.value.find((t) => t.focused)?.index).toBe(3);
+    expect(r2.calls).toEqual([["tab"], ["tab", "focused"]]);
+  });
+
+  it("listTabs passes an unreachable browser through verbatim", async () => {
+    expect(await listTabs(runner(JSON.stringify({ success: false, error: "No browser connected" })))).toEqual({
+      success: false,
+      error: "No browser connected",
+      code: "unreachable",
+    });
+  });
+
+  it("selectTab treats a nested Error as a failure even though the outer success is true", async () => {
+    const r = runner(JSON.stringify({ success: true, result: { success: true, result: "Error: No page found" } }));
+    expect(await selectTab(r, 99)).toEqual({ success: false, error: "No page found", code: "switch-failed" });
+    expect(r.calls[0]).toEqual(["select-page", "--page-id", "99"]);
+    // A real switch succeeds.
+    expect(await selectTab(runner(JSON.stringify({ success: true, result: { result: "## Pages\n2: A [selected]" } })), 2)).toEqual({ success: true, value: null });
+  });
+
+  it("pickCapture with a pin re-verifies, switches, then captures", async () => {
+    const order: string[] = [];
+    const outs = [
+      JSON.stringify({ success: true, result: "* 2. A\n  3. B" }), // tab (focused marked: no extra call)
+      JSON.stringify({ success: true, result: { result: "## Pages\n3: B [selected]" } }), // select-page
+      evalOut({ ...meta, nodes }), // dump
+      evalOut({ x: 0, y: 0 }), // scroll
+    ];
+    const r = (async (args: string[]) => {
+      order.push(args[0]!);
+      return { stdout: outs.shift() ?? "", stderr: "" };
+    }) as CdpRunner;
+    const out = await pickCapture("page", r, shot, { index: 3, titleFragment: "B" });
+    expect(out.success).toBe(true);
+    expect(order).toEqual(["tab", "select-page", "eval", "eval"]);
+  });
+
+  it("pickCapture refuses a pin that no longer matches (tab-gone), before any capture", async () => {
+    const calls: string[][] = [];
+    const r = (async (args: string[]) => {
+      calls.push(args);
+      return { stdout: JSON.stringify({ success: true, result: "* 2. B" }), stderr: "" };
+    }) as CdpRunner;
+    expect(await pickCapture("page", r, shot, { index: 3, titleFragment: "B" })).toEqual({
+      success: false,
+      error: "Tab 3 is gone or changed.",
+      code: "tab-gone",
+    });
+    expect(calls.map((c) => c[0])).toEqual(["tab"]);
+  });
+
+  it("pickCapture refuses a bad page id as no-page (nested Error under outer success)", async () => {
+    const outs = [JSON.stringify({ success: true, result: "* 3. B" }), JSON.stringify({ success: true, result: { result: "Error: No page found" } })];
+    const r = (async () => ({ stdout: outs.shift() ?? "", stderr: "" })) as CdpRunner;
+    expect(await pickCapture("page", r, shot, { index: 3, titleFragment: "B" })).toEqual({ success: false, error: "No page found", code: "no-page" });
+  });
+
+  it("pickCapture with NO pin is unchanged: no tab calls at all", async () => {
+    const calls: string[][] = [];
+    const r = (async (args: string[]) => {
+      calls.push(args);
+      return { stdout: args[0] === "eval" ? evalOut({ ...meta, nodes }) : evalOut({ x: 0, y: 0 }), stderr: "" };
+    }) as CdpRunner;
+    const out = await pickCapture("page", r, shot);
+    expect(out.success).toBe(true);
+    expect(calls.every((c) => c[0] === "eval")).toBe(true);
+  });
+});
+
+describe("focusedTabUrl", () => {
+  it("reads get url html and returns the focused page URL", async () => {
+    const r = runner(JSON.stringify({ success: true, result: { url: "https://muse.ai/" } }));
+    expect(await focusedTabUrl(r)).toBe("https://muse.ai/");
+    expect(r.calls[0]).toEqual(["get", "url", "html"]);
+  });
+
+  it("is null when the browser is unreachable, answers an error, or has no url", async () => {
+    expect(await focusedTabUrl(runner(JSON.stringify({ success: false, error: "No browser connected" })))).toBeNull();
+    expect(await focusedTabUrl(runner(JSON.stringify({ success: true, result: {} })))).toBeNull();
+    expect(await focusedTabUrl(runner(JSON.stringify({ success: true, result: { url: 42 } })))).toBeNull();
+    expect(await focusedTabUrl(runner("not json"))).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { ambiguousSessionMessage } from "../../lib/session-candidates";
@@ -471,7 +472,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const monitors = s.online ? await readMonitors(s) : [];
   const name = label(s);
 
-  const state = s.online ? `${s.status ?? "unknown"}${s.status === "waiting" && s.waitingFor ? " — " + s.waitingFor : ""} · active` : "offline";
+  // Same wording as the web UI: one classifier for every surface.
+  const waiting = s.status === "waiting" ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now() }) : null;
+  const state = s.online ? `${s.status ?? "unknown"}${waiting ? " — " + waitingSummary(waiting) : ""} · active` : "offline";
   const lines = [
     name,
     row("state", state),
@@ -503,6 +506,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       online: s.online,
       status: s.status ?? null,
       waitingFor: s.waitingFor ?? null,
+      waitingLabel: waiting?.label ?? null,
+      waitingKind: waiting?.kind ?? null,
+      waitingStale: waiting?.stale ?? false,
       stopped: s.stopped ?? false,
       pid: s.pid,
       sessionId: s.sessionId,

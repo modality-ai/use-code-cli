@@ -13,7 +13,7 @@ afterAll(() => {
   else process.env.HOME = originalHome;
   rmSync(testHome, { recursive: true, force: true });
 });
-import { applySessionNames, splitFilterTerms, matchesSessionFilter, describeSessionFilter, sessionLabel, findSessions, findSessionsFuzzy, encodeProjectDir, parseTranscriptSessionName, trimValue, compressTranscript, isStopped, duplicateSession, readSessionNames, resolveOfflineSession, findOfflineTranscriptPath, projectsDir, sessionsDir } from "../sessions";
+import { applySessionNames, splitFilterTerms, matchesSessionFilter, describeSessionFilter, sessionLabel, findSessions, findSessionsFuzzy, encodeProjectDir, parseTranscriptSessionName, trimValue, compressTranscript, isStopped, duplicateSession, readSessionNames, resolveOfflineSession, findOfflineTranscriptPath, readTranscriptModel, projectsDir, sessionsDir } from "../sessions";
 import { liveSessionStatus, liveSessionWaitingFor } from "../status";
 
 describe("applySessionNames", () => {
@@ -688,6 +688,78 @@ describe("readSessions offline-scan cache", () => {
     } finally {
       clearOfflineSessionsCache();
       await rm(pidFile, { force: true });
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("readTranscriptModel", () => {
+  it("returns the newest model id in the transcript, unescaped and trimmed", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const cwd = "/repo/model-demo";
+    const projectDir = join(projectsDir(), encodeProjectDir(cwd));
+    await mkdir(projectDir, { recursive: true });
+    const lines = [
+      JSON.stringify({ type: "api-request", params: { model: "claude-opus-5-5" } }),
+      JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5" } }),
+      JSON.stringify({ type: "api-request", params: { model: "  claude-haiku-5-5 " } }),
+    ];
+    await writeFile(join(projectDir, "model-demo.jsonl"), lines.join("\n") + "\n", "utf8");
+    try {
+      expect(await readTranscriptModel({ cwd, sessionId: "model-demo" })).toBe("claude-haiku-5-5");
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips <synthetic> entries, which local commands write after the real turn", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const cwd = "/repo/model-synthetic";
+    const projectDir = join(projectsDir(), encodeProjectDir(cwd));
+    await mkdir(projectDir, { recursive: true });
+    const lines = [
+      JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5" } }),
+      JSON.stringify({ type: "assistant", message: { model: "<synthetic>" } }),
+    ];
+    await writeFile(join(projectDir, "synthetic.jsonl"), lines.join("\n") + "\n", "utf8");
+    try {
+      expect(await readTranscriptModel({ cwd, sessionId: "synthetic" })).toBe("claude-opus-5-5");
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("finds the newest model even when it sits beyond the first tail chunk", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const cwd = "/repo/model-far";
+    const projectDir = join(projectsDir(), encodeProjectDir(cwd));
+    await mkdir(projectDir, { recursive: true });
+    // One line longer than the scan chunk, so the model id is only reachable
+    // from an earlier chunk: a single-chunk read would cut it at the boundary.
+    const filler = "x".repeat(1024 * 1024 + 64);
+    const lines = [
+      JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5" } }),
+      JSON.stringify({ type: "assistant", message: { model: "claude-haiku-5-5", note: filler } }),
+    ];
+    await writeFile(join(projectDir, "far.jsonl"), lines.join("\n") + "\n", "utf8");
+    try {
+      expect(await readTranscriptModel({ cwd, sessionId: "far" })).toBe("claude-haiku-5-5");
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("is undefined for a missing transcript or one with no model", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    expect(await readTranscriptModel({ cwd: "/repo/no-such-project", sessionId: "nope" })).toBeUndefined();
+
+    const cwd = "/repo/model-empty";
+    const projectDir = join(projectsDir(), encodeProjectDir(cwd));
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, "empty.jsonl"), JSON.stringify({ type: "user", message: { role: "user" } }) + "\n", "utf8");
+    try {
+      expect(await readTranscriptModel({ cwd, sessionId: "empty" })).toBeUndefined();
+    } finally {
       await rm(projectDir, { recursive: true, force: true });
     }
   });

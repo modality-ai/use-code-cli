@@ -4,7 +4,7 @@ import { formatTime, oneLine } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { listJobs } from "../../lib/pty";
 import { isPtyLaunched } from "../../lib/pty-launch";
-import { isPermissionPromptWaiting } from "../../lib/permission-prompt";
+import { classifyWaiting, waitingFull, type WaitingKind } from "../../lib/waiting-text";
 import {
   describeSessionFilter,
   matchesSessionFilter,
@@ -91,10 +91,17 @@ interface Row {
   sessionId: string;
   version: string;
   updatedAt: string;
+  /** When status/waitingFor last changed, ISO; the freshness of waitingFor. */
+  statusUpdatedAt?: string | null;
   branch?: string | null;
   hero?: string | null;
   lastPrompt?: string | null;
   waitingFor?: string | null;
+  /** Shared wording for waitingFor; null when the session is not waiting. */
+  waitingLabel?: string | null;
+  waitingKind?: WaitingKind | null;
+  /** The reason is older than the freshness threshold, so it may have moved on. */
+  waitingStale?: boolean;
   matches?: number;
   line?: number;
   snippet?: string;
@@ -128,6 +135,7 @@ function baseRow(s: SessionInfo, meta: TranscriptMeta = {}): Row {
     sessionId: s.sessionId,
     version: s.version ?? "",
     updatedAt: s.updatedAt ? new Date(s.updatedAt).toISOString() : "",
+    statusUpdatedAt: s.statusUpdatedAt ? new Date(s.statusUpdatedAt).toISOString() : null,
     hero: meta.hero ?? null,
   };
 }
@@ -241,12 +249,18 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
       launchedByBySessionId.set(s.sessionId, await launchedByFor(s));
     }),
   );
+  const now = Date.now();
   rows = rows.map((r) => {
     const jobId = approvableJobByPid.get(r.pid) ?? null;
+    const waiting = classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now });
     return {
       ...r,
       jobId,
-      approvable: jobId !== null && isPermissionPromptWaiting(r),
+      // Fail closed: a live PTY job AND a reason that reads as a permission prompt.
+      approvable: jobId !== null && waiting.approvable,
+      waitingLabel: r.status === "waiting" ? waiting.label : null,
+      waitingKind: r.status === "waiting" ? waiting.kind : null,
+      waitingStale: r.status === "waiting" ? waiting.stale : false,
       launchedBy: launchedByBySessionId.get(r.sessionId) ?? null,
     };
   });
@@ -254,7 +268,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   if (rows.length > 0 && wantsHumanOutput(args)) {
     let headers: string[];
     if (args.waiting) {
-      headers = ["state", "name", "hero", "status", "pid", "jobId", "approvable"];
+      headers = ["state", "name", "hero", "status", "why", "pid", "jobId", "approvable"];
     } else if (args.search !== undefined) {
       headers = ["state", "name", "hero", "status", "pid", "matches", "line"];
     } else {
@@ -264,7 +278,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
       const hero = r.hero ?? "-";
       const pid = String(r.pid);
       if (args.waiting) {
-        return [r.state, r.name || r.sessionId, hero, r.status, pid, r.jobId ?? "-", r.approvable ? "yes" : "no"];
+        return [r.state, r.name || r.sessionId, hero, r.status, r.waitingLabel ?? "-", pid, r.jobId ?? "-", r.approvable ? "yes" : "no"];
       }
       if (args.search !== undefined) {
         return [r.state, r.name || r.sessionId, hero, r.status, pid, String(r.matches ?? 0), String(r.line ?? 0)];
@@ -290,8 +304,8 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
         if (r.lastPrompt) {
           largeLines.push(`  last: "${oneLine(r.lastPrompt, 1000)}"`);
         }
-        if (r.status === "waiting" && r.waitingFor) {
-          largeLines.push(`  waiting: "${oneLine(r.waitingFor, 1000)}"`);
+        if (r.status === "waiting") {
+          largeLines.push(`  waiting: ${oneLine(waitingFull(classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now })), 1000)}`);
         }
         if (args.waiting) {
           if (r.approvable) {

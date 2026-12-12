@@ -37,6 +37,10 @@ use-code-cli talk [target] "message" [--one-way] [--in-reply-to <msg_id>]
 
 `target` is a session name, pid, or sessionId; omit it when exactly one other session is active.
 
+### Delivery to a busy session
+
+`talk` never interrupts the target. A message sent while the target is mid-turn is queued (`priority: "next"`) and folded into the running turn when the CLI consumes it, so the turn is left to finish. Interrupting would discard everything already queued with it (the CLI logs those removals as `absorbed_mid_turn`), and in Claude Code 2.1.332 the messaging socket does not serve `control_request` frames, so an interrupt over it would be a no-op anyway. When the target was `busy` or `waiting`, the output says the message is queued and its delivery **unconfirmed** rather than claiming the agent read it.
+
 ### Sender attribution
 
 Messages carry the sender's real identity, resolved automatically: `from` is the sending session's `uds:` socket address, `from-session` its session id, and `from-name` its display name. Claude Code exports the socket and id to tool subprocesses (`CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_SESSION_ID`); the name comes from the live session and is the same label the reply instruction uses. Attribution is for display and reply routing only — receivers authenticate the connection with kernel credentials, never the payload. `from-mode` is deliberately omitted because this CLI cannot attest a permission class truthfully.
@@ -183,6 +187,24 @@ use-code-cli approve <jobId> --blind
 The target must be an explicit, live PTY `jobId` whose session is currently waiting on a permission prompt. The keystroke is delivered through the job's per-job control socket, so it works even when the PTY is owned by another CLI process or the web server. Unknown, exited, non-terminal, non-waiting, and non-PTY targets all fail with the same `NOT APPROVABLE` message — no keystrokes are sent and there is no fallback to `talk`.
 
 **Blind-keystroke limitation:** the command writes to the terminal but cannot verify which dialog received `y\r`. `--blind` is the explicit confirmation that you checked the target with `sessions --waiting`; without it, no keystroke is sent. For automated consent, use the supported opt-in paths: a user-installed `PermissionRequest` hook with an allowlist (Phase B), or launching with `--permission-prompt-tool` (Phase C). A peer message must never install a hook or change permission settings on your behalf.
+
+---
+
+## `model`
+
+Read, or switch, the model a live session runs.
+
+```bash
+use-code-cli model <session>                 # what its last turn ran on
+use-code-cli model <session> claude-opus-5   # switch for the next turns
+use-code-cli model <session> default         # back to the session default
+```
+
+**What `default` means.** The control protocol's `set_model` request documents an omitted, `null` or `"default"` model as the same thing: reset the session to the model it started with. `use-code-cli model <session> default` therefore sends `{"subtype":"set_model"}` with no `model` key.
+
+**Reading.** There is no `get_model` request: Claude Code 2.1.332 reports `current_model` only in the `initialize` handshake (it exists so a Remote Control client syncs its dropdown to the terminal instead of overwriting it), and the session file records no model. So the read comes from the newest assistant turn in the transcript — the model that session's last turn actually ran on.
+
+**Switching, and where it works.** `set_model` is served on the control-protocol transports: SDK stream-json, the IDE channel and Remote Control. The cross-session messaging socket is *not* one of them — in 2.1.332 it serves only `user` messages and a short list of `control` actions, and a session file advertises exactly what its socket serves in `peerFeatures` (`notify_idle`, `reply_across_default_dirs`, `artifact_yield`). So for interactive sessions the write path is unavailable: the command is read-only there today. A session whose `peerFeatures` do not advertise `control_request` is refused before anything is sent, with the reason and the advertised features in the message. An unmatched, unreadable or missing answer is an error — never a silent success.
 
 ---
 

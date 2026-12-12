@@ -64,6 +64,19 @@ export interface SessionCreateData {
   online?: boolean;
   status?: string;
   logPath?: string;
+  /** PTY job id exactly as the spawner returned it (`use-code-cli ps` lists it). */
+  jobId?: string;
+}
+
+/**
+ * The `- pty job <id> (pid <pid>)` suffix for a human message. Empty when the
+ * spawner reported no job id: it is per-process state, so it is never derived
+ * from a pid and a guessed sequence.
+ */
+function jobSegment(spawnRes: { jobId?: string; pid?: number }): string {
+  if (!spawnRes.jobId) return "";
+  const pid = spawnRes.pid !== undefined ? ` (pid ${spawnRes.pid})` : "";
+  return ` - pty job ${spawnRes.jobId}${pid}`;
 }
 
 export interface SessionCreateResult {
@@ -139,7 +152,7 @@ async function sessionCreate(
           return {
             success: false,
             message: spawnRes?.message ?? "Failed to resume session",
-            data: { statusCode: 500, logPath: spawnRes?.logPath },
+            data: { statusCode: 500, logPath: spawnRes?.logPath, ...(spawnRes?.jobId ? { jobId: spawnRes.jobId } : {}) },
           };
         }
 
@@ -158,7 +171,7 @@ async function sessionCreate(
           return {
             success: false,
             message: verified?.message ?? "Failed to verify resumed session",
-            data: { statusCode: 500, logPath: verified?.logPath ?? resumeLogPath },
+            data: { statusCode: 500, logPath: verified?.logPath ?? resumeLogPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
           };
         }
 
@@ -167,14 +180,14 @@ async function sessionCreate(
           return {
             success: false,
             message: `Resumed session ${resumedSession?.sessionId ?? sessionId} did not become live`,
-            data: { statusCode: 500, logPath: verified.logPath ?? resumeLogPath },
+            data: { statusCode: 500, logPath: verified.logPath ?? resumeLogPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
           };
         }
 
         const resolvedName = resumedSession.name ?? resumeName;
         return {
           success: true,
-          message: `Resumed session ${resumedSession.sessionId ?? sessionId} (${resolvedName})`,
+          message: `Resumed session ${resumedSession.sessionId ?? sessionId} (${resolvedName})${jobSegment(spawnRes)}`,
           data: {
             created: false,
             resumed: true,
@@ -185,6 +198,7 @@ async function sessionCreate(
             online: resumedSession.online,
             status: resumedSession.status,
             logPath: verified.logPath ?? resumeLogPath,
+            ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}),
           },
         };
       };
@@ -238,7 +252,7 @@ async function sessionCreate(
         return {
           success: false,
           message: spawnRes?.message ?? "Failed to spawn session",
-          data: { statusCode: 500, logPath: spawnRes?.logPath },
+          data: { statusCode: 500, logPath: spawnRes?.logPath, ...(spawnRes?.jobId ? { jobId: spawnRes.jobId } : {}) },
         };
       }
 
@@ -257,7 +271,7 @@ async function sessionCreate(
         return {
           success: false,
           message: verified?.message ?? "Failed to verify spawned session",
-          data: { statusCode: 500, logPath: verified?.logPath ?? logPath },
+          data: { statusCode: 500, logPath: verified?.logPath ?? logPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
         };
       }
 
@@ -266,21 +280,21 @@ async function sessionCreate(
         return {
           success: false,
           message: verified.message ?? "Failed to verify spawned session",
-          data: { statusCode: 500, logPath: verified.logPath ?? logPath },
+          data: { statusCode: 500, logPath: verified.logPath ?? logPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
         };
       }
       if (createdSession.online !== true) {
         return {
           success: false,
           message: `Created session ${createdSession.sessionId} did not become live`,
-          data: { statusCode: 500, logPath: verified.logPath ?? logPath },
+          data: { statusCode: 500, logPath: verified.logPath ?? logPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
         };
       }
 
       const createdName = createdSession.name ?? name;
       return {
         success: true,
-        message: `Created session ${createdSession.sessionId} (${createdName})`,
+        message: `Created session ${createdSession.sessionId} (${createdName})${jobSegment(spawnRes)}`,
         data: {
           created: true,
           resumed: false,
@@ -291,6 +305,7 @@ async function sessionCreate(
           online: createdSession.online,
           status: createdSession.status,
           logPath: verified.logPath ?? logPath,
+          ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}),
         },
       };
     });

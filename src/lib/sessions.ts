@@ -49,6 +49,12 @@ export interface SessionFile {
   messagingSocketPath?: string;
   /** Process start stamp; tells a reused pid apart. */
   procStart?: string;
+  /** What the session's messaging socket advertises it serves. */
+  peerFeatures?: string[];
+  /** Messaging-protocol version the session speaks. */
+  peerProtocol?: number;
+  /** When `status`/`waitingFor` last changed (epoch ms). */
+  statusUpdatedAt?: number;
 }
 
 export interface SessionInfo extends SessionFile {
@@ -897,6 +903,50 @@ export async function readTranscriptMeta(s: { cwd: string; sessionId: string }):
     branch: branch ? unescapeJsonString(branch) : undefined,
     lastPrompt,
   };
+}
+
+/**
+ * The model id on the newest assistant entry of a session's transcript.
+ *
+ * The control protocol reports `current_model` only in the initialize
+ * handshake (CLI 2.1.332 `getInitializeState()`), and the session file records
+ * no model, so the transcript is the only local record of what the session's
+ * last turn actually ran on.
+ */
+const ASSISTANT_MODEL_PATTERN = /"model"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+/** Placeholder the CLI writes on its own locally-generated assistant entries; never a real model. */
+const SYNTHETIC_MODEL = "<synthetic>";
+/** The newest real model, or undefined when this chunk holds none. */
+function lastRealModel(chunk: string): string | undefined {
+  // A local command's reply carries "<synthetic>" as its model, and it lands
+  // after the real turn, so skip placeholders and take the newest real one.
+  return [...chunk.matchAll(ASSISTANT_MODEL_PATTERN)]
+    .map((m) => unescapeJsonString(m[1] ?? "").trim())
+    .filter((model) => model !== "" && model !== SYNTHETIC_MODEL)
+    .at(-1);
+}
+
+export async function readTranscriptModel(s: { cwd: string; sessionId: string }): Promise<string | undefined> {
+  const path = await transcriptPath(s);
+  if (!path) return undefined;
+  let size: number;
+  try {
+    size = (await stat(path)).size;
+  } catch {
+    return undefined;
+  }
+  // Only the tail matters: the newest turn names the model in force now. Walk
+  // backwards a chunk at a time, as findHero does, so a match cut by the chunk
+  // boundary is retried in the next chunk rather than returned half-read.
+  let end = size;
+  while (end > 0) {
+    const start = Math.max(0, end - SCAN_BYTES);
+    const chunk = await readChunk(path, start, end - start);
+    const model = lastRealModel(chunk);
+    if (model) return model;
+    end = start;
+  }
+  return undefined;
 }
 
 /** A prompt a session received, as its transcript records it. */

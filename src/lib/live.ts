@@ -23,6 +23,8 @@ export interface LiveSession {
   branch?: string;
   /** Last activity, ISO timestamp (present in `sessions --json`). */
   updatedAt?: string;
+  /** When status/waitingFor last changed, ISO: how fresh the waiting reason is. */
+  statusUpdatedAt?: string | null;
   /** "pty" when the session's process tree was launched from a terminal. */
   launchedBy?: "pty" | null;
 }

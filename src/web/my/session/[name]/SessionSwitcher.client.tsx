@@ -143,6 +143,19 @@ export function SessionCard({
     <div className="relative h-full" data-card-wrap="">
       <a
         href={sessionHref(s)}
+        // The link covers the whole card and anchors are natively draggable, so
+        // without this a drag over the card text starts a link drag instead of
+        // selecting it. The click handler still suppresses navigation when a
+        // selection exists; a plain click navigates.
+        draggable={false}
+        onClick={(e) => {
+          // A plain click navigates, and any left press over an anchor does. But
+          // a click that ends a text selection (mouseup after dragging over the
+          // card text) must not navigate: it would throw the selection away.
+          // Modified clicks stay normal links (open in a tab).
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          if (window.getSelection()?.toString()) e.preventDefault();
+        }}
         aria-current={current ? "page" : undefined}
         aria-label={sessionLabel(s, current, now)}
         data-session-card={cardKey}

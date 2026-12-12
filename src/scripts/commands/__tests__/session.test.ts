@@ -98,7 +98,7 @@ describe("session command", () => {
     const res = await h.run("session", "alpha");
 
     expect(res.code).toBe(0);
-    expect(res.out).toContain("waiting — permission prompt · active");
+    expect(res.out).toContain("waiting — Waiting for approval in the terminal · active");
   });
 
   it("includes waitingFor in --json data", async () => {
@@ -111,6 +111,21 @@ describe("session command", () => {
     const data = JSON.parse(res.out);
     expect(data.success).toBe(true);
     expect(data.data.waitingFor).toBe("permission prompt");
+  });
+
+  it("--json carries the classified waiting wording and stale flag, not just the raw reason", async () => {
+    const h = setup();
+    h.addSession("alpha", "waiting", "permission prompt", Date.now() - 11 * 60 * 1000);
+
+    const res = await h.run("session", "alpha", "--json");
+
+    expect(res.code).toBe(0);
+    const data = JSON.parse(res.out);
+    expect([data.data.waitingLabel, data.data.waitingKind, data.data.waitingStale]).toEqual([
+      "Waiting for approval in the terminal",
+      "permission",
+      true,
+    ]);
   });
 
   it("omits the waiting reason when the status is not waiting", async () => {
