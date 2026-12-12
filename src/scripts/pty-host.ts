@@ -68,7 +68,12 @@ for (const chunk of queued) {
   try { appendFileSync(logPath, chunk); } catch { /* ignore */ }
 }
 headerDone = true;
+// The result file is the durable startup record; the newline on stderr is the
+// readiness signal the spawning CLI waits for (it watches the pipe instead of
+// polling the file, so startup costs no sleep quantum). Written after the
+// result file so a reader that sees the line can always read the result.
 writeFileSync(resultPath, JSON.stringify({ jobId, pid: proc.pid }));
+try { process.stderr.write("ready\n"); } catch { /* parent gone */ }
 
 // Holding this promise keeps the host (and its control socket) alive until the
 // detached PTY exits. The parent CLI has already unref'd the host process.

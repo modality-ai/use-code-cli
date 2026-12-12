@@ -167,8 +167,9 @@ describe("session switcher — SessionView integration", () => {
       // The user unchecked it...
       const { container } = await mountWith(PROJECT);
       const box = container.querySelector("#autoscroll") as HTMLInputElement;
-      box.click();
-      await act(() => {}, 10);
+      // The click updates state: fire it inside act or the update lands
+      // outside and React warns "not wrapped in act".
+      await act(() => box.click(), 10);
       expect(box.checked).toBe(false);
       // ...then switched session: the preference survives the remount, so the
       // new transcript is NOT pulled to the bottom.

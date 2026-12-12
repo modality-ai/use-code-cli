@@ -78,6 +78,8 @@ function ptyHostEntry(): string {
 }
 
 async function waitForDetachedHost(resultPath: string): Promise<{ jobId: string; pid: number } | null> {
+  // Fallback only: the normal path is the stderr "ready" line read by the
+  // caller. This covers a host that died before writing it.
   for (let i = 0; i < 100; i++) {
     try {
       const started = JSON.parse(readFileSync(resultPath, "utf8"));
@@ -85,6 +87,14 @@ async function waitForDetachedHost(resultPath: string): Promise<{ jobId: string;
     } catch { /* not ready yet */ }
     await Bun.sleep(20);
   }
+  return null;
+}
+
+function readDetachedResult(resultPath: string): { jobId: string; pid: number } | null {
+  try {
+    const started = JSON.parse(readFileSync(resultPath, "utf8"));
+    if (typeof started?.jobId === "string" && typeof started?.pid === "number") return started;
+  } catch { /* not written */ }
   return null;
 }
 
@@ -112,6 +122,7 @@ async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: str
     },
   );
   let stderr = "";
+  let ready = false;
   const reader = proc.stderr.getReader();
   const capture = (async () => {
     const decoder = new TextDecoder();
@@ -120,13 +131,18 @@ async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: str
         const { done, value } = await reader.read();
         if (done) break;
         stderr += decoder.decode(value);
+        // The host announces startup on stderr once its result file is
+        // written; waiting on the pipe costs no poll quantum.
+        if (stderr.includes("ready\n")) { ready = true; break; }
       }
     } catch { /* host exited */ }
   })();
   try { proc.unref(); } catch { /* ignore */ }
-  const started = await waitForDetachedHost(input.resultPath);
-  try { await reader.cancel(); } catch { /* already closed */ }
+  // Race the readiness line against the host exiting: a host that dies early
+  // closes the pipe, which ends capture instead of waiting out a timeout.
   await capture;
+  const started = ready ? readDetachedResult(input.resultPath) : await waitForDetachedHost(input.resultPath);
+  try { await reader.cancel(); } catch { /* already closed */ }
   if (!started) {
     const detail = stderr.trim();
     throw new Error(`detached PTY host did not start${detail ? `: ${detail}` : ""}`);

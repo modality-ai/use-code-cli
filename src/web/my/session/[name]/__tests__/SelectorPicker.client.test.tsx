@@ -367,12 +367,13 @@ describe("preview scroll + zoom (long pages, OQ-11 interim)", () => {
   it("Alt+wheel stays ancestry refine and wins over ctrl (checked first); plain wheel is not prevented", async () => {
     const p = await open();
     await p.hoverAt(1100, 1860);
-    const both = wheel(p.region(), { deltaY: -100, altKey: true, ctrlKey: true });
-    await act();
+    let both!: WheelEvent;
+    await act(() => { both = wheel(p.region(), { deltaY: -100, altKey: true, ctrlKey: true }); });
     expect(both.defaultPrevented).toBe(true);
     expect(p.$("[data-zoom]")!.textContent).toBe("100%");
     expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("228px");
-    const plain = wheel(p.region(), { deltaY: 100 });
+    let plain!: WheelEvent;
+    await act(() => { plain = wheel(p.region(), { deltaY: 100 }); });
     expect(plain.defaultPrevented).toBe(false);
   });
 

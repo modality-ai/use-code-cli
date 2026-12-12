@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../../lib/cli-core";
+import { stopTurn } from "../../../lib/peer";
+import { sessionCommand } from "../session";
 
 const cleanups: (() => void)[] = [];
 
@@ -50,6 +52,37 @@ function setup() {
    * temporary HOME is enough to isolate it from the real ~/.claude tree --
    * no child `bun` process (and its ~55ms startup) per invocation.
    */
+  /**
+   * Run the command in-process with its own deps supplied (e.g. a stubbed turn
+   * stop): same output capture as run(), without argv parsing.
+   */
+  async function runWith(
+    deps: NonNullable<Parameters<NonNullable<typeof sessionCommand.create>>[0]>,
+    args: Record<string, unknown>,
+  ) {
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    let out = "";
+    const originalWrite = process.stdout.write;
+    const originalLog = console.log;
+    const append = (chunk: unknown) => {
+      out += typeof chunk === "string" ? chunk : String(chunk);
+      return true;
+    };
+    process.stdout.write = append as typeof process.stdout.write;
+    console.log = (...a: unknown[]) => void append(a.map(String).join(" "));
+    try {
+      const parsed = sessionCommand.inputSchema.parse(args);
+      const result = await sessionCommand.create!(deps)(parsed);
+      return { out, result };
+    } finally {
+      process.stdout.write = originalWrite;
+      console.log = originalLog;
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+    }
+  }
+
   async function run(...args: string[]) {
     const previousHome = process.env.HOME;
     process.env.HOME = home;
@@ -88,7 +121,7 @@ function setup() {
     return { sessionId, path };
   }
 
-  return { home, sessionsDir, addSession, addOffline, run };
+  return { home, sessionsDir, addSession, addOffline, run, runWith };
 }
 
 describe("session command", () => {
@@ -346,20 +379,33 @@ describe("session command", () => {
         JSON.stringify({ pid, sessionId: `session-${pid}`, name: "po-now", cwd: "/w/po-now", status: "busy", messagingSocketPath: socketPath, startedAt: Date.now() - 60_000, updatedAt: Date.now() }),
       );
 
-      const res = await h.run("session", "po-now", "--pause", "--turn", "--json");
+      // The real stopTurn would then wait out CONFIRM_TIMEOUT_MS watching for
+      // an idle state this fixture can never reach; only the confirmation is
+      // stubbed, the priority-"now" delivery below stays real.
+      const res = await h.runWith(
+        {
+          stopTurn: (s, deps) =>
+            stopTurn(s, { ...deps, confirmStop: async () => false }),
+        },
+        { target: "po-now", pause: true, turn: true, json: true },
+      );
 
-      const env = JSON.parse(res.out.slice(res.out.indexOf("{")));
+      const env = res.result as { success: boolean; message: string; data: Record<string, unknown> };
       expect(env.success).toBe(true);
       expect(env.data).toMatchObject({ stopped: true, via: "now", confirmed: false, frozen: false });
       // The wording keeps what survives, says a tool finishes first, and never
       // claims the turn was cancelled or discarded.
-      expect(env.message).toContain("Stopped the current step");
-      expect(env.message).toContain("Work already done is kept; the rest of this turn was not generated.");
-      expect(env.message).toContain("A tool call that is running will finish first.");
-      expect(env.message).toContain("not confirmed");
+      expect(env.message).toContain("Aborted the running response");
+      expect(env.message).toContain("Work already done is kept; the rest of that response was not generated.");
+      expect(env.message).toContain("A tool call that is running finishes first.");
+      expect(env.message).toContain("did not go idle");
       expect(env.message).not.toContain("cancelled");
       expect(env.message).not.toContain("discarded");
       // The abort really was delivered: one priority-"now" frame with the marker.
+      // The socket round-trip lands on the server's event loop, so wait for it
+      // instead of relying on a fixed delay.
+      const frameDeadline = Date.now() + 2_000;
+      while (received.join("") === "" && Date.now() < frameDeadline) await Bun.sleep(5);
       const frame = received.join("");
       expect(frame).toContain('"priority":"now"');
       expect(frame).toContain("Stopped by pause --turn.");

@@ -74,7 +74,7 @@ function launchDeps(connectorPid: number, mode: "named" | "quick") {
     which: () => "/fake/cloudflared",
     fetch: async () => ({ status: 200 }),
     // Our connector's ppid is this (live) process, as under the dev server: never an orphan to sweep.
-    execFileSync: (bin: string, args: string[]) => {
+    lookup: (bin: string, args: string[]) => {
       if (bin === "pgrep") return "";
       if (bin === "ps") return args.includes("ppid=,command=") ? `${process.pid} ${cmd}` : cmd;
       return "";
@@ -113,7 +113,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  const quiet: any = { execFileSync: () => "", kill: () => true };
+  const quiet: any = { lookup: () => "", kill: () => true };
   for (const mod of evaluations.splice(0)) {
     await mod.stopTunnel(quiet).catch(() => {});
     mod.registerLocalServer(null);
@@ -205,7 +205,7 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
 
     const b = await fresh();
     const after = launchDeps(liveConnectorPid(), "named");
-    after.deps.execFileSync = (bin: string) => (bin === "ps" ? "sleep 60\n" : "");
+    after.deps.lookup = (bin: string) => (bin === "ps" ? "sleep 60\n" : "");
     await init(b, after.deps);
     expect(after.spawns).toHaveLength(1);
     expect(log()).toContain("is not our running child cloudflared");
@@ -284,7 +284,7 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
     const b = await fresh();
     const after = launchDeps(liveConnectorPid(), "named");
     const configPath = join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`);
-    after.deps.execFileSync = (bin: string, args: string[]) =>
+    after.deps.lookup = (bin: string, args: string[]) =>
       bin === "ps" && args.includes("ppid=,command=") ? `1 cloudflared tunnel --protocol http2 --config ${configPath} run\n` : "";
     await init(b, after.deps);
     expect(log()).toContain(`connector pid ${pid} is not our running child cloudflared (ppid 1)`);

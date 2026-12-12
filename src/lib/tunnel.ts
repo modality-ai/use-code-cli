@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   readFileSync,
   writeFileSync,
@@ -779,18 +779,33 @@ function isStaleEvaluation(): boolean {
   return !!intent && intent.supervisor !== supervisorToken;
 }
 
-function processCommand(pid: number, deps?: TunnelDeps): string {
+/**
+ * Run one short-lived process lookup without blocking the event loop.
+ *
+ * `ps`/`pgrep` normally answer in a few milliseconds, but a wedged one would
+ * freeze the whole server while it hangs. The answer is still needed inline,
+ * so these helpers await a Bun.spawn instead of blocking the event loop.
+ */
+async function runLookup(cmd: string, args: string[], deps?: TunnelDeps): Promise<string> {
+  if (deps?.lookup) return deps.lookup(cmd, args);
+  const proc = Bun.spawn([cmd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: process.env });
+  const out = await new Response(proc.stdout).text();
+  await proc.exited;
+  return out;
+}
+
+async function processCommand(pid: number, deps?: TunnelDeps): Promise<string> {
   try {
-    return (deps?.execFileSync ?? execFileSync)("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+    return await runLookup("ps", ["-o", "command=", "-p", String(pid)], deps);
   } catch {
     return "";
   }
 }
 
 /** ppid + command in one ps call, or null when the row can't be read. */
-function processRow(pid: number, deps?: TunnelDeps): { ppid: number; cmd: string } | null {
+async function processRow(pid: number, deps?: TunnelDeps): Promise<{ ppid: number; cmd: string } | null> {
   try {
-    const row = (deps?.execFileSync ?? execFileSync)("ps", ["-o", "ppid=,command=", "-p", String(pid)], { encoding: "utf8" });
+    const row = await runLookup("ps", ["-o", "ppid=,command=", "-p", String(pid)], deps);
     const m = row.trim().match(/^(\d+)\s(.*)$/s);
     return m ? { ppid: Number.parseInt(m[1] ?? "", 10), cmd: m[2] ?? "" } : null;
   } catch {
@@ -807,7 +822,7 @@ function processRow(pid: number, deps?: TunnelDeps): { ppid: number; cmd: string
  * code that never wrote the record is covered too. After a real restart the
  * old connector's parent is gone, so restart adoption stays with the sweep.
  */
-function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): boolean {
+async function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): Promise<boolean> {
   let pid = prior?.connectorPid ?? null;
   if (pid === null) {
     try {
@@ -815,7 +830,7 @@ function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): 
     } catch {}
   }
   if (pid === null || !Number.isInteger(pid) || pid <= 1 || !isPidAlive(pid)) return false;
-  const row = processRow(pid, deps);
+  const row = await processRow(pid, deps);
   const cmd = row?.cmd ?? "";
   const ours = resolveTunnelMode().mode === "named" ? isNamedCloudflaredSpawnSignature(cmd) : isCloudflaredSpawnSignature(cmd);
   if (!ours || row?.ppid !== process.pid) {
@@ -836,11 +851,11 @@ function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): 
 }
 
 /** Stop the adopted connector before a relaunch replaces it (the pid-recycling guard as in stopTunnel). */
-function stopAdoptedConnector(reason: string, deps?: TunnelDeps): void {
+async function stopAdoptedConnector(reason: string, deps?: TunnelDeps): Promise<void> {
   const pid = adoptedConnectorPid;
   adoptedConnectorPid = null;
   if (pid === null || !isPidAlive(pid)) return;
-  const cmd = processCommand(pid, deps);
+  const cmd = await processCommand(pid, deps);
   if (!cmd.includes("cloudflared")) return;
   tunnelEvent(`stopping adopted cloudflared pid ${pid} (${reason})`);
   try { (deps?.kill ?? process.kill)(pid, "SIGTERM"); } catch {}
@@ -952,7 +967,7 @@ export async function killStaleCloudflared(
       "cloudflared.*--config .*tunnel-.*\\.yml",
     ]) {
       try {
-        outputs.push((deps?.execFileSync ?? execFileSync)("pgrep", ["-f", pattern], { encoding: "utf8" }));
+        outputs.push(await runLookup("pgrep", ["-f", pattern], deps));
       } catch {}
     }
     const candidates = [...new Set(outputs.join("\n").split("\n")
@@ -981,8 +996,8 @@ export async function killStaleCloudflared(
         if (resolveTunnelMode().mode === "named") {
           let recordedCmd = "";
           try {
-            recordedCmd = (deps?.execFileSync ?? execFileSync)(
-              "ps", ["-o", "command=", "-p", String(recordedPid)], { encoding: "utf8" },
+            recordedCmd = await runLookup(
+              "ps", ["-o", "command=", "-p", String(recordedPid)], deps,
             );
           } catch {}
           signatureOk = isNamedCloudflaredSpawnSignature(recordedCmd);
@@ -1008,7 +1023,7 @@ export async function killStaleCloudflared(
         // One ps call carries both filters: ppid (orphan check) and command
         // (spawn signature). A parse failure reads as "no orphan evidence" —
         // the candidate is spared rather than guessed at.
-        const row = (deps?.execFileSync ?? execFileSync)("ps", ["-o", "ppid=,command=", "-p", String(pid)], { encoding: "utf8" });
+        const row = await runLookup("ps", ["-o", "ppid=,command=", "-p", String(pid)], deps);
         const m = row.trim().match(/^(\d+)\s(.*)$/s);
         if (!m) continue;
         const ppid = Number.parseInt(m[1] ?? "", 10);
@@ -1061,7 +1076,8 @@ export interface TunnelDeps {
   setTimeout?: (...args: any[]) => any;
   setInterval?: (...args: any[]) => any;
   tailIntervalMs?: number;
-  execFileSync?: (...args: any[]) => any;
+  /** Process-lookup runner (`ps`/`pgrep`); tests inject a fake, production spawns. */
+  lookup?: (cmd: string, args: string[]) => Promise<string>;
   /** Provisioning runner (list/create/route); tests inject a fake. */
   spawnSync?: (...args: any[]) => any;
   /** Test seam for the retry gap; production keeps PROBE_RETRY_DELAY_MS. */
@@ -1273,7 +1289,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
     try { activeProc.kill(); } catch {}
     activeProc = null;
   }
-  stopAdoptedConnector("replaced by a new launch", deps);
+  await stopAdoptedConnector("replaced by a new launch", deps);
 
   let namedSpec: NamedTunnelSpec | null = null;
   let namedTunnelId: string | null = null;
@@ -1547,8 +1563,8 @@ async function restoreTunnel(deps?: TunnelDeps): Promise<PersistedTunnelState | 
     let recordedCmd = "";
     if (recordedPid !== null && Number.isInteger(recordedPid) && recordedPid > 1) {
       try {
-        recordedCmd = (deps?.execFileSync ?? execFileSync)(
-          "ps", ["-o", "command=", "-p", String(recordedPid)], { encoding: "utf8" },
+        recordedCmd = await runLookup(
+          "ps", ["-o", "command=", "-p", String(recordedPid)], deps,
         );
       } catch {}
     }
@@ -1633,7 +1649,7 @@ export async function stopTunnel(deps?: TunnelDeps) {
     const orphanPid = Number.parseInt(raw, 10);
     if (Number.isInteger(orphanPid) && orphanPid > 1) {
       let cmd = "";
-      try { cmd = (deps?.execFileSync ?? execFileSync)("ps", ["-o", "command=", "-p", String(orphanPid)], { encoding: "utf8" }); } catch {}
+      try { cmd = await runLookup("ps", ["-o", "command=", "-p", String(orphanPid)], deps); } catch {}
       if (cmd.includes("cloudflared")) {
         tunnelEvent(`stopTunnel: stopping recorded daemon cloudflared pid ${orphanPid} (${cmd.trim()})`, logFile);
         try { (deps?.kill ?? process.kill)(orphanPid, "SIGTERM"); } catch (e) {
@@ -1680,7 +1696,7 @@ export async function initTunnel(
     tunnelEvent("initTunnel: module reloaded after an explicit stop — staying stopped");
     return;
   }
-  if (reloaded && !isTunnelAlive() && !manualStop && adoptReloadedConnector(prior, deps)) return;
+  if (reloaded && !isTunnelAlive() && !manualStop && (await adoptReloadedConnector(prior, deps))) return;
   recordIntent();
   const mode = resolveTunnelMode();
   if (mode.mode === "named-error") {

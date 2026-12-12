@@ -117,6 +117,8 @@ export interface SessionDeps {
   readSessions?: (all: boolean) => Promise<SessionInfo[]>;
   killSession?: (pid: number, signal: NodeJS.Signals | 0) => void;
   forkSession?: (s: SessionInfo) => Promise<ForkResult>;
+  /** Stops a running turn (`--pause --turn`); injectable so tests can stub the wait. */
+  stopTurn?: typeof stopTurn;
 }
 
 function ago(ms?: number): string {
@@ -289,7 +291,7 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, on
 }
 
 /** `session --pause --turn`: stop the running turn without freezing the process. */
-async function stopTurnResult(s: SessionInfo) {
+async function stopTurnResult(s: SessionInfo, deps?: SessionDeps) {
   if (!s.online) {
     return {
       success: false,
@@ -306,7 +308,7 @@ async function stopTurnResult(s: SessionInfo) {
       // best-effort: the stopTurn outcome below reports what really happened
     }
   }
-  const outcome = await stopTurn(live);
+  const outcome = await (deps?.stopTurn ?? stopTurn)(live);
   if (!outcome.stopped) {
     if (outcome.idle) {
       return {
@@ -349,11 +351,15 @@ async function stopTurnResult(s: SessionInfo) {
  * cancelled or discarded when the work already done is kept.
  */
 function nowMessage(s: SessionInfo, confirmed: boolean): string {
-  const head = `Stopped the current step of session ${label(s)} (pid ${s.pid}). Work already done is kept; the rest of this turn was not generated.`;
-  const tool = `A tool call that is running will finish first.`;
+  const head = `Aborted the running response of session ${label(s)} (pid ${s.pid}) and asked it to stop. Work already done is kept; the rest of that response was not generated.`;
+  const tool = `A tool call that is running finishes first.`;
+  // Confirmation watches for idle. Measured: the follow-up stop instruction
+  // usually produces a short confirming turn, so a confirmed stop is common -
+  // but the session can also start new work, which is why unconfirmed is
+  // reported as a caution rather than a failure.
   const tail = confirmed
-    ? `The turn ended.`
-    : `The abort was sent but not confirmed: the session still looked busy afterwards - check its transcript before relying on it.`;
+    ? `The session confirmed it stopped and is idle.`
+    : `The abort and the stop instruction were sent, but the session did not go idle within a few seconds - check its transcript before relying on it.`;
   return `${head} ${tool} ${tail}`;
 }
 
@@ -489,7 +495,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
   // Pause mode: freeze the process (SIGSTOP) without killing the session, or
   // with --turn stop just the running turn (input stays readable).
-  if (args.pause && args.turn) return stopTurnResult(s);
+  if (args.pause && args.turn) return stopTurnResult(s, deps);
   if (args.pause) return pauseSession(s);
 
   // Unpause mode: wake a frozen (SIGSTOP'd) process with SIGCONT.

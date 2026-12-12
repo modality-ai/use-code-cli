@@ -76,7 +76,7 @@ function quickDeps() {
     which: () => "/fake/cloudflared",
     tailIntervalMs: 1,
     setInterval: (fn: () => void) => { fn(); return 0; },
-    execFileSync: () => "cloudflared",
+    lookup: async () => "cloudflared",
     kill: () => true,
   };
   return { deps, spawnCalls, url };
@@ -102,7 +102,7 @@ function namedDeps() {
     which: () => "/fake/cloudflared",
     tailIntervalMs: 1,
     setInterval: (fn: () => void) => { fn(); return 0; },
-    execFileSync: () => "",
+    lookup: async () => "",
     kill: () => true,
   };
   return { deps, commands, spawnCalls };
@@ -151,7 +151,7 @@ describe("GET /my/api/tunnel", () => {
       which: () => "/fake/cloudflared",
       tailIntervalMs: 1,
       setInterval: (fn: () => void) => { fn(); return 0; },
-      execFileSync: () => "cloudflared",
+      lookup: async () => "cloudflared",
     };
     expect(await startTunnel(deps as any, { forceNew: true })).not.toBeNull();
     await new Promise((r) => setTimeout(r, 10));
@@ -182,7 +182,7 @@ describe("GET /my/api/tunnel", () => {
       which: () => "/fake/cloudflared",
       tailIntervalMs: 1,
       setInterval: (fn: () => void) => { fn(); return 0; },
-      execFileSync: () => "cloudflared",
+      lookup: async () => "cloudflared",
     };
     const started = await startTunnel(deps as any, { forceNew: true });
     expect(started).not.toBeNull();
@@ -437,7 +437,7 @@ describe("tunnel disabled on a TLS server", () => {
   function killDeps() {
     const killed: number[] = [];
     const deps: any = {
-      execFileSync: () => "cloudflared tunnel --url http://127.0.0.1:3000",
+      lookup: async () => "cloudflared tunnel --url http://127.0.0.1:3000",
       kill: (pid: number) => { killed.push(pid); return true; },
     };
     return { deps, killed };

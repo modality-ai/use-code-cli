@@ -108,7 +108,7 @@ function makeDeps(
     probeDelayMs: 0,
     tailIntervalMs: 1,
     setInterval: (fn: any) => { fn(); return 0; },
-    execFileSync: () => "cloudflared",
+    lookup: () => "cloudflared",
     kill: (pid: number, sig?: any) => { signalCalls.push({ pid, sig }); return true; },
   };
   return { deps, spawnCalls, proc, killCalls, signalCalls };
@@ -171,7 +171,7 @@ describe("launchTunnel (detached)", () => {
       }, 15);
       return proc;
     };
-    const deps: any = { spawn: fakeSpawn, which: () => "/fake/cloudflared", fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 20, setInterval: (fn: any) => { setTimeout(fn, 20); return 0; }, execFileSync: () => "cloudflared" };
+    const deps: any = { spawn: fakeSpawn, which: () => "/fake/cloudflared", fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 20, setInterval: (fn: any) => { setTimeout(fn, 20); return 0; }, lookup: () => "cloudflared" };
 
     try {
       const res = await startTunnel(deps);
@@ -187,7 +187,7 @@ describe("launchTunnel (detached)", () => {
   it("stops an adopted orphan recorded in cloudflared.pid", async () => {
     const pidFile = join(tmpHome, ".use-code-cli", "cloudflared.pid");
     writeFileSync(pidFile, "12345");
-    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, execFileSync: () => "cloudflared", kill: () => true });
+    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, lookup: () => "cloudflared", kill: () => true });
     // instant: no wait needed
     expect(existsSync(pidFile)).toBe(false);
   }, 10000);
@@ -195,7 +195,7 @@ describe("launchTunnel (detached)", () => {
   it("does not kill a recycled pid whose command is not cloudflared", async () => {
     const pidFile = join(tmpHome, ".use-code-cli", "cloudflared.pid");
     writeFileSync(pidFile, "999999");
-    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, execFileSync: () => "cloudflared", kill: () => true });
+    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, lookup: () => "cloudflared", kill: () => true });
     // instant: no wait needed
     // pid file removed
     expect(existsSync(pidFile)).toBe(false);
@@ -204,7 +204,7 @@ describe("launchTunnel (detached)", () => {
   it("stops an adopted orphan bound to another loopback hostname", async () => {
     const pidFile = join(tmpHome, ".use-code-cli", "cloudflared.pid");
     writeFileSync(pidFile, "12345");
-    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, execFileSync: () => "cloudflared", kill: () => true });
+    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, lookup: () => "cloudflared", kill: () => true });
     // instant: no wait needed
     expect(existsSync(pidFile)).toBe(false);
   }, 10000);
@@ -212,7 +212,7 @@ describe("launchTunnel (detached)", () => {
   it("stops the recorded daemon even when its target is not the current origin", async () => {
     const pidFile = join(tmpHome, ".use-code-cli", "cloudflared.pid");
     writeFileSync(pidFile, "12345");
-    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, execFileSync: () => "cloudflared", kill: () => true });
+    await stopTunnel({ fetch: async () => ({ ok: false, status: 530 }), tailIntervalMs: 1, setInterval: (fn: any) => { fn(); return 0; }, lookup: () => "cloudflared", kill: () => true });
     // instant: no wait needed
     expect(existsSync(pidFile)).toBe(false);
   }, 10000);
@@ -297,7 +297,7 @@ describe("launchTunnel (detached)", () => {
 
     const directDeps: any = {
       ...deps,
-      execFileSync: (cmd: string) => {
+      lookup: (cmd: string) => {
         if (cmd === "pgrep") return "4242\n";
         if (cmd === "ps") return "1 cloudflared tunnel --url http://127.0.0.1:59998\n";
         return "";
@@ -431,7 +431,7 @@ describe("launchTunnel (detached)", () => {
     // A live pid-file URL that the sweep would otherwise adopt.
     const forceDeps = {
       ...base.deps,
-      execFileSync: (cmd: string) => {
+      lookup: (cmd: string) => {
         if (cmd === "pgrep") return "4242\n";
         if (cmd === "ps") return "1 cloudflared tunnel --url http://127.0.0.1:59998\n";
         return "";
@@ -458,7 +458,7 @@ describe("launchTunnel (detached)", () => {
     writeFileSync(join(tmpHome, ".use-code-cli", "cloudflared.pid"), "4242");
     const signalCalls: any[] = [];
     const res = await killStaleCloudflared([], {
-      execFileSync: (cmd: string) => {
+      lookup: (cmd: string) => {
         if (cmd === "pgrep") return "4242\n";
         if (cmd === "ps") return "1 cloudflared tunnel --url http://127.0.0.1:59998\n";
         return "";
@@ -513,7 +513,7 @@ describe("launchTunnel (detached)", () => {
     let fetches = 0;
     const signals: any[] = [];
     const res = await killStaleCloudflared([], {
-      execFileSync: (cmd: string) => {
+      lookup: (cmd: string) => {
         if (cmd === "pgrep") return "4242\n";
         if (cmd === "ps") return "1 cloudflared tunnel --url http://127.0.0.1:59998\n";
         return "";

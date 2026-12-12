@@ -356,11 +356,25 @@ async function terminalJobId(
 }
 
 /**
- * Text a stop delivers as a priority-"now" message when no terminal can take
- * Escape: the receiver aborts its running model step and this becomes the next
- * turn. It names the stop so the next turn's transcript says why it ended.
+ * First line of the stop message: names the stop so the transcript says why
+ * the turn ended.
  */
 export const STOP_MARKER = "Stopped by pause --turn.";
+
+/**
+ * What a stop delivers as a priority-"now" message when no terminal can take
+ * Escape: the receiver aborts its running model step and this becomes the next
+ * turn.
+ *
+ * It has to be an instruction, not a note. Measured on a real session, a bare
+ * marker was enqueued and dequeued into the running turn and the model simply
+ * carried on with the aborted work; the same delivery phrased as an explicit
+ * "do not continue, confirm, then wait" made the model stop and answer in one
+ * short line.
+ */
+export const STOP_INSTRUCTION =
+  `${STOP_MARKER} STOP: the user stopped this turn. Do not continue the previous work. ` +
+  `Reply with one short line confirming you stopped, then wait for the next instruction.`;
 
 export type StopTurnOutcome =
   /** The turn was stopped in band (Escape to the session's terminal). */
@@ -454,7 +468,7 @@ export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise
     return { stopped: true, via: "interrupt", requestId };
   }
   try {
-    const msgId = await (deps.deliverNow ?? deliverNow)(current, STOP_MARKER);
+    const msgId = await (deps.deliverNow ?? deliverNow)(current, STOP_INSTRUCTION);
     const confirm = deps.confirmStop ?? confirmTurnEnded;
     const confirmed = await confirm(current);
     return { stopped: true, via: "now", msgId, confirmed: confirmed === true };

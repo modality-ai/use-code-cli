@@ -9,6 +9,7 @@ import {
   encodePeerAddress,
   interrupt,
   sanitizePeerName,
+  STOP_INSTRUCTION,
   STOP_MARKER,
   stopTurn,
   type LiveSession,
@@ -509,8 +510,17 @@ describe("stopTurn", () => {
     });
     // No terminal, no interrupt on this build -> a real abort, not a freeze.
     expect(outcome).toEqual({ stopped: true, via: "now", msgId: "msg-1", confirmed: true });
-    expect(sent.map((x) => x.message)).toEqual([STOP_MARKER]);
+    expect(sent.map((x) => x.message)).toEqual([STOP_INSTRUCTION]);
     expect(signals).toEqual([]);
+  });
+
+  it("delivers an instruction that tells the model to stop, not a bare note", () => {
+    // Measured on a live session: a bare marker left the model continuing the
+    // aborted work, so the stop text must be an explicit instruction.
+    expect(STOP_INSTRUCTION.startsWith(STOP_MARKER)).toBe(true);
+    expect(STOP_INSTRUCTION).toContain("Do not continue the previous work");
+    expect(STOP_INSTRUCTION).toContain("confirming you stopped");
+    expect(STOP_INSTRUCTION.length).toBeLessThan(300);
   });
 
   it("reports an unconfirmed abort as unconfirmed instead of claiming success", async () => {
@@ -568,7 +578,7 @@ describe("stopTurn", () => {
       confirmStop: async () => true,
     });
     expect(outcome).toMatchObject({ via: "now", confirmed: true });
-    expect(sent).toEqual([STOP_MARKER]);
+    expect(sent).toEqual([STOP_INSTRUCTION]);
     expect(signals).toEqual([]);
   });
 
