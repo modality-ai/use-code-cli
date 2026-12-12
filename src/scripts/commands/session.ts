@@ -23,7 +23,7 @@ import {
   type SessionCron,
   type SessionInfo,
 } from "../../lib/sessions";
-import { deliver, liveSessions, pauseSession, unpauseSession } from "../../lib/peer";
+import { deliver, liveSessions, pauseSession, stopTurn, unpauseSession, type LiveSession } from "../../lib/peer";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -54,7 +54,14 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe(
-      "Freeze (SIGSTOP) the target session's process without killing it — the session stays alive; paused sessions auto-resume (SIGCONT) on inbound messages",
+      "Freeze (SIGSTOP) the target session's process without killing it — the session stays alive; paused sessions auto-resume (SIGCONT) on inbound messages; with --turn, stop only the running turn instead (the process keeps reading input)",
+    ),
+  turn: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "With --pause: stop the running turn in band (Escape to the session's terminal, or the messaging socket's interrupt when the build serves it) instead of freezing the process",
     ),
   unpause: z
     .boolean()
@@ -281,6 +288,52 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, on
   };
 }
 
+/** `session --pause --turn`: stop the running turn without freezing the process. */
+async function stopTurnResult(s: SessionInfo) {
+  if (!s.online) {
+    return {
+      success: false,
+      message: `Session ${label(s)} is offline; nothing to pause. (Only active sessions can be paused.)`,
+    };
+  }
+  // stopped is not on SessionInfo's live projection; a frozen process cannot
+  // act on Escape, so it must be woken first (same as deliver does).
+  const live = s as unknown as LiveSession & { stopped?: boolean };
+  if (live.stopped) {
+    try {
+      process.kill(s.pid, "SIGCONT");
+    } catch {
+      // best-effort: the stopTurn outcome below reports what really happened
+    }
+  }
+  const outcome = await stopTurn(live);
+  if (!outcome.stopped) {
+    if (outcome.idle) {
+      return {
+        success: true,
+        message: `Nothing to stop: no turn is running on session ${label(s)} (pid ${s.pid}).`,
+        data: { pid: s.pid, name: label(s), stopped: false, idle: true },
+      };
+    }
+    return {
+      success: false,
+      message: `Could not stop the turn of session ${label(s)} (pid ${s.pid}): ${outcome.reason}.`,
+      data: { pid: s.pid, name: label(s), stopped: false },
+    };
+  }
+  const message =
+    outcome.via === "terminal"
+      ? `Stopped the running turn of session ${label(s)} (pid ${s.pid}) with Escape; the process keeps running and reads the next message.`
+      : outcome.via === "interrupt"
+        ? `Sent an interrupt to session ${label(s)} (pid ${s.pid}) over its messaging socket; the process keeps running.`
+        : `Froze session ${label(s)} (pid ${s.pid}) with SIGSTOP as a last resort: ${outcome.reason}.`;
+  return {
+    success: true,
+    message,
+    data: { pid: s.pid, name: label(s), stopped: true, via: outcome.via, frozen: outcome.via === "sigstop" },
+  };
+}
+
 async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
@@ -411,7 +464,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     };
   }
 
-  // Pause mode: freeze the process (SIGSTOP) without killing the session.
+  // Pause mode: freeze the process (SIGSTOP) without killing the session, or
+  // with --turn stop just the running turn (input stays readable).
+  if (args.pause && args.turn) return stopTurnResult(s);
   if (args.pause) return pauseSession(s);
 
   // Unpause mode: wake a frozen (SIGSTOP'd) process with SIGCONT.

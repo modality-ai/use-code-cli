@@ -1332,16 +1332,16 @@ describe("ChatInput 🎯 entry point", () => {
     expect(container.querySelectorAll("#chat-pick-live").length).toBe(1);
   });
 
-  it("keeps the announcement polite inside the error row too, without duplicating it", async () => {
-    const { container, pick } = renderChat({ chatStatus: "error: session is offline" });
+  it("keeps the announcement polite while an error is shown elsewhere, without duplicating it", async () => {
+    // The error text is the RunningIndicator's job now, so the picker's
+    // announcement is the only live region left in the input.
+    const { container, pick } = renderChat();
     await act();
-    const row = container.querySelector("#chat-status")!;
-    expect(row.getAttribute("aria-live")).toBe("polite");
+    expect(container.querySelector("#chat-error")).toBeNull();
     const live = container.querySelector("#chat-pick-live")!;
-    expect(row.contains(live)).toBe(true);
-    // Inside the polite row it is plain text: nested live regions would
-    // announce the same message twice.
-    expect(live.getAttribute("aria-live")).toBeNull();
+    // It is the region itself, in exactly one node: no nesting, no duplicate.
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.getAttribute("role")).toBe("status");
     expect(container.querySelectorAll("#chat-pick-live").length).toBe(1);
     expect(container.querySelectorAll("[role='status'], [aria-live]").length).toBe(1);
     // A pick made while the error row is up is announced by that one region.
@@ -1355,7 +1355,7 @@ describe("ChatInput 🎯 entry point", () => {
     const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
     await act(async () => { add.click(); });
     await settle();
-    expect(document.querySelector("#chat-status #chat-pick-live")!.textContent).toBe("Selector added to the message.");
+    expect(container.querySelector("#chat-pick-live")!.textContent).toBe("Selector added to the message.");
     expect(document.querySelectorAll("#chat-pick-live").length).toBe(1);
   });
 });

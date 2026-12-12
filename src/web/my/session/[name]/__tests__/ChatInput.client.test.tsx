@@ -14,7 +14,6 @@ const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {
     <ChatInput
       chatOpen
       chatRef={React.createRef<HTMLTextAreaElement>()}
-      chatStatus=""
       sending={false}
       busy={false}
       uploadedImage={null}
@@ -42,115 +41,18 @@ describe("ChatInput no longer owns Pause or the terminal badge", () => {
   });
 });
 
-describe("ChatInput Re-create reason", () => {
-  const reason = (container: HTMLElement) => container.querySelector("#chat-reopen-reason");
-
-  it("shows the visible reason when disabled", async () => {
-    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true, reopenDisabledReason: "No project path available" });
+describe("ChatInput no longer owns chat feedback", () => {
+  // The error text is the RunningIndicator's job and Re-create rides its row
+  // in SessionView; the input keeps only the picker's announcement.
+  it("renders no error row and no Re-create, whatever the props", async () => {
+    const { container } = renderToggle({});
     await act();
-    expect(reason(container)?.textContent).toBe("Re-create unavailable: No project path available");
-    expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("shows no reason when enabled", async () => {
-    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true });
-    await act();
-    expect(reason(container)).toBeNull();
-    expect((container.querySelector("#chat-reopen") as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("shows no reason when Re-create is absent", async () => {
-    const { container } = renderToggle({ reopenDisabledReason: "No project path available" });
-    await act();
+    expect(container.querySelector("#chat-error")).toBeNull();
+    expect(container.querySelector("#chat-error-text")).toBeNull();
     expect(container.querySelector("#chat-reopen")).toBeNull();
-    expect(reason(container)).toBeNull();
-  });
-});
-
-describe("ChatInput Re-create emphasis", () => {
-  it("emphasizes Re-create (the recovery action) with the filled accent", async () => {
-    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true });
-    await act();
-    const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
-    // Filled accent, like the send button.
-    expect(reopen.className).toContain("bg-accent-collaboration");
-    expect(reopen.className).toContain("text-white");
-    // The focus ring survives the restyle.
-    expect(reopen.className).toContain("focus-visible:ring-accent-collaboration");
-  });
-
-  it("keeps the disabled state distinguishable and the reason visible", async () => {
-    const { container } = renderToggle({ chatStatus: "error: session is offline", canReopen: true, reopenDisabledReason: "No project path available" });
-    await act();
-    const reopen = container.querySelector("#chat-reopen") as HTMLButtonElement;
-    expect(reopen.disabled).toBe(true);
-    expect(reopen.className).toContain("disabled:opacity-50");
-    expect(reopen.className).toContain("disabled:cursor-not-allowed");
-    expect(container.querySelector("#chat-reopen-reason")?.textContent).toContain("No project path available");
-  });
-});
-
-describe("ChatInput status styling", () => {
-  const status = (container: HTMLElement) => container.querySelector("#chat-status-text") as HTMLElement;
-
-  it("renders an error in orange with a warning glyph and no prefix", async () => {
-    const { container } = renderToggle({ chatStatus: "error: session is offline" });
-    await act();
-    const el = status(container);
-    expect(el.textContent).toBe("⚠ session is offline");
-    expect(el.textContent).not.toContain("error:");
-    expect(el.className).toContain("text-orange");
-  });
-
-  it("renders no row at all for a non-error status (only errors keep it)", async () => {
-    for (const chatStatus of ["pausing...", "resumed", "re-creating…", "re-created", "sent"]) {
-      const { container } = renderToggle({ chatStatus });
-      await act();
-      expect(container.querySelector("#chat-status")).toBeNull();
-      expect(status(container)).toBeNull();
-      // The picker's announcement is still mounted.
-      expect(container.querySelector("#chat-pick-live")).not.toBeNull();
-      await act(async () => { cleanup(); });
-    }
-  });
-
-  it("keeps an error visible while a plain status renders nothing at all", async () => {
-    const plain = renderToggle({ chatStatus: "sent" });
-    await act();
-    expect(plain.container.querySelector("#chat-status")).toBeNull();
-    await act(async () => { cleanup(); });
-    const { container } = renderToggle({ chatStatus: "error: session is offline" });
-    await act();
-    const row = container.querySelector("#chat-status") as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(row.textContent).toContain("⚠ session is offline");
-    expect(container.querySelector("#chat-status-text")?.className).toContain("text-orange");
-  });
-
-  it("announces the error once (one live region, one text)", async () => {
-    const { container } = renderToggle({ chatStatus: "error: boom" });
-    await act();
-    const regions = container.querySelectorAll("[role='status'], [aria-live]");
-    expect(regions.length).toBe(1);
-    expect(regions[0].textContent?.match(/boom/g)?.length).toBe(1);
-  });
-});
-
-describe("ChatInput status row layout", () => {
-  it("wraps on narrow screens without dropping the row layout", async () => {
-    const { container } = renderToggle({ canReopen: true, chatStatus: "error: boom", reopenDisabledReason: "No project path available" });
-    await act();
-    // The row only exists for an error, so give it one.
-    const row = container.querySelector("#chat-status") as HTMLElement;
-    expect(row.className).toContain("flex-wrap");
-    // Still the same single-row layout when everything fits.
-    expect(row.className).toContain("items-center");
-    expect(row.className).toContain("gap-x-2");
-    expect(row.className).toContain("gap-y-1");
-    // Re-create is the only control left in the row.
-    expect([...row.querySelectorAll("button")].map((b) => b.id)).toEqual(["chat-reopen"]);
-    // The helper line lives outside the row and is not affected.
-    expect(container.querySelector("#chat-reopen-reason")?.className).not.toContain("flex-wrap");
+    expect(container.querySelector("#chat-reopen-reason")).toBeNull();
+    // The picker's announcement is still mounted.
+    expect(container.querySelector("#chat-pick-live")).not.toBeNull();
   });
 });
 
@@ -195,7 +97,7 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const onSend = mock(() => {});
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} onPause={() => {}} paused={false} onResume={() => {}} {...props} />,
+      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} {...props} />,
     );
     const pick = () => container.querySelector("#chat-pick") as HTMLButtonElement | null;
     const picker = () => document.querySelector("#selector-picker");

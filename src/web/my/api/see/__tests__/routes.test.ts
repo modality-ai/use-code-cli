@@ -49,7 +49,8 @@ function cdp(...outs: string[]): CdpRunner {
 }
 /** The real see code path (uploads copy, size limit, error mapping) over a fake screenshot. */
 function seeWith(result: ScreenshotResult, deps: SeeDeps = {}) {
-  return () => seeAsJson({ screenshot: async () => result, ...deps });
+  // pageUrl defaults to "unknown" so page/full captures never shell out to the real use-cdp-cli.
+  return () => seeAsJson({ screenshot: async () => result, pageUrl: async () => null, ...deps });
 }
 
 describe("POST /my/api/see/capture", () => {

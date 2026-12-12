@@ -1,5 +1,4 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { parseStatus } from "../../../../lib/chat-status";
 import SelectorPicker from "./SelectorPicker.client";
 import { appendText } from "./selector-picker-model";
 
@@ -8,22 +7,15 @@ const MAX_INPUT_HEIGHT = 160;
 interface ChatInputProps {
   chatOpen: boolean;
   chatRef: React.RefObject<HTMLTextAreaElement | null>;
-  chatStatus: string;
   sending: boolean;
   uploadedImage: string | null;
   onImageChange: (path: string | null) => void;
   onSend: () => void;
-  /** A failed resume offers a Re-create recovery action. */
-  canReopen?: boolean;
-  reopening?: boolean;
-  onReopen?: () => void;
-  /** Why Re-create is unavailable (missing session id or project path). */
-  reopenDisabledReason?: string;
   /** Bump after the parent clears the textarea so its height resets too. */
   resetSignal?: number;
 }
 
-function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, onImageChange, onSend, canReopen = false, reopening = false, onReopen, reopenDisabledReason, resetSignal = 0 }: ChatInputProps) {
+function ChatInputImpl({ chatOpen, chatRef, sending, uploadedImage, onImageChange, onSend, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   // 🎯 selector picker (phrase-14 §1a): mounted only while open, so each
@@ -31,10 +23,6 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, 
   const [pickOpen, setPickOpen] = useState(false);
   const [pickLive, setPickLive] = useState("");
   const pickRef = useRef<HTMLButtonElement>(null);
-  // Errors get the same orange + warning glyph as a failed optimistic entry;
-  // the text after the prefix stays, so the glyph is never the only signal.
-  const { isError: statusIsError, message: statusMessage } = parseStatus(chatStatus);
-
   const autoGrow = () => {
     const el = chatRef.current;
     if (!el) return;
@@ -87,17 +75,12 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, 
     }
   };
 
-  // One node, two homes. Inside #chat-status it inherits that polite region;
-  // alone it must be the region itself (otherwise the append confirmation is
-  // silent for screen readers).
+  // The picker's announcement: the append confirmation is otherwise silent
+  // for screen readers, so this node is always its own polite region.
   const pickLiveRegion = (
-    <span
-      id="chat-pick-live"
-      className="sr-only"
-      role={statusIsError ? undefined : "status"}
-      aria-live={statusIsError ? undefined : "polite"}
-      aria-atomic={statusIsError ? undefined : true}
-    >{pickLive}</span>
+    <span id="chat-pick-live" className="sr-only" role="status" aria-live="polite" aria-atomic>
+      {pickLive}
+    </span>
   );
 
   return (
@@ -159,7 +142,6 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, 
               style={{ maxHeight: MAX_INPUT_HEIGHT }}
               placeholder="Send a message…"
               aria-label="Send a message to this session"
-              aria-describedby="chat-status"
               aria-keyshortcuts="Enter"
               title="Enter to send · Shift+Enter for a new line"
               autoComplete="off"
@@ -195,39 +177,7 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, 
           </div>
         </div>
       </div>
-      {/* Errors are the only text this row still carries (an error must stay
-          visible). The picker's announcement lives in exactly one node,
-          #chat-pick-live, mounted in both branches: inside this row when it
-          exists (its polite region announces it), or on its own polite region
-          otherwise - so a pick is always announced, error or not. */}
-      {statusIsError && (
-        <div
-          id="chat-status"
-          role="status"
-          aria-live="polite"
-          className={(chatOpen ? "flex" : "hidden") + " flex-wrap text-xs text-text-muted mt-1 items-center gap-x-2 gap-y-1 min-h-4"}
-        >
-          <span id="chat-status-text" className="text-orange">{`⚠ ${statusMessage}`}</span>
-          {canReopen && (
-            <button
-              id="chat-reopen"
-              type="button"
-              // Emphasized recovery action (same filled accent as send); a
-              // disabled Re-create drops to 50% opacity and a not-allowed
-              // cursor so it stays distinguishable.
-              className="shrink-0 min-h-10 px-3 rounded-lg border border-accent-collaboration bg-accent-collaboration text-white font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-              onClick={onReopen}
-              disabled={reopening || !!reopenDisabledReason}
-              aria-busy={reopening}
-              title={reopenDisabledReason || "Re-create this session from its project, name and id"}
-              aria-label={reopenDisabledReason ? `Re-create session unavailable: ${reopenDisabledReason}` : "Re-create this session"}
-              aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
-            >{reopening ? "Re-creating…" : "Re-create"}</button>
-          )}
-          {pickLiveRegion}
-        </div>
-      )}
-      {!statusIsError && pickLiveRegion}
+      {pickLiveRegion}
       {/* The build splits heavy .client imports into on-demand chunks, so a
           loading fallback can show while the picker arrives: it lands in this
           fixed corner, never in the input row. (Never write the name of that
@@ -237,13 +187,6 @@ function ChatInputImpl({ chatOpen, chatRef, chatStatus, sending, uploadedImage, 
         <div className="fixed bottom-2 left-2 z-50">
           <SelectorPicker onClose={closePicker} onAppend={appendFromPicker} />
         </div>
-      )}
-      {/* A disabled Re-create must explain itself: title never shows on focus
-          or touch, so the reason is also visible text. */}
-      {canReopen && reopenDisabledReason && (
-        <p id="chat-reopen-reason" className="text-xs text-text-muted mt-1">
-          Re-create unavailable: {reopenDisabledReason}
-        </p>
       )}
     </>
   );

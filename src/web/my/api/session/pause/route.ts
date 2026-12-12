@@ -31,8 +31,11 @@ async function resolveSession(name: string): Promise<SessionInfo | null> {
 export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);
   const name = String(body?.name || "").trim();
+  // turn: stop the running turn in band, keeping the process (and input)
+  // alive. Absent/false keeps the SIGSTOP freeze, which is a separate feature.
+  const turn = body?.turn === true;
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
-  console.log("[pause] POST: name=%s", name);
+  console.log("[pause] POST: name=%s turn=%s", name, turn);
 
   const s = await resolveSession(name);
   if (!s) {
@@ -46,17 +49,38 @@ export async function POST(request: Request): Promise<Response> {
 
   // Freeze the session's process (SIGSTOP) without killing it. Route through
   // the shared CLI command so the pause path matches `use-code-cli session --pause`.
-  const result = (await aiTool.execute({ command: "session", target: name, pause: true, json: true })) as {
+  const result = (await aiTool.execute({ command: "session", target: name, pause: true, turn, json: true })) as {
     success?: boolean;
     message?: string;
-    data?: { pid?: number; name?: string; pause?: string };
+    data?: { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean };
   };
   console.log("[pause] pause result: success=%s message=%s", result?.success, result?.message);
   if (!result?.success) {
-    return Response.json({ success: false, error: result?.message || "pause failed" }, { status: 500 });
+    // 409: the session is there but nothing could stop the turn; 500 otherwise.
+    const status = turn && /could not stop the turn/i.test(result?.message || "") ? 409 : 500;
+    return Response.json({ success: false, error: result?.message || "pause failed" }, { status });
   }
 
-  const data = result.data as { pid?: number; name?: string; pause?: string } | undefined;
+  const data = result.data as { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean } | undefined;
+
+  // Turn mode: never report a paused/idle session unless the last-resort
+  // SIGSTOP actually froze it - then `paused` is true so the UI offers Resume.
+  if (turn) {
+    const frozen = data?.via === "sigstop";
+    return Response.json({
+      success: true,
+      paused: frozen,
+      turnStopped: data?.stopped === true,
+      via: data?.via ?? null,
+      // The session needs Resume before it can act again.
+      frozen,
+      idle: data?.idle === true,
+      message: result.message,
+      pid: data?.pid ?? s.pid,
+      name: data?.name ?? s.name ?? name,
+      status: s.status || "idle",
+    });
+  }
 
   // For a SIGSTOP-based pause the process is frozen and will never update its
   // transcript, so treat it as paused/idle immediately instead of polling.

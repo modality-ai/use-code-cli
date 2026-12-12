@@ -9,6 +9,7 @@ import {
   encodePeerAddress,
   interrupt,
   sanitizePeerName,
+  stopTurn,
   type LiveSession,
 } from "../peer";
 import { parentPid } from "../process-info";
@@ -312,6 +313,30 @@ describe("deliver", () => {
     });
   });
 
+  it("keeps priority \"next\" for every existing caller", async () => {
+    await withCapture(99999985, "prio-default", async (s, wire) => {
+      await deliver(s, "hello", "msg-default", { sender: null });
+      const frame = JSON.parse((await wire()).trim().split("\n")[1]!);
+      expect(frame.priority).toBe("next");
+    });
+  });
+
+  it("sends priority \"now\" when asked: it preempts the running turn", async () => {
+    await withCapture(99999984, "prio-now", async (s, wire) => {
+      await deliver(s, "stop and wait", "msg-now", { sender: null, priority: "now" });
+      const frame = JSON.parse((await wire()).trim().split("\n")[1]!);
+      expect(frame.priority).toBe("now");
+      // Everything else about the frame is unchanged.
+      expect(frame).toEqual({
+        msgV: 1,
+        msg_id: "msg-now",
+        type: "user",
+        message: { role: "user", content: "stop and wait" },
+        priority: "now",
+      });
+    });
+  });
+
   it("strips a cross-session envelope so the receiver attributes it correctly", async () => {
     await withCapture(99999988, "envelope", async (s, wire) => {
       await deliver(
@@ -436,5 +461,149 @@ describe("auto-resume on delivery to a stopped session", () => {
       interrupt(s, "r", { kill: (pid, signal) => signals.push({ pid, signal }) }),
     ).rejects.toThrow("Session 10 has no messaging socket.");
     expect(signals).toEqual([]);
+  });
+});
+
+describe("stopTurn", () => {
+  const session = (extra: Partial<LiveSession> = {}): LiveSession =>
+    ({ pid: 4242, sessionId: "s-stop", cwd: "/tmp", status: "busy", ...extra }) as LiveSession;
+  const liveJob = (jobId: string, pid: number) =>
+    ({ jobId, pid, live: true, status: "running", approvable: true, controlPath: `/tmp/${jobId}.sock`, startedAt: 0 }) as any;
+  const running = async (s: LiveSession) => ({ ...s, status: "busy" });
+
+  it("writes Escape to the session's own terminal and never signals the process", async () => {
+    const written: Array<{ controlPath: string; data: string }> = [];
+    const signals: string[] = [];
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [liveJob("pty-1-4242", 4242)],
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      sendJobInput: async (controlPath, data) => {
+        written.push({ controlPath, data });
+        return true;
+      },
+    });
+    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242" });
+    // ESC is Claude Code's interrupt key: the turn aborts, the process lives.
+    expect(written).toEqual([{ controlPath: "/tmp/pty-1-4242.sock", data: "\x1b" }]);
+    expect(signals).toEqual([]);
+  });
+
+  it("ignores a terminal job that is not this session (a wrapper shell's pid)", async () => {
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: () => {},
+      listJobs: async () => [liveJob("pty-1-9999", 9999)],
+      getControlTarget: async () => {
+        throw new Error("must not be reached");
+      },
+    });
+    // No terminal, no interrupt on this build -> the last resort applied.
+    expect(outcome.stopped).toBe(true);
+    expect(outcome.via).toBe("sigstop");
+  });
+
+  it("falls through to the next path when the terminal's control socket times out", async () => {
+    const signals: string[] = [];
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [liveJob("pty-1-4242", 4242)],
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      // requestControlRaw rejects on a control timeout; it must not fail the stop.
+      sendJobInput: async () => {
+        throw new Error("PTY control request timed out");
+      },
+    });
+    expect(outcome.stopped).toBe(true);
+    expect(outcome.via).toBe("sigstop");
+    expect(signals).toEqual(["SIGSTOP"]);
+  });
+
+  it("falls back to the socket interrupt when the build serves control_request", async () => {
+    const outcome = await stopTurn(session({ peerFeatures: ["control_request"] }), {
+      refresh: running,
+      listJobs: async () => [],
+      interrupt: async () => "req-1",
+    });
+    expect(outcome).toEqual({ stopped: true, via: "interrupt", requestId: "req-1" });
+  });
+
+  it("freezes the process with SIGSTOP as the last resort", async () => {
+    const signals: Array<{ pid: number; signal: string }> = [];
+    const outcome = await stopTurn(session({ peerFeatures: ["notify_idle"] }), {
+      refresh: running,
+      listJobs: async () => [],
+      kill: (pid, signal) => void signals.push({ pid, signal }),
+    });
+    expect(outcome.stopped).toBe(true);
+    expect(outcome.via).toBe("sigstop");
+    expect(signals).toEqual([{ pid: 4242, signal: "SIGSTOP" }]);
+    // The reason must say the session is frozen and needs Resume.
+    expect(outcome.stopped && outcome.via === "sigstop" && outcome.reason).toContain("needs Resume");
+  });
+
+  it("freezes when the terminal refuses input and the socket serves no interrupt", async () => {
+    const signals: string[] = [];
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [liveJob("pty-1-4242", 4242)],
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      sendJobInput: async () => false,
+    });
+    expect(outcome.via).toBe("sigstop");
+    expect(signals).toEqual(["SIGSTOP"]);
+  });
+
+  it("reports honestly only when even SIGSTOP fails", async () => {
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      listJobs: async () => [],
+      kill: () => {
+        throw new Error("kill ESRCH");
+      },
+    });
+    expect(outcome.stopped).toBe(false);
+    expect(outcome.via).toBe("none");
+    expect(outcome.stopped === false && outcome.reason).toContain("SIGSTOP failed: kill ESRCH");
+  });
+
+  // The double-press bug: a second Pause on an already-stopped session must not
+  // send a second Escape (a lone Escape on an idle session can exit the TUI).
+  it("sends nothing when no turn is running (second press / idle session)", async () => {
+    const written: string[] = [];
+    const signals: string[] = [];
+    const outcome = await stopTurn(session({ status: "idle" }), {
+      refresh: async (s) => ({ ...s, status: "idle" }),
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [liveJob("pty-1-4242", 4242)],
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      sendJobInput: async (_p, data) => {
+        written.push(data);
+        return true;
+      },
+    });
+    expect(outcome).toEqual({ stopped: false, via: "none", idle: true, reason: "no turn is running on this session" });
+    expect(written).toEqual([]);
+    expect(signals).toEqual([]);
+  });
+
+  it("re-reads the session first: a stale busy prop cannot cause a second Escape", async () => {
+    const written: string[] = [];
+    const outcome = await stopTurn(session({ status: "busy" }), {
+      // The real session has gone idle since the caller last looked.
+      refresh: async (s) => ({ ...s, status: "idle" }),
+      kill: () => {},
+      listJobs: async () => [liveJob("pty-1-4242", 4242)],
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      sendJobInput: async (_p, data) => {
+        written.push(data);
+        return true;
+      },
+    });
+    expect(outcome.stopped).toBe(false);
+    expect(written).toEqual([]);
   });
 });

@@ -16,27 +16,27 @@ describe("label", () => {
   it("returns recap label for system entries", () => {
     expect(label({ role: "system" } as any)).toBe("📋 Recap");
   });
-  it("returns claude label for assistant entries", () => {
-    expect(label({ role: "assistant" } as any)).toBe("⏺ Claude");
+  it("returns agent label for assistant entries", () => {
+    expect(label({ role: "assistant" } as any)).toBe("⏺ Agent");
   });
-  it("defaults to claude label when role is missing", () => {
-    expect(label({} as any)).toBe("⏺ Claude");
+  it("defaults to agent label when role is missing", () => {
+    expect(label({} as any)).toBe("⏺ Agent");
   });
   it("adds the hero to an assistant label", () => {
     expect(label({ role: "assistant" } as any, "SARAH")).toBe(
-      "⏺ Claude ( SARAH )"
+      "⏺ Agent ( SARAH )"
     );
   });
   it("adds the hero when the role is missing", () => {
-    expect(label({} as any, "SARAH")).toBe("⏺ Claude ( SARAH )");
+    expect(label({} as any, "SARAH")).toBe("⏺ Agent ( SARAH )");
   });
   it("ignores a blank hero", () => {
-    expect(label({ role: "assistant" } as any, "  ")).toBe("⏺ Claude");
-    expect(label({ role: "assistant" } as any, null)).toBe("⏺ Claude");
+    expect(label({ role: "assistant" } as any, "  ")).toBe("⏺ Agent");
+    expect(label({ role: "assistant" } as any, null)).toBe("⏺ Agent");
   });
   it("normalizes hero whitespace", () => {
     expect(label({ role: "assistant" } as any, "  SARAH \n JAMES  ")).toBe(
-      "⏺ Claude ( SARAH JAMES )"
+      "⏺ Agent ( SARAH JAMES )"
     );
   });
   it("keeps user and system labels unchanged when a hero is present", () => {

@@ -297,6 +297,37 @@ describe("session command", () => {
       });
     });
 
+    it("--pause --turn stops the turn instead of freezing the process", async () => {
+      const h = setup();
+      const { pid } = h.addSession("po-turn", "busy");
+      // `ps` state "T" is a stopped process, on Linux and macOS alike.
+      const isStopped = () => {
+        const out = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString();
+        return out.trim().startsWith("T");
+      };
+      const res = await h.run("session", "po-turn", "--pause", "--turn", "--json");
+      // The session's terminal is not a use-code-cli pty job here and this build
+      // serves no interrupt, so the last resort applies: SIGSTOP. An agent that
+      // cannot be stopped at all is worse than a frozen one.
+      const env = JSON.parse(res.out.slice(res.out.indexOf("{")));
+      expect(env.success).toBe(true);
+      expect(env.data).toMatchObject({ stopped: true, via: "sigstop", frozen: true });
+      expect(env.message).toContain("SIGSTOP as a last resort");
+      expect(env.message).toContain("needs Resume");
+      // It really was frozen, unlike a stopped turn.
+      expect(isStopped()).toBe(true);
+      await h.run("session", "po-turn", "--unpause", "--json");
+      expect(isStopped()).toBe(false);
+
+      // The plain --pause path is untouched: it still freezes (SIGSTOP).
+      // (pauseSession logs debug lines, so parse from the JSON envelope.)
+      const frozen = await h.run("session", "po-turn", "--pause", "--json");
+      expect(JSON.parse(frozen.out.slice(frozen.out.indexOf("{"))).data.pause).toBe("sigstop");
+      expect(isStopped()).toBe(true);
+      await h.run("session", "po-turn", "--unpause", "--json");
+      expect(isStopped()).toBe(false);
+    });
+
     it("also finds offline matches next to an online one under plain --delete-all", async () => {
       const h = setup();
       const old = h.addOffline("po-x-old", "hhhh-1", Date.now() - HOUR);

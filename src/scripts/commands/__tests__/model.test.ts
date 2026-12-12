@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../../lib/cli-core";
 import { encodeProjectDir } from "../../../lib/sessions";
+import { modelCommand } from "../model";
+
+/** Short socket timings keep the suite quick; the exchange logic is unchanged by them. */
+const FAST = { idleMs: 1, settleMs: 1, deadlineMs: 400 };
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -104,7 +108,19 @@ function setup() {
     }
   }
 
-  return { addSession, run };
+  /** The command in-process with fast socket timings (switch paths wait on a socket). */
+  async function switchModel(target: string, model: string) {
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      return (await modelCommand.create!({ timing: FAST })({ target, model } as any)) as any;
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+    }
+  }
+
+  return { addSession, run, switchModel };
 }
 
 const ok = (requestId: string, model?: string) =>
@@ -134,9 +150,9 @@ describe("model command", () => {
       peerFeatures: ["control_request"],
       answer: (f) => (f.type === "control_request" ? ok(f.request_id, "claude-opus-5-20260101") : undefined),
     });
-    const res = await h.run("model", "beta", "opus", "--human");
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("claude-opus-5-20260101");
+    const res = await h.switchModel("beta", "opus");
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("claude-opus-5-20260101");
   });
 
   it("refuses, loudly, on a build whose socket does not serve control_request", async () => {
@@ -157,13 +173,13 @@ describe("model command", () => {
           ? JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: f.request_id, error: "no such model", error_code: "not_found" } })
           : undefined,
     });
-    const res = await h.run("model", "delta", "nope-5", "--human");
-    expect(res.code).not.toBe(0);
-    expect(res.out).toContain("(not_found)");
-    expect(res.out).toContain("no such model");
+    const res = await h.switchModel("delta", "nope-5");
+    expect(res.success).toBe(false);
+    expect(res.message).toContain("(not_found)");
+    expect(res.message).toContain("no such model");
   });
 
-  it('sends the reset frame for "default" and reports it in --json', async () => {
+  it('sends the reset frame for "default" and reports the reset in its data', async () => {
     const h = setup();
     const frames: any[] = [];
     h.addSession("epsilon", {
@@ -174,11 +190,10 @@ describe("model command", () => {
         return ok(f.request_id);
       },
     });
-    const res = await h.run("model", "epsilon", "default", "--json");
-    expect(res.code).toBe(0);
-    const payload = JSON.parse(res.out);
-    expect(payload.data.reset).toBe(true);
-    expect(payload.data.requested).toBeNull();
+    const res = await h.switchModel("epsilon", "default");
+    expect(res.success).toBe(true);
+    expect(res.data.reset).toBe(true);
+    expect(res.data.requested).toBeNull();
     expect(frames[0].request).toEqual({ subtype: "set_model" });
   });
 

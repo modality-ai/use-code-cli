@@ -54,12 +54,22 @@ const pathOf = (href: string): string => {
   }
 };
 
+export interface NavigateOptions {
+  /**
+   * Leave the next page's scroll position alone instead of resetting it to the
+   * top (a session switch restores the transcript's bottom on mount). Set only
+   * when the swap is actually sent: asking for the page already shown is a
+   * no-op and must not leave the intent behind for an unrelated navigation.
+   */
+  restoreToBottom?: boolean;
+}
+
 /** Last mounted shell's navigate, so code paths outside links can use it. */
-let activeNavigate: ((href: string) => void) | null = null;
+let activeNavigate: ((href: string, options?: NavigateOptions) => void) | null = null;
 
 /** Navigate in place when a shell is mounted, else load the page. */
-export function navigateTo(href: string): void {
-  if (activeNavigate) activeNavigate(href);
+export function navigateTo(href: string, options?: NavigateOptions): void {
+  if (activeNavigate) activeNavigate(href, options);
   else window.location.assign(href);
 }
 
@@ -72,6 +82,10 @@ export default function AppShell({ themePath, Component, props, location }: AppS
   }));
   const pageRef = useRef(page);
   pageRef.current = page;
+  // Per-swap scroll choice: set by the navigation that triggers the fetch and
+  // read once by show(). Kept out of the page props so the intent cannot leak
+  // into a later, unrelated swap.
+  const restoreBottomRef = useRef(false);
 
   /** Ajax callback for page JSON: swap the page, or fall back to a full load. */
   const callback = useCallback((json: PageJson, _text: string, response?: { ok?: boolean }) => {
@@ -83,7 +97,11 @@ export default function AppShell({ themePath, Component, props, location }: AppS
     const show = (Comp: React.ComponentType<any>) => {
       themesRef.current[nextTheme] = Comp;
       if (json.title) document.title = json.title;
-      window.scrollTo(0, 0);
+      // A page that asked to start at the bottom does its own scroll on mount;
+      // jumping to the top here first would flash the top and fight it.
+      const restoreBottom = restoreBottomRef.current;
+      restoreBottomRef.current = false;
+      if (!restoreBottom) window.scrollTo(0, 0);
       setPage({
         themePath: nextTheme,
         props: json.props ?? {},
@@ -102,7 +120,7 @@ export default function AppShell({ themePath, Component, props, location }: AppS
   }, []);
 
   useEffect(() => {
-    const go = (href: string) => {
+    const go = (href: string, options?: NavigateOptions) => {
       const url = new URL(href, window.location.href);
       if (url.origin !== window.location.origin || !isShellPath(url.pathname)) {
         window.location.assign(url.href);
@@ -113,6 +131,9 @@ export default function AppShell({ themePath, Component, props, location }: AppS
       // effects) and then scroll to top in the callback. Switching to the
       // session you are already on must be a no-op instead.
       if (pathOf(url.href) === pageRef.current.key) return;
+      // Only a swap that is actually sent may arm the intent: arming it above
+      // the no-op return would leave it pending for the next unrelated page.
+      restoreBottomRef.current = !!options?.restoreToBottom;
       ajaxDispatch("ajaxGet", { url: url.href, updateUrl: true, scrollBack: false });
     };
     ajaxDispatch({

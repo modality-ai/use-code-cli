@@ -77,7 +77,7 @@ const session = (pid: number, sock: string, extra: Partial<LiveSession> = {}): L
   ({ pid, sessionId: `s-${pid}`, cwd: "/repo/demo", messagingSocketPath: sock, ...extra }) as LiveSession;
 
 /** Timings that keep the suite quick; the exchange logic is unchanged by them. */
-const FAST = { idleMs: 10, settleMs: 5, deadlineMs: 400 };
+const FAST = { idleMs: 1, settleMs: 1, deadlineMs: 400 };
 
 const ok = (requestId: string, payload?: Record<string, unknown>) =>
   JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, ...(payload ? { response: payload } : {}) } });
@@ -195,8 +195,8 @@ describe("setModel over a fake messaging socket", () => {
     const fake = await fakeSocket(99990301);
     sockets.push(fake.close);
     await expect(
-      setModel(session(99990301, fake.sock, { peerFeatures: ["control_request"], peerProtocol: 1 }), "m", FAST),
-    ).rejects.toThrow(/No control_response for request .* within 400ms/);
+      setModel(session(99990301, fake.sock, { peerFeatures: ["control_request"], peerProtocol: 1 }), "m", { ...FAST, deadlineMs: 20 }),
+    ).rejects.toThrow(/No control_response for request .* within 20ms/);
   });
 
   it("refuses before connecting when the socket does not advertise control_request", async () => {

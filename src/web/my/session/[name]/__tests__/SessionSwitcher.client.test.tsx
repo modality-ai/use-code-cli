@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { act, render } from "reshow-unit";
-import SessionView, { H1_MOBILE_MAX } from "../SessionView.client";
+import { act, render, waitFor } from "reshow-unit";
+import SessionView, { H1_MOBILE_MAX, forgetAutoScroll } from "../SessionView.client";
 import SwitcherStrip, { chipLook, shouldFade } from "../SwitcherStrip.client";
 import SessionSwitcher, {
   CARD_NAME_MAX,
@@ -12,6 +12,7 @@ import SessionSwitcher, {
   cardLook,
 } from "../SessionSwitcher.client";
 import { navigate } from "../SwitcherNav.client";
+import { clickAndWait, isolateDom } from "../../../../../lib/testing/isolate-dom";
 import { forgetPeers, middleTruncate, PO_STRIPE, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
@@ -35,8 +36,9 @@ const PROJECT = [
 const OTHER_PROJECT = sess("elsewhere", { cwd: "/repo/other" });
 
 const sse = createSseTestSession();
-let originalFetch: typeof fetch;
-let originalMatchMedia: unknown;
+// fetch / matchMedia / location are snapshotted and restored per case, and a
+// case that leaves one changed fails here instead of in a later file.
+const dom = isolateDom({ url: "http://localhost/" });
 let originalNavigate: (href: string) => void;
 let media: Record<string, boolean> = {};
 
@@ -46,33 +48,31 @@ const bootInitial = {
 };
 
 function installMatchMedia() {
-  const win = (globalThis as any).window ?? globalThis;
-  win.matchMedia = (query: string) => ({
+  // Through the handle: the file's own setup is expected, not a leak.
+  dom.setMatchMedia((query: string) => ({
     matches: !!media[query],
     media: query,
     addEventListener: () => {},
     removeEventListener: () => {},
-  });
+  }) as any);
 }
 
 beforeEach(() => {
-  // Each case is a fresh page load: no peers remembered from earlier cases.
+  // Each case is a fresh page load: no peers or scroll preference from earlier cases.
   forgetPeers();
-  originalFetch = globalThis.fetch;
-  const win = (globalThis as any).window ?? globalThis;
-  originalMatchMedia = win.matchMedia;
+  forgetAutoScroll();
   originalNavigate = navigate.to;
+  // The location is reset per case by isolateDom (see `dom` above): earlier
+  // tests click real links, and a leaked session path makes the strip treat the
+  // chip under test as "already shown".
   media = {};
   installMatchMedia();
   sse.reset();
-  globalThis.fetch = sse.fetchMock(async () => ({ json: async () => bootInitial }) as any);
+  dom.setFetch(sse.fetchMock(async () => ({ json: async () => bootInitial }) as any));
 });
 
 afterEach(() => {
   cleanup();
-  globalThis.fetch = originalFetch;
-  const win = (globalThis as any).window ?? globalThis;
-  win.matchMedia = originalMatchMedia;
   navigate.to = originalNavigate;
   document.body.style.overflow = "";
 });
@@ -124,6 +124,69 @@ const dialog = () => document.querySelector('[role="dialog"]#session-switcher') 
 const openButton = (c: HTMLElement) => c.querySelector("[data-switcher-open]") as HTMLButtonElement;
 
 describe("session switcher — SessionView integration", () => {
+  it("switching session restores the transcript to the bottom, every time (3+ in a row)", async () => {
+    const win = (globalThis as any).window;
+    const scrolls: number[] = [];
+    const originalScrollTo = win.scrollTo;
+    win.scrollTo = (arg: any, y?: number) => scrolls.push(arg && typeof arg === "object" ? arg.top : y);
+    try {
+      // The page is tall: "bottom" is a real number, not 0.
+      Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, value: 4321 });
+      // Each round clicks a DIFFERENT chip: the page shown is "peter", and the
+      // shell treats a switch to the session already shown as a no-op (no swap,
+      // no remount), which is not what this case is about.
+      const targets = ["id-arch-review", "id-james-tunnel", "id-shell-71"];
+      const counts: number[] = [];
+      for (const target of targets) {
+        scrolls.length = 0;
+        const { container } = await mountWith(PROJECT);
+        const chip = container.querySelector(`[data-session-chip="${target}"]`) as HTMLAnchorElement;
+        expect(chip, `the ${target} chip should be in the strip`).not.toBeNull();
+        const noNav = (e: Event) => e.preventDefault();
+        container.addEventListener("click", noNav, { capture: true });
+        await act(() => chip.click(), 20);
+        container.removeEventListener("click", noNav, { capture: true });
+        counts.push(scrolls.length);
+        cleanup();
+      }
+      // Every swap lands at the bottom (at least once), not just the first.
+      expect(counts.map((n) => n > 0)).toEqual([true, true, true]);
+      expect(scrolls.every((top) => top === 4321)).toBe(true);
+    } finally {
+      win.scrollTo = originalScrollTo;
+    }
+  });
+
+  it("does not force the bottom when 'Auto-scroll to bottom' is unchecked", async () => {
+    const win = (globalThis as any).window;
+    const scrolls: number[] = [];
+    const originalScrollTo = win.scrollTo;
+    win.scrollTo = (arg: any, y?: number) => scrolls.push(arg && typeof arg === "object" ? arg.top : y);
+    try {
+      Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, value: 4321 });
+      // The user unchecked it...
+      const { container } = await mountWith(PROJECT);
+      const box = container.querySelector("#autoscroll") as HTMLInputElement;
+      box.click();
+      await act(() => {}, 10);
+      expect(box.checked).toBe(false);
+      // ...then switched session: the preference survives the remount, so the
+      // new transcript is NOT pulled to the bottom.
+      scrolls.length = 0;
+      const chip = container.querySelector('[data-session-chip="id-james-tunnel"]') as HTMLAnchorElement;
+      const noNav = (e: Event) => e.preventDefault();
+      container.addEventListener("click", noNav, { capture: true });
+      await act(() => chip.click(), 20);
+      container.removeEventListener("click", noNav, { capture: true });
+      cleanup();
+      await mountWith(PROJECT);
+      expect((document.querySelector("#autoscroll") as HTMLInputElement).checked).toBe(false);
+      expect(scrolls).toEqual([]);
+    } finally {
+      win.scrollTo = originalScrollTo;
+    }
+  });
+
   it("never opens a second sessions stream: the strip rides the session stream", async () => {
     render(<SessionView name="x" initial={{ success: true, data: { name: "x", entries: [], online: true, status: "idle" } } as any} />);
     await act();
@@ -194,6 +257,7 @@ describe("session switcher — SessionView integration", () => {
   });
 
   it("clicking a different chip still switches (and keeps the pending highlight)", async () => {
+    dom.allowLeak("location"); // this case navigates on purpose; the URL is restored after it
     const visits: string[] = [];
     navigate.to = (href) => visits.push(href);
     const { container } = await mountWith(PROJECT);
@@ -208,6 +272,7 @@ describe("session switcher — SessionView integration", () => {
   });
 
   it("modified clicks on the current chip stay normal links (open in a tab)", async () => {
+    dom.allowLeak("location"); // this case navigates on purpose; the URL is restored after it
     const visits: string[] = [];
     navigate.to = (href) => visits.push(href);
     const { container } = await mountWith(PROJECT);
@@ -485,10 +550,10 @@ describe("session switcher — SessionView integration", () => {
   });
 
   it("degrades to a hidden strip when the stream has no peers (no own retry)", async () => {
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       if (String(url).includes("/events")) return new Response(null, { status: 204 });
       return { json: async () => bootInitial } as any;
-    }) as any;
+    }) as any);
     const { container } = render(<SessionView name="peter" initial={bootInitial as any} />);
     await act(() => {}, 20);
     // The page's session stream owns reconnection now; the strip just hides
@@ -509,6 +574,45 @@ describe("SessionSwitcher content", () => {
   const tab = (name: string) =>
     Array.from(document.querySelectorAll('[role="tab"]')).find((t) => t.textContent?.startsWith(name)) as HTMLButtonElement;
 
+  it("a selection drag in the list does not scroll the panel, and releasing restores normal scrolling", async () => {
+    renderOpen();
+    await act();
+    const panel = document.querySelector("#session-switcher-panel") as HTMLElement;
+    const card = cards()[0]!;
+    // Pretend the list is scrolled a bit and taller than the viewport.
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(panel, "clientHeight", { configurable: true, value: 200 });
+    panel.scrollTop = 100;
+
+    const win = (globalThis as any).window;
+    const down = new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    card.dispatchEvent(down);
+    // The browser auto-scrolls a container while a selection drag runs past
+    // its edge: that is a scroll event without any wheel/touch gesture.
+    panel.scrollTop = 350;
+    panel.dispatchEvent(new win.Event("scroll"));
+    expect(panel.scrollTop).toBe(100);
+
+    // Releasing ends the gesture: the panel scrolls normally again
+    // (wheel, touch and keyboard scrolling are never held).
+    win.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true }));
+    panel.scrollTop = 420;
+    panel.dispatchEvent(new win.Event("scroll"));
+    expect(panel.scrollTop).toBe(420);
+  });
+
+  it("a non-left press does not hold the panel", async () => {
+    renderOpen();
+    await act();
+    const panel = document.querySelector("#session-switcher-panel") as HTMLElement;
+    const win = (globalThis as any).window;
+    panel.scrollTop = 50;
+    cards()[0]!.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 }));
+    panel.scrollTop = 200;
+    panel.dispatchEvent(new win.Event("scroll"));
+    expect(panel.scrollTop).toBe(200);
+  });
+
   it("a click that ends a text selection does not navigate (the selection is kept)", async () => {
     renderOpen();
     await act();
@@ -528,6 +632,7 @@ describe("SessionSwitcher content", () => {
   });
 
   it("a plain click with no selection still navigates", async () => {
+    dom.allowLeak("location"); // this case navigates on purpose; the URL is restored after it
     renderOpen();
     await act();
     const card = cards()[0]!;
@@ -539,6 +644,7 @@ describe("SessionSwitcher content", () => {
   });
 
   it("a modified click stays a normal link even with a selection (open in a tab)", async () => {
+    dom.allowLeak("location"); // this case navigates on purpose; the URL is restored after it
     renderOpen();
     await act();
     const card = cards()[0]!;
@@ -917,10 +1023,10 @@ describe("switcher Stop button", () => {
   beforeEach(() => {
     stopCalls.length = 0;
     stopReply = { ok: true, body: { success: true } };
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    dom.setFetch((async (url: string, init?: RequestInit) => {
       stopCalls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
       return { ok: stopReply.ok, json: async () => stopReply.body } as any;
-    }) as typeof fetch;
+    }) as typeof fetch);
   });
   const renderOpen = (list: ProjectSession[] = PROJECT) =>
     render(<SessionSwitcher open onClose={() => {}} list={list} cur={cur} state="ready" now={null} cwd={CWD} />);
@@ -995,10 +1101,10 @@ describe("switcher Stop button", () => {
 
   it("shows Stopping… disabled + aria-busy while the request is in flight", async () => {
     let release!: () => void;
-    globalThis.fetch = (async () => {
+    dom.setFetch((async () => {
       await new Promise<void>((r) => (release = r));
       return { ok: true, json: async () => ({ success: true }) } as any;
-    }) as typeof fetch;
+    }) as typeof fetch);
     renderOpen();
     await act();
     await act(() => stopFor("james-tunnel")!.click(), 10);
@@ -1384,10 +1490,10 @@ describe("strip placeholder: no layout jump while peers load", () => {
   });
 
   it("a stream that answers without peers stands the placeholder down (no endless skeleton)", async () => {
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       if (String(url).includes("/events")) return new Response(null, { status: 204 });
       return { json: async () => bootInitial } as any;
-    }) as any;
+    }) as any);
     const { container } = render(<SessionView name="peter" initial={bootInitial as any} />);
     expect(placeholder(container)).not.toBeNull();
     await act(() => {}, 20);
@@ -1414,26 +1520,32 @@ describe("strip placeholder: no layout jump while peers load", () => {
   });
 
   it("a 204 (no stream) also settles the empty state instead of loading forever", async () => {
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       if (String(url).includes("/events")) return new Response(null, { status: 204 });
       return { json: async () => bootInitial } as any;
-    }) as any;
+    }) as any);
     const initial = { ...bootInitial, data: { ...bootInitial.data, entries: [] } };
     const { container } = render(<SessionView name="peter" initial={initial as any} />);
     await act(() => {}, 20);
     expect(container.textContent).toContain("No messages yet.");
   });
 
-  it("clicking a chip moves the current highlight immediately", async () => {
+  it("clicking a chip moves the current highlight", async () => {
     const { container } = await mountWith(PROJECT);
-    const s = strip(container)!;
-    const target = s.querySelector('[data-session-chip="id-arch-review"]') as HTMLAnchorElement;
-    expect(target.getAttribute("aria-current")).toBeNull();
+    // Guard first: a missing strip or chip must fail with a clear message, not
+    // a TypeError on a null, and must not pass on a stale DOM.
+    const s = strip(container);
+    expect(s, "the switcher strip should be rendered").not.toBeNull();
+    const target = s!.querySelector('[data-session-chip="id-arch-review"]') as HTMLAnchorElement | null;
+    expect(target, "the arch-review chip should be in the strip").not.toBeNull();
+    expect(target!.getAttribute("aria-current")).toBeNull();
     // No shell in the test: keep the click from navigating the test window.
-    s.addEventListener("click", (e) => e.preventDefault(), { capture: true });
-    await act(() => { target.click(); }, 10);
-    expect(target.getAttribute("aria-current")).toBe("page");
-    expect(s.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    s!.addEventListener("click", (e) => e.preventDefault(), { capture: true });
+    // No fixed ms window: the highlight is what we wait for. An explicit ms on
+    // act is only a MINIMUM wait, so under load (another test file running) the
+    // state update could land after the assertion.
+    await clickAndWait(target, () => expect(target!.getAttribute("aria-current")).toBe("page"));
+    expect(s!.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   });
 
   it("in-app switch within the project: the new page mounts with the chips (no placeholder, no reset)", async () => {

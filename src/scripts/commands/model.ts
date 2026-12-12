@@ -21,7 +21,12 @@ const ModelArgsSchema = z.object({
 
 type ModelArgs = z.infer<typeof ModelArgsSchema>;
 
-async function model(args: ModelArgs) {
+/** Socket timings for set_model; omitted keeps peer.ts's production defaults. Tests shorten them. */
+interface ModelDeps {
+  timing?: { idleMs?: number; settleMs?: number; deadlineMs?: number };
+}
+
+async function model(args: ModelArgs, deps: ModelDeps = {}) {
   const matches = findSessions(await readSessions(false), args.target);
   if (matches.length === 0) {
     return { success: false, message: `No live session matches "${args.target}". Try: use-code-cli sessions` };
@@ -52,7 +57,7 @@ async function model(args: ModelArgs) {
 
   const resets = args.model.trim().toLowerCase() === DEFAULT_MODEL_KEYWORD;
   try {
-    const result = await setModel(s, args.model);
+    const result = await setModel(s, args.model, deps.timing);
     const effective = result.model ?? (resets ? "the session default" : args.model);
     return {
       success: true,
@@ -83,7 +88,7 @@ async function model(args: ModelArgs) {
   }
 }
 
-export const modelCommand: CLICommand = {
+export const modelCommand: CLICommand<ModelDeps, ModelArgs, any> = {
   name: "model",
   description:
     "Read or switch a live session's model. With no model it prints the model the session's last turn ran on " +
@@ -93,7 +98,8 @@ export const modelCommand: CLICommand = {
     "cross-session messaging socket, so a switch there fails closed instead of reporting a silent success.",
   inputSchema: ModelArgsSchema,
   positionalKeys: ["target", "model"],
-  execute: model,
+  execute: (args) => model(args as ModelArgs),
+  create: (deps) => (args) => model(args as ModelArgs, deps),
   examples: [
     "use-code-cli model po-use-code-cli",
     "use-code-cli model po-use-code-cli claude-opus-5",

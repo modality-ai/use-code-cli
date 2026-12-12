@@ -19,8 +19,12 @@ export function isEditableTarget(t: EventTarget | null): boolean {
 }
 
 /** Default navigation: in place through the app shell when it is mounted,
- *  else a normal page load. Tests swap it out. */
-export const navigate = { to: (href: string) => navigateTo(href) };
+ *  else a normal page load. Tests swap it out. A switch lands the new
+ *  transcript at the bottom, so the shell is told not to reset the scroll to
+ *  the top. */
+export const navigate = {
+  to: (href: string) => navigateTo(href, { restoreToBottom: true }),
+};
 
 /**
  * Headless session-switch shortcuts (no DOM; the visible way to switch is the

@@ -59,7 +59,8 @@ function shooter(result: Awaited<ReturnType<NonNullable<SeeDeps["screenshot"]>>>
 }
 
 function run(args: Record<string, unknown>, deps: SeeDeps = {}) {
-  return seeCommand.create!({ isJsonMode: () => false, ...deps })(args as any) as Promise<any>;
+  // pageUrl defaults to "unknown" so no test shells out to the real use-cdp-cli.
+  return seeCommand.create!({ isJsonMode: () => false, pageUrl: async () => null, ...deps })(args as any) as Promise<any>;
 }
 
 /** An element capture as use-cdp-cli reports it (real numbers from a body capture). */
@@ -539,8 +540,8 @@ describe("see --file", () => {
 
 describe("see: default deps", () => {
   it("writes into the real uploadsDir() and the path passes isUploaded()", async () => {
-    // Default copy/stat/uploads deps; only the browser runner is faked.
-    const r = await seeCommand.create!({ isJsonMode: () => true, screenshot: async () => ({ success: true, path: tempShot }) })({} as any) as any;
+    // Default copy/stat/uploads deps; only the browser (screenshot + URL read) is faked.
+    const r = await seeCommand.create!({ isJsonMode: () => true, screenshot: async () => ({ success: true, path: tempShot }), pageUrl: async () => null })({} as any) as any;
     expect(r.success).toBe(true);
     expect(r.data.path.startsWith(testUploads + "/")).toBe(true);
     expect(isUploaded(r.data.path)).toBe(true);

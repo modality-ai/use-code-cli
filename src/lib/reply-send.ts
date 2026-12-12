@@ -4,10 +4,13 @@ import {
   deliver,
   liveSessions,
   type LiveSession,
+  type MessagePriority,
   type SenderIdentity,
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
+import { enqueueHold, type HoldItem } from "./send-hold";
+import { startHoldDrainer } from "./send-hold-spawn";
 import { sessionLabel as label } from "./sessions";
 
 type ReplyHint =
@@ -25,6 +28,13 @@ interface SendWithReplyArgs {
   oneWay?: boolean;
   inReplyTo?: string;
   force?: boolean;
+  /**
+   * Queue priority on the receiver, for callers that act on an explicit user
+   * intent to preempt (Pause: "now" aborts the running turn, and the message
+   * becomes the next one). Defaults to "next": an ordinary send never
+   * interrupts, because aborting can discard the turn's queued work.
+   */
+  priority?: MessagePriority;
   /** Injectable dependencies for testing. */
   deps?: SendWithReplyDeps;
 }
@@ -39,9 +49,16 @@ export interface SendWithReplyDeps {
     session: LiveSession,
     body: string,
     msgId?: string,
-    deps?: { kill?: (pid: number, signal: NodeJS.Signals) => void; sender?: SenderIdentity | null },
+    deps?: {
+      kill?: (pid: number, signal: NodeJS.Signals) => void;
+      sender?: SenderIdentity | null;
+      priority?: MessagePriority;
+    },
   ) => Promise<string>;
   label?: (session: LiveSession) => string;
+  /** Hold-queue hooks; the real ones are used unless a test injects its own. */
+  enqueueHold?: (input: Parameters<typeof enqueueHold>[0]) => Promise<HoldItem>;
+  startHoldDrainer?: (targetPid: number) => number | undefined;
 }
 
 /**
@@ -50,14 +67,14 @@ export interface SendWithReplyDeps {
  * carries one; then record --in-reply-to in the ledger so the same session
  * cannot answer twice. One inbound message, one answer.
  *
- * The send path never interrupts the target. A busy session's turn is left
- * alone: the CLI queues a `priority: "next"` message and folds it into the
- * running turn (its queue bookkeeping logs the removal of the queued copy as
- * `absorbed_mid_turn`), so interrupting would only discard queued work. In
- * Claude Code 2.1.332 the messaging socket also does not serve
- * control_request frames, so an interrupt over it is a no-op anyway. For a
- * busy or waiting session the result says the message is queued and its
- * delivery unconfirmed instead of claiming the agent read it.
+ * The send path never interrupts the target and never lets a busy turn
+ * swallow the message. When the target is busy (or waiting), the message is
+ * held in a durable sender-side queue and a detached drainer delivers it once
+ * the session is idle, so it gets a turn of its own and an answer, in order
+ * with the messages before it. An idle target is delivered to directly.
+ * Interrupting would be worse on both counts: it discards the turn's queued
+ * work, and in Claude Code 2.1.332 the messaging socket does not serve
+ * control_request frames, so it is a no-op anyway.
  */
 export async function sendWithReply({
   session,
@@ -66,6 +83,7 @@ export async function sendWithReply({
   oneWay,
   inReplyTo,
   force,
+  priority,
   deps,
 }: SendWithReplyArgs) {
   const findReplyFn = deps?.findReply ?? findReply;
@@ -74,6 +92,8 @@ export async function sendWithReply({
   const currentSessionFn = deps?.currentSession ?? currentSession;
   const liveSessionsFn = deps?.liveSessions ?? liveSessions;
   const deliverFn = deps?.deliver ?? deliver;
+  const enqueueHoldFn = deps?.enqueueHold ?? enqueueHold;
+  const startHoldDrainerFn = deps?.startHoldDrainer ?? startHoldDrainer;
   const labelFn = deps?.label ?? label;
 
   if (inReplyTo && !force) {
@@ -111,8 +131,8 @@ export async function sendWithReply({
       ? appendReplyInstruction(message, senderName!, { msgId, inReplyTo })
       : message;
 
-  // Never interrupt here: see the doc comment. A mid-turn message is queued
-  // and consumed by the running turn; cutting it short would drop the queue.
+  // Never interrupt here: see the doc comment. A mid-turn message would be
+  // absorbed by the running turn, so a busy target gets it held instead.
 
   // Attribute the message to the sending session so receivers display the
   // right name and route replies back to it. Without a socket deliver cannot
@@ -121,16 +141,41 @@ export async function sendWithReply({
     ? { socketPath: sender.messagingSocketPath, sessionId: sender.sessionId, name: senderName }
     : undefined;
 
-  try {
-    await deliverFn(session, body, msgId, { sender: senderIdentity });
-  } catch (err) {
-    return { success: false, message: (err as Error).message };
+  const notes: string[] = [];
+  const targetBusy = session.status === "busy" || session.status === "waiting";
+  let held: HoldItem | undefined;
+  if (targetBusy) {
+    // A busy turn folds a queued message into itself (the CLI logs
+    // absorbed_mid_turn) and may never answer it: hold it until the session is
+    // idle so it becomes its own turn.
+    try {
+      held = await enqueueHoldFn({
+        targetPid: session.pid,
+        targetSessionId: session.sessionId,
+        targetName: labelFn(session),
+        body,
+        id: msgId,
+        sender: senderIdentity,
+      });
+      startHoldDrainerFn(session.pid);
+    } catch (err) {
+      // Fail closed: nothing was delivered and nothing is queued.
+      return { success: false, message: `could not queue the message for ${labelFn(session)}: ${(err as Error).message}` };
+    }
+  } else {
+    try {
+      await deliverFn(session, body, msgId, {
+        sender: senderIdentity,
+        ...(priority !== undefined && { priority }),
+      });
+    } catch (err) {
+      return { success: false, message: (err as Error).message };
+    }
   }
 
-  const notes: string[] = [];
-  if (session.status === "busy" || session.status === "waiting") {
+  if (held) {
     notes.push(
-      `the session was ${session.status} when this was sent: it is queued (priority "next") and read when the current turn finishes — delivery unconfirmed.`,
+      `the session was ${session.status} when this was sent, so it was not handed to the running turn: queued for delivery when idle as queue id ${held.id} (position ${held.seq}). A background drainer delivers it as its own turn once the session is idle.`,
     );
   }
   if (replyHint === "skipped-no-sender") {
@@ -163,7 +208,9 @@ export async function sendWithReply({
 
   return {
     success: true,
-    message: `Sent to ${labelFn(session)} (pid ${session.pid}) msg_id=${msgId}${note}`,
+    message: held
+      ? `Queued for ${labelFn(session)} (pid ${session.pid}): it will be delivered when the session is idle. queue id ${held.id}${note}`
+      : `Sent to ${labelFn(session)} (pid ${session.pid}) msg_id=${msgId}${note}`,
     data: {
       pid: session.pid,
       sessionId: session.sessionId,
@@ -171,6 +218,7 @@ export async function sendWithReply({
       sender: senderName ?? null,
       inReplyTo: inReplyTo ?? null,
       replyHint,
+      ...(held && { held: true, queueId: held.id, queuePosition: held.seq }),
     },
   };
 }

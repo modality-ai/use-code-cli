@@ -182,6 +182,55 @@ describe("RunningIndicator", () => {
     }
   });
 
+  describe("error phase", () => {
+    it("says the error instead of the running line, in orange with the warning glyph", async () => {
+      timers.fake();
+      try {
+        const { container } = renderIndicator({ error: "session is offline" });
+        await flush();
+        const indicator = running(container);
+        // The glyph and the words, never a bare "error:" prefix.
+        expect(indicator?.textContent).toContain("⚠ session is offline");
+        expect(indicator?.textContent).not.toContain("error:");
+        const text = [...(indicator?.querySelectorAll("span") || [])].find((sp) => sp.textContent === "⚠ session is offline");
+        expect(text?.className).toContain("text-orange");
+        // An error is not a run: no dots, no elapsed time.
+        expect(indicator?.querySelector(".chat-running-dot")).toBeNull();
+        expect(indicator?.textContent).not.toContain("elapsed");
+        // Still one polite region announcing it exactly once.
+        expect(indicator?.getAttribute("role")).toBe("status");
+        expect(indicator?.querySelector(".sr-only")?.textContent).toBe("⚠ session is offline");
+      } finally {
+        timers.real();
+      }
+    });
+
+    it("wins over a waiting phase: the error is what the user must see", async () => {
+      timers.fake();
+      try {
+        const { container } = renderIndicator({ phase: "waiting", reason: "permission prompt", error: "boom" });
+        await flush();
+        expect(running(container)?.textContent).toContain("⚠ boom");
+      } finally {
+        timers.real();
+      }
+    });
+
+    it("renders the running line again when the error clears", async () => {
+      timers.fake();
+      try {
+        const { container, rerender } = renderIndicator({ error: "boom" });
+        await flush();
+        rerender(<RunningIndicator error={null} />);
+        await flush();
+        expect(running(container)?.textContent).toContain("Running");
+        expect(running(container)?.textContent).not.toContain("boom");
+      } finally {
+        timers.real();
+      }
+    });
+  });
+
   it("clears its interval on unmount", async () => {
     timers.fake();
     try {

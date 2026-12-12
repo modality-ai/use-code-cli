@@ -56,27 +56,34 @@ function useElapsedSeconds(active: boolean): number {
  * status region carries the (coarse) announcement.
  */
 export default function RunningIndicator({
-  phase = "busy",
+  phase: workPhase = "busy",
   reason,
   updatedAt,
+  error,
   className = "",
 }: {
   phase?: IndicatorPhase;
   reason?: string | null;
   /** When the session file last changed, so an old reason can be marked. */
   updatedAt?: number | string | null;
+  /** An error to say instead of the running line (a send/pause failure): the
+   *  indicator is the one place chat feedback lives, so it is not hidden. */
+  error?: string | null;
   className?: string;
 }) {
+  const phase: IndicatorPhase | "error" = error ? "error" : workPhase;
   const seconds = useElapsedSeconds(true);
   const elapsed = formatElapsed(seconds);
   // null on the server and on first paint, so the marker never breaks hydration.
   const now = useNow();
   const waiting = classifyWaiting({ waitingFor: reason, updatedAt, now });
-  const visible = phase === "waiting" ? waitingSummary(waiting) : "Running";
+  const visible =
+    phase === "error" ? `⚠ ${error}` : phase === "waiting" ? waitingSummary(waiting) : "Running";
   // Screen readers and the tooltip get the full reason, never the truncated line.
   const full = waiting.raw;
-  const spoken = phase === "waiting" ? waitingFull(waiting) : visible;
-  const announcement = `${spoken}, ${announceElapsed(seconds)} elapsed`;
+  const spoken = phase === "error" ? visible : phase === "waiting" ? waitingFull(waiting) : visible;
+  // An error is not a run: no elapsed time, and no dots pretending it is busy.
+  const announcement = phase === "error" ? spoken : `${spoken}, ${announceElapsed(seconds)} elapsed`;
   return (
     <span
       id="chat-running"
@@ -86,17 +93,24 @@ export default function RunningIndicator({
       title={phase === "waiting" && full ? full : undefined}
       className={"flex min-w-0 items-center gap-1.5 " + className}
     >
-      <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5">
-        <span className="chat-running-dot" />
-        <span className="chat-running-dot" />
-        <span className="chat-running-dot" />
-      </span>
-      <span aria-hidden="true" className="min-w-0 truncate text-text-muted">
+      {phase !== "error" && (
+        <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5">
+          <span className="chat-running-dot" />
+          <span className="chat-running-dot" />
+          <span className="chat-running-dot" />
+        </span>
+      )}
+      <span
+        aria-hidden="true"
+        className={"min-w-0 truncate " + (phase === "error" ? "text-orange" : "text-text-muted")}
+      >
         {visible}
       </span>
-      <span aria-hidden="true" className="shrink-0 tabular-nums text-text-muted">
-        {elapsed}
-      </span>
+      {phase !== "error" && (
+        <span aria-hidden="true" className="shrink-0 tabular-nums text-text-muted">
+          {elapsed}
+        </span>
+      )}
       <span className="sr-only">{announcement}</span>
     </span>
   );

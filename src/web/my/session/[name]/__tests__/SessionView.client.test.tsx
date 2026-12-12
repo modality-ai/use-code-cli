@@ -504,7 +504,7 @@ describe("SessionView tool fold refetch", () => {
     expect(pause).not.toBeNull();
     // DOM order: the indicator comes first, Pause right after it.
     expect(running.compareDocumentPosition(pause) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(pause.getAttribute("aria-label")).toBe("Pause the session (freeze its process)");
+    expect(pause.getAttribute("aria-label")).toBe("Pause: stop the running turn (the session keeps running)");
     // The chat window, not the bottom controls: the row follows the last
     // entry and precedes the bottom bar.
     const bar = container.querySelector('[role="region"][aria-label="Session controls"]') as HTMLElement;
@@ -654,16 +654,17 @@ describe("SessionView tool fold refetch", () => {
     await act();
     expect(container.querySelector("#chat-reopen")).toBeNull();
     await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
-    // Errors render as "⚠ <message>" (orange), not an "error: " prefix.
-    const status = container.querySelector("#chat-status")?.textContent ?? "";
+    // Errors render as "⚠ <message>" (orange) in the running indicator
+    // (#chat-running), not an "error: " prefix in a separate status line.
+    const status = container.querySelector("#chat-running")?.textContent ?? "";
     expect(status).toContain("⚠ session is offline");
     expect(status).not.toContain("error:");
     expect(container.querySelector("#chat-reopen")).not.toBeNull();
     await act(() => { (container.querySelector("#chat-reopen") as HTMLButtonElement).click(); }, 50);
     const reopen = calls.find((c) => c.url.includes("/reopen"));
     expect(reopen?.body).toEqual({ name: "alpha", id: ID, project: PROJECT });
-    // Success clears the error row (it only carries errors now).
-    expect(container.querySelector("#chat-status")).toBeNull();
+    // Success clears the error (it only carries errors).
+    expect(container.querySelector("#chat-running")?.textContent ?? "").not.toContain("⚠");
     expect(container.querySelector("#chat-reopen")).toBeNull();
   });
 
@@ -693,6 +694,123 @@ describe("SessionView tool fold refetch", () => {
     expect(reason?.textContent).toBe("Re-create unavailable: No session id available");
     expect(reason?.className).toContain("text-xs");
     expect(btn.getAttribute("aria-describedby")).toBe("chat-reopen-reason");
+  });
+
+  // Pause stops the running turn, not the process: the input stays usable and
+  // the next message continues the session.
+  const mockPause = (pauseResponse: any) => {
+    const calls: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {
+      const u = String(url);
+      if (u.includes("/my/api/session/pause")) {
+        calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
+        return { ok: true, json: async () => pauseResponse } as any;
+      }
+      if (u.includes("/my/api/talk")) {
+        calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
+        return { ok: true, json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
+      }
+      if (u.includes("/my/api/session")) {
+        return { ok: true, json: async () => ({ success: true, data: { online: true, status: "busy" } }) } as any;
+      }
+      return { ok: true, json: async () => ({}) } as any;
+    });
+    return calls;
+  };
+
+  it("Pause stops the turn (not the process) and keeps the input enabled", async () => {
+    const calls = mockPause({ success: true, paused: false, turnStopped: true, via: "terminal" });
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    // The route is asked for a turn stop, never a SIGSTOP freeze.
+    expect(calls.find((c) => c.url.includes("/pause"))?.body).toEqual({ name: "alpha", turn: true });
+    expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
+    // Input still works: enabled, and a message can be typed.
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    expect(input.disabled).toBe(false);
+    expect((container.querySelector("#chat-send") as HTMLButtonElement).disabled).toBe(false);
+    // The row says what really happened: the session is still running.
+    const marker = container.querySelector("#turn-stopped");
+    expect(marker?.textContent).toContain("turn stopped");
+    expect(marker?.textContent).toContain("send a message to continue");
+    expect(container.textContent).not.toContain("paused (frozen)");
+  });
+
+  // The old bug: a second Pause sent a second Escape, and a lone Escape on an
+  // idle session can exit the TUI.
+  it("a second Pause press sends no second Escape", async () => {
+    const calls = mockPause({ success: true, paused: false, turnStopped: true, via: "terminal" });
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    const pauseBtn = () => container.querySelector("#chat-pause") as HTMLButtonElement;
+    await act(() => { pauseBtn().click(); }, 50);
+    expect(calls.filter((c) => c.url.includes("/pause"))).toHaveLength(1);
+    // After the turn is stopped the button is disabled: a second press cannot
+    // reach the handler...
+    expect(pauseBtn().disabled).toBe(true);
+    expect(pauseBtn().getAttribute("aria-label")).toContain("send a message to continue");
+    await act(() => { pauseBtn().click(); }, 50);
+    // ...and no second pause request (hence no second ESC) went out.
+    expect(calls.filter((c) => c.url.includes("/pause"))).toHaveLength(1);
+  });
+
+  it("submitting after Pause sends the message and continues the turn", async () => {
+    const calls = mockPause({ success: true, paused: false, turnStopped: true, via: "terminal" });
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "keep going with this";
+    await act(() => { (container.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    const talk = calls.find((c) => c.url.includes("/my/api/talk"));
+    expect(talk?.body).toEqual({ name: "alpha", message: "keep going with this" });
+    // No silent resume round-trip: the message itself continues the session.
+    expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
+    // The stopped marker is cleared by the submit.
+    expect(container.querySelector("#turn-stopped")).toBeNull();
+    expect(container.textContent).toContain("keep going with this");
+  });
+
+  it("says the process is frozen and offers Resume after a SIGSTOP last resort", async () => {
+    mockPause({ success: true, paused: true, frozen: true, turnStopped: true, via: "sigstop" });
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const frozen = container.querySelector("#turn-frozen");
+    expect(frozen?.textContent).toContain("frozen");
+    expect(frozen?.textContent).toContain("Resume");
+    // The button is Resume, not another Pause (which would be another ESC).
+    expect((container.querySelector("#chat-pause") as HTMLButtonElement).textContent).toContain("Resume");
+  });
+
+  it("shows the real state when the turn could not be stopped", async () => {
+    mockPause({
+      success: false,
+      error: "this session has no use-code-cli terminal to send Escape to, and its messaging socket does not serve interrupt frames",
+    });
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    // No fake success: no "turn stopped" marker, no paused state, Pause stays offered.
+    expect(container.querySelector("#turn-stopped")).toBeNull();
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Pause");
+    expect(container.querySelector("#chat-pause")?.textContent).not.toContain("Resume");
+    const err = container.querySelector("#pause-error");
+    expect(err?.textContent).toContain("Could not stop the turn");
+    expect(err?.textContent).toContain("does not serve interrupt frames");
+    // The input was usable throughout.
+    expect((container.querySelector("#chat-input") as HTMLTextAreaElement).disabled).toBe(false);
   });
 
   it("shows no visible reason when Re-create is enabled", async () => {

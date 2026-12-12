@@ -281,7 +281,12 @@ export default function SessionSwitcher({
   const [stopping, setStopping] = useState<string | null>(null);
   const [stopped, setStopped] = useState<ReadonlySet<string>>(() => new Set());
   const stopTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /** Ends the panel's active selection-drag hold, if any. */
+  const panelHoldRef = useRef<(() => void) | null>(null);
   useEffect(() => () => stopTimers.current.forEach(clearTimeout), []);
+  // A hold outlives its press only until release; if the dialog unmounts
+  // mid-drag (Escape), its window listeners must not stay behind.
+  useEffect(() => () => panelHoldRef.current?.(), []);
 
   const stopSession = async (s: ProjectSession) => {
     const name = stopTarget(s);
@@ -579,6 +584,36 @@ export default function SessionSwitcher({
           id="session-switcher-panel"
           role="tabpanel"
           aria-labelledby={tab === "needs" ? "session-switcher-tab-needs" : "session-switcher-tab-all"}
+          // Dragging past the edge to select text makes the browser auto-scroll
+          // this container (its scroll anchor chases the selection), pulling
+          // the list away under the pointer. A left press on the list holds the
+          // scroll position until release; the scrollbar and non-left presses
+          // are left alone, and wheel, touch and keyboard scrolling still work
+          // during the hold (only the auto-scroll lands on a held position).
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            const panel = e.currentTarget;
+            // A press on the scrollbar (or the padding around the rows) targets
+            // the panel itself: a hold there would lock scrollTop while the
+            // thumb is dragged.
+            if (e.target === panel) return;
+            // One hold at a time: a press before the previous release ends it.
+            panelHoldRef.current?.();
+            const held = panel.scrollTop;
+            const hold = () => {
+              if (panel.scrollTop !== held) panel.scrollTop = held;
+            };
+            const release = () => {
+              panel.removeEventListener("scroll", hold);
+              window.removeEventListener("mouseup", release);
+              window.removeEventListener("blur", release);
+              panelHoldRef.current = null;
+            };
+            panelHoldRef.current = release;
+            window.addEventListener("mouseup", release);
+            window.addEventListener("blur", release);
+            panel.addEventListener("scroll", hold);
+          }}
           className={"min-h-0 flex-1 overflow-y-auto overscroll-contain " + (desktop ? "px-4 pt-2 pb-4" : "px-4 pb-6")}
         >
           {body}

@@ -153,6 +153,37 @@ describe("AppShell", () => {
     expect(win().location.pathname).toBe("/my/items/3");
   });
 
+  it("a page that asked to restore to bottom skips the swap's scrollTo(0) (no flash of the top)", async () => {
+    const scrolls: Array<[number, number]> = [];
+    const originalScrollTo = win().scrollTo;
+    win().scrollTo = (x: number, y: number) => { scrolls.push([x, y]); };
+    try {
+      pages["/my/items/3"] = { themePath: "my/items/[id]", props: { id: "3" }, currentLocation: "/my/items/3" };
+      await mountShell();
+      // The transcript page asks for the bottom while navigating; the shell
+      // then leaves the scroll position to that page instead of resetting it.
+      await act(() => navigateTo("/my/items/3", { restoreToBottom: true }), 30);
+      expect(win().location.pathname).toBe("/my/items/3");
+      expect(scrolls).toEqual([]);
+    } finally {
+      win().scrollTo = originalScrollTo;
+    }
+  });
+
+  it("the restore intent is one-shot and off by default (a normal swap still starts at the top)", async () => {
+    const scrolls: Array<[number, number]> = [];
+    const originalScrollTo = win().scrollTo;
+    win().scrollTo = (x: number, y: number) => { scrolls.push([x, y]); };
+    try {
+      pages["/my/items/3"] = { themePath: "my/items/[id]", props: { id: "3" }, currentLocation: "/my/items/3" };
+      await mountShell();
+      await act(() => navigateTo("/my/items/3"), 30);
+      expect(scrolls).toEqual([[0, 0]]);
+    } finally {
+      win().scrollTo = originalScrollTo;
+    }
+  });
+
   it("navigating to the page already shown is a no-op: no fetch, no scroll, no remount", async () => {
     const scrolls: Array<[number, number]> = [];
     const originalScrollTo = win().scrollTo;
@@ -166,6 +197,24 @@ describe("AppShell", () => {
       expect(scrolls).toEqual([]);
       expect(mounts).toEqual(["1"]);
       expect(win().location.pathname).toBe("/my/items/1");
+    } finally {
+      win().scrollTo = originalScrollTo;
+    }
+  });
+
+  it("a restore-to-bottom request for the page already shown does not leak into the next swap", async () => {
+    const scrolls: Array<[number, number]> = [];
+    const originalScrollTo = win().scrollTo;
+    win().scrollTo = (x: number, y: number) => { scrolls.push([x, y]); };
+    try {
+      pages["/my/items/3"] = { themePath: "my/items/[id]", props: { id: "3" }, currentLocation: "/my/items/3" };
+      await mountShell();
+      // Clicking the session chip of the session already shown: no swap happens,
+      // so the request must not stay pending for the next, unrelated page.
+      await act(() => navigateTo("/my/items/1", { restoreToBottom: true }), 30);
+      await act(() => navigateTo("/my/items/3"), 30);
+      expect(win().location.pathname).toBe("/my/items/3");
+      expect(scrolls).toEqual([[0, 0]]);
     } finally {
       win().scrollTo = originalScrollTo;
     }

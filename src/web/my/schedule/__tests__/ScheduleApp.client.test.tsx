@@ -5,6 +5,7 @@ import { act, render, waitFor } from "reshow-unit";
 import ScheduleApp from "../ScheduleApp.client";
 import type { ScheduleData } from "../schedule-model";
 import { clearScheduleStorage, query, setFieldValue } from "./helpers";
+import { isolateDom } from "../../../../lib/testing/isolate-dom";
 
 const schedule = {
   date: "2026-11-22",
@@ -46,24 +47,24 @@ const schedule = {
   ],
 };
 
-let originalFetch: typeof fetch;
+// fetch, matchMedia and location are snapshotted and restored per case. The
+// query string is this file's subject (the app writes ?date= / ?view=), so
+// location is restored but not watched for leaks - otherwise every case that
+// asserts the URL would have to call dom.allowLeak("location"). fetch is.
+const dom = isolateDom({ url: "http://localhost/my/schedule", guard: ["fetch", "matchMedia"] });
 
 beforeEach(() => {
-  const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-  happy?.setURL?.("http://localhost/my/schedule");
-  originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => ({
+  dom.setFetch((async () => ({
     ok: true,
     status: 200,
     json: async () => ({ success: true, data: schedule }),
-  })) as typeof fetch;
+  })) as typeof fetch);
   clearScheduleStorage();
 });
 
 afterEach(() => {
   cleanup();
   clearScheduleStorage();
-  globalThis.fetch = originalFetch;
 });
 
 const mount = async (initial: ScheduleData = schedule) => {
@@ -98,7 +99,7 @@ const installRouter = (
   routes: Record<string, RouteResponse | ((init?: RequestInit) => RouteResponse)>,
 ) => {
   fetchCalls = [];
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+  dom.setFetch((async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, method: init?.method, body });
@@ -110,7 +111,7 @@ const installRouter = (
       status: response.status ?? 200,
       json: async () => response.body,
     };
-  }) as unknown as typeof fetch;
+  }) as unknown as typeof fetch);
 };
 
 const projectionRoutes = {
@@ -452,11 +453,11 @@ describe("ScheduleApp", () => {
         project: "alpha",
       },
     }]));
-    globalThis.fetch = (async () => ({
+    dom.setFetch((async () => ({
       ok: false,
       status: 500,
       json: async () => ({ success: false }),
-    })) as typeof fetch;
+    })) as typeof fetch);
 
     const { container } = await mount();
     const text = container.textContent ?? "";
@@ -465,7 +466,7 @@ describe("ScheduleApp", () => {
   });
 
   it("renders Claude loops and monitors as separate read-only sections", async () => {
-    globalThis.fetch = (async (input: unknown) => {
+    dom.setFetch((async (input: unknown) => {
       const url = String(input);
       if (url === "/my/api/loops") {
         return {
@@ -499,7 +500,7 @@ describe("ScheduleApp", () => {
         };
       }
       return { ok: true, status: 200, json: async () => ({ success: true, data: schedule }) };
-    }) as unknown as typeof fetch;
+    }) as unknown as typeof fetch);
 
     const { container } = await mount();
     await waitFor(() => (container.textContent ?? "").includes("Loop job"));
@@ -532,11 +533,11 @@ describe("ScheduleApp", () => {
       ],
     };
     const empty: ScheduleData = { date: schedule.date, countToday: 0, items: [], routines: [] };
-    globalThis.fetch = (async () => ({
+    dom.setFetch((async () => ({
       ok: true,
       status: 200,
       json: async () => ({ success: true, data: serverData }),
-    })) as typeof fetch;
+    })) as typeof fetch);
     const { container } = await mount(empty);
     expect(container.textContent).toContain("0 scheduled");
     expect(container.textContent).toContain("Disabled once");
@@ -925,11 +926,11 @@ describe("ScheduleApp header count per tab", () => {
       ],
       routines: [],
     };
-    globalThis.fetch = (async () => ({
+    dom.setFetch((async () => ({
       ok: true,
       status: 200,
       json: async () => ({ success: true, data: serverData }),
-    })) as typeof fetch;
+    })) as typeof fetch);
 
     const { container } = await mount(serverData);
     await act(() => { tabNamed(container, "Once").click(); });

@@ -5,7 +5,7 @@ import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
-import { errorStatus } from "../../../../lib/chat-status";
+import { errorStatus, parseStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
 import RunningIndicator from "./RunningIndicator.client";
 import OptimisticEntryRow, { type OptimisticEntry } from "./OptimisticEntry.client";
@@ -26,6 +26,15 @@ export const H1_MOBILE_MAX = 12;
 
 /** Layout effect in the browser, plain effect during SSR (no warning). */
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/** "Auto-scroll to bottom" preference, carried across in-place session switches
+ *  (a remount would otherwise reset the checkbox to its default). */
+let autoScrollOn = true;
+
+/** Tests: start each case from a fresh page load. */
+export function forgetAutoScroll(): void {
+  autoScrollOn = true;
+}
 
 // rAF is absent in SSR and some test DOMs — keep the throttling where it
 // exists, but fall back to a macrotask elsewhere.
@@ -61,7 +70,7 @@ export function label(e: Entry, hero?: string | null): string {
   if (e.role === "user") return "❯ You";
   if (e.role === "system") return "📋 Recap";
   const name = normalizeText(hero);
-  return name ? `⏺ Claude ( ${name} )` : "⏺ Claude";
+  return name ? `⏺ Agent ( ${name} )` : "⏺ Agent";
 }
 
 /** Plain-text preview of an entry's message for the pinned one-line row. */
@@ -267,6 +276,9 @@ export default function SessionView(props: BootProps) {
     () => initial?.data?.hero ?? null
   );
   const [chatStatus, setChatStatus] = useState("");
+  // The running indicator is the one place chat feedback is shown, so a status
+  // error is handed to it instead of rendered as a separate status line.
+  const chatStatusParsed = parseStatus(chatStatus);
   // Resume failed: offer a Re-create recovery action until it succeeds.
   const [canReopen, setCanReopen] = useState(false);
   const [reopening, setReopening] = useState(false);
@@ -275,6 +287,12 @@ export default function SessionView(props: BootProps) {
     sessionId: initial?.data?.sessionId ?? null,
     cwd: initial?.data?.cwd ?? null,
   });
+  // Why Re-create cannot run, spelled out where the button is.
+  const reopenDisabledReason = !identity.sessionId
+    ? "No session id available"
+    : !identity.cwd
+      ? "No project path available"
+      : undefined;
   // Set when the session was launched by our pty host (terminal-started).
   const [launchedBy, setLaunchedBy] = useState<"pty" | null>(
     initial?.data?.launchedBy ?? null
@@ -296,6 +314,12 @@ export default function SessionView(props: BootProps) {
   const [sendCount, setSendCount] = useState(0); // tells ChatInput to reset auto-grow height after a clear
   const [pausing, setPausing] = useState(false);
   const [resuming, setResuming] = useState(false);
+  // The running turn was stopped in band (Pause), the process is not frozen:
+  // input stays usable and the next message starts a new turn.
+  const [turnStopped, setTurnStopped] = useState(false);
+  // Why Pause could not stop the turn (no terminal, socket serves no
+  // interrupt): shown in the running row instead of pretending it worked.
+  const [pauseError, setPauseError] = useState<string | null>(null);
   // A SIGSTOP'd session is reported as idle by the server; seed the paused
   // flag from that so the resume control survives a page reload.
   const [paused, setPaused] = useState(
@@ -441,9 +465,12 @@ export default function SessionView(props: BootProps) {
   useEffect(() => {
     if (barOpen !== null && (!bar || bar.index !== barOpen)) setBarOpen(null);
   }, [bar, barOpen]);
+  // Seeded from the module-level preference (see autoScrollOn above) so a
+  // remount keeps the checkbox as the user left it.
+  const [autoScroll, setAutoScroll] = useState(() => autoScrollOn);
   // While "Auto-scroll to bottom" is unchecked the page freezes: no state
   // updates, no status churn — DOM stays put while the user reads history.
-  const liveRef = useRef(true);
+  const liveRef = useRef(autoScrollOn);
   // Same-project peers multiplexed on this page's session stream (switcher).
   // An in-app switch within the project starts from the chips the previous
   // page had (client-only cache; a fresh load starts null, matching SSR).
@@ -695,6 +722,18 @@ export default function SessionView(props: BootProps) {
     }
   }, [entries]);
 
+  // A session switch lands the new page at the transcript's bottom: the shell
+  // is told not to scrollTo(0) for a switcher navigation, and this layout effect
+  // lands the bottom after the DOM is committed but before the paint, so the
+  // top never flashes. Keyed on the route so a same-route switch (no remount)
+  // still runs. With "Auto-scroll to bottom" unchecked the user is reading
+  // history, so their position is kept instead of forcing the bottom.
+  const route = initial?.data?.name ?? name;
+  useIsoLayoutEffect(() => {
+    const sc = autoscrollRef.current;
+    if (sc?.checked) window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [route]);
+
   // The header always names the status: RunningIndicator only mounts for
   // busy/waiting, so an idle session would otherwise show no status at all.
   const status = meta.status || "idle";
@@ -709,9 +748,13 @@ export default function SessionView(props: BootProps) {
       : `${statusEmoji(status)} ${status}${waitingReason} · ${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
   const chatOpen = meta.success && meta.online;
 
-  // A session that becomes busy/waiting again is no longer in the paused state.
+  // A session that becomes busy/waiting again is no longer in the paused state,
+  // and a stopped turn has been superseded by the new one.
   useEffect(() => {
-    if (meta.status === "busy" || meta.status === "waiting") setPaused(false);
+    if (meta.status === "busy" || meta.status === "waiting") {
+      setPaused(false);
+      setTurnStopped(false);
+    }
   }, [meta.status]);
 
   const sendMessage = async (rawText: string) => {
@@ -742,13 +785,13 @@ export default function SessionView(props: BootProps) {
       window.scrollTo({ top: document.documentElement.scrollHeight });
     } catch {}
     setSending(true);
+    // Submitting is what continues a stopped turn: the marker has done its job.
+    setTurnStopped(false);
     try {
-      // A paused (SIGSTOP'd) session cannot accept input until it is
-      // resumed; resume it automatically so submitting a message works.
-      if (paused) {
-        setChatStatus("resuming...");
-        await resume();
-      }
+      // Submitting while paused does not flip the state behind the user's
+      // back: the message goes out (the CLI wakes a frozen session on
+      // delivery) and the paused flag is cleared by the status stream once
+      // the session is busy again.
       setChatStatus("sending...");
       const r = await fetch("/my/api/talk", {
         method: "POST",
@@ -818,19 +861,28 @@ export default function SessionView(props: BootProps) {
   };
 
   const pause = async () => {
-    if (pausing) return;
+    // Never send a second Escape: with the turn already stopped (or the
+    // session idle) a lone Escape is not an interrupt, and the TUI can read it
+    // as exit. The button becomes Resume/disabled in that state, and this guard
+    // keeps a stale render from getting through anyway.
+    if (pausing || turnStopped || meta.status === "idle") return;
     setPausing(true);
+    setPauseError(null);
     setChatStatus("pausing...");
     try {
+      // Stop the turn, not the process: the session keeps reading input and
+      // the next submitted message starts a new turn.
       const r = await fetch("/my/api/session/pause", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, turn: true }),
       });
       const d = await r.json();
       if (d?.success) {
-        setPaused(true);
-        setChatStatus("paused (frozen)");
+        // Last resort: SIGSTOP froze the process, so it needs Resume.
+        if (d?.frozen || d?.via === "sigstop") setPaused(true);
+        setTurnStopped(d?.idle !== true);
+        setChatStatus(d?.idle ? "nothing to stop" : "turn stopped");
         try {
           const metaRes = await fetch(
             "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
@@ -845,16 +897,21 @@ export default function SessionView(props: BootProps) {
               updatedAt: (metaJson.data?.updatedAt as number | string | null) ?? null,
               statusUpdatedAt: (metaJson.data?.statusUpdatedAt as number | string | null) ?? null,
             });
-            if (typeof metaJson.data?.stopped === "boolean")
-              setPaused(metaJson.data.stopped);
+            // The SIGSTOP flag is only read when a frozen session is being
+            // managed; a stopped turn never sets it.
+            if (metaJson.data?.stopped === true) setPaused(true);
             if (metaJson.data?.hero !== undefined)
               setHero(normalizeText(String(metaJson.data.hero ?? "")) || null);
           }
         } catch {}
       } else {
+        // Honest failure: nothing was stopped, so say so where the user is
+        // looking (the running row) as well as in the status line.
+        setPauseError(String(d?.error || "could not stop the turn"));
         setChatStatus(errorStatus(d?.error || "failed"));
       }
     } catch (e) {
+      setPauseError(String(e));
       setChatStatus(errorStatus(String(e)));
     } finally {
       setPausing(false);
@@ -1048,31 +1105,78 @@ export default function SessionView(props: BootProps) {
           with the conversation. Outside the transcript branch so it also
           shows while empty, and with a stable key so optimistic
           reconciliation never remounts it. */}
-      {(meta.status === "busy" || meta.status === "waiting" || paused || pausing || resuming) && (
+      {(meta.status === "busy" || meta.status === "waiting" || paused || pausing || resuming || turnStopped || pauseError || chatStatusParsed.isError) && (
         <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2" data-running-row="">
           <RunningIndicator
             key="chat-running"
             phase={meta.status === "waiting" ? "waiting" : "busy"}
             reason={meta.waitingFor}
             updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
+            error={chatStatusParsed.isError ? chatStatusParsed.message : null}
             className="entry min-w-0 flex-1 text-xs"
           />
+          {/* A failed action's recovery action rides the row that says what
+              failed: Re-create, with its own explanation when unavailable
+              (a title never shows on focus or touch). */}
+          {chatStatusParsed.isError && canReopen && (
+            <button
+              id="chat-reopen"
+              type="button"
+              className="shrink-0 min-h-10 px-3 rounded-lg border border-accent-collaboration bg-accent-collaboration text-white font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              onClick={reopen}
+              disabled={reopening || !!reopenDisabledReason}
+              aria-busy={reopening}
+              title={reopenDisabledReason || "Re-create this session from its project, name and id"}
+              aria-label={reopenDisabledReason ? `Re-create session unavailable: ${reopenDisabledReason}` : "Re-create this session"}
+              aria-describedby={reopenDisabledReason ? "chat-reopen-reason" : undefined}
+            >{reopening ? "Re-creating…" : "Re-create"}</button>
+          )}
+          {chatStatusParsed.isError && canReopen && reopenDisabledReason && (
+            <p id="chat-reopen-reason" className="basis-full text-text-muted text-xs">
+              Re-create unavailable: {reopenDisabledReason}
+            </p>
+          )}
           {(meta.status === "busy" || paused || pausing || resuming) && (
             <button
               id="chat-pause"
               type="button"
               className="shrink-0 min-h-10 rounded-lg border border-border bg-surface px-3 text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
               onClick={paused ? resume : pause}
-              disabled={sending || pausing || resuming}
+              // After a stopped turn the button must not send a second
+              // Escape (a lone Escape on an idle session can exit the TUI):
+              // it stays disabled until a new turn starts.
+              disabled={sending || pausing || resuming || (!paused && turnStopped)}
               aria-label={
                 paused
                   ? "Resume the session"
-                  : meta.status === "waiting"
-                    ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
-                    : "Pause the session (freeze its process)"
+                  : turnStopped
+                    ? "The turn was stopped - send a message to continue"
+                    : meta.status === "waiting"
+                      ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
+                      : "Pause: stop the running turn (the session keeps running)"
               }
               title={meta.status === "waiting" && !paused ? "Pause anyway" : undefined}
-            >{paused ? "▶️ Resume" : meta.status === "waiting" ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
+            >{paused ? "▶️ Resume" : turnStopped ? "⏸️ Pause" : meta.status === "waiting" ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
+          )}
+          {/* A stopped turn is not a frozen session: say so, and say what the
+              next action is, since the turn may still finish on its own. */}
+          {turnStopped && !paused && (
+            <span id="turn-stopped" className="text-text-muted shrink-0 text-xs">
+              ⏹ turn stopped · the session is still running · send a message to continue
+            </span>
+          )}
+          {/* A frozen session is not a running one: it can do nothing until
+              it is resumed, so say exactly that next to the Resume button. */}
+          {paused && (
+            <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
+              ❄ process frozen · press Resume before it can act again
+            </span>
+          )}
+          {/* The real outcome when the turn could not be stopped. */}
+          {pauseError && (
+            <span id="pause-error" role="status" className="text-orange min-w-0 basis-full text-xs">
+              ⚠ Could not stop the turn: {pauseError}
+            </span>
           )}
         </div>
       )}
@@ -1105,11 +1209,14 @@ export default function SessionView(props: BootProps) {
               id="autoscroll"
               ref={autoscrollRef}
               type="checkbox"
-              defaultChecked
+              checked={autoScroll}
               onChange={() => {
                 const sc = autoscrollRef.current;
-                liveRef.current = !sc || sc.checked;
-                if (liveRef.current) catchUp();
+                const on = !sc || sc.checked;
+                autoScrollOn = on;
+                setAutoScroll(on);
+                liveRef.current = on;
+                if (on) catchUp();
               }}
             />
             Auto-scroll to bottom
@@ -1149,21 +1256,10 @@ export default function SessionView(props: BootProps) {
         <ChatInput
           chatOpen={chatOpen}
           chatRef={chatRef}
-          chatStatus={chatStatus}
           sending={sending}
           uploadedImage={uploadedImage}
           onImageChange={setUploadedImage}
           onSend={send}
-          canReopen={canReopen}
-          reopening={reopening}
-          onReopen={reopen}
-          reopenDisabledReason={
-            !identity.sessionId
-              ? "No session id available"
-              : !identity.cwd
-                ? "No project path available"
-                : undefined
-          }
           resetSignal={sendCount}
         />
       </div>

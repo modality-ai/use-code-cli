@@ -5,19 +5,21 @@ import { act, render } from "reshow-unit";
 import SessionView from "../../../../web/my/session/[name]/SessionView.client";
 import { blockLabel } from "../BlockFold";
 import { matchToolKey, metadataKeysFor, METADATA_KEYS } from "../../tool-label-meta";
+import { isolateDom } from "../../../testing/isolate-dom";
 
 const defaultInitial = {
   success: true,
   data: { name: "x", entries: [], online: true, status: "idle" },
 } as any;
 let bootInitial: any = defaultInitial;
-let originalFetch: typeof fetch;
+// fetch is snapshotted/restored and watched for leaks per case. EventSource and
+// getComputedStyle are still hand-rolled here: they are not guarded globals.
+const dom = isolateDom();
 let originalEventSource: unknown;
 let originalGetComputedStyle: unknown;
 
 beforeEach(() => {
   bootInitial = defaultInitial;
-  originalFetch = globalThis.fetch;
   originalEventSource = (globalThis as any).EventSource;
   originalGetComputedStyle = (globalThis as any).getComputedStyle;
   // @ts-ignore
@@ -34,17 +36,16 @@ beforeEach(() => {
     addEventListener() {}
   } as any;
   // @ts-ignore
-  globalThis.fetch = mock(async (url: string) => {
+  dom.setFetch(mock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
       return { json: async () => bootInitial } as any;
     }
     return { json: async () => ({}) } as any;
-  });
+  }) as unknown as typeof fetch);
 });
 
 afterEach(() => {
   cleanup();
-  globalThis.fetch = originalFetch;
   if (originalEventSource === undefined) delete (globalThis as any).EventSource;
   else (globalThis as any).EventSource = originalEventSource;
   if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
@@ -233,7 +234,7 @@ describe("SessionView blocks", () => {
   it("mounts a block body only on first open and refetches thinking with Update", async () => {
     const thinkingCalls: string[] = [];
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/thinking")) {
         thinkingCalls.push(u);
@@ -243,7 +244,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -326,7 +327,7 @@ describe("SessionView blocks", () => {
   it("updates the Bash label when a description arrives with the on-demand result", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/tool-result")) {
         toolResultCalls += 1;
@@ -342,7 +343,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -374,7 +375,7 @@ describe("SessionView blocks", () => {
   it("fetches a Bash fold with description-only input once when opened, then renders the full payload", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/tool-result")) {
         toolResultCalls += 1;
@@ -390,7 +391,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -435,7 +436,7 @@ describe("SessionView blocks", () => {
   it("fetches a counter fold whose input has only method metadata when opened", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/tool-result")) {
         toolResultCalls += 1;
@@ -451,7 +452,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -494,7 +495,7 @@ describe("SessionView blocks", () => {
   it("does not fetch a Bash tool with a complete local input when opened", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/tool-result")) {
         toolResultCalls += 1;
@@ -504,7 +505,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -534,7 +535,7 @@ describe("SessionView blocks", () => {
   it("labels read/edit/write from initial nested path metadata without fetching", async () => {
     let toolResultCalls = 0;
     // @ts-ignore
-    globalThis.fetch = mock(async (url: string) => {
+    dom.setFetch(mock(async (url: string) => {
       const u = String(url);
       if (u.includes("/my/api/session/tool-result")) {
         toolResultCalls += 1;
@@ -544,7 +545,7 @@ describe("SessionView blocks", () => {
         return { json: async () => bootInitial } as any;
       }
       return { json: async () => ({}) } as any;
-    });
+    }));
     const initial = {
       success: true,
       data: {
@@ -581,7 +582,7 @@ describe("SessionView blocks", () => {
     for (const name of ["read", "edit", "write"]) {
       let toolResultCalls = 0;
       // @ts-ignore
-      globalThis.fetch = mock(async (url: string) => {
+      dom.setFetch(mock(async (url: string) => {
         const u = String(url);
         if (u.includes("/my/api/session/tool-result")) {
           toolResultCalls += 1;
@@ -597,7 +598,7 @@ describe("SessionView blocks", () => {
           return { json: async () => bootInitial } as any;
         }
         return { json: async () => ({}) } as any;
-      });
+      }));
       const initial = {
         success: true,
         data: {
@@ -635,7 +636,7 @@ describe("SessionView blocks", () => {
     for (const name of ["read", "edit", "write"]) {
       let toolResultCalls = 0;
       // @ts-ignore
-      globalThis.fetch = mock(async (url: string) => {
+      dom.setFetch(mock(async (url: string) => {
         const u = String(url);
         if (u.includes("/my/api/session/tool-result")) {
           toolResultCalls += 1;
@@ -645,7 +646,7 @@ describe("SessionView blocks", () => {
           return { json: async () => bootInitial } as any;
         }
         return { json: async () => ({}) } as any;
-      });
+      }));
       const initial = {
         success: true,
         data: {

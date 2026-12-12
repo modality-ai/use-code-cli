@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createConnection } from "node:net";
 import { readdir, readFile } from "node:fs/promises";
 import { parentPid } from "./process-info";
+import { getControlTarget, listJobs, sendJobInput } from "./pty";
 import {
   readSessionsLive,
   readTranscriptModel,
@@ -339,6 +340,108 @@ export async function interrupt(
   return requestId;
 }
 
+/** Escape, as a terminal delivers it: Claude Code's interrupt key (with the
+ *  twice-in-a-row variant for rewinding to an earlier message). */
+const ESCAPE_KEY = "\x1b";
+
+/** The pty job whose terminal is this session's process, if any. Sessions
+ *  launched by use-code-cli run inside a registered pty job sharing their pid;
+ *  a job whose id embeds another pid (a wrapper shell) is not the session. */
+async function terminalJobId(
+  pid: number,
+  deps: { listJobs?: typeof listJobs } = {},
+): Promise<string | undefined> {
+  const jobs = await (deps.listJobs ?? listJobs)();
+  return jobs.find((j) => j.live && j.pid === pid && j.controlPath)?.jobId;
+}
+
+export type StopTurnOutcome =
+  /** The turn was stopped in band (Escape to the session's terminal). */
+  | { stopped: true; via: "terminal"; jobId: string }
+  /** The turn was stopped over the messaging socket (control_request). */
+  | { stopped: true; via: "interrupt"; requestId: string }
+  /**
+   * Last resort: the process was frozen (SIGSTOP). It cannot act until it is
+   * resumed, so the reason says so - but an agent that cannot be stopped any
+   * other way is worse than one that is frozen.
+   */
+  | { stopped: true; via: "sigstop"; reason: string }
+  /**
+   * Nothing was sent: either no turn is running (idle), or nothing could stop
+   * it (no terminal, no interrupt, and even SIGSTOP failed).
+   */
+  | { stopped: false; via: "none"; reason: string; idle?: true };
+
+export interface StopTurnDeps {
+  listJobs?: typeof listJobs;
+  getControlTarget?: typeof getControlTarget;
+  sendJobInput?: typeof sendJobInput;
+  /** Overrides the socket interrupt; tests pass a stub so no session is touched. */
+  interrupt?: (s: LiveSession, reason?: string) => Promise<string>;
+  /** Signal delivery for the SIGSTOP fallback; injectable so tests can stub. */
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Re-reads the session's state before sending anything; defaults to reading the live sessions. */
+  refresh?: (s: LiveSession) => Promise<LiveSession | undefined>;
+}
+
+/**
+ * Stop a session's running turn. Paths, tried in order:
+ *  1. The session's terminal (pty job sharing its pid): write Escape, the same
+ *     abort as the user pressing it. This is the only in-band path that works
+ *     on CLI 2.1.332, whose messaging socket does not serve control_request.
+ *  2. The messaging socket's interrupt frame, when the build serves it and 1
+ *     is unavailable.
+ *  3. SIGSTOP, as a last resort: the process is frozen and needs Resume. An
+ *     agent that cannot be stopped at all is worse than a frozen one.
+ *
+ * Escape is only ever sent while a turn is running: a lone Escape on an idle
+ * session is not an interrupt, and pressing Pause twice must not turn into a
+ * second Escape (which the TUI can read as exit). The session is re-read first,
+ * so a second call on an already-stopped session sends nothing.
+ */
+export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise<StopTurnOutcome> {
+  const refresh = deps.refresh ?? (async (cur: LiveSession) =>
+    (await liveSessions()).find((x) => x.pid === cur.pid));
+  const current = (await refresh(s)) ?? s;
+  if (current.status === "idle" || current.status === "shell") {
+    return { stopped: false, via: "none", idle: true, reason: "no turn is running on this session" };
+  }
+
+  let jobId: string | undefined;
+  try {
+    jobId = await terminalJobId(s.pid, deps);
+    if (jobId) {
+      const target = await (deps.getControlTarget ?? getControlTarget)(jobId);
+      if (target && (await (deps.sendJobInput ?? sendJobInput)(target.controlPath, ESCAPE_KEY))) {
+        return { stopped: true, via: "terminal", jobId };
+      }
+    }
+  } catch {
+    // A control socket that timed out or went away is a terminal that did not
+    // accept input: fall through to the next path instead of failing the stop.
+  }
+  if (servesControlRequests(current)) {
+    const requestId = await (deps.interrupt ?? interrupt)(current, "user-stop");
+    return { stopped: true, via: "interrupt", requestId };
+  }
+  // Last resort: freeze the process. It must be resumed to act again.
+  try {
+    (deps.kill ?? ((pid, signal) => process.kill(pid, signal)))(s.pid, "SIGSTOP");
+    return {
+      stopped: true,
+      via: "sigstop",
+      reason: `the process was frozen (SIGSTOP) and needs Resume before it can act again${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames`,
+    };
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    return {
+      stopped: false,
+      via: "none",
+      reason: `${jobId ? `the terminal of pty job ${jobId} did not accept input` : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, and SIGSTOP failed: ${why}`,
+    };
+  }
+}
+
 /** Feature a build advertises on `peerFeatures` when its messaging socket
  *  serves control_request frames. CLI 2.1.332 (the build pinned by the model
  *  command's wording) does not: it advertises only notify_idle /
@@ -464,6 +567,8 @@ export async function unpauseSession(
 
 /** Envelope tag Claude Code uses for cross-session messages. */
 const PEER_ENVELOPE_TAG = "cross-session-message";
+/** The priorities the messaging protocol accepts on a queued user message. */
+export type MessagePriority = "next" | "now";
 /** Characters stripped from a peer display name (control, format, bidi, quotes). */
 const PEER_NAME_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}"<>]/gu;
 /** Session names are local and unbounded; cap the attribute by code point. */
@@ -542,6 +647,14 @@ export async function deliver(
     timeoutMs?: number;
     /** Attribution override; `null` forces a plain, unattributed message. */
     sender?: SenderIdentity | null;
+    /**
+     * Queue priority on the receiver. "next" (default) is folded into the
+     * running turn; "now" aborts the running turn first (same abort as Escape
+     * in the TUI) and the message becomes the next turn. Aborting can discard
+     * work already queued in that turn, so "now" is for an explicit user
+     * intent, never for an ordinary send.
+     */
+    priority?: MessagePriority;
   },
 ): Promise<string> {
   const kill = deps?.kill ?? ((pid, signal) => process.kill(pid, signal));
@@ -570,7 +683,7 @@ export async function deliver(
     msg_id: msgId,
     type: "user",
     message: { role: "user", content },
-    priority: "next",
+    priority: deps?.priority ?? "next",
     ...(from !== undefined && { from }),
   };
   const payload = JSON.stringify({ type: "auth", token }) + "\n" + JSON.stringify(msg) + "\n";

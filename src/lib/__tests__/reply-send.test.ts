@@ -128,16 +128,19 @@ describe("sendWithReply", () => {
     expect(res.message).toBe("socket down");
   });
 
-  it("never interrupts, even for a busy session", async () => {
+  it("never interrupts a busy session: it holds the message instead", async () => {
     const calls: string[] = [];
     const { deps } = makeDeps({
       interrupt: async () => { calls.push("interrupt"); return "ok"; },
       deliver: async (_s, _b, msgId) => { calls.push("deliver"); return msgId; },
+      startHoldDrainer: () => undefined,
     } as Record<string, unknown>);
     const busySession = { ...session, status: "busy" } as LiveSession;
     const res = await sendWithReply({ session: busySession, message: "hi", deps });
     expect(res.success).toBe(true);
-    expect(calls).toEqual(["deliver"]);
+    // Neither interrupts nor folds into the running turn: it waits for idle.
+    expect(calls).toEqual([]);
+    expect(res.message).toContain("delivered when the session is idle");
   });
 
   it("delivers to an idle session without queue notes", async () => {
@@ -194,5 +197,45 @@ describe("sendWithReply", () => {
       { sender: { socketPath: "/tmp/sender.sock", sessionId: "sender-session", name: "sender" } },
       { sender: undefined },
     ]);
+  });
+});
+
+describe("sendWithReply priority", () => {
+  const session = { pid: 42, sessionId: "target", name: "target", cwd: "/tmp", messagingSocketPath: "/tmp/t.sock" } as LiveSession;
+
+  it("leaves priority unset for ordinary sends (deliver defaults to next)", async () => {
+    const calls: unknown[] = [];
+    const deps = {
+      findReply: async () => undefined,
+      recordReply: async () => {},
+      cleanRepliesForSender: async () => 0,
+      currentSession: async () => undefined,
+      liveSessions: async () => [],
+      deliver: async (_s: LiveSession, _b: string, msgId: string, d?: unknown) => {
+        calls.push(d);
+        return msgId;
+      },
+      label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
+    };
+    await sendWithReply({ session, message: "hi", oneWay: true, deps });
+    expect(calls).toEqual([{ sender: undefined }]);
+  });
+
+  it("passes priority now through to deliver when the caller asks", async () => {
+    const calls: unknown[] = [];
+    const deps = {
+      findReply: async () => undefined,
+      recordReply: async () => {},
+      cleanRepliesForSender: async () => 0,
+      currentSession: async () => undefined,
+      liveSessions: async () => [],
+      deliver: async (_s: LiveSession, _b: string, msgId: string, d?: unknown) => {
+        calls.push(d);
+        return msgId;
+      },
+      label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
+    };
+    await sendWithReply({ session, message: "stop", oneWay: true, priority: "now", deps });
+    expect(calls).toEqual([{ sender: undefined, priority: "now" }]);
   });
 });
