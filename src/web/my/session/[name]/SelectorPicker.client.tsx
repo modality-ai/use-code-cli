@@ -23,6 +23,7 @@ import {
   isStale,
   LIVE_COUNT_DEBOUNCE_MS,
   liveCountEligible,
+  markerLine,
   matchesText,
   nearestScroll,
   pageCutOff,
@@ -1747,7 +1748,9 @@ export default function SelectorPicker({
   const addToMessage = async () => {
     if (result) {
       if (verdict?.kind === "mismatch") return; // S7m: the capture is void
-      onAppend(result.data.marker, "image");
+      // The URL comes from the capture that produced this image (result.data),
+      // never from the earlier selector scan's capture. No URL -> marker alone.
+      onAppend(markerLine(result.data.marker, { mode: result.data.mode, pageUrl: result.data.pageUrl }), "image");
       return;
     }
     const issue = selectorProblem(sel);

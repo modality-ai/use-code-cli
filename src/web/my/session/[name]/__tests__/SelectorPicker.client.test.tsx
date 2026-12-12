@@ -1065,6 +1065,54 @@ describe("Capture results and errors", () => {
     expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]", "image");
   });
 
+  it("page capture: Add to message appends the marker plus the capture's page URL", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", marker: "[image: /u/page.png]", pageUrl: "https://example.com/app?tab=1" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/page.png]  # at https://example.com/app?tab=1", "image");
+  });
+
+  it("full capture: same marker + URL line", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "full", marker: "[image: /u/full.png]", pageUrl: "https://example.com/docs#x" });
+    await act(async () => { p.button("Capture full")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/full.png]  # at https://example.com/docs#x", "image");
+  });
+
+  it("page capture with no URL appends the marker alone (never invents one)", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", marker: "[image: /u/page.png]" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/page.png]", "image");
+  });
+
+  it("element capture line is unchanged: the exact appended string", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", marker: "[image: /u/el.png]", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 }, pageUrl: "https://example.com/app" });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/el.png]", "image");
+  });
+
+  it("page line uses the capture's own URL, never a stale selector capture's", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", marker: "[image: /u/page.png]", pageUrl: "https://example.com/current" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    const line = p.onAppend.mock.calls.at(-1)![0] as string;
+    expect(line).toContain("https://example.com/current");
+    expect(line).not.toContain("http://localhost:3000");
+  });
+
   it("OQ-17: S7 element capture shows the JPEG caption when see retried as JPEG", async () => {
     const p = await open();
     routes["/my/api/see/capture"] = () =>

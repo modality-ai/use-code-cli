@@ -472,6 +472,19 @@ export function commandLine(
 }
 
 /**
+ * The line Add to message appends for an image capture: the verbatim marker,
+ * plus the page context for page/full/file captures. An element capture keeps
+ * the marker alone (its rich line is the selector commandLine), so the element
+ * form stays byte-identical. No URL known => marker alone, never an invented one.
+ * Same `  # at <url>` shape as commandLine, from the same helpers.
+ */
+export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null } | null): string {
+  if (!input || input.mode === "element") return marker;
+  const page = pageContextSegment({ pageUrl: input.pageUrl });
+  return page ? `${marker}  # ${page}` : marker;
+}
+
+/**
  * Which comment a selector line carries. @ref -> content only; unreachable
  * browser -> not checked (P2+P7); 0 matches after Add anyway -> no match (P7);
  * N>1 -> matches N (P6). N is the pick-time / get-count value, never refreshed.
@@ -508,6 +521,8 @@ export interface CaptureData {
   rect?: { x: number; y: number; width: number; height: number };
   dpr?: number;
   pixels?: { width: number; height: number };
+  /** The captured page URL, when the capture could read it (location.href). */
+  pageUrl?: string;
   /** Set only when see re-captured an over-limit PNG as JPEG (OQ-17). */
   jpegQuality?: number;
 }

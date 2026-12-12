@@ -45,6 +45,7 @@ import {
   kindBadgeLabel,
   resolverAvailable,
   commandLine,
+  markerLine,
   formatPageRequest,
   pageContextSegment,
   sanitizeContextText,
@@ -910,6 +911,36 @@ describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => 
     // The backtick was stripped from the URL (URL parsing may percent-encode the gap).
     expect(line).not.toMatch(/a`b/);
     expect(line).toMatch(/https:\/\/ex\.com\/a(%20| )?b/);
+  });
+
+  it("markerLine: a page capture carries the URL, same `at <url>` shape as the element line", () => {
+    expect(markerLine("[image: /u/see-1.png]", { mode: "page", pageUrl: "https://example.com/app?tab=1" }))
+      .toBe("[image: /u/see-1.png]  # at https://example.com/app?tab=1");
+  });
+
+  it("markerLine: a full capture behaves the same", () => {
+    expect(markerLine("[image: /u/full.png]", { mode: "full", pageUrl: "https://example.com/docs#x" }))
+      .toBe("[image: /u/full.png]  # at https://example.com/docs#x");
+  });
+
+  it("markerLine: no URL => marker alone (never invented)", () => {
+    expect(markerLine("[image: /u/p.png]")).toBe("[image: /u/p.png]");
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "" })).toBe("[image: /u/p.png]");
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "   " })).toBe("[image: /u/p.png]");
+    expect(markerLine("[image: /u/p.png]", null)).toBe("[image: /u/p.png]");
+  });
+
+  it("markerLine: the element capture line stays byte-identical (marker alone)", () => {
+    expect(markerLine("[image: /u/el.png]", { mode: "element", pageUrl: "https://example.com/app" })).toBe("[image: /u/el.png]");
+  });
+
+  it("markerLine applies sanitizePageUrl: credentials stripped, exactly as on the element path", () => {
+    const raw = "https://alice:secret@example.com:8443/orders/42?tab=items#frag";
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).toBe(
+      `[image: /u/p.png]  # at ${sanitizePageUrl(raw)}`,
+    );
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).not.toContain("secret");
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).not.toContain("alice");
   });
 
   it("page context never touches the [image: path] marker (marker is separate)", () => {
