@@ -702,6 +702,14 @@ describe("Add to message: exact append strings", () => {
 });
 
 describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)", () => {
+  /**
+   * D2's debounce is 400ms in the app. Only this section drives it shorter: it is
+   * the only one that waits for the probe, so the saving is here and nowhere else
+   * gets a probe interleaved into its request log. The window is still real time,
+   * so the "never fires" assertions keep their meaning.
+   */
+  const FAST_DEBOUNCE = 50;
+  const openFast = (props: Partial<React.ComponentProps<typeof SelectorPicker>> = {}) => open({ liveCountDebounceMs: FAST_DEBOUNCE, ...props });
   const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
   /**
    * Wait for the debounced probe to actually land, instead of sleeping past the
@@ -713,6 +721,11 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     for (let i = 0; i < 100 && probeCalls().length < count; i++) await wait(10);
     await settle();
   };
+  /**
+   * For the "must not fire" cases: wait past the window instead of polling for a
+   * probe that should never arrive (waitForProbe would burn its whole budget).
+   */
+  const waitPastProbe = async () => { await wait(FAST_DEBOUNCE * 3); await settle(); };
   // The live probe is one request that answers count AND rects (OQ-25 D2).
   const probeCalls = () => calls.filter((c) => c.url === "/my/api/see/rect");
   // Add's authoritative pre-check stays the count route (D3 unchanged).
@@ -730,15 +743,14 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   // a doc rect maps to a display box at (x, y−1200) with the same w/h.
   const onStill = { x: 1060, y: 1852, w: 164, h: 32 };
 
-  it("D2: debounce collapses N keystrokes to one request, 400ms after the last one", async () => {
-    const p = await open();
+  it("D2: debounce collapses N keystrokes to one request, one window after the last one", async () => {
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects: [] } });
     await p.type("bu");
     await p.type("but");
     await p.type("button");
-    await wait(200);
-    expect(probeCalls()).toHaveLength(0);
-    await wait(400);
+    expect(probeCalls()).toHaveLength(0); // nothing before the window closes
+    await waitForProbe();
     expect(probeCalls()).toEqual([{ url: "/my/api/see/rect", body: { selector: "button" } }]);
     expect(note()).toContain("3 matches");
     // Advisory only: the count never disables Add.
@@ -748,7 +760,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D2: a response for old text is dropped and never applied", async () => {
-    const p = await open();
+    const p = await openFast();
     let release: (reply: Reply) => void = () => {};
     routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
     await p.type("#old");
@@ -763,7 +775,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D2: rects for old text are dropped with the count (one answer, one text)", async () => {
-    const p = await open();
+    const p = await openFast();
     let release: (reply: Reply) => void = () => {};
     routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
     await p.type("#old");
@@ -777,7 +789,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D4: 'Checking…' while counting, then the match text; N>1 keeps the S5 caution", async () => {
-    const p = await open();
+    const p = await openFast();
     let release: (reply: Reply) => void = () => {};
     routes["/my/api/see/rect"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
     await p.type("nav a");
@@ -790,7 +802,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D4: N=0 shows the S6 block from the live count; Add anyway stays footer-only", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 0, rects: [] } });
     await p.type("#nope");
     await waitForProbe();
@@ -800,26 +812,26 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D2: no count for @ref, empty, invalid or a picked selector", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     await p.type("@e12");
-    await waitForProbe();
+    await waitPastProbe();
     await p.type("");
-    await waitForProbe();
+    await waitPastProbe();
     await p.type("-x");
-    await waitForProbe();
+    await waitPastProbe();
     expect(probeCalls()).toHaveLength(0);
     // A pick fills the field with its selector; matchCount is already shown, no probe call.
     await p.clickAt(1100, 1860);
-    await waitForProbe();
+    await waitPastProbe();
     expect(probeCalls()).toHaveLength(0);
     expect(boxes()).toHaveLength(0);
   });
 
   it("D2/D4: browser down sends nothing and the note carries the P2 badge suffix", async () => {
     routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "connect ECONNREFUSED 127.0.0.1:9222" });
-    const q = await open();
+    const q = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     await q.type('[data-testid="send"]');
     await waitForProbe();
@@ -828,7 +840,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D3: Add still re-checks when the text changed; it reuses a current live count", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [] } });
     routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
     await p.type("#one");
@@ -843,7 +855,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     // Changed text: Add runs its own authoritative check on the count route.
     cleanup();
     calls = [];
-    const q = await open();
+    const q = await openFast();
     await q.type("#one");
     await waitForProbe();
     expect(countCalls()).toHaveLength(0);
@@ -856,7 +868,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
 
   it("D3: the live count never re-enables picking nor dismisses the stale banner (V4)", async () => {
     routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 0 }); // scroll moved: V4
-    const q = await open();
+    const q = await openFast();
     expect(q.$('[data-state="V4"]')).toBeTruthy();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [onStill] } });
     await q.type("button");
@@ -869,7 +881,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("D4: a server error while typing shows nothing new; the error appears on Add", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: false, error: "Server exploded", code: "server" });
     routes["/my/api/see/count"] = () => ({ success: false, error: "Server exploded", code: "server" });
     await p.type("#boom");
@@ -883,7 +895,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: N=1 draws one dashed advisory box at the resolved rect", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
     await p.type("#send-btn");
     await waitForProbe();
@@ -900,7 +912,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: N>1 draws one equal box per match, in DOM order, with no rank", async () => {
-    const p = await open();
+    const p = await openFast();
     const rects = [onStill, { x: 1060, y: 1752, w: 164, h: 32 }, { x: 500, y: 1300, w: 40, h: 20 }];
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects } });
     await p.type("nav a");
@@ -918,7 +930,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: an off-image match draws no box; its on-image siblings still do", async () => {
-    const p = await open();
+    const p = await openFast();
     // Above the captured viewport (scroll 1200) and past the document's end.
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 3, rects: [{ x: 0, y: 20, w: 100, h: 40 }, onStill, { x: 0, y: 9000, w: 100, h: 40 }] } });
     await p.type("nav a");
@@ -929,7 +941,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: no boxes for N=0, and the note still shows 0 as the S6 block", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 0, rects: [] } });
     await p.type("#nope");
     await waitForProbe();
@@ -938,7 +950,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: a locked pick outranks the advisory group (one primary)", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
     await p.clickAt(1100, 1860);
@@ -949,7 +961,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D1: a hover box suppresses the advisory group", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
     await p.type("#send-btn");
     await waitForProbe();
@@ -961,7 +973,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D4: the note appends '+N more' only when the cap hid matches", async () => {
-    const p = await open();
+    const p = await openFast();
     const rects = Array.from({ length: ADVISORY_BOX_CAP }, (_, n) => ({ x: 0, y: 1200 + n, w: 10, h: 10 }));
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 57, rects } });
     await p.type("div");
@@ -974,7 +986,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D4: no '+N more' below the cap", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [onStill, { x: 0, y: 1300, w: 10, h: 10 }] } });
     await p.type("nav a");
     await waitForProbe();
@@ -983,7 +995,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2 D4: a >>> path's count is now shown (the note widens past kind === css)", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
     await p.type("#host >>> #inner-btn");
     await waitForProbe();
@@ -997,7 +1009,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
   });
 
   it("§3a.2: Clear and a field edit drop the advisory boxes", async () => {
-    const p = await open();
+    const p = await openFast();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 1, rects: [onStill] } });
     await p.type("#send-btn");
     await waitForProbe();

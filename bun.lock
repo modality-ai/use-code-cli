@@ -17,6 +17,7 @@
         "modality-mcp-kit": "^2.1.0",
         "organism-react-ajax": "^0.18.0",
         "reshow-flux-base": "^1.2.2",
+        "reshow-hooks": "0.19.0",
         "reshow-unit": "^0.19.8",
         "selfsigned": "^5",
         "web-push": "^4.0.0",
@@ -1104,7 +1105,7 @@
 
     "reshow-flux-base": ["reshow-flux-base@1.2.2", "", {}, "sha512-4gicw9Utz5Koom8zVtwqmwpi0KGL0z4Iu+dVNAwuEq+tJWBSt+wI+S4KnujQt7HP29w82z/Tuu2fmeV5OfIJGQ=="],
 
-    "reshow-hooks": ["reshow-hooks@0.18.4", "", { "dependencies": { "call-func": "*", "reshow-build": "*", "reshow-constant": "*", "win-doc": "*" } }, "sha512-sf96kdzZ1BU2+vNFVXY+9QS3ebIzs582d/y2/Zj2/nu+bmZ2TSSM/oEKiRNcjF6MgkzHmE6zdmqYGIEnKTThUg=="],
+    "reshow-hooks": ["reshow-hooks@0.19.0", "", { "dependencies": { "call-func": "^0.5.3", "reshow-build": "^1.19.2", "reshow-constant": "^0.18.0", "win-doc": "^0.4.0" } }, "sha512-/ck1uNWk6pYHHto7t1tDKA3tBdvXsBiU9LW0AHV0QmTAf7IXH3Ntr9bpTAepyBFLSOEoH9uuSvcI2+N3CLhDug=="],
 
     "reshow-runtime": ["reshow-runtime@0.17.15", "", { "dependencies": { "reshow-constant": "*" } }, "sha512-jhGSkf7H4mO1KaweNu6d6ZnPd4zdxcWVwL6D7wrmHBckQZgBDXT6MkV+ji1KCLI4wOFYsBptAeo64AEPiqv/kw=="],
 
@@ -1341,6 +1342,8 @@
     "prettier-eslint-cli/minimatch": ["minimatch@10.2.6", "", { "dependencies": { "brace-expansion": "^5.0.8" } }, "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A=="],
 
     "qified/hookified": ["hookified@2.2.0", "", {}, "sha512-p/LgFzRN5FeoD3DLS6bkUapeye6E4SI6yJs6KetENd18S+FBthqYq2amJUWpt5z0EQwwHemidjY5OqJGEKm5uA=="],
+
+    "reshow-flux/reshow-hooks": ["reshow-hooks@0.18.4", "", { "dependencies": { "call-func": "*", "reshow-build": "*", "reshow-constant": "*", "win-doc": "*" } }, "sha512-sf96kdzZ1BU2+vNFVXY+9QS3ebIzs582d/y2/Zj2/nu+bmZ2TSSM/oEKiRNcjF6MgkzHmE6zdmqYGIEnKTThUg=="],
 
     "selfsigned/@peculiar/x509": ["@peculiar/x509@1.14.3", "", { "dependencies": { "@peculiar/asn1-cms": "^2.6.0", "@peculiar/asn1-csr": "^2.6.0", "@peculiar/asn1-ecc": "^2.6.0", "@peculiar/asn1-pkcs9": "^2.6.0", "@peculiar/asn1-rsa": "^2.6.0", "@peculiar/asn1-schema": "^2.6.0", "@peculiar/asn1-x509": "^2.6.0", "pvtsutils": "^1.3.6", "reflect-metadata": "^0.2.2", "tslib": "^2.8.1", "tsyringe": "^4.10.0" } }, "sha512-C2Xj8FZ0uHWeCXXqX5B4/gVFQmtSkiuOolzAgutjTfseNOHT3pUjljDZsTSxXFGgio54bCzVFqmEOUrIVk8RDA=="],
 

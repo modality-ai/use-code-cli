@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect, TabPin, TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
+import { useDebounce } from "reshow-hooks";
 import {
   AIM_OFFSET,
   HOLD_MS,
@@ -840,6 +841,7 @@ function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMe
 export default function SelectorPicker({
   onClose,
   onAppend,
+  liveCountDebounceMs = LIVE_COUNT_DEBOUNCE_MS,
 }: {
   /** Esc / ✕ / backdrop: close without appending (focus returns to 🎯). */
   onClose: () => void;
@@ -848,6 +850,8 @@ export default function SelectorPicker({
    * `notice` replaces the default confirmation (the dialog's own live region is gone by then).
    */
   onAppend: (text: string, what: "selector" | "image", notice?: string) => void;
+  /** §3a.1 D2: idle delay before the live count probe. Tests shorten it; 400ms in the app. */
+  liveCountDebounceMs?: number;
 }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [scan, setScan] = useState<Scan>({ status: "scanning" });
@@ -868,7 +872,6 @@ export default function SelectorPicker({
   // the advisory note never disables Add; `liveCountSeq` drops stale responses.
   const [liveChecking, setLiveChecking] = useState(false);
   const liveCountSeq = useRef(0);
-  const countTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [attachContext, setAttachContext] = useState(readAttach);
   const [attaching, setAttaching] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
@@ -948,6 +951,24 @@ export default function SelectorPicker({
   // OQ-21: the context append in flight (compose + upload); every start-over aborts it, so no orphan upload.
   const appendAbort = useRef<{ controller: AbortController; id: string } | null>(null);
   const mounted = useRef(true);
+  // The idle debounce is reshow-hooks' useDebounce; its cancel() is what
+  // cancelLiveCount() calls. The selector text is passed in at call time, so a
+  // keystroke in the same render never probes with the previous callback.
+  const probe = useDebounce(async (text: string) => {
+    const seq = liveCountSeq.current;
+    setLiveChecking(true);
+    const r = await post<{ count: number; rects: ShadowRect[] }>("/my/api/see/rect", { selector: text });
+    if (seq !== liveCountSeq.current || !mounted.current) return; // old text: dropped, never applied
+    setLiveChecking(false);
+    if (r.success) {
+      setCount({ selector: text, n: r.data.count });
+      setRects({ selector: text, list: r.data.rects ?? [] });
+      return;
+    }
+    // D4: silent failures. Unreachable flips the P2 badge; invalid/server
+    // errors show nothing new while typing (Add reports them).
+    if (r.code === "unreachable") setBrowserDown(true);
+  }, liveCountDebounceMs);
   const resetFlight = () => {
     resetSeq.current++;
     appendAbort.current?.controller.abort();
@@ -955,10 +976,7 @@ export default function SelectorPicker({
   /** §3a.1 D2 / §3a.2: every keystroke/reset cancels the pending probe and drops any in-flight one. */
   const cancelLiveCount = () => {
     liveCountSeq.current++;
-    if (countTimer.current !== null) {
-      clearTimeout(countTimer.current);
-      countTimer.current = null;
-    }
+    probe.cancel();
     // §3a.2 D2: the advisory rects belong to the old text exactly like the count.
     setRects(null);
   };
@@ -1868,26 +1886,9 @@ export default function SelectorPicker({
     cancelLiveCount();
     setLiveChecking(false);
     if (!liveCountEligible({ selector: sel, fromPick, browserDown, captureReady: !!ready })) return;
-    const text = sel;
-    const timer = setTimeout(async () => {
-      countTimer.current = null;
-      const seq = liveCountSeq.current;
-      setLiveChecking(true);
-      const r = await post<{ count: number; rects: ShadowRect[] }>("/my/api/see/rect", { selector: text });
-      if (seq !== liveCountSeq.current || !mounted.current) return; // old text: dropped, never applied
-      setLiveChecking(false);
-      if (r.success) {
-        setCount({ selector: text, n: r.data.count });
-        setRects({ selector: text, list: r.data.rects ?? [] });
-        return;
-      }
-      // D4: silent failures. Unreachable flips the P2 badge; invalid/server
-      // errors show nothing new while typing (Add reports them).
-      if (r.code === "unreachable") setBrowserDown(true);
-    }, LIVE_COUNT_DEBOUNCE_MS);
-    countTimer.current = timer;
-    return () => clearTimeout(timer);
-  }, [sel, fromPick, browserDown, ready]);
+    probe(sel);
+    return () => probe.cancel();
+  }, [sel, fromPick, browserDown, ready, liveCountDebounceMs]);
 
   // ---- overlay geometry ------------------------------------------------------------
   const scale = view.nw ? view.w / view.nw : 0;
