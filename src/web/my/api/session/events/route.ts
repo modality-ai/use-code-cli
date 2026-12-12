@@ -33,6 +33,7 @@ export async function projectPeers(cwd: string | null | undefined): Promise<Peer
       waitingFor: s.waitingFor,
       hero: s.hero,
       updatedAt: s.updatedAt,
+      statusUpdatedAt: s.statusUpdatedAt,
       cwd: s.cwd,
       branch: s.branch,
       lastPrompt: s.lastPrompt,
@@ -94,6 +95,8 @@ export async function GET(request: Request): Promise<Response> {
         online?: boolean;
         status?: string | null;
         waitingFor?: string | null;
+        updatedAt?: number | string | null;
+        statusUpdatedAt?: number | string | null;
         hero?: string | null;
         cwd?: string | null;
       };
@@ -159,6 +162,8 @@ export async function GET(request: Request): Promise<Response> {
             online: d?.online ?? false,
             status: d?.status ?? null,
             waitingFor: d?.waitingFor ?? null,
+            updatedAt: d?.updatedAt ?? null,
+            statusUpdatedAt: d?.statusUpdatedAt ?? null,
             hero: d?.hero ?? null,
             ...(peers ? { peers } : {}),
           },
@@ -179,7 +184,7 @@ export async function GET(request: Request): Promise<Response> {
     statusResult = {
       success: false,
       error: error instanceof Error ? error.message : String(error),
-      data: { name, online: false, status: null, waitingFor: null },
+      data: { name, online: false, status: null, waitingFor: null, updatedAt: null },
     };
   }
   const resolvedName = statusResult.data?.name || name;
@@ -244,6 +249,8 @@ export async function GET(request: Request): Promise<Response> {
                 online: refreshed.data.online,
                 status: refreshed.data.status,
                 waitingFor: refreshed.data.waitingFor,
+                updatedAt: refreshed.data.updatedAt,
+                statusUpdatedAt: refreshed.data.statusUpdatedAt,
                 stopped: refreshed.data.stopped,
                 ...(refreshed.data.hero !== undefined
                   ? { hero: refreshed.data.hero }
@@ -293,6 +300,8 @@ export async function GET(request: Request): Promise<Response> {
           online: currentStatus.data?.online ?? false,
           status: currentStatus.data?.status ?? null,
           waitingFor: currentStatus.data?.waitingFor ?? null,
+          updatedAt: currentStatus.data?.updatedAt ?? null,
+          statusUpdatedAt: currentStatus.data?.statusUpdatedAt ?? null,
           hero: currentStatus.data?.hero ?? null,
           ...(peers ? { peers } : {}),
         },

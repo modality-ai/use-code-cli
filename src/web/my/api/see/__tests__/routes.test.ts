@@ -12,6 +12,7 @@ import { POST as pick } from "../pick/route";
 import { POST as rect } from "../rect/route";
 import { POST as pickCapture } from "../pick-capture/route";
 import { POST as rank } from "../rank/route";
+import { POST as tabs } from "../tabs/route";
 import { seeApi, seeAsJson } from "../see-runner";
 
 // Uploads already point into the preload's temp HOME; the screenshot source is a temp PNG too.
@@ -131,6 +132,65 @@ describe("POST /my/api/see/pick-capture", () => {
 
   it("rejects an unknown mode", async () => {
     expect((await post(pickCapture, { mode: "element" })).status).toBe(400);
+  });
+
+  it("tab: a pin switches before capturing; no pin keeps today's two evals", async () => {
+    seeApi.cdp = cdp(
+      JSON.stringify({ success: true, result: "* 2. A\n  3. B" }),
+      JSON.stringify({ success: true, result: { result: "## Pages\n3: B [selected]" } }),
+      evalOut({ ...meta, nodes }),
+      evalOut({ x: 0, y: 1150 }),
+    );
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    const json = await (await post(pickCapture, { tab: { index: 3, titleFragment: "B" } })).json();
+    expect(json.success).toBe(true);
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "select-page", "eval", "eval"]);
+  });
+
+  it("tab: a nested Error: No page found is a failure even though the outer success is true", async () => {
+    seeApi.cdp = cdp(
+      JSON.stringify({ success: true, result: "* 3. B" }),
+      JSON.stringify({ success: true, result: { success: true, tool: "select_page", result: "Error: No page found" } }),
+    );
+    const json = await (await post(pickCapture, { tab: { index: 3, titleFragment: "B" } })).json();
+    expect(json).toEqual({ success: false, error: "No page found", code: "no-page" });
+    // No capture ran after the failed switch.
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "select-page"]);
+  });
+
+  it("tab: a pin whose title changed is tab-gone, before any capture", async () => {
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. B" }));
+    const json = await (await post(pickCapture, { tab: { index: 3, titleFragment: "B" } })).json();
+    expect(json).toEqual({ success: false, error: "Tab 3 is gone or changed.", code: "tab-gone" });
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab"]);
+  });
+
+  it("tab: validates the pin shape and accepts null (follow focused)", async () => {
+    for (const tab of [{}, { index: -1, titleFragment: "x" }, { index: 1.5, titleFragment: "x" }, { index: 1 }, { index: 1, titleFragment: 2 }, [1, "x"]]) {
+      expect([JSON.stringify(tab), (await post(pickCapture, { tab })).status]).toEqual([JSON.stringify(tab), 400]);
+    }
+    expect(cdpCalls).toEqual([]);
+    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    expect((await (await post(pickCapture, { tab: null })).json()).success).toBe(true);
+    expect(cdpCalls.map((c) => c[0])).toEqual(["eval", "eval"]);
+  });
+});
+
+describe("POST /my/api/see/tabs", () => {
+  it("parses tab --json and reads the focused tab's URL once", async () => {
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A\n  3. Example" }), JSON.stringify({ success: true, result: { url: "http://localhost:3000/a" } }));
+    const json = await (await post(tabs, {})).json();
+    expect(json).toEqual({
+      success: true,
+      data: { tabs: [{ index: 2, titleFragment: "A", focused: true }, { index: 3, titleFragment: "Example", focused: false }], focused: 2, focusedUrl: "http://localhost:3000/a" },
+    });
+    expect(cdpCalls).toEqual([["tab"], ["get", "url", "html"]]);
+  });
+
+  it("an unreachable browser is verbatim with code unreachable", async () => {
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
+    expect(await (await post(tabs, {})).json()).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
   });
 });
 

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
-import { indicatorText } from "../../../lib/waiting-text";
+import { classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
@@ -22,6 +22,8 @@ export interface Session {
   branch?: string;
   /** Last activity, ISO timestamp. */
   updatedAt?: string;
+  /** When status/waitingFor last changed, ISO. */
+  statusUpdatedAt?: string | null;
   /** "pty" when the session's process tree was launched from a terminal. */
   launchedBy?: "pty" | null;
 }
@@ -164,7 +166,12 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                 {(s.hero || "-") + " · "}
                 {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
                 {s.status === "waiting"
-                  ? indicatorText("waiting", s.waitingFor)
+                  ? (() => {
+                      // `lastUpdated` is 0 until the first client refresh, so SSR
+                      // markup never carries the stale marker.
+                      const waiting = classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: lastUpdated || null });
+                      return <span data-waiting-reason="" title={waitingFull(waiting)}>{waitingSummary(waiting)}</span>;
+                    })()
                   : s.status || "-"}
               </div>
               <PathTail path={s.cwd || ""} className="font-code text-xs text-text-muted" />

@@ -68,7 +68,11 @@ import {
   tagLabel,
   verdictOf,
   jpegCaption,
+  zoomStep,
+  ZOOM_FIT,
   ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STOPS,
   clampZoom,
   imageToView,
   viewToDoc,
@@ -434,11 +438,38 @@ describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
       expect(after.py).toBeCloseTo(before.py, 9);
     }
   });
-  it("zoomAt clamps zoom to [1, 8] and scroll at 0", () => {
+  it("zoomAt clamps zoom to [ZOOM_MIN, ZOOM_MAX] and scroll at 0", () => {
     const v: PreviewView = { fit: 0.4, zoom: 2, scrollX: 10, scrollY: 0 };
     expect(zoomAt(v, 50, 0, 0).zoom).toBe(ZOOM_MAX);
-    expect(zoomAt(v, 0.2, 400, 300)).toEqual({ fit: 0.4, zoom: 1, scrollX: 0, scrollY: 0 });
-    expect(clampZoom(NaN)).toBe(1);
+    expect(zoomAt(v, 0.01, 400, 300)).toEqual({ fit: 0.4, zoom: ZOOM_MIN, scrollX: 0, scrollY: 0 });
+    expect(clampZoom(NaN)).toBe(ZOOM_FIT);
+  });
+  it("zooms out below fit-to-width, down to a quarter", () => {
+    expect(ZOOM_MIN).toBeLessThan(ZOOM_FIT);
+    expect(clampZoom(0.5)).toBe(0.5);
+    expect(clampZoom(0.1)).toBe(ZOOM_MIN);
+  });
+  it("zoomStep walks round stops both ways and stays inside the range", () => {
+    expect(ZOOM_STOPS.map((z) => Math.round(z * 100))).toEqual([25, 33, 50, 67, 75, 100, 125, 150, 200, 300, 400, 600, 800]);
+    expect(ZOOM_STOPS).toContain(ZOOM_FIT);
+    const walk = (from: number, dir: 1 | -1, n: number) => {
+      const seen: number[] = [];
+      let z = from;
+      for (let i = 0; i < n; i++) {
+        z = zoomStep(z, dir);
+        seen.push(Math.round(z * 100));
+      }
+      return seen;
+    };
+    expect(walk(ZOOM_FIT, -1, 6)).toEqual([75, 67, 50, 33, 25, 25]); // floor holds
+    expect(walk(ZOOM_FIT, 1, 8)).toEqual([125, 150, 200, 300, 400, 600, 800, 800]); // ceiling holds
+    expect(zoomStep(zoomStep(ZOOM_FIT, 1), -1)).toBe(ZOOM_FIT); // + then − is reversible
+  });
+  it("zoomStep moves off a continuous wheel/pinch zoom to the stop beyond it", () => {
+    expect(zoomStep(2.72, 1)).toBe(3);
+    expect(zoomStep(2.72, -1)).toBe(2);
+    expect(zoomStep(0.9, -1)).toBeCloseTo(0.75, 10);
+    expect(zoomStep(0.9, 1)).toBe(ZOOM_FIT);
   });
   it("ctrl+wheel: scrolling up zooms in, down zooms out", () => {
     expect(wheelZoomFactor(-100)).toBeGreaterThan(1);
@@ -887,5 +918,73 @@ describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => 
     expect(appended.startsWith("[image: /u/see-1.png]\n`!use-code-cli see")).toBe(true);
     expect(appended).toContain("# at https://example.com/ · GET https://example.com");
     expect(appended.split("\n")[0]).toBe("[image: /u/see-1.png]");
+  });
+});
+
+describe("railOverflow (§3g mobile rail, §4a)", () => {
+  const o = model.railOverflow;
+
+  it("says none while the rail fits, whatever the scroll position claims", () => {
+    expect(o(260, 260, 0)).toBe("none");
+    expect(o(260, 261, 0)).toBe("none");
+    // 1px tolerance for fractional layout widths.
+    expect(o(261, 260, 0)).toBe("none");
+    // Before layout there is nothing to fade.
+    expect(o(0, 0, 0)).toBe("none");
+  });
+
+  it("names the side that still hides content: end at the start, start at the end", () => {
+    // The spec's measurement: 965px of rail in a 260px window.
+    expect(o(965, 260, 0)).toBe("end");
+    expect(o(965, 260, 1)).toBe("end");
+    expect(o(965, 260, 200)).toBe("both");
+    expect(o(965, 260, 705)).toBe("start");
+    // Over-scroll (rubber band) still reads as the end.
+    expect(o(965, 260, 720)).toBe("start");
+  });
+});
+
+describe("browser tab selector copy (§3h)", () => {
+  const rows = [
+    { index: 2, titleFragment: "my/session/abc", focused: true },
+    { index: 3, titleFragment: "Example", focused: false },
+  ];
+
+  it("the chip always states index and total in its accessible name", () => {
+    expect(model.tabChipLabel(rows, null)).toBe("Browser tab: tab 2 of 2");
+    expect(model.tabChipLabel(rows, { index: 3, titleFragment: "Example" })).toBe("Browser tab: tab 3 of 2");
+    expect(model.tabChipLabel([], null)).toBe("Browser tab");
+  });
+
+  it("the visible chip is `Tab N` on the dialog and the bare index on the sheet", () => {
+    expect(model.tabChipText(rows, null, true)).toBe("Tab 2");
+    expect(model.tabChipText(rows, null, false)).toBe("2");
+    expect(model.tabChipText(rows, { index: 3, titleFragment: "Example" }, true)).toBe("Tab 3");
+  });
+
+  it("capturedTabIndex matches the capture URL to the focused tab's URL", () => {
+    expect(model.capturedTabIndex(rows, "http://localhost:3000/a", "http://localhost:3000/a")).toBe(2);
+    expect(model.capturedTabIndex(rows, "http://localhost:3000/a", "http://localhost:3000/b")).toBeNull();
+    expect(model.capturedTabIndex(rows, undefined, "http://localhost:3000/a")).toBeNull();
+  });
+
+  it("T4 banner names the capture's tab and the current one", () => {
+    expect(model.staleTabBanner(2, "my/session/abc", 3)).toBe("This capture is from tab 2 (my/session/abc). You're now on tab 3.");
+    expect(model.staleTabBanner(null, null, null)).toBe("This capture is from the previous tab. You're now on another tab.");
+  });
+
+  it("T5/T6 error views carry the spec copy; T9 has its own; T7 unreachable inherits S8a", () => {
+    expect(model.tabErrorView("tab-gone", "Tab 3 is gone or changed.")).toEqual({ title: "That tab is gone or changed. Pick a tab again.", detail: "" });
+    expect(model.tabErrorView("no-page", "No page found")).toEqual({ title: "That tab is gone or changed. Pick a tab again.", detail: "No page found" });
+    expect(model.tabErrorView("switch-failed", 'No tab found matching "x"')).toEqual({ title: "Couldn't switch tabs.", detail: 'No tab found matching "x"' });
+    expect(model.tabErrorView("unreachable", "No browser connected")).toEqual({ title: "Can't reach the browser.", detail: "No browser connected" });
+    // T8 (permission denied) has no invented copy: it reuses T7's until real output is observed (OQ-T2).
+    expect(model.tabErrorView("unreachable", "denied")).toEqual({ title: "Can't reach the browser.", detail: "denied" });
+  });
+
+  it("announcements: open count and selection", () => {
+    expect(model.tabsAnnouncement(3)).toBe("3 browser tabs.");
+    expect(model.tabsAnnouncement(1)).toBe("1 browser tab.");
+    expect(model.tabSelectedAnnouncement(rows[1]!)).toBe("Tab 3 selected: Example.");
   });
 });

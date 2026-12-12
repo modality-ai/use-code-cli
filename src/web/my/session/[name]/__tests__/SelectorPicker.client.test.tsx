@@ -156,6 +156,8 @@ describe("SelectorPicker V1 → V2 → V3", () => {
 
   it("V2: hover draws a box with a read-only tag · size label and no network", async () => {
     const p = await open();
+    // The mount reads the tab list once (§3h); hover must add nothing on top.
+    const before = calls.length;
     await p.hoverAt(1100, 1860);
     expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("hover");
     // send label [1060,1852,164,32] → image px (2120,1304) → half scale.
@@ -163,7 +165,7 @@ describe("SelectorPicker V1 → V2 → V3", () => {
     expect([style.left, style.top, style.width, style.height]).toEqual(["1060px", "652px", "164px", "32px"]);
     expect(p.$("[data-picker-tag]")!.textContent).toBe("div · 164×32");
     expect(p.$("[data-picker-tag]")!.querySelector("button")).toBeNull();
-    expect(calls.length).toBe(1);
+    expect(calls.length).toBe(before);
     expect(p.button("↑ Parent")!.disabled).toBe(true);
   });
 
@@ -380,11 +382,26 @@ describe("preview scroll + zoom (long pages, OQ-11 interim)", () => {
     const inn = p.$<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
     const fit = p.$<HTMLButtonElement>('button[aria-label="Fit to width"]')!;
     for (const b of [out, inn, fit]) expect(b.className).toContain("min-h-11");
-    expect([out.disabled, fit.disabled, inn.disabled]).toEqual([true, true, false]);
+    // At fit-to-width only Fit itself is spent: zooming out below 100% is allowed.
+    expect([out.disabled, fit.disabled, inn.disabled]).toEqual([false, true, false]);
     await act(() => { inn.click(); });
     await act(() => { inn.click(); });
-    expect(p.$("[data-zoom]")!.textContent).toBe("225%");
-    expect(p.$<HTMLElement>("[data-picker-canvas]")!.style.width).toBe("225%");
+    expect(p.$("[data-zoom]")!.textContent).toBe("150%"); // round stops: 100 -> 125 -> 150
+    expect(p.$<HTMLElement>("[data-picker-canvas]")!.style.width).toBe("150%");
+    await act(() => { fit.click(); });
+    expect(p.$("[data-zoom]")!.textContent).toBe("100%");
+  });
+
+  it("zooms out below 100% through round stops down to the 25% floor, and back to Fit", async () => {
+    const p = await open();
+    const out = p.$<HTMLButtonElement>('button[aria-label="Zoom out"]')!;
+    const fit = p.$<HTMLButtonElement>('button[aria-label="Fit to width"]')!;
+    for (const pct of ["75%", "67%", "50%", "33%", "25%"]) {
+      await act(() => { out.click(); });
+      expect(p.$("[data-zoom]")!.textContent).toBe(pct);
+    }
+    expect(p.$<HTMLElement>("[data-picker-canvas]")!.style.width).toBe("25%");
+    expect(out.disabled).toBe(true); // floor reached
     await act(() => { fit.click(); });
     expect(p.$("[data-zoom]")!.textContent).toBe("100%");
   });
@@ -392,7 +409,7 @@ describe("preview scroll + zoom (long pages, OQ-11 interim)", () => {
   it("keyboard parity on the screenshot: + / − / 0 zoom, PageDown/Home scroll, Shift+arrows pan; plain ↑ stays ancestry", async () => {
     const p = await open({}, { h: 300 });
     await act(() => { key(p.region(), "+"); });
-    expect(p.$("[data-zoom]")!.textContent).toBe("150%");
+    expect(p.$("[data-zoom]")!.textContent).toBe("125%");
     await act(() => { key(p.region(), "PageDown"); });
     expect(p.layout!.st).toBeGreaterThan(0);
     await act(() => { key(p.region(), "Home"); });
@@ -1662,7 +1679,7 @@ describe("Clear: reset without closing (§3e)", () => {
     expect(p.$('[data-state="V3"]')).toBeNull();
     expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("");
     expect(p.$("[data-kind-badge]")).toBeNull();
-    expect(p.$("[data-zoom]")!.textContent).toBe("150%");
+    expect(p.$("[data-zoom]")!.textContent).toBe("125%");
     expect(p.$("[data-freshness]")!.textContent).toContain("Captured");
     expect(document.activeElement).toBe(p.region());
     expect(p.live()).toBe(CLEARED);
@@ -2118,5 +2135,328 @@ describe("context image on Add to message (§1b)", () => {
     await settle();
     expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector", FAILED);
     expect(cancelled).toEqual(uploadedIds);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §3g (mobile toolbar): below 1024px the toolbar is the view bar (1 row) + the
+// rail (Row A) + the hint/checkbox row (Row B). Row *counts* are measured in a
+// real browser against the spec's 375px mockup; these tests hold the structure,
+// the copy and the accessible names, which a layout-less DOM can check.
+// ---------------------------------------------------------------------------
+describe("SelectorPicker mobile toolbar (<1024px)", () => {
+  /** A sheet on a phone: no desktop media query, coarse pointer. */
+  const sheet = async (opts: { coarse?: boolean } = {}) => {
+    const coarse = opts.coarse ?? true;
+    win().matchMedia = (query: string) => ({
+      matches: coarse && query === "(pointer: coarse)",
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    return await open();
+  };
+  const rail = () => document.querySelector('[role=group][aria-label="Picker actions"]') as HTMLElement;
+  const railWrap = () => document.querySelector("[data-picker-rail]") as HTMLElement;
+  const groups = () => Array.from(rail().querySelectorAll("[data-rail-group]")) as HTMLElement[];
+  const groupIds = () => groups().map((g) => g.getAttribute("data-rail-group"));
+  const labelsIn = (el: Element) => Array.from(el.querySelectorAll("button")).map((b) => b.textContent!.trim());
+  /** Every control of the toolbar, as a screen reader would name it. */
+  const names = (root: Element) =>
+    Array.from(root.querySelectorAll("button")).map((b) => b.getAttribute("aria-label") ?? b.textContent!.trim());
+
+  it("is one rail row plus one status row: every action in the rail, Add pinned outside it", async () => {
+    const p = await sheet();
+    await p.clickAt(1100, 1860); // lock a pick so Parent/Child and the card are live
+    const sticky = p.$("[data-picker-sticky]")!;
+    // One scroller, and it is the only one.
+    expect(document.querySelectorAll('[aria-label="Picker actions"]')).toHaveLength(1);
+    expect(sticky.contains(rail())).toBe(true);
+    // Row A: the groups, in the spec's order, each a labelled nested group.
+    expect(groupIds()).toEqual(["refine", "capture", "view", "session"]);
+    expect(groups().map((g) => g.getAttribute("aria-label"))).toEqual(["Refine", "Capture", "View", "Session"]);
+    expect(labelsIn(rail())).toEqual(["↑ Parent", "↓ Child", "Capture ▶", "Page", "Full", "−", "+", "Fit", "Rescan", "Copy command", "Clear"]);
+    // The primary is pinned: a sibling of the scroller's wrapper, never inside it.
+    const add = p.$<HTMLButtonElement>('[aria-label="Add to message"]')!;
+    expect(rail().contains(add)).toBe(false);
+    expect(add.parentElement).toBe(railWrap().parentElement);
+    // Row B: the hint and the one checkbox share the row, and nothing else.
+    const rowB = p.$("#selector-picker-hint")!.parentElement!;
+    expect(rowB.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+    expect(rowB.querySelectorAll("button")).toHaveLength(0);
+    expect(sticky.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+    // The dividers are decoration only.
+    expect(rail().querySelectorAll('[aria-hidden="true"]')).toHaveLength(3);
+  });
+
+  it("short labels keep the full name as the accessible name (WCAG 2.5.3)", async () => {
+    const p = await sheet();
+    const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-label")]);
+    expect(tabs).toEqual([["Page", "Pick on page"], ["List", "Element list"]]);
+    const capture = groups()[1]!;
+    expect(Array.from(capture.querySelectorAll("button")).map((b) => [b.textContent!.trim(), b.getAttribute("aria-label")])).toEqual([
+      ["Capture ▶", null],
+      ["Page", "Capture page"],
+      ["Full", "Capture full"],
+    ]);
+    const add = p.$<HTMLButtonElement>('[aria-label="Add to message"]')!;
+    expect(add.textContent!.trim()).toBe("Add");
+    // The checkbox's visible label *is* its accessible name: no aria-label to drift.
+    const box = p.$<HTMLInputElement>("[data-picker-attach]")!;
+    expect(box.getAttribute("aria-label")).toBeNull();
+    expect(box.closest("label")!.textContent!.trim()).toBe("Attach screenshot");
+    // Desktop keeps the long labels.
+    expect(p.$("[data-freshness]")!.className).toContain("truncate");
+  });
+
+  it("the sheet reaches the same controls as the dialog (nothing is dropped)", async () => {
+    const p = await sheet();
+    await p.clickAt(1100, 1860);
+    const sheetNames = names(p.$("#selector-picker")!);
+    cleanup();
+    win().matchMedia = (query: string) => ({ matches: query === "(min-width: 1024px)", media: query, addEventListener() {}, removeEventListener() {} });
+    const d = await open();
+    await d.clickAt(1100, 1860);
+    const deskNames = names(d.$("#selector-picker")!);
+    expect([...sheetNames].sort()).toEqual([...deskNames].sort());
+  });
+
+  it("the hint is the short copy for the state and stays the screenshot's description", async () => {
+    const p = await sheet();
+    const hint = () => p.$("#selector-picker-hint")!;
+    expect(hint().textContent).toBe("Hold and drag to aim.");
+    expect(hint().className).toContain("truncate");
+    expect(p.region().getAttribute("aria-describedby")).toBe("selector-picker-hint");
+    await p.clickAt(1100, 1860);
+    expect(hint().textContent).toBe("Picked. ↑/↓ to refine.");
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    expect(hint().textContent).toBe("Picked. ↑/↓ to refine.");
+  });
+
+  it("the View group hides on the List tab but stays rendered and disabled without a capture (OQ-M1)", async () => {
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, error: "no browser", code: "browser" });
+    const p = await sheet();
+    // Not ready: the View group is there, and every control in it is disabled.
+    expect(groupIds()).toContain("view");
+    const view = groups().find((g) => g.getAttribute("data-rail-group") === "view")!;
+    expect(Array.from(view.querySelectorAll("button")).map((b) => [b.textContent!.trim(), b.disabled])).toEqual([
+      ["−", true],
+      ["+", true],
+      ["Fit", true],
+      ["Rescan", false], // the recovery action stays live, which is why it is in the rail
+    ]);
+    cleanup();
+    const q = await sheet();
+    await act(() => { q.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    expect(groupIds()).toEqual(["refine", "capture", "session"]);
+    // Hidden means not rendered: never hidden-but-focusable (§4c).
+    expect(document.querySelector("[data-zoom]")).toBeNull();
+  });
+
+  it("the rail's capture group becomes Re-capture / Add command instead when a result arrives", async () => {
+    const p = await sheet();
+    await p.type("@e12");
+    routes["/my/api/see/capture"] = () => ({
+      success: true,
+      data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", bytes: 1, w: 100, h: 50, dpr: 2, rect: { x: 0, y: 0, w: 100, h: 50 } },
+    });
+    await act(async () => { p.$<HTMLButtonElement>('[aria-label="Capture page"]')!.click(); });
+    await settle();
+    expect(labelsIn(groups()[1]!)).toEqual(["Re-capture"]);
+    expect(groupIds()).toEqual(["refine", "capture", "view", "session"]);
+  });
+
+  it("data-overflow names the side that still hides content (the fades never lie)", async () => {
+    const p = await sheet();
+    const el = rail();
+    const box = (scrollWidth: number, clientWidth: number, scrollLeft: number) => {
+      Object.defineProperty(el, "scrollWidth", { value: scrollWidth, configurable: true });
+      Object.defineProperty(el, "clientWidth", { value: clientWidth, configurable: true });
+      Object.defineProperty(el, "scrollLeft", { value: scrollLeft, configurable: true, writable: true });
+    };
+    const after = async () => {
+      await act(() => { el.dispatchEvent(new (win().Event)("scroll", { bubbles: false })); });
+      await settle();
+      return railWrap().getAttribute("data-overflow");
+    };
+    const fades = () => Array.from(document.querySelectorAll("[data-rail-fade]")).map((f) => f.getAttribute("data-rail-fade"));
+    // It fits: no fade at all.
+    box(260, 260, 0);
+    expect(await after()).toBe("none");
+    expect(fades()).toEqual([]);
+    // 965px of rail in a 260px window, at the left end: more lies to the right.
+    box(965, 260, 0);
+    expect(await after()).toBe("end");
+    expect(fades()).toEqual(["end"]);
+    box(965, 260, 200);
+    expect(await after()).toBe("both");
+    expect(fades()).toEqual(["start", "end"]);
+    box(965, 260, 705);
+    expect(await after()).toBe("start");
+    expect(fades()).toEqual(["start"]);
+  });
+
+  it("§4d: the rail scrolls to the group the new state needs, and only on the transition", async () => {
+    const p = await sheet();
+    const seen: string[] = [];
+    for (const g of groups()) {
+      (g as any).scrollIntoView = () => seen.push(g.getAttribute("data-rail-group")!);
+    }
+    let left: number | null = null;
+    (rail() as any).scrollTo = (o: { left: number }) => { left = o.left; };
+    await p.clickAt(1100, 1860); // pick locks → Capture
+    expect(seen).toEqual(["capture"]);
+    await act(() => { p.button("↑ Parent")!.click(); });
+    await settle();
+    expect(seen).toEqual(["capture"]); // still picked: no transition, no scroll
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await settle();
+    expect(left).toBe(0);
+  });
+
+  it("no control is duplicated between the two branches", async () => {
+    const p = await sheet();
+    await p.clickAt(1100, 1860);
+    const hooks = ["[data-picker-attach]", "[data-picker-clear]", "[data-zoom]", "#selector-picker-hint", '[aria-label="Add to message"]'];
+    for (const h of hooks) expect(document.querySelectorAll(h)).toHaveLength(1);
+    const ids = Array.from(document.querySelectorAll("#selector-picker [id]")).map((e) => e.id);
+    expect(ids.length).toBe(new Set(ids).size);
+    // 44px targets: every rail control carries BTN's min size.
+    for (const b of Array.from(rail().querySelectorAll("button"))) expect(b.className).toContain("min-h-11");
+  });
+});
+
+describe("§3h browser tab selector", () => {
+  const tabsReply = (tabs = [{ index: 2, titleFragment: "my/session/abc", focused: true }, { index: 3, titleFragment: "Example", focused: false }], focusedUrl: string | null = "http://localhost:3000/my/session/abc") =>
+    ({ success: true, data: { tabs, focused: tabs.find((t) => t.focused)?.index ?? null, focusedUrl } });
+  const chip = () => document.querySelector("[data-picker-tab-chip]") as HTMLButtonElement;
+  const rows = () => Array.from(document.querySelectorAll("[data-tab-row]")) as HTMLElement[];
+
+  beforeEach(() => {
+    routes["/my/api/see/tabs"] = () => tabsReply();
+    // The capture came from the focused tab, so the T4 banner can name it.
+    routes["/my/api/see/pick-capture"] = () => {
+      const r = pickCapture();
+      return { ...r, data: { ...(r.data as any), capture: { ...(r.data as any).capture, pageUrl: "http://localhost:3000/my/session/abc" } } };
+    };
+  });
+
+  it("the chip sits in the view bar on both branches and names index and total", async () => {
+    const p = await open();
+    await settle();
+    expect(chip()).toBeTruthy();
+    expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 2 of 2");
+    expect(chip().textContent).toContain("Tab 2");
+    // The chip is context for the capture: it sits beside freshness in the view bar.
+    expect(p.$("[data-freshness]")!.previousElementSibling!.contains(chip())).toBe(true);
+  });
+
+  it("opening the list loads tabs once and renders a real listbox with markers, not colour alone", async () => {
+    await open();
+    await act(() => { chip().click(); });
+    await settle();
+    expect(calls.some((c) => c.url === "/my/api/see/tabs")).toBe(true);
+    const lb = document.querySelector("[data-picker-tab-list]")!;
+    expect(lb.getAttribute("role")).toBe("listbox");
+    // The dialog anchors to the chip: the list needs its own width (w-80).
+    expect(lb.className).toContain("w-80");
+    expect(rows().map((r) => r.getAttribute("data-tab-row"))).toEqual(["2", "3"]);
+    // The focused row carries the word marker and its URL; the others don't.
+    expect(rows()[0]!.textContent).toContain("Focused");
+    expect(rows()[0]!.textContent).toContain("http://localhost:3000/my/session/abc");
+    expect(rows()[1]!.textContent).not.toContain("Focused");
+    // aria-selected follows the focused tab when no pin is set.
+    expect(rows()[0]!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("choosing a tab pins it (index + fragment) and never rescans: the capture stays, T4 offers Rescan or Keep", async () => {
+    const p = await open();
+    const before = calls.filter((c) => c.url === "/my/api/see/pick-capture").length;
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { rows()[1]!.click(); });
+    await settle();
+    // No new capture: switching never auto-rescans.
+    expect(calls.filter((c) => c.url === "/my/api/see/pick-capture").length).toBe(before);
+    expect(p.$("[data-state='T4']")).toBeTruthy();
+    expect(p.$("[data-state='T4']")!.textContent).toContain("This capture is from tab 2");
+    expect(p.$("[data-state='T4']")!.textContent).toContain("You're now on tab 3.");
+    // Keep dismisses the banner; the capture is untouched.
+    const keep = Array.from(p.$("[data-state='T4']")!.querySelectorAll("button")).find((b) => b.textContent === "Keep")!;
+    await act(() => { keep.click(); });
+    await settle();
+    expect(p.$("[data-state='T4']")).toBeNull();
+  });
+
+  it("Rescan sends the pin with the capture request", async () => {
+    await open();
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { rows()[1]!.click(); });
+    await settle();
+    await act(() => { document.querySelector("[data-state='T4'] button")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick-capture", body: { mode: "page", tab: { index: 3, titleFragment: "Example" } } });
+  });
+
+  it("no Follow focused tab control: CDP's focused page is not the browser's front tab", async () => {
+    await open();
+    await act(() => { chip().click(); });
+    await settle();
+    expect(document.querySelector("[data-picker-tab-list]")!.textContent).not.toContain("Follow focused tab");
+    // The honest side-effect note stays.
+    expect(document.querySelector("[data-picker-tab-list]")!.textContent).toContain("brings it to the front");
+  });
+
+  it("T5: a tab-gone failure drops the pin, opens the list and shows the alert", async () => {
+    const p = await open();
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, error: "Tab 3 is gone or changed.", code: "tab-gone" });
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { rows()[1]!.click(); });
+    await settle();
+    await act(() => { Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan")!.click(); });
+    await settle();
+    expect(p.$("[data-state='T5']")!.textContent).toContain("That tab is gone or changed.");
+    // The pin was dropped: the chip is back to the focused tab.
+    expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 2 of 2");
+  });
+
+  it("T6: no-page keeps the verbatim CLI detail under the title", async () => {
+    const p = await open();
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, error: "No page found", code: "no-page" });
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { rows()[1]!.click(); });
+    await settle();
+    await act(() => { Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan")!.click(); });
+    await settle();
+    expect(p.$("[data-state='T5']")!.textContent).toContain("No page found");
+  });
+
+  it("T7: an unreachable browser says so and offers a retry through Pick a tab", async () => {
+    routes["/my/api/see/tabs"] = () => ({ success: false, error: "No browser connected", code: "unreachable" });
+    const p = await open();
+    await act(() => { chip().click(); });
+    await settle();
+    expect(document.querySelector("[data-picker-tab-list]")!.textContent).toContain("No open tabs.");
+  });
+
+  it("keyboard: Up/Down move the active option, Enter selects", async () => {
+    await open();
+    await act(() => { chip().click(); });
+    await settle();
+    const lb = document.querySelector("[data-picker-tab-list]")!;
+    await settle();
+    // Roving tabindex: exactly one option is tabbable, and it is the active one.
+    expect(rows().map((r) => r.getAttribute("tabindex"))).toEqual(["0", "-1"]);
+    await act(() => { lb.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(rows().map((r) => r.getAttribute("tabindex"))).toEqual(["-1", "0"]);
+    await act(() => { lb.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Enter", bubbles: true })); });
+    await settle();
+    expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 3 of 2");
   });
 });

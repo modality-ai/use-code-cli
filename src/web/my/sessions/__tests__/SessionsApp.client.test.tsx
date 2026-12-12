@@ -105,8 +105,10 @@ describe("SessionsApp client", () => {
       { name: "alpha", sessionId: "sid-1", status: "waiting", waitingFor: "permission prompt" },
     ]} />);
     // Same vocabulary as RunningIndicator: approval happens in the terminal.
-    expect(container.textContent).toContain("Waiting for approval in the terminal · permission prompt");
+    expect(container.textContent).toContain("Waiting for approval in the terminal");
     expect(container.textContent).not.toContain("waiting —");
+    // The session file's own words stay reachable on hover.
+    expect(container.querySelector("[data-waiting-reason]")?.getAttribute("title")).toBe("Waiting for approval in the terminal · permission prompt");
   });
 
   it("says Waiting for you for a non-permission wait", () => {

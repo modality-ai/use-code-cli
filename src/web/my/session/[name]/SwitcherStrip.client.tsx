@@ -13,6 +13,7 @@ import {
   sessionHref,
   sessionKey,
   sessionLabel,
+  statusDetail,
   type CurrentRef,
   type LoadState,
   type ProjectSession,
@@ -98,7 +99,8 @@ function SessionChip({
       href={sessionHref(s)}
       aria-current={current ? "page" : undefined}
       aria-label={sessionLabel(s, current, now)}
-      title={name}
+      // A chip has no room for the reason; hover says why it waits.
+      title={waiting ? `${name} — ${statusDetail(s, now)}` : name}
       data-session-chip={sessionKey(s)}
       onClick={(e) => {
         // Only a plain click navigates in place; modified clicks open a tab.

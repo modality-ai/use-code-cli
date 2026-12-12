@@ -164,6 +164,10 @@ export interface SessionData {
     online?: boolean;
     status?: string | null;
     waitingFor?: string | null;
+    /** Session file `updatedAt` (epoch ms or ISO). */
+    updatedAt?: number | string | null;
+    /** When status/waitingFor last changed: how fresh the waiting reason is. */
+    statusUpdatedAt?: number | string | null;
     stopped?: boolean;
     hero?: string | null;
     /** Session identity, used to reopen a session after a failed resume. */
@@ -221,6 +225,8 @@ export async function fetchSessionStatus(
       online: s.online ?? false,
       status: s.status ?? null,
       waitingFor: s.waitingFor ?? null,
+      updatedAt: s.updatedAt ?? null,
+      statusUpdatedAt: s.statusUpdatedAt ?? null,
       stopped: s.stopped ?? false,
       hero:
         options?.includeHero === false
@@ -279,6 +285,8 @@ export async function fetchSessionData(
             online: false,
             status: "offline",
             waitingFor: null,
+            updatedAt: null,
+            statusUpdatedAt: null,
             stopped: false,
             hero: null,
             sessionId: null,
@@ -306,6 +314,8 @@ export async function fetchSessionData(
         online: s.online ?? false,
         status: s.status ?? null,
         waitingFor: s.waitingFor ?? null,
+        updatedAt: s.updatedAt ?? null,
+        statusUpdatedAt: s.statusUpdatedAt ?? null,
         stopped: s.stopped ?? false,
         hero: await sessionHero(s, libs.readTranscriptMeta),
         sessionId: s.sessionId ?? null,
@@ -319,7 +329,7 @@ export async function fetchSessionData(
   const target = (await resolveSessionTarget(name)) ?? name;
   const result = (await aiTool.execute({ command: "session", target, json: true })) as {
     success?: boolean;
-    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; stopped?: boolean; hero?: string | null; sessionId?: string | null; cwd?: string | null; pid?: number };
+    data?: { transcriptPath?: string | null; name?: string | null; online?: boolean; status?: string | null; waitingFor?: string | null; updatedAt?: string | null; statusUpdatedAt?: string | null; stopped?: boolean; hero?: string | null; sessionId?: string | null; cwd?: string | null; pid?: number };
     message?: string;
   };
 
@@ -340,6 +350,8 @@ export async function fetchSessionData(
         online: result.data?.online ?? false,
         status: result.data?.status ?? null,
         waitingFor: result.data?.waitingFor ?? null,
+        updatedAt: result.data?.updatedAt ?? null,
+        statusUpdatedAt: result.data?.statusUpdatedAt ?? null,
         stopped: result.data?.stopped ?? false,
         hero: result.data?.hero ?? null,
         sessionId: result.data?.sessionId ?? null,
@@ -360,6 +372,8 @@ export async function fetchSessionData(
         online: result.data?.online ?? false,
         status: result.data?.status ?? null,
         waitingFor: result.data?.waitingFor ?? null,
+        updatedAt: result.data?.updatedAt ?? null,
+        statusUpdatedAt: result.data?.statusUpdatedAt ?? null,
         stopped: result.data?.stopped ?? false,
         hero: result.data?.hero ?? null,
         sessionId: result.data?.sessionId ?? null,

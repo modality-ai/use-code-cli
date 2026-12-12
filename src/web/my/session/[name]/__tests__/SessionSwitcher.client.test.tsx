@@ -161,8 +161,12 @@ describe("session switcher — SessionView integration", () => {
     expect(current).toHaveLength(1);
     expect(current[0]?.getAttribute("aria-label")).toContain("current session");
     expect(current[0]?.textContent).toContain("peter");
-    const names = Array.from(nav.querySelectorAll("li a")).map((a) => a.getAttribute("title"));
-    expect(names).toEqual(["arch-review", "james-tunnel", "peter", "po-use-code-cli", "shell-71"]);
+    const titles = Array.from(nav.querySelectorAll("li a")).map((a) => a.getAttribute("title") ?? "");
+    // A waiting chip has no room for the reason, so its hover title carries it.
+    expect(titles.map((t) => t.split(" — ")[0])).toEqual(["arch-review", "james-tunnel", "peter", "po-use-code-cli", "shell-71"]);
+    expect(titles.find((t) => t.startsWith("po-use-code-cli"))).toBe(
+      "po-use-code-cli — Needs you: Waiting for approval in the terminal · permission prompt",
+    );
   });
 
   it("links chips to /my/session/<encoded sessionId>", async () => {
@@ -524,7 +528,7 @@ describe("SessionSwitcher content", () => {
     expect(cards().map((c) => c.getAttribute("data-session-card"))).toEqual(["id-po-use-code-cli"]);
     // P3: the reason has its own line; the status line keeps the word.
     expect(cards()[0]?.textContent).toContain("SARAH · Needs you");
-    expect(cards()[0]?.querySelector("[data-waiting-reason]")?.textContent).toBe("permission prompt");
+    expect(cards()[0]?.querySelector("[data-waiting-reason]")?.textContent).toBe("Waiting for approval in the terminal");
   });
 
   it("says nothing needs you when no session waits", async () => {
@@ -844,7 +848,8 @@ describe("round-2 polish", () => {
     await act();
     const reasons = container.querySelectorAll("[data-waiting-reason]");
     expect(reasons).toHaveLength(1);
-    expect(reasons[0]!.textContent).toBe("AskUserQuestion");
+    // Unknown reason: generic wording, with Claude Code's own words kept.
+    expect(reasons[0]!.textContent).toBe("Waiting for you · AskUserQuestion");
     expect(reasons[0]!.className).toContain("line-clamp-2");
     expect(reasons[0]!.getAttribute("title")).toContain("Needs you:");
   });

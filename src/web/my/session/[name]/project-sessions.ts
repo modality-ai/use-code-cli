@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { indicatorText } from "../../../../lib/waiting-text";
+import { classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
 import type { LiveSession } from "../../../../lib/live";
 
 /**
@@ -169,9 +169,20 @@ export function statusWord(s: ProjectSession): string {
   }
 }
 
-/** Full status for titles / accessible names, using the shared vocabulary. */
-export function statusDetail(s: ProjectSession): string {
-  return needsYou(s) ? `Needs you: ${indicatorText("waiting", s.waitingFor)}` : statusWord(s);
+/** Why a session waits, in the shared vocabulary. `now` is null until the
+ *  client knows the clock, which keeps the stale marker out of SSR markup. */
+export function waitingState(s: ProjectSession, now: number | null = null) {
+  return classifyWaiting({ status: s?.status, waitingFor: s?.waitingFor, statusUpdatedAt: s?.statusUpdatedAt, updatedAt: s?.updatedAt, now });
+}
+
+/** The visible waiting line on a card or chip (truncated, label-first). */
+export function statusReason(s: ProjectSession, now: number | null = null): string {
+  return needsYou(s) ? waitingSummary(waitingState(s, now)) : "";
+}
+
+/** Full status for titles / accessible names: never truncated, always carries the raw reason. */
+export function statusDetail(s: ProjectSession, now: number | null = null): string {
+  return needsYou(s) ? `Needs you: ${waitingFull(waitingState(s, now))}` : statusWord(s);
 }
 
 /**
@@ -204,7 +215,7 @@ export function sessionLabel(s: ProjectSession, current: boolean, now: number | 
     `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}${
       s.launchedBy === "pty" ? " (launched from a terminal)" : ""
     }`,
-    statusDetail(s),
+    statusDetail(s, now),
   ];
   const ago = spokenAgo(formatAgo(s.updatedAt, now));
   if (ago) parts.push(ago);
@@ -316,7 +327,7 @@ interface ProjectSessions {
 /** The peer summaries the session stream multiplexes on the chat page. */
 export type PeerSummary = Pick<
   LiveSession,
-  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy"
+  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "statusUpdatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy"
 >;
 
 /**

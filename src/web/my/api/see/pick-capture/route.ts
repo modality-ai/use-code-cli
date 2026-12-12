@@ -1,15 +1,24 @@
-import { pickCapture } from "../../../../../lib/see-pick";
+import { pickCapture, type TabPin } from "../../../../../lib/see-pick";
 import { badRequest, readBody, seeApi } from "../see-runner";
 
 /**
- * POST /my/api/see/pick-capture {mode?: "page"|"full"} -> {capture, nodes, scrollAfter}
- * (selector-picker V1). Failures: {success:false, error, code} with see's codes
- * or "unreachable".
+ * POST /my/api/see/pick-capture {mode?: "page"|"full", tab?: {index, titleFragment} | null}
+ * -> {capture, nodes, scrollAfter} (selector-picker V1). Failures:
+ * {success:false, error, code} with see's codes, "unreachable", "tab-gone" or
+ * "no-page". No `tab` (or null) = the focused tab, exactly as before.
  */
 export async function POST(request: Request): Promise<Response> {
   const body = await readBody(request);
   const mode = body.mode ?? "page";
   if (mode !== "page" && mode !== "full") return badRequest('mode must be "page" or "full"');
-  const result = await pickCapture(mode, seeApi.cdp, seeApi.see());
+  let pin: TabPin | null = null;
+  if (body.tab !== undefined && body.tab !== null) {
+    const tab = body.tab as { index?: unknown; titleFragment?: unknown };
+    if (typeof tab !== "object" || Array.isArray(tab)) return badRequest("tab must be {index, titleFragment} or null");
+    if (typeof tab.index !== "number" || !Number.isInteger(tab.index) || tab.index < 0) return badRequest("tab.index must be a non-negative integer");
+    if (typeof tab.titleFragment !== "string") return badRequest("tab.titleFragment must be a string");
+    pin = { index: tab.index, titleFragment: tab.titleFragment };
+  }
+  const result = await pickCapture(mode, seeApi.cdp, seeApi.see(), pin);
   return Response.json(result);
 }

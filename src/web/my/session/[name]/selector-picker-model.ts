@@ -11,6 +11,8 @@ import {
   type PageMeta,
   type PickCapture,
   type PickNode,
+  type TabPin,
+  type TabRow,
 } from "../../../../lib/see-pick";
 
 // The client derives its `+N more` cap from the same constant the route applies.
@@ -55,11 +57,18 @@ export function captureImageSize(cap: CaptureMeta): { w: number; h: number } {
 
 // ---- preview view: fit, zoom and container scroll (OQ-11 interim) ------------
 
-/** Zoom range for the preview (1 = fit to width). */
-export const ZOOM_MIN = 1;
+/**
+ * The stops the −/+ buttons and keys walk, as round percentages a reader can
+ * name (25% … 800%). A fixed factor per press reads as 67%, 44%, 30%; a fixed
+ * number of points per press is either 70 presses at the top or a jump the
+ * whole image at the bottom. Stops give both ends a sane press count and keep
+ * + then − exactly reversible. Wheel and pinch stay continuous between them.
+ */
+export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 8;
-/** One +/− button press or key, as a factor. */
-export const ZOOM_STEP = 1.5;
+/** Fit to width: the capture's own 100%, and always a stop. */
+export const ZOOM_FIT = 1;
+export const ZOOM_STOPS: number[] = [ZOOM_MIN, 0.33, 0.5, 0.67, 0.75, ZOOM_FIT, 1.25, 1.5, 2, 3, 4, 6, ZOOM_MAX];
 
 /**
  * How the screenshot sits in its scroll container: `fit` = display px per
@@ -95,7 +104,21 @@ export function viewToDoc(vx: number, vy: number, v: PreviewView, cap: CaptureMe
   return imageToDoc(px, py, cap);
 }
 
-export const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(z) ? z : ZOOM_MIN));
+export const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(z) ? z : ZOOM_FIT));
+
+/**
+ * One −/+ press: the next stop below (dir -1) or above (dir 1) the current
+ * zoom. A continuous zoom from the wheel or a pinch lands on the stop beyond
+ * it, so a press always moves and never snaps backwards.
+ */
+export function zoomStep(zoom: number, dir: 1 | -1): number {
+  const z = clampZoom(zoom);
+  const EPSILON = 1e-6; // float zoom from wheel/pinch must not match the stop it sits on
+  if (dir > 0) return ZOOM_STOPS.find((stop) => stop > z + EPSILON) ?? ZOOM_MAX;
+  let below = ZOOM_MIN;
+  for (const stop of ZOOM_STOPS) if (stop < z - EPSILON) below = stop;
+  return below;
+}
 
 /**
  * Zoom to `next` keeping the image point under container point (vx, vy)
@@ -892,4 +915,84 @@ export function contextPlan(cap: CaptureMeta, image: { w: number; h: number }, t
 /** The single appendText payload: the marker line first (the agent sees the picture, then the command), else the line alone. */
 export function contextAppend(imagePath: string | null, line: string): string {
   return imagePath ? `[image: ${imagePath}]\n${line}` : line;
+}
+
+/** Which side of the mobile rail still hides content (§3g, mobile toolbar §4a). */
+export type RailOverflow = "none" | "start" | "end" | "both";
+
+/**
+ * The edge fades on the <1024px action rail, from the measured box alone: a fade
+ * that lies ("there is more" when there is not) is worse than no fade. The value
+ * names the side that has content the user has not reached yet, so `end` shows at
+ * `scrollLeft === 0` and `start` shows at the end of the scroll.
+ * 1px tolerance for fractional layout widths (as shouldFade in SwitcherStrip).
+ */
+export function railOverflow(scrollWidth: number, clientWidth: number, scrollLeft: number): RailOverflow {
+  if (!(clientWidth > 0) || scrollWidth <= clientWidth + 1) return "none";
+  const ahead = scrollLeft + clientWidth < scrollWidth - 1;
+  const behind = scrollLeft > 1;
+  return ahead && behind ? "both" : ahead ? "end" : behind ? "start" : "none";
+}
+
+// ---- browser tab selector (selector-picker-tab-selector.md §3-§4) -----------
+
+/** §7: the trigger's accessible name always states the index and the total, even when the chip is just `2 ▾`. */
+export function tabChipLabel(rows: readonly TabRow[], selected: TabPin | null): string {
+  const row = selected ?? rows.find((r) => r.focused) ?? null;
+  if (!row) return "Browser tab";
+  return `Browser tab: tab ${row.index} of ${rows.length}`;
+}
+
+/** The visible chip: `Tab 2` in the dialog, the bare index on the sheet (§2a/§2b). */
+export function tabChipText(rows: readonly TabRow[], selected: TabPin | null, desktop: boolean): string {
+  const row = selected ?? rows.find((r) => r.focused) ?? null;
+  if (!row) return desktop ? "Tab" : "";
+  return desktop ? `Tab ${row.index}` : String(row.index);
+}
+
+/** The row the current capture came from, by URL equality (the only tab identity the capture carries, §0). */
+export function capturedTabIndex(rows: readonly TabRow[], captureUrl: string | null | undefined, focusedUrl: string | null): number | null {
+  if (!captureUrl) return null;
+  // Only the focused tab has a known URL today; compare when the capture matches it.
+  if (focusedUrl && captureUrl === focusedUrl) return rows.find((r) => r.focused)?.index ?? null;
+  return null;
+}
+
+/** §4 T4: the stale-capture banner sentence. */
+export function staleTabBanner(captureTab: number | null, captureFragment: string | null, nowTab: number | null): string {
+  const from = captureTab === null ? "the previous tab" : `tab ${captureTab}${captureFragment ? ` (${captureFragment})` : ""}`;
+  return `This capture is from ${from}. You're now on ${nowTab === null ? "another tab" : `tab ${nowTab}`}.`;
+}
+
+/** §4 T5/T6 copy, shared because both mean "the pin can't be trusted any more". */
+export const TAB_GONE_TEXT = "That tab is gone or changed. Pick a tab again.";
+/** §4 T1. */
+export const TABS_EMPTY_TEXT = "No open tabs. Open a page in your browser, then Rescan.";
+/** §4 T9. */
+export const TAB_SWITCH_FAILED_TEXT = "Couldn't switch tabs.";
+/** §4 footer, honest about select-page moving the real browser focus (§1d). */
+export const TAB_SWITCH_SIDE_EFFECT = "Choosing a tab brings it to the front in your browser.";
+/** §4 T0, the list's loading line. */
+export const TABS_LOADING_TEXT = "Loading browser tabs…";
+
+/**
+ * §4 T6: the route refuses a pin whose page id has no page (nested
+ * `Error: No page found` under outer success). The verbatim detail is appended
+ * in muted text by the caller (the house rule, P2/S8a).
+ */
+export function tabErrorView(code: string | undefined, error: string): { title: string; detail: string } {
+  if (code === "tab-gone" || code === "no-page") return { title: TAB_GONE_TEXT, detail: code === "no-page" ? error : "" };
+  if (code === "switch-failed") return { title: TAB_SWITCH_FAILED_TEXT, detail: error };
+  if (code === "unreachable") return { title: "Can't reach the browser.", detail: error };
+  return { title: "Capture failed.", detail: error };
+}
+
+/** §7 select announcement. */
+export function tabSelectedAnnouncement(row: TabRow): string {
+  return `Tab ${row.index} selected: ${row.titleFragment}.`;
+}
+
+/** §7 open announcement. */
+export function tabsAnnouncement(count: number): string {
+  return `${count} browser tab${count === 1 ? "" : "s"}.`;
 }

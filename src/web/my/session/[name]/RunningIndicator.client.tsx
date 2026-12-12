@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import {
-  indicatorText,
-  waitingWhere,
+  classifyWaiting,
+  waitingFull,
+  waitingSummary,
   type IndicatorPhase,
 } from "../../../../lib/waiting-text";
+import { useNow } from "./project-sessions";
 
 /** Compact elapsed time: "0s", "12s", "1m 5s", "1h 2m". */
 export function formatElapsed(totalSeconds: number): string {
@@ -56,21 +58,24 @@ function useElapsedSeconds(active: boolean): number {
 export default function RunningIndicator({
   phase = "busy",
   reason,
+  updatedAt,
   className = "",
 }: {
   phase?: IndicatorPhase;
   reason?: string | null;
+  /** When the session file last changed, so an old reason can be marked. */
+  updatedAt?: number | string | null;
   className?: string;
 }) {
   const seconds = useElapsedSeconds(true);
   const elapsed = formatElapsed(seconds);
-  const visible = indicatorText(phase, reason);
-  // Screen readers get the full reason, never the truncated line.
-  const full = (reason || "").replace(/\s+/g, " ").trim();
-  const spoken =
-    phase === "waiting" && full
-      ? `${waitingWhere(reason)}: ${full}`
-      : visible;
+  // null on the server and on first paint, so the marker never breaks hydration.
+  const now = useNow();
+  const waiting = classifyWaiting({ waitingFor: reason, updatedAt, now });
+  const visible = phase === "waiting" ? waitingSummary(waiting) : "Running";
+  // Screen readers and the tooltip get the full reason, never the truncated line.
+  const full = waiting.raw;
+  const spoken = phase === "waiting" ? waitingFull(waiting) : visible;
   const announcement = `${spoken}, ${announceElapsed(seconds)} elapsed`;
   return (
     <span

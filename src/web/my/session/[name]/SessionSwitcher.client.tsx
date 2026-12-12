@@ -16,6 +16,7 @@ import {
   sessionKey,
   sessionLabel,
   statusDetail,
+  statusReason,
   statusWord,
   stopTarget,
   useMediaQuery,
@@ -131,7 +132,7 @@ export function SessionCard({
   const name = displayName(s);
   const prompt = String(s.lastPrompt || "").trim();
   const ago = formatAgo(s.updatedAt, now);
-  const reason = String(s.waitingFor || "").replace(/\s+/g, " ").trim();
+  const reason = statusReason(s, now);
   const showStop = !current && !!onStop && canStop(s);
   const po = isPo(s);
   const look = cardLook({ current, waiting, po });
@@ -177,7 +178,7 @@ export function SessionCard({
         </span>
         <span
           className={"truncate font-code text-xs " + (waiting ? "text-orange" : "text-text-muted")}
-          title={statusDetail(s)}
+          title={statusDetail(s, now)}
         >
           {`${s.hero || "no hero"} · ${statusWord(s)}`}
         </span>
@@ -187,7 +188,7 @@ export function SessionCard({
           <span
             data-waiting-reason=""
             className="line-clamp-2 font-code text-xs break-words text-orange"
-            title={statusDetail(s)}
+            title={statusDetail(s, now)}
           >
             {reason}
           </span>

@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect } from "../../../../lib/see-pick";
+import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect, TabPin, TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import {
   AIM_OFFSET,
@@ -30,9 +30,10 @@ import {
   viewToDoc,
   wheelZoomFactor,
   zoomAt,
+  zoomStep,
+  ZOOM_FIT,
   ZOOM_MAX,
   ZOOM_MIN,
-  ZOOM_STEP,
   type PreviewView,
   pickedAnnouncement,
   pickUnverified,
@@ -70,6 +71,20 @@ import {
   CONTEXT_ATTACH_FAILED,
   contextAppend,
   contextPlan,
+  railOverflow,
+  type RailOverflow,
+  tabChipLabel,
+  tabChipText,
+  capturedTabIndex,
+  staleTabBanner,
+  tabErrorView,
+  tabSelectedAnnouncement,
+  tabsAnnouncement,
+  TAB_GONE_TEXT,
+  TABS_EMPTY_TEXT,
+  TAB_SWITCH_FAILED_TEXT,
+  TAB_SWITCH_SIDE_EFFECT,
+  TABS_LOADING_TEXT,
 } from "./selector-picker-model";
 import { contextImageApi, isAbortError, newContextId } from "./context-image";
 
@@ -146,6 +161,245 @@ const BTN_PRIMARY =
   "inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-accent-collaboration bg-accent-collaboration px-3.5 text-sm font-semibold text-surface hover:enabled:brightness-110 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface";
 const LINK =
   "cursor-pointer rounded-sm text-xs text-text-primary underline underline-offset-2 hover:text-accent-collaboration focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
+
+/** rAF with a setTimeout fallback: the test DOM has no requestAnimationFrame. */
+const nextFrame = (f: FrameRequestCallback): number =>
+  typeof requestAnimationFrame === "function" ? requestAnimationFrame(f) : (setTimeout(() => f(0), 16) as unknown as number);
+const cancelFrame = (id: number) => {
+  if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+  else clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+};
+
+/**
+ * One definition per toolbar control (§3g, mobile toolbar §5), consumed by both
+ * render branches - today's desktop rows and the <1024px rail - so the disabled
+ * logic, the handler and the copy exist exactly once.
+ *
+ * `short` is the visible label below 1024px; the full `label` then becomes the
+ * `aria-label`, so the visible text stays contained in the accessible name
+ * (WCAG 2.5.3 label in name). A busy control drops `short`, so its "Capturing..."
+ * text is its own name.
+ */
+type Ctl = {
+  id: string;
+  /** Visible label on desktop; the accessible name whenever `short` is set. */
+  label: string;
+  /** Visible label below 1024px, when it has to be shorter than `label`. */
+  short?: string;
+  /** An explicit accessible name in both branches (a glyph, or a re-worded action). */
+  aria?: string;
+  onClick: () => void;
+  disabled?: boolean;
+  /** Clear stays in the tab order while unusable: aria-disabled, not disabled (§3e). */
+  soft?: boolean;
+  busy?: boolean;
+  primary?: boolean;
+  /** false = rendered in neither branch; nothing is ever hidden-but-focusable (§4c). */
+  visible?: boolean;
+  /** Extra classes in both branches. */
+  cls?: string;
+  /** Extra classes on the desktop branch only (today's exact sizes). */
+  deskCls?: string;
+  /** A `data-` hook, stamped by whichever branch renders. */
+  data?: string;
+};
+
+/** The zoom readout rides with the rail's View group; it is a span, not a control (§4c). */
+type Readout = { id: string; readout: string; aria: string; cls: string; data?: string };
+type RailItem = Ctl | Readout;
+const isReadout = (i: RailItem): i is Readout => "readout" in i;
+type RailGroupDef = { id: string; label: string; items: RailItem[] };
+
+/** One descriptor, rendered for the branch that asked for it. */
+function CtlBtn({ c, mobile }: { c: Ctl; mobile?: boolean }) {
+  const short = mobile ? c.short : undefined;
+  return (
+    <button
+      type="button"
+      className={(c.primary ? BTN_PRIMARY : BTN) + (mobile ? "" : (c.deskCls ?? "")) + (c.cls ?? "")}
+      aria-label={c.aria ?? (short ? c.label : undefined)}
+      onClick={c.onClick}
+      disabled={c.soft ? undefined : c.disabled}
+      aria-busy={c.busy || undefined}
+      aria-disabled={(c.soft && c.disabled) || undefined}
+      {...(c.data ? { [c.data]: "" } : null)}
+    >
+      {short ?? c.label}
+    </button>
+  );
+}
+
+/** A labelled slot of the rail: a nested role=group, snapped as one unit (§4a, §4c). */
+function RailGroup({ g }: { g: RailGroupDef }) {
+  return (
+    <div role="group" aria-label={g.label} data-rail-group={g.id} className="flex shrink-0 snap-start items-center gap-2">
+      {g.items.map((i) =>
+        isReadout(i) ? (
+          <span key={i.id} className={i.cls} aria-label={i.aria} {...(i.data ? { [i.data]: "" } : null)}>
+            {i.readout}
+          </span>
+        ) : (
+          <CtlBtn key={i.id} c={i} mobile />
+        ),
+      )}
+    </div>
+  );
+}
+
+/**
+ * §3/§7: the tab listbox. Real listbox semantics (no combobox: no text input,
+ * no free-form value), roving tabindex, Up/Down/Home/End/Enter/Esc. Rows show
+ * the index, the title fragment, a URL only when known, and word markers
+ * (Focused, Captured), never colour alone. The footer returns to following the
+ * focused tab (the default mode).
+ */
+function TabListbox({
+  id,
+  rows,
+  selected,
+  loaded,
+  focusedUrl,
+  captureUrl,
+  mobile,
+  onSelect,
+  onRescan,
+  onClose,
+  triggerRef,
+}: {
+  id: string;
+  rows: TabRow[];
+  selected: TabPin | null;
+  loaded: boolean;
+  focusedUrl: string | null;
+  captureUrl: string | null;
+  mobile: boolean;
+  onSelect: (row: TabRow) => void;
+  onRescan: () => void;
+  onClose: () => void;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const selectedIndex = selected ? rows.findIndex((r) => r.index === selected.index) : rows.findIndex((r) => r.focused);
+  const [active, setActive] = useState(selectedIndex >= 0 ? selectedIndex : 0);
+  const captured = capturedTabIndex(rows, captureUrl, focusedUrl);
+
+  // rows.length: the list arrives after the popover opens, and the first row
+  // only exists once it does.
+  useEffect(() => {
+    optionRefs.current[active]?.focus();
+  }, [active, rows.length]);
+
+  const move = (next: number) => setActive(Math.max(0, Math.min(rows.length - 1, next)));
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const keys: Record<string, () => void> = {
+      ArrowDown: () => move(active + 1),
+      ArrowUp: () => move(active - 1),
+      Home: () => move(0),
+      End: () => move(rows.length - 1),
+      Enter: () => {
+        const row = rows[active];
+        if (row) onSelect(row);
+      },
+      " ": () => {
+        const row = rows[active];
+        if (row) onSelect(row);
+      },
+      Escape: () => {
+        e.preventDefault();
+        onClose();
+        triggerRef.current?.focus();
+      },
+    };
+    const act = keys[e.key];
+    if (act) {
+      e.preventDefault();
+      act();
+    }
+  };
+
+  return (
+    <div
+      role="listbox"
+      id={id}
+      aria-label="Browser tabs"
+      aria-busy={!loaded || undefined}
+      onKeyDown={onKeyDown}
+      data-picker-tab-list=""
+      className={
+        // The sheet is full width (inset-x-0); the dialog anchors to the chip and
+        // needs its own width, else the list shrinks to the longest title.
+        (mobile ? "absolute inset-x-0 bottom-full mb-2 " : "absolute left-0 top-full z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] ") +
+        "flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-md"
+      }
+    >
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs font-semibold text-text-muted">
+        <span>Browser tabs</span>
+        <button type="button" className={LINK + " ml-auto"} onClick={onRescan}>
+          Rescan list
+        </button>
+      </div>
+      {!loaded ? (
+        <div data-state="T0" aria-hidden="true" className="flex flex-col gap-1 p-2">
+          {[0, 1, 2].map((n) => (
+            <div key={n} className="h-9 rounded-lg bg-shell motion-safe:animate-pulse" />
+          ))}
+        </div>
+      ) : rows.length === 0 ? (
+        <div data-state="T1" className="flex flex-wrap items-center gap-2 px-3 py-3 text-sm text-text-muted">
+          <span>{TABS_EMPTY_TEXT}</span>
+          <button type="button" className={BTN + " min-h-9"} onClick={onRescan}>
+            Rescan
+          </button>
+        </div>
+      ) : (
+        <div className="max-h-[50dvh] overflow-y-auto overscroll-contain p-1" role="presentation">
+          {rows.map((row, k) => {
+            const isSelected = selected ? selected.index === row.index : row.focused;
+            const markers = [row.focused ? "Focused" : null, captured === row.index ? "Captured" : null].filter(Boolean).join(", ");
+            return (
+              <div
+                key={row.index}
+                ref={(el) => {
+                  optionRefs.current[k] = el;
+                }}
+                role="option"
+                aria-selected={isSelected}
+                aria-setsize={rows.length}
+                aria-posinset={k + 1}
+                aria-label={`Tab ${row.index}: ${row.titleFragment}${markers ? ` (${markers})` : ""}`}
+                tabIndex={k === active ? 0 : -1}
+                data-tab-row={row.index}
+                data-active={k === active || undefined}
+                onClick={() => {
+                  setActive(k);
+                  onSelect(row);
+                }}
+                className={
+                  "grid min-h-11 cursor-pointer grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-3 text-sm " +
+                  (isSelected ? "bg-teal-soft font-semibold " : "hover:bg-border/30 ") +
+                  (k === active ? "outline-2 -outline-offset-2 outline-accent-collaboration " : "")
+                }
+              >
+                <span className="font-code text-xs text-text-muted">{row.index}</span>
+                <span className="min-w-0">
+                  <span className="block truncate">{row.titleFragment}</span>
+                  {row.focused && focusedUrl && <span className="block truncate font-code text-xs text-text-muted">{focusedUrl}</span>}
+                </span>
+                <span className="flex flex-col items-end gap-0.5 text-xs text-text-muted">
+                  {row.focused && <span>● Focused</span>}
+                  {captured === row.index && <span>✓ Captured</span>}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex items-center gap-2 border-t border-border px-3 py-2">
+        <span className="text-right text-xs text-text-muted">{TAB_SWITCH_SIDE_EFFECT}</span>
+      </div>
+    </div>
+  );
+}
 
 function KindBadge({ selector, unchecked }: { selector: string; unchecked?: boolean }) {
   // The label is derived from the selector kind (classify), never hardcoded per
@@ -647,6 +901,19 @@ export default function SelectorPicker({
   // §3e: the dashed outline under the pointer while a pick is locked, and the Clear counter.
   const [ghost, setGhost] = useState<Rect | null>(null);
   const [clearSeq, setClearSeq] = useState(0);
+  // §3h browser tab selector: the list, the pin (session-only, OQ-T1), and the
+  // capture's tab identity. Switching NEVER rescans: `tabStale` drives the T4 banner.
+  const [tabRows, setTabRows] = useState<TabRow[]>([]);
+  const [tabsLoaded, setTabsLoaded] = useState(false);
+  const [focusedUrl, setFocusedUrl] = useState<string | null>(null);
+  const [tabPin, setTabPin] = useState<TabPin | null>(null);
+  const [tabOpen, setTabOpen] = useState(false);
+  const [tabError, setTabError] = useState<{ title: string; detail: string } | null>(null);
+  const [tabStale, setTabStale] = useState(false);
+  // The pin the loaded capture was made from (index + fragment), for the T4
+  // banner. Without a pin the capture's tab is derived from its pageUrl.
+  const [capturePin, setCapturePin] = useState<TabPin | null>(null);
+  const tabTriggerRef = useRef<HTMLButtonElement>(null);
   // §3d: the previewed row, coalesced to one update per animation frame.
   const [previewI, setPreviewI] = useState<number | null>(null);
   const previewNext = useRef<number | null>(null);
@@ -734,10 +1001,27 @@ export default function SelectorPicker({
     setSelectors(new Map());
     rankPending.current = new Set();
     listAnnounced.current = "";
+    // §4 T6: a tab alert is about the last capture attempt, not this one.
+    setTabError(null);
+    // Rescan is the T4 banner's fix: the capture is refreshed from the chosen tab.
+    setTabStale(false);
     announce("Capturing the page…");
-    const r = await post<PickCapture>("/my/api/see/pick-capture", { mode });
+    const r = await post<PickCapture>("/my/api/see/pick-capture", tabPin ? { mode, tab: tabPin } : { mode });
     if (seq !== scanSeq.current) return;
     if (!r.success) {
+      // §4 T5/T6/T9: a bad pin is its own alert (never a silent capture of the
+      // wrong page); everything else keeps the existing scan-error states.
+      if (r.code === "tab-gone" || r.code === "no-page" || r.code === "switch-failed") {
+        const v = tabErrorView(r.code, r.error);
+        setTabError(v);
+        // T5: a gone/changed pin is dropped and the list refreshed; the
+        // switch-failed pin stays put so the user can retry it.
+        if (r.code !== "switch-failed") setTabPin(null);
+        setTabOpen(true);
+        void loadTabs();
+        shout(v.title);
+        return;
+      }
       const v = errorView(r.code, r.error, undefined, mode);
       setScan({ status: "error", view: v });
       if (v.state === "S8a") setBrowserDown(true);
@@ -749,17 +1033,56 @@ export default function SelectorPicker({
     setBrowserDown(false);
     setScan({ status: "ready", data: r.data });
     // Every capture starts at fit-to-width, scrolled to the top.
-    zoomRef.current = 1;
-    setZoom(1);
+    zoomRef.current = ZOOM_FIT;
+    setZoom(ZOOM_FIT);
     pendingScroll.current = { x: 0, y: 0 };
     const isOld = isStale(r.data.capture, r.data.scrollAfter);
     setStale(isOld);
+    // The capture's tab identity is derived at render time (captureTab below):
+    // the pin that made it, else its pageUrl matched to the list.
+    setCapturePin(tabPin);
+    setTabStale(false);
     announce(isOld ? "Page changed. Rescan to pick." : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
+  };
+
+  // ---- §3h browser tab selector ---------------------------------------------
+  // One request lists the tabs (tab --json, parsed server-side) plus the focused
+  // tab's URL. Opening the list is read-only: no select-page happens here.
+  const loadTabs = async () => {
+    setTabsLoaded(false);
+    const r = await post<{ tabs: TabRow[]; focused: number | null; focusedUrl: string | null }>("/my/api/see/tabs", {});
+    if (!r.success) {
+      setTabRows([]);
+      setTabsLoaded(true);
+      setTabError(tabErrorView(r.code, r.error));
+      return;
+    }
+    setTabRows(r.data.tabs);
+    setFocusedUrl(r.data.focusedUrl);
+    setTabsLoaded(true);
+    announce(tabsAnnouncement(r.data.tabs.length));
+  };
+  const openTabList = () => {
+    setTabOpen(true);
+    void loadTabs();
+  };
+  // A pick pins {index, titleFragment} (D2: the index is positional). It never
+  // rescans: with a capture loaded it only labels the capture stale (T4).
+  const selectTab = (row: TabRow) => {
+    setTabPin({ index: row.index, titleFragment: row.titleFragment });
+    setTabOpen(false);
+    setTabError(null);
+    if (capture) setTabStale(true);
+    announce(tabSelectedAnnouncement(row));
+    tabTriggerRef.current?.focus();
   };
 
   // ---- modal mechanics: focus in, trap, Esc, scroll lock ---------------------
   useEffect(() => {
     void rescan();
+    // §3h: the list is read once on open so the chip and the capture's tab
+    // identity are known before the user ever opens the popover. Read-only.
+    void loadTabs();
     const body = document.body;
     const prevOverflow = body.style.overflow;
     body.style.overflow = "hidden";
@@ -1304,11 +1627,11 @@ export default function SelectorPicker({
       const page = region.clientHeight * 0.9;
       const pan = 40;
       const keys: Record<string, () => void> = {
-        "+": () => zoomTo(zoomRef.current * ZOOM_STEP),
-        "=": () => zoomTo(zoomRef.current * ZOOM_STEP),
-        "-": () => zoomTo(zoomRef.current / ZOOM_STEP),
-        _: () => zoomTo(zoomRef.current / ZOOM_STEP),
-        "0": () => zoomTo(1),
+        "+": () => zoomTo(zoomStep(zoomRef.current, 1)),
+        "=": () => zoomTo(zoomStep(zoomRef.current, 1)),
+        "-": () => zoomTo(zoomStep(zoomRef.current, -1)),
+        _: () => zoomTo(zoomStep(zoomRef.current, -1)),
+        "0": () => zoomTo(ZOOM_FIT),
         PageDown: () => scrollRegionTo(region.scrollLeft, region.scrollTop + page),
         PageUp: () => scrollRegionTo(region.scrollLeft, region.scrollTop - page),
         Home: () => scrollRegionTo(0, 0),
@@ -1634,30 +1957,208 @@ export default function SelectorPicker({
     tag.style.top = `${pos.top}px`;
   });
 
+  // ---- the <1024px action rail (§3g, mobile toolbar §4) ---------------------------------
+  // `data-overflow` names the side that still hides content, so an edge fade is
+  // only drawn where there really is more to swipe to.
+  const railRef = useRef<HTMLDivElement>(null);
+  const railFrame = useRef<number | null>(null);
+  const [railFades, setRailFades] = useState<RailOverflow>("none");
+  const measureRail = () => {
+    const el = railRef.current;
+    if (!el) return;
+    const next = railOverflow(el.scrollWidth, el.clientWidth, el.scrollLeft);
+    setRailFades((was) => (was === next ? was : next));
+  };
+  // rAF-throttled: a flick fires `scroll` far more often than it changes the answer.
+  useEffect(() => {
+    const el = railRef.current;
+    if (desktop || !el) return;
+    const onScroll = () => {
+      if (railFrame.current !== null) return;
+      railFrame.current = nextFrame(() => {
+        railFrame.current = null;
+        measureRail();
+      });
+    };
+    measureRail();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measureRail);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureRail) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measureRail);
+      ro?.disconnect();
+      if (railFrame.current !== null) {
+        cancelFrame(railFrame.current);
+        railFrame.current = null;
+      }
+    };
+  }, [desktop]);
+  // The rail's content changes with the state (a result arrives, the tab switches),
+  // and a ResizeObserver on the scroller never sees that: its own box did not move.
+  // Re-measure after every render instead - two property reads, and the state only
+  // changes when the answer does.
+  useLayoutEffect(() => {
+    if (!desktop) measureRail();
+  });
+  // §4d: the rail's order is fixed - buttons never reshuffle under the user's
+  // thumb. Only the scroll port reacts, and only on a state transition, never on
+  // every render. This moves no focus.
+  const railWas = useRef({ stale: false, picked: false, result: false, clearSeq: 0 });
+  useEffect(() => {
+    const was = railWas.current;
+    const now = { stale, picked: !!picked, result: !!result, clearSeq };
+    railWas.current = now;
+    const el = railRef.current;
+    if (desktop || !el) return;
+    const reduce = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior: ScrollBehavior = reduce ? "auto" : "smooth";
+    if (now.clearSeq !== was.clearSeq) {
+      el.scrollTo?.({ left: 0, behavior });
+      return;
+    }
+    // Stale sends the user to Rescan; a locked pick and an arriving result send
+    // them to the Capture group, which is what they need next.
+    const to = now.stale && !was.stale ? "view" : (now.result && !was.result) || (now.picked && !was.picked) ? "capture" : null;
+    if (!to) return;
+    const group = el.querySelector(`[data-rail-group="${to}"]`) as HTMLElement | null;
+    group?.scrollIntoView?.({ inline: "start", block: "nearest", behavior });
+  }, [desktop, stale, picked, result, clearSeq]);
+
   // ---- render ----------------------------------------------------------------------------
   const scanError = scan.status === "error" ? scan.view : null;
   const captureBlocked = !ready || stale || browserDown || capturing !== null;
   const addDisabled = result ? verdict?.kind === "mismatch" : !sel || !!problem || noMatch || checking || pickBusy || attaching;
   const freshness = capture ? new Date(capture.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "";
+  // §4 T4: the tab the loaded capture came from, derived (never stored) so it
+  // follows the list whenever it arrives: the capture's pin, else its pageUrl.
+  const captureTab = capture
+    ? capturePin
+      ? tabRows.find((t) => t.index === capturePin.index) ?? { index: capturePin.index, titleFragment: capturePin.titleFragment, focused: false }
+      : (() => {
+          const i = capturedTabIndex(tabRows, capture.pageUrl, focusedUrl);
+          return i === null ? null : tabRows.find((t) => t.index === i) ?? null;
+        })()
+    : null;
+  const nowTab = tabPin?.index ?? tabRows.find((r) => r.focused)?.index ?? null;
   const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-  const hint = tab === "list" && ready && !stale
+  // §2c: the desktop sentences run 55-88 characters; below 1024px the hint is one
+  // truncated line, so every state also has a short form (PO-approved copy). The
+  // full sentence stays in the a11y tree either way: the screenshot region keeps
+  // aria-describedby="selector-picker-hint".
+  const hints = tab === "list" && ready && !stale
     ? picked
-      ? "Picked. Use ↑ Parent / ↓ Child to adjust, or pick another row."
-      : "Use ↑/↓ to move through the elements and Enter to pick. Type a name to jump."
+      ? { long: "Picked. Use ↑ Parent / ↓ Child to adjust, or pick another row.", short: "Picked. ↑/↓ to refine." }
+      : { long: "Use ↑/↓ to move through the elements and Enter to pick. Type a name to jump.", short: "↑/↓ to move, Enter to pick." }
     : !ready
     ? scan.status === "scanning"
-      ? "Capturing the page…"
-      : "Picking needs a capture. Type a selector instead."
+      ? { long: "Capturing the page…", short: "Capturing the page…" }
+      : { long: "Picking needs a capture. Type a selector instead.", short: "Needs a capture. Type a selector." }
     : stale
-      ? "Picking is disabled until you rescan."
+      ? { long: "Picking is disabled until you rescan.", short: "Picking is off until you rescan." }
       : picked
-        ? "Picked. Use ↑ Parent / ↓ Child to adjust, or click another element."
+        ? { long: "Picked. Use ↑ Parent / ↓ Child to adjust, or click another element.", short: "Picked. ↑/↓ to refine." }
         : coarse
-          ? "Hold and drag to aim. Lift to pick. Tap picks directly."
-          : "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.";
+          ? { long: "Hold and drag to aim. Lift to pick. Tap picks directly.", short: "Hold and drag to aim." }
+          : { long: "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.", short: "Click an element to pick it." };
+  const hint = desktop ? hints.long : hints.short;
   const canClear = !!picked || field !== "" || !!result || !!captureError || !!pickMiss || !!pickError || !!fieldError;
   const atTop = picked ? picked.path[0]?.i === picked.result.i : true;
   const atBottom = picked ? picked.path[picked.path.length - 1]?.i === picked.result.i : true;
+
+  // §5: ONE descriptor per toolbar control, in desktop reading order (view bar,
+  // refine row, actions row). Both branches below pick from this array by id, so
+  // the disabled logic, the handler and the labels are written once. A control
+  // whose `visible` is false is rendered in neither branch.
+  const refineOff = !picked || stale || pickBusy;
+  const toolbar: Ctl[] = [
+    { id: "rescan", label: "Rescan", deskCls: " min-h-10", onClick: () => void rescan(), disabled: scan.status === "scanning" || scanError?.state === "S8a" },
+    { id: "zoomOut", label: "−", aria: "Zoom out", cls: " px-0", onClick: () => zoomTo(zoomStep(zoomRef.current, -1)), disabled: !ready || zoom <= ZOOM_MIN },
+    { id: "zoomIn", label: "+", aria: "Zoom in", cls: " px-0", onClick: () => zoomTo(zoomStep(zoomRef.current, 1)), disabled: !ready || zoom >= ZOOM_MAX },
+    { id: "fit", label: "Fit", aria: "Fit to width", onClick: () => zoomTo(ZOOM_FIT), disabled: !ready || zoom === ZOOM_FIT },
+    { id: "parent", label: "↑ Parent", onClick: () => stepPick("parent"), disabled: refineOff || atTop },
+    { id: "child", label: "↓ Child", onClick: () => stepPick("child"), disabled: refineOff || atBottom },
+    // §3e: Clear = start over here (stays open); Esc/✕ = leave (P3). aria-disabled keeps it in the tab order.
+    {
+      id: "clear",
+      label: "Clear",
+      aria: "Clear selection",
+      soft: true,
+      data: "data-picker-clear",
+      cls: " aria-disabled:cursor-not-allowed aria-disabled:opacity-45",
+      deskCls: " mr-auto",
+      onClick: () => {
+        if (canClear) clearAll();
+      },
+      disabled: !canClear,
+    },
+    { id: "copy", label: "Copy command", onClick: copyCommand, disabled: !sel || !!problem },
+    { id: "recapture", label: "Re-capture", visible: !!result, onClick: () => void runCapture(result!.kind), disabled: captureBlocked },
+    {
+      id: "addCommand",
+      label: "Add command instead",
+      visible: !!result && verdict?.kind === "mismatch",
+      onClick: () => void appendLine(lineFor()),
+      disabled: !sel || !!problem || noMatch || attaching,
+    },
+    {
+      id: "capturePage",
+      label: capturing === "page" ? "Capturing…" : "Capture page",
+      short: capturing === "page" ? undefined : "Page",
+      visible: !result,
+      onClick: () => void runCapture("page"),
+      disabled: captureBlocked,
+    },
+    {
+      id: "captureFull",
+      label: capturing === "full" ? "Capturing…" : "Capture full",
+      short: capturing === "full" ? undefined : "Full",
+      visible: !result,
+      onClick: () => void runCapture("full"),
+      disabled: captureBlocked,
+    },
+    {
+      id: "captureElement",
+      label: capturing === "element" ? "Capturing…" : kind === "ref" && sel ? "Capture (content only) ▶" : "Capture ▶",
+      visible: !result,
+      onClick: () => void runCapture("element"),
+      disabled: captureBlocked || !sel || !!problem,
+    },
+    { id: "addAnyway", label: "Add anyway", visible: !result && noMatch, onClick: addAnyway, disabled: attaching },
+    {
+      id: "add",
+      label: checking ? "Checking…" : attaching ? "Adding…" : "Add to message",
+      short: checking || attaching ? undefined : "Add",
+      primary: true,
+      busy: checking || attaching,
+      onClick: () => void addToMessage(),
+      disabled: addDisabled,
+    },
+  ];
+  const ctl = (id: string) => toolbar.find((c) => c.id === id)!;
+  const ctls = (...ids: string[]) => ids.map(ctl).filter((c) => c.visible !== false);
+  // §2b: the rail, left to right - Refine | Capture | View | Session. The View
+  // group is hidden on the List tab exactly as today, and stays rendered but
+  // disabled when there is no capture yet (OQ-M1). An empty group draws no divider.
+  const railGroups: RailGroupDef[] = [
+    { id: "refine", label: "Refine", items: ctls("parent", "child") },
+    { id: "capture", label: "Capture", items: ctls("captureElement", "capturePage", "captureFull", "addAnyway", "recapture", "addCommand") },
+    {
+      id: "view",
+      label: "View",
+      items: tab === "list"
+        ? []
+        : [
+            ctl("zoomOut"),
+            { id: "zoom", readout: `${Math.round(zoom * 100)}%`, aria: `Zoom ${Math.round(zoom * 100)}%`, cls: "min-w-12 text-center font-code text-xs text-text-muted", data: "data-zoom" },
+            ctl("zoomIn"),
+            ctl("fit"),
+            ctl("rescan"),
+          ],
+    },
+    { id: "session", label: "Session", items: ctls("copy", "clear") },
+  ].filter((g) => g.items.length > 0);
 
   const container = desktop
     ? "fixed top-[5dvh] left-1/2 z-50 flex max-h-[90dvh] w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md"
@@ -1798,6 +2299,9 @@ export default function SelectorPicker({
                   id={`selector-picker-tab-${t}`}
                   aria-selected={tab === t}
                   aria-controls={`selector-picker-panel-${t}`}
+                  // §2a: below 1024px the labels shorten to Page / List so the view
+                  // bar fits one row; the full name stays the accessible name (2.5.3).
+                  aria-label={desktop ? undefined : t === "page" ? "Pick on page" : "Element list"}
                   tabIndex={tab === t ? 0 : -1}
                   onClick={() => switchTab(t, true)}
                   onKeyDown={(e) => {
@@ -1808,36 +2312,74 @@ export default function SelectorPicker({
                     document.getElementById(`selector-picker-tab-${other}`)?.focus();
                   }}
                   className={
-                    "min-h-10 cursor-pointer rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                    // §6/§8.8: 44px targets on the sheet; the dialog keeps today's 40px row.
+                    (desktop ? "min-h-10" : "min-h-11") +
+                    " cursor-pointer rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
                     (tab === t ? "bg-teal-soft font-semibold text-text-primary" : "text-text-muted hover:bg-border/30")
                   }
                 >
-                  {t === "page" ? "Pick on page" : "Element list"}
+                  {desktop ? (t === "page" ? "Pick on page" : "Element list") : t === "page" ? "Page" : "List"}
                 </button>
               ))}
             </div>
-            <span className="ml-auto font-code text-xs text-text-muted" data-freshness="">
+            {/* §2a/§2b: the tab chip sits left of freshness on BOTH branches (it
+                is context FOR the capture, so it never goes in the rail). */}
+            <div className="relative ml-auto">
+              <button
+                ref={tabTriggerRef}
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={tabOpen}
+                aria-controls="picker-tab-list"
+                aria-label={tabChipLabel(tabRows, tabPin)}
+                title={TAB_SWITCH_SIDE_EFFECT}
+                onClick={() => (tabOpen ? setTabOpen(false) : openTabList())}
+                className={BTN + (desktop ? " min-h-10" : " min-h-11") + " gap-1.5 px-3.5" + (tabPin ? " border-accent-collaboration" : "")}
+                data-picker-tab-chip=""
+              >
+                <span aria-hidden="true" className="text-text-muted">▣</span>
+                <span className={desktop ? "" : "font-code"}>
+                  {tabChipText(tabRows, tabPin, desktop)}
+                  {desktop && <span aria-hidden="true" className="ml-1 text-text-muted">▾</span>}
+                </span>
+                {!desktop && <span aria-hidden="true" className="text-text-muted">▾</span>}
+              </button>
+              {tabOpen && (
+                <TabListbox
+                  id="picker-tab-list"
+                  rows={tabRows}
+                  selected={tabPin}
+                  loaded={tabsLoaded}
+                  focusedUrl={focusedUrl}
+                  captureUrl={capture?.pageUrl ?? null}
+                  mobile={!desktop}
+                  onSelect={selectTab}
+                  onRescan={() => void loadTabs()}
+                  onClose={() => setTabOpen(false)}
+                  triggerRef={tabTriggerRef}
+                />
+              )}
+            </div>
+            <span className={"font-code text-xs text-text-muted" + (desktop ? "" : " min-w-0 truncate")} data-freshness="">
               {capture ? `Captured ${freshness}${stale ? "" : " ✓"}` : ""}
             </span>
-            {/* S8a: Scan is off (P2); the error box's Retry is the way back. */}
-            <button type="button" className={BTN + " min-h-10"} onClick={() => void rescan()} disabled={scan.status === "scanning" || scanError?.state === "S8a"}>
-              Rescan
-            </button>
-            {/* Zoom (client-side view only): 44px targets, keyboard + / − / 0 on the screenshot. */}
-            <div className={(tab === "list" ? "hidden" : "flex") + " items-center gap-1"} role="group" aria-label="Zoom">
-              <button type="button" className={BTN + " px-0"} aria-label="Zoom out" onClick={() => zoomTo(zoomRef.current / ZOOM_STEP)} disabled={!ready || zoom <= ZOOM_MIN}>
-                −
-              </button>
-              <span className="min-w-12 text-center font-code text-xs text-text-muted" data-zoom="" aria-label={`Zoom ${Math.round(zoom * 100)}%`}>
-                {Math.round(zoom * 100)}%
-              </span>
-              <button type="button" className={BTN + " px-0"} aria-label="Zoom in" onClick={() => zoomTo(zoomRef.current * ZOOM_STEP)} disabled={!ready || zoom >= ZOOM_MAX}>
-                +
-              </button>
-              <button type="button" className={BTN} aria-label="Fit to width" onClick={() => zoomTo(1)} disabled={!ready || zoom === 1}>
-                Fit
-              </button>
-            </div>
+            {/* §2a: below 1024px Rescan and the zoom group move into the rail, which
+                is what makes the view bar one row. They are the same descriptors. */}
+            {desktop && (
+              <>
+                {/* S8a: Scan is off (P2); the error box's Retry is the way back. */}
+                <CtlBtn c={ctl("rescan")} />
+                {/* Zoom (client-side view only): 44px targets, keyboard + / − / 0 on the screenshot. */}
+                <div className={(tab === "list" ? "hidden" : "flex") + " items-center gap-1"} role="group" aria-label="Zoom">
+                  <CtlBtn c={ctl("zoomOut")} />
+                  <span className="min-w-12 text-center font-code text-xs text-text-muted" data-zoom="" aria-label={`Zoom ${Math.round(zoom * 100)}%`}>
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <CtlBtn c={ctl("zoomIn")} />
+                  <CtlBtn c={ctl("fit")} />
+                </div>
+              </>
+            )}
           </div>
           {capture && tab === "page" && pageCutOff(capture) && (
             <div data-cut-off="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -2049,6 +2591,36 @@ export default function SelectorPicker({
           )}
 
           {captureError && <ErrorBox view={captureError} />}
+          {/* §4 T4: a tab switch with a capture loaded never auto-rescans; the
+              banner offers Rescan (primary) or Keep. A locked pick survives both. */}
+          {tabStale && capture && (
+            <div data-state="T4" className="flex flex-wrap items-center gap-2 rounded-lg border border-orange bg-surface px-3 py-2 text-sm text-text-primary">
+              <b aria-hidden="true" className="text-orange">⚠</b>
+              <span>{staleTabBanner(captureTab?.index ?? null, captureTab?.titleFragment ?? null, nowTab)}</span>
+              <button type="button" className={BTN_PRIMARY + " ml-auto min-h-8"} onClick={() => void rescan()} disabled={scan.status === "scanning"}>
+                Rescan
+              </button>
+              <button type="button" className={BTN + " min-h-8"} onClick={() => setTabStale(false)}>
+                Keep
+              </button>
+            </div>
+          )}
+          {/* §4 T5/T6/T7/T9: the pin can't be trusted, or the browser can't be
+              switched. The verbatim CLI detail rides in muted text (house rule). */}
+          {tabError && (
+            <div data-state="T5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
+              <div className="font-semibold text-orange">{tabError.title}</div>
+              {tabError.detail && <div className="mt-1 break-words font-code text-xs text-text-muted">{tabError.detail}</div>}
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button type="button" className={BTN + " min-h-9"} onClick={openTabList}>
+                  Pick a tab
+                </button>
+                <button type="button" className={LINK} onClick={() => setTabError(null)}>
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
           {result && verdict && (
             <div data-state={verdict.kind === "match" ? "S7" : verdict.kind === "mismatch" ? "S7m" : "S7c"} className="grid grid-cols-[120px_1fr] gap-3 rounded-lg border border-border p-2.5">
               <img src={result.data.url} alt="Capture result" className="max-h-24 w-full rounded-md border border-border object-contain" />
@@ -2088,18 +2660,18 @@ export default function SelectorPicker({
           {/* L1 (v3.3): refine row + selected card + actions stay visible in one
               sticky block while the screenshot scrolls under them. */}
           <div ref={stickyRef} data-picker-sticky="" className="sticky bottom-0 z-10 -mx-4 mt-auto flex flex-col gap-2.5 border-t border-border bg-surface px-4 py-3">
-            {/* Refine row: Parent/Child act on the locked pick (F1), never on the tag. */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span id="selector-picker-hint" className="min-w-0 flex-1 text-xs text-text-muted">
-                {hint}
-              </span>
-              <button type="button" className={BTN} onClick={() => stepPick("parent")} disabled={!picked || stale || pickBusy || atTop}>
-                ↑ Parent
-              </button>
-              <button type="button" className={BTN} onClick={() => stepPick("child")} disabled={!picked || stale || pickBusy || atBottom}>
-                ↓ Child
-              </button>
-            </div>
+            {/* Refine row: Parent/Child act on the locked pick (F1), never on the tag.
+                §5: below 1024px this row is gone - the hint moves to Row B and
+                Parent/Child move into the rail. */}
+            {desktop && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span id="selector-picker-hint" className="min-w-0 flex-1 text-xs text-text-muted">
+                  {hint}
+                </span>
+                <CtlBtn c={ctl("parent")} />
+                <CtlBtn c={ctl("child")} />
+              </div>
+            )}
 
             {pickMiss && (
               <div data-state="V5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
@@ -2149,67 +2721,76 @@ export default function SelectorPicker({
                 )}
               </div>
             )}
-          <div className="flex flex-wrap justify-end gap-2">
-            {/* §3e: Clear = start over here (stays open); Esc/✕ = leave (P3). aria-disabled keeps it in the tab order. */}
-            <button
-              type="button"
-              className={BTN + " mr-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-45"}
-              aria-label="Clear selection"
-              aria-disabled={!canClear || undefined}
-              onClick={() => {
-                if (canClear) clearAll();
-              }}
-              data-picker-clear=""
-            >
-              Clear
-            </button>
-            <button type="button" className={BTN} onClick={copyCommand} disabled={!sel || !!problem}>
-              Copy command
-            </button>
-            {result ? (
-              <>
-                <button type="button" className={BTN} onClick={() => void runCapture(result.kind)} disabled={captureBlocked}>
-                  Re-capture
-                </button>
-                {verdict?.kind === "mismatch" && (
-                  <button type="button" className={BTN} onClick={() => void appendLine(lineFor())} disabled={!sel || !!problem || noMatch || attaching}>
-                    Add command instead
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                <button type="button" className={BTN} onClick={() => void runCapture("page")} disabled={captureBlocked}>
-                  {capturing === "page" ? "Capturing…" : "Capture page"}
-                </button>
-                <button type="button" className={BTN} onClick={() => void runCapture("full")} disabled={captureBlocked}>
-                  {capturing === "full" ? "Capturing…" : "Capture full"}
-                </button>
-                <button type="button" className={BTN} onClick={() => void runCapture("element")} disabled={captureBlocked || !sel || !!problem}>
-                  {capturing === "element" ? "Capturing…" : kind === "ref" && sel ? "Capture (content only) ▶" : "Capture ▶"}
-                </button>
-                {noMatch && (
-                  <button type="button" className={BTN} onClick={addAnyway} disabled={attaching}>
-                    Add anyway
-                  </button>
-                )}
-              </>
-            )}
-            {/* §1b opt-out, left of the append action: off = the selector line alone. */}
-            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
-              <input
-                type="checkbox"
-                checked={attachContext}
-                onChange={(e) => toggleAttach(e.target.checked)}
-                data-picker-attach=""
-                className="h-4 w-4 cursor-pointer accent-accent-collaboration"
-              />
-              Attach a screenshot for context
-            </label>
-            <button type="button" className={BTN_PRIMARY} onClick={() => void addToMessage()} disabled={addDisabled} aria-busy={checking || attaching || undefined}>
-              {checking ? "Checking…" : attaching ? "Adding…" : "Add to message"}
-            </button>
-          </div>
+          {desktop ? (
+            <div className="flex flex-wrap justify-end gap-2">
+              {ctls("clear", "copy", "recapture", "addCommand", "capturePage", "captureFull", "captureElement", "addAnyway").map((c) => (
+                <CtlBtn key={c.id} c={c} />
+              ))}
+              {/* §1b opt-out, left of the append action: off = the selector line alone. */}
+              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
+                <input
+                  type="checkbox"
+                  checked={attachContext}
+                  onChange={(e) => toggleAttach(e.target.checked)}
+                  data-picker-attach=""
+                  className="h-4 w-4 cursor-pointer accent-accent-collaboration"
+                />
+                Attach a screenshot for context
+              </label>
+              <CtlBtn c={ctl("add")} />
+            </div>
+          ) : (
+            <>
+              {/* Row A (§4a): one horizontal scroller plus the pinned primary. The
+                  rail bleeds to the sheet's left edge so content slides out of the
+                  screen edge, and stops 8px short of Add on the right, so the
+                  primary never sits on top of a clipped button. */}
+              <div className="flex items-center gap-2">
+                <div className="relative -ml-4 min-w-0 flex-1" data-picker-rail="" data-overflow={railFades}>
+                  <div
+                    ref={railRef}
+                    role="group"
+                    aria-label="Picker actions"
+                    // py/-my: overflow-x clips overflow-y, so without vertical
+                    // padding a focused button's ring would be cut; the negative
+                    // margin keeps the row height unchanged.
+                    className="-my-1.5 flex items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain py-1.5 pl-4 pr-1 snap-x snap-proximity [scroll-padding-inline-start:1rem] [scrollbar-width:none] [touch-action:pan-x] [&::-webkit-scrollbar]:hidden"
+                  >
+                    {railGroups.map((g, i) => (
+                      <React.Fragment key={g.id}>
+                        {i > 0 && <span aria-hidden="true" className="h-6 w-px shrink-0 bg-border" />}
+                        <RailGroup g={g} />
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  {(railFades === "start" || railFades === "both") && (
+                    <span aria-hidden="true" data-rail-fade="start" className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface" />
+                  )}
+                  {(railFades === "end" || railFades === "both") && (
+                    <span aria-hidden="true" data-rail-fade="end" className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface" />
+                  )}
+                </div>
+                <CtlBtn c={ctl("add")} mobile />
+              </div>
+              {/* Row B (§2c): the hint on one truncated line + the picker's only
+                  checkbox. §1b opt-out, unchanged behaviour, shorter label. */}
+              <div className="flex items-center gap-2">
+                <span id="selector-picker-hint" className="min-w-0 flex-1 truncate text-xs text-text-muted">
+                  {hint}
+                </span>
+                <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-text-primary">
+                  <input
+                    type="checkbox"
+                    checked={attachContext}
+                    onChange={(e) => toggleAttach(e.target.checked)}
+                    data-picker-attach=""
+                    className="h-4 w-4 cursor-pointer accent-accent-collaboration"
+                  />
+                  Attach screenshot
+                </label>
+              </div>
+            </>
+          )}
           </div>
         </div>
 

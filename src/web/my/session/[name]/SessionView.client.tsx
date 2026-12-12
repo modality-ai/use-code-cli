@@ -14,6 +14,7 @@ import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
 import { type PeerSummary, hydrateCurrentPeer, isCurrent, middleTruncate, recallPeers, rememberPeers, useNow, usePeerSessions } from "./project-sessions";
+import { classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
 import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
@@ -246,6 +247,10 @@ export default function SessionView(props: BootProps) {
     online: boolean;
     status: string | null;
     waitingFor?: string | null;
+    /** Session file `updatedAt`. */
+    updatedAt?: number | string | null;
+    /** When status/waitingFor last changed: tells a stale reason from a fresh one. */
+    statusUpdatedAt?: number | string | null;
   }>(() =>
     initial?.success
       ? {
@@ -253,8 +258,10 @@ export default function SessionView(props: BootProps) {
           online: initial.data?.online !== false,
           status: (initial.data?.status as string | null) || "idle",
           waitingFor: (initial.data?.waitingFor as string | null) || null,
+          updatedAt: (initial.data?.updatedAt as number | string | null) ?? null,
+          statusUpdatedAt: (initial.data?.statusUpdatedAt as number | string | null) ?? null,
         }
-      : { success: false, online: false, status: "idle", waitingFor: null }
+      : { success: false, online: false, status: "idle", waitingFor: null, updatedAt: null, statusUpdatedAt: null }
   );
   const [hero, setHero] = useState<string | null>(
     () => initial?.data?.hero ?? null
@@ -454,7 +461,9 @@ export default function SessionView(props: BootProps) {
     a.success === b.success &&
     a.online === b.online &&
     a.status === b.status &&
-    a.waitingFor === b.waitingFor;
+    a.waitingFor === b.waitingFor &&
+    a.updatedAt === b.updatedAt &&
+    a.statusUpdatedAt === b.statusUpdatedAt;
 
   const applyMeta = (d: any) => {
     // Identity (session id + project cwd) may arrive with any meta refresh.
@@ -477,8 +486,10 @@ export default function SessionView(props: BootProps) {
           online: d.data?.online !== false,
           status: (d.data?.status as string | null) || "idle",
           waitingFor: (d.data?.waitingFor as string | null) || null,
+          updatedAt: (d.data?.updatedAt as number | string | null) ?? null,
+          statusUpdatedAt: (d.data?.statusUpdatedAt as number | string | null) ?? null,
         }
-      : { success: false, online: false, status: "idle", waitingFor: null };
+      : { success: false, online: false, status: "idle", waitingFor: null, updatedAt: null, statusUpdatedAt: null };
     // Repeated identical SSE pushes must not churn meta or reconnecting state.
     setMeta((prev) => (sameMeta(prev, next) ? prev : next));
     // A successful meta refresh proves connectivity even if SSE never recovers.
@@ -687,7 +698,10 @@ export default function SessionView(props: BootProps) {
   // The header always names the status: RunningIndicator only mounts for
   // busy/waiting, so an idle session would otherwise show no status at all.
   const status = meta.status || "idle";
-  const waitingReason = status === "waiting" && meta.waitingFor ? ` — ${meta.waitingFor}` : "";
+  // null until the client knows the clock, so SSR and hydration agree.
+  const now = useNow();
+  const waiting = status === "waiting" ? classifyWaiting({ status, waitingFor: meta.waitingFor, statusUpdatedAt: meta.statusUpdatedAt, updatedAt: meta.updatedAt, now }) : null;
+  const waitingReason = waiting ? ` — ${waitingSummary(waiting)}` : "";
   const stateText = reconnecting
     ? "🔄 reconnecting…"
     : !meta.success
@@ -828,6 +842,8 @@ export default function SessionView(props: BootProps) {
               online: metaJson.data?.online !== false,
               status: (metaJson.data?.status as string | null) || "idle",
               waitingFor: (metaJson.data?.waitingFor as string | null) || null,
+              updatedAt: (metaJson.data?.updatedAt as number | string | null) ?? null,
+              statusUpdatedAt: (metaJson.data?.statusUpdatedAt as number | string | null) ?? null,
             });
             if (typeof metaJson.data?.stopped === "boolean")
               setPaused(metaJson.data.stopped);
@@ -929,7 +945,6 @@ export default function SessionView(props: BootProps) {
     ),
     identity.cwd,
   );
-  const now = useNow();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Element that opened the switcher (click target); focus returns here on
   // close even when the browser never focused it (Safari pointer clicks).
@@ -1039,6 +1054,7 @@ export default function SessionView(props: BootProps) {
             key="chat-running"
             phase={meta.status === "waiting" ? "waiting" : "busy"}
             reason={meta.waitingFor}
+            updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
             className="entry min-w-0 flex-1 text-xs"
           />
           {(meta.status === "busy" || paused || pausing || resuming) && (
@@ -1122,6 +1138,9 @@ export default function SessionView(props: BootProps) {
             id="session-state"
             role="status"
             aria-live="polite"
+            // The header has one line; hover keeps Claude Code's own words.
+            title={waiting ? waitingFull(waiting) : undefined}
+            data-waiting-kind={waiting ? waiting.kind : undefined}
             className="text-text-muted ml-auto text-xs whitespace-nowrap"
           >
             {stateText}

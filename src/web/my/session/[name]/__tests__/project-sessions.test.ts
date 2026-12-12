@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { classifyWaiting, waitingSummary, WAITING_STALE_MS } from "../../../../../lib/waiting-text";
 import {
   filterSessions,
   hydrateCurrentPeer,
@@ -14,7 +15,9 @@ import {
   sessionLabel,
   sortStable,
   statusDetail,
+  statusReason,
   statusWord,
+  waitingState,
   type PeerSummary,
   type ProjectSession,
 } from "../project-sessions";
@@ -138,6 +141,28 @@ describe("needs-you + status vocabulary", () => {
     expect(statusDetail(s("a", { status: "waiting", waitingFor: "permission prompt" }))).toBe(
       "Needs you: Waiting for approval in the terminal · permission prompt",
     );
+  });
+
+  it("says why a session waits, in the same words the session page uses", () => {
+    // The switcher and the SessionView header both render waitingSummary() of
+    // the same classification: one helper, so the two can never drift.
+    for (const reason of ["permission prompt", "input needed", "dialog open", "worker request", "sandbox request", "AskUserQuestion"]) {
+      const session = s("a", { status: "waiting", waitingFor: reason });
+      expect(statusReason(session)).toBe(waitingSummary(classifyWaiting({ status: "waiting", waitingFor: reason })));
+    }
+    expect(statusReason(s("a", { status: "waiting", waitingFor: "input needed" }))).toBe("Waiting for your input in the terminal");
+    expect(statusReason(s("a", { status: "waiting", waitingFor: "sandbox request" }))).toBe("Waiting on a sandbox request");
+    expect(statusReason(s("a", { status: "idle" }))).toBe("");
+  });
+
+  it("marks a waiting reason older than the threshold, and not a fresh one", () => {
+    const now = Date.parse("2020-01-01T01:00:00Z");
+    const at = (ms: number) => s("a", { status: "waiting", waitingFor: "input needed", updatedAt: new Date(now - ms).toISOString() });
+    expect(waitingState(at(WAITING_STALE_MS + 1000), now).stale).toBe(true);
+    expect(statusReason(at(WAITING_STALE_MS + 1000), now)).toBe("Waiting for your input in the terminal (maybe stale)");
+    expect(statusReason(at(WAITING_STALE_MS - 1000), now)).toBe("Waiting for your input in the terminal");
+    // No clock yet (server render): never marked.
+    expect(statusReason(at(WAITING_STALE_MS + 1000))).toBe("Waiting for your input in the terminal");
   });
 });
 

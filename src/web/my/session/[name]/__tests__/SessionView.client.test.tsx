@@ -82,7 +82,13 @@ describe("SessionView client", () => {
 
   it("shows a waiting status with its reason in the header", async () => {
     expect(await headerFor({ status: "waiting", waitingFor: "permission prompt" })).toBe(
-      "✋ waiting — permission prompt · 🟢 online",
+      "✋ waiting — Waiting for approval in the terminal · 🟢 online",
+    );
+  });
+
+  it("names an unknown waiting reason generically and keeps its raw words", async () => {
+    expect(await headerFor({ status: "waiting", waitingFor: "AskUserQuestion" })).toBe(
+      "✋ waiting — Waiting for you · AskUserQuestion · 🟢 online",
     );
   });
 
