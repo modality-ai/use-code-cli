@@ -92,4 +92,33 @@ describe("preHtml", () => {
   it("handles empty text", () => {
     expect(preHtml("")).toBe('<pre class="whitespace-pre-wrap break-words"></pre>');
   });
+
+  it("strips bash stream tags and colours stdout and stderr", () => {
+    const out = preHtml("<bash-stdout>ok</bash-stdout><bash-stderr>bad</bash-stderr>");
+    expect(out).toBe(
+      '<pre class="whitespace-pre-wrap break-words">' +
+        '<span class="text-text">ok</span>' +
+        '<span class="text-red-400">bad</span>' +
+        "</pre>",
+    );
+    expect(out).not.toContain("bash-stdout");
+  });
+
+  it("keeps and escapes text between and around bash stream tags", () => {
+    const out = preHtml("before <bash-stdout>a & b</bash-stdout> after");
+    expect(out).toContain("before ");
+    expect(out).toContain("a &amp; b");
+    expect(out).toContain(" after");
+  });
+
+  it("linkifies URLs outside bash stream tags", () => {
+    const out = preHtml("<bash-stdout>x</bash-stdout> see https://example.com/a");
+    expect(out).toContain('<a href="https://example.com/a"');
+  });
+
+  it("linkifies URLs in plain text", () => {
+    const out = preHtml("see https://example.com/a");
+    expect(out).toContain('<a href="https://example.com/a"');
+    expect(out).toContain(">https://example.com/a</a>");
+  });
 });

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { withLock } from "../file-lock";
 
 describe("withLock", () => {
@@ -31,8 +31,7 @@ describe("withLock", () => {
   it("creates the parent directory", async () => {
     const lock = tmpLock();
     await withLock(lock, () => null);
-    // lock file's parent should exist (fn ran without error)
-    expect(true).toBe(true);
+    expect(existsSync(dirname(lock))).toBe(true);
   });
 
   it("serializes concurrent access", async () => {
