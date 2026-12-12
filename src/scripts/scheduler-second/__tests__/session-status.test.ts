@@ -146,3 +146,26 @@ describe("session-status run", () => {
     expect(delivered.some((d) => d.includes("sender1"))).toBe(true);
   });
 });
+
+describe("session-status tracked log", () => {
+  it("prefixes tracked line with ISO-8601 timestamp", async () => {
+    const logged: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { logged.push(args.join(" ")); };
+    try {
+      const aiTool = { execute: async () => ({ data: [{ sessionId: "s1", status: "idle", name: "agent", cwd: "/x/proj" }] }) };
+      await run({
+        aiTool,
+        liveSessions: async () => [],
+        deliver: async () => "ok",
+        findRepliesForTarget: async () => [],
+        removeReply: async () => 0,
+      });
+    } finally {
+      console.log = originalLog;
+    }
+
+    const line = logged.find((l) => l.includes("session(s) tracked"));
+    expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[session-status\] 1 session\(s\) tracked/);
+  });
+});
