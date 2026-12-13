@@ -6,6 +6,8 @@ import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../.
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/pty-launch";
+import { projectPeers } from "./project-peers";
+import type { PeerSummary } from "./project-sessions";
 
 /** A canonical 8-4-4-4-12 hex id: session ids have this shape, pids and names never do. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,7 +172,7 @@ export interface SessionData {
     statusUpdatedAt?: number | string | null;
     stopped?: boolean;
     hero?: string | null;
-    /** Session identity, used to reopen a session after a failed resume. */
+    /** Session identity: the same-project session switcher keys off it. */
     sessionId?: string | null;
     cwd?: string | null;
     /** "pty" when the session's process was launched by our pty host. */
@@ -178,6 +180,10 @@ export interface SessionData {
     /** Live sessions sharing this cwd (incl. this one), when requested: lets
      *  the page reserve the switcher strip before the peers arrive. */
     projectSize?: number;
+    /** The switcher strip's chips, when requested: the page renders them in
+     *  its HTML, so they no longer wait for the stream's first push. Absent
+     *  (never empty) when the listing failed, which keeps the placeholders. */
+    peers?: PeerSummary[];
   };
   message?: string;
 }
@@ -251,6 +257,10 @@ export async function fetchSessionData(
     /** With includeEntries: false, also report data.projectSize (free: counted
      *  from the live session list this path reads anyway). */
     projectSize?: boolean;
+    /** With includeEntries: false, also report data.peers (the switcher's
+     *  same-project chips) — one shared session listing, cached for the
+     *  stream connect that follows. */
+    peers?: boolean;
   },
 ): Promise<SessionData> {
   const includeEntries = options?.includeEntries !== false;
@@ -272,6 +282,15 @@ export async function fetchSessionData(
       options?.projectSize && self.cwd
         ? { projectSize: live.filter((x: any) => x?.cwd === self.cwd && x?.sessionId !== self.sessionId).length + 1 }
         : {};
+    // Chips for the switcher strip, from the same listing the stream uses
+    // (shared cache), so the SSR markup and the first push agree. An empty
+    // list means the listing failed: omit the field and let the placeholders
+    // stand until the stream answers.
+    const peersOf = async (self: { cwd?: string | null }) => {
+      if (!options?.peers || !self.cwd) return {};
+      const peers = await projectPeers(self.cwd);
+      return peers.length ? { peers } : {};
+    };
     let matches = libs.findSessionsFuzzy(all, name);
     if (matches.length === 0) {
       const tp = await libs.findOfflineTranscriptPath(name);
@@ -322,6 +341,7 @@ export async function fetchSessionData(
         cwd: s.cwd ?? null,
         launchedBy: await launchedByForPid(s.pid),
         ...sizeOf(s),
+        ...(await peersOf(s)),
       },
     };
   }

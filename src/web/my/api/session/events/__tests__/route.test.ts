@@ -15,6 +15,8 @@ interface CapturedSseOptions {
   minIntervalMs?: number;
   debounceMs?: number;
   pollIntervalMs?: number;
+  watchDirs?: string[];
+  watchFilter?: (filename: string | null, dir: string) => boolean;
   unchanged?: (source?: string) => boolean;
   payload: () => Promise<unknown> | unknown;
   ended?: () => boolean;
@@ -397,7 +399,7 @@ describe("connect resolution is shared", () => {
 
 describe("projectPeers", () => {
   it("filters by exact cwd and sends summaries only", async () => {
-    const { projectPeers } = await import("../route");
+    const { projectPeers } = await import("../../../../session/[name]/project-peers");
     const peers = await projectPeers("/repo/a");
     expect(Array.isArray(peers)).toBe(true);
     for (const p of peers) {
@@ -411,7 +413,7 @@ describe("projectPeers", () => {
   });
 
   it("carries launchedBy through for every peer, not only the current session", async () => {
-    const { projectPeers } = await import("../route");
+    const { projectPeers } = await import("../../../../session/[name]/project-peers");
     const { clearSessionsCache } = await import("../../../../../../lib/live");
     sessionsListing = [
       { sessionId: "id-a", name: "alpha", cwd: "/repo/a", status: "busy", hero: "JAMES", launchedBy: "pty" },
@@ -431,7 +433,7 @@ describe("projectPeers", () => {
   });
 
   it("returns nothing without a cwd", async () => {
-    const { projectPeers } = await import("../route");
+    const { projectPeers } = await import("../../../../session/[name]/project-peers");
     expect(await projectPeers(null)).toEqual([]);
     expect(await projectPeers(undefined)).toEqual([]);
   });
@@ -486,6 +488,57 @@ describe("peers throttling", () => {
       const third = await payload();
       expect(Array.isArray(third.data.peers)).toBe(true);
       expect(third.data.peers).not.toBe(first.data.peers);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("peers watch", () => {
+  const connect = async (query: string) => {
+    captured = null;
+    await GET(new Request(`http://localhost/api/session/events?${query}`));
+    return captured!;
+  };
+
+  it("watches the session files only when peers are requested", async () => {
+    const { sessionsDir } = await import("../../../../../../lib/sessions");
+    const withPeers = await connect("peers=1&name=demo");
+    expect(withPeers.watchDirs).toContain(sessionsDir());
+    const without = await connect("name=demo");
+    expect(without.watchDirs).not.toContain(sessionsDir());
+  });
+
+  it("still filters transcript events down to this session's file", async () => {
+    const opts = await connect("peers=1&name=demo");
+    expect(opts.watchFilter?.("transcript.jsonl", dir)).toBe(true);
+    expect(opts.watchFilter?.("another.jsonl", dir)).toBe(false);
+    // Unreported filenames (platform-dependent) must still push.
+    expect(opts.watchFilter?.(null, dir)).toBe(true);
+  });
+
+  it("re-reads peers on a session file change, without waiting for the TTL", async () => {
+    const { sessionsDir } = await import("../../../../../../lib/sessions");
+    const { spyOn } = await import("bun:test");
+    let now = 2_000_000;
+    const spy = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const opts = await connect("peers=1&name=demo");
+      const payload = opts.payload as () => Promise<any>;
+      const first = await payload();
+
+      // Inside the TTL and with no session file touched: nothing to push.
+      now += 100;
+      expect(opts.unchanged?.("watch")).toBe(true);
+
+      // A session file changed: push now, with a freshly read list.
+      expect(opts.watchFilter?.("4242.json", sessionsDir())).toBe(true);
+      expect(opts.unchanged?.("watch")).toBe(false);
+      const second = await payload();
+      expect(second.data.peers).not.toBe(first.data.peers);
+
+      // The flag clears with the read: the next event decides on its own.
+      expect(opts.unchanged?.("watch")).toBe(true);
     } finally {
       spy.mockRestore();
     }

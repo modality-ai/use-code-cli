@@ -8,8 +8,6 @@ import { nodes } from "./selector-picker-fixture";
 afterEach(() => cleanup());
 
 const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
-  const onPause = mock(() => {});
-  const onResume = mock(() => {});
   const { container } = render(
     <ChatInput
       chatOpen
@@ -19,22 +17,19 @@ const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {
       uploadedImage={null}
       onImageChange={() => {}}
       onSend={() => {}}
-      onPause={onPause}
-      paused={false}
-      onResume={onResume}
       {...props}
     />
   );
-  return { container, onPause, onResume, button: () => container.querySelector("#chat-pause") as HTMLButtonElement };
+  return { container };
 };
 
-describe("ChatInput no longer owns Pause or the terminal badge", () => {
+describe("ChatInput no longer owns Interrupt or the terminal badge", () => {
   // Both moved to the session page's control row / switcher button: the input
   // keeps only the error row, so these pin the absence here.
-  it("renders no Pause control and no terminal chip, whatever the props", async () => {
+  it("renders no Interrupt control and no terminal chip, whatever the props", async () => {
     const { container } = renderToggle({});
     await act();
-    expect(container.querySelector("#chat-pause")).toBeNull();
+    expect(container.querySelector("#chat-interrupt")).toBeNull();
     expect(container.querySelector("#chat-pty-chip")).toBeNull();
     // The picker's live region survives the trimmed row.
     expect(container.querySelector("#chat-pick-live")).not.toBeNull();
@@ -42,15 +37,13 @@ describe("ChatInput no longer owns Pause or the terminal badge", () => {
 });
 
 describe("ChatInput no longer owns chat feedback", () => {
-  // The error text is the RunningIndicator's job and Re-create rides its row
-  // in SessionView; the input keeps only the picker's announcement.
-  it("renders no error row and no Re-create, whatever the props", async () => {
+  // The error text is the RunningIndicator's job and lives in SessionView; the
+  // input keeps only the picker's announcement.
+  it("renders no error row, whatever the props", async () => {
     const { container } = renderToggle({});
     await act();
     expect(container.querySelector("#chat-error")).toBeNull();
     expect(container.querySelector("#chat-error-text")).toBeNull();
-    expect(container.querySelector("#chat-reopen")).toBeNull();
-    expect(container.querySelector("#chat-reopen-reason")).toBeNull();
     // The picker's announcement is still mounted.
     expect(container.querySelector("#chat-pick-live")).not.toBeNull();
   });

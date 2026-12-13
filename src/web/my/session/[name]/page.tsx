@@ -16,7 +16,7 @@ export default function SessionPage(props: SessionPageProps) {
 
 export async function loadData(props?: { params?: Record<string, string>; name?: string }): Promise<SessionPageProps> {
   const name = props?.name || props?.params?.name || "";
-  const initial = name ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true }) : { success: false, error: "missing name" };
+  const initial = name ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true, peers: true }) : { success: false, error: "missing name" };
   return { name, initial };
 }
 

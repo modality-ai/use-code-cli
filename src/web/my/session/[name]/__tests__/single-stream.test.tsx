@@ -39,3 +39,37 @@ describe("chat page stream count", () => {
     expect(connectCalls.some((u) => u.includes("/my/api/sessions/events"))).toBe(false);
   });
 });
+
+describe("switcher chips before the stream answers", () => {
+  const PEERS = [
+    { sessionId: "s1", name: "alpha", cwd: "/repo/x", status: "idle", hero: "SARAH" },
+    { sessionId: "s2", name: "beta", cwd: "/repo/x", status: "busy", hero: "JAMES" },
+  ];
+
+  it("renders the SSR peer list, so chips do not wait for the first push", async () => {
+    connectCalls.length = 0;
+    const { container } = render(
+      <SessionView
+        name="alpha"
+        initial={{ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", cwd: "/repo/x", sessionId: "s1", projectSize: 2, peers: PEERS } } as any}
+      />,
+    );
+    await act();
+    // The stream is inert here: anything on screen came from the SSR props.
+    const chips = container.querySelectorAll("nav ul li");
+    expect(chips.length).toBe(2);
+    expect(container.textContent).toContain("beta");
+  });
+
+  it("falls back to placeholders when the page shipped no peers", async () => {
+    connectCalls.length = 0;
+    const { container } = render(
+      <SessionView
+        name="alpha"
+        initial={{ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", cwd: "/repo/x", sessionId: "s1", projectSize: 2 } } as any}
+      />,
+    );
+    await act();
+    expect(container.textContent).not.toContain("beta");
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { sendWithReply, type SendWithReplyDeps } from "../reply-send";
-import { listPending, pauseTargetQueue } from "../send-hold";
+import { listPending, holdTargetQueue } from "../send-hold";
 import type { LiveSession } from "../peer";
 import { useTempHome } from "./session-fixture";
 
@@ -309,29 +309,33 @@ describe("three quick sends to a busy session", () => {
   });
 });
 
-describe("a send to a paused session", () => {
+describe("a send to a target whose queue is held", () => {
   it("is held instead of delivered, even though the session reads idle", async () => {
-    // A paused session reads idle because stopping its turn is what made it read
-    // that way. Delivering here would restart the session the pause just
-    // stopped - and SIGCONT a frozen one on the way in.
+    // A target mid-interrupt reads idle because stopping its turn is what made
+    // it read that way. Delivering here would restart the session the stop is
+    // still landing on - and SIGCONT a frozen one on the way in.
     const log: string[] = [];
-    await pauseTargetQueue(11);
+    await holdTargetQueue(11);
     const res = await sendWithReply({
       session: hqSession("idle", { pid: 11 }),
-      message: "after the pause",
+      message: "after the interrupt",
       oneWay: true,
       deps: holdDeps(log),
     });
     expect(res.success).toBe(true);
     expect(log).toEqual([]);
-    expect((await listPending(11)).map((i) => i.body)).toEqual(["after the pause"]);
-    expect(res.message).toContain("paused");
-    expect(res.message).toContain("--resume");
+    expect((await listPending(11)).map((i) => i.body)).toEqual(["after the interrupt"]);
+    expect(res.message).toContain("being interrupted");
+    // There is no resume to point at any more: the interrupt that raised the
+    // gate discards what it was holding - but a send after the discard survives,
+    // so the advice is to check the queue first rather than risk a duplicate.
+    expect(res.message).toContain("check use-code-cli send-hold before sending it again");
+    expect(res.message).not.toContain("--resume");
   });
 
-  it("starts no drainer for it: only Resume releases the gate", async () => {
+  it("starts no drainer for it: the interrupt that raised the gate clears it", async () => {
     const started: number[] = [];
-    await pauseTargetQueue(12);
+    await holdTargetQueue(12);
     await sendWithReply({
       session: hqSession("idle", { pid: 12 }),
       message: "held",

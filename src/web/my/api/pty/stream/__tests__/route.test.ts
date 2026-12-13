@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { TimerMockManager } from "modality-bun-kit";
+import { SSE_ROTATE_COMMENT } from "../../../../../../config/constants";
 import type { JobStreamEvent, JobStreamSubscription } from "../../../../../lib/pty";
 import { streamJob, type StreamDeps } from "../route";
 
@@ -77,6 +79,40 @@ describe("GET /my/api/pty/stream", () => {
     const res = await streamJob(get("?jobId=j1"), d.deps);
     expect(res.status).toBe(404);
     expect((await res.json()).success).toBe(false);
+  });
+
+  it("ends the stream at its maximum lifetime with a rotate notice", async () => {
+    // The web tree must not use jest fake timers: the build graph scans this
+    // tree for hook-shaped calls (see hooksOutsideGraph) and "jest.useFake"
+    // matches /use[A-Z]\w*\s*[<(]/. TimerMockManager replaces setTimeout
+    // with a mock that fires on the next microtask instead.
+    const timers = new TimerMockManager();
+    timers.setup(true);
+    try {
+      const d = deps();
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      const readAll = async () => {
+        let text = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += dec.decode(value, { stream: true });
+        }
+        return text;
+      };
+      const reading = readAll();
+      // Let the lifetime timer register, then let its mocked callback run.
+      await new Promise((resolve) => queueMicrotask(resolve));
+      const text = await reading;
+      // The hand-off is announced and the job-side subscription is released.
+      expect(text.trimEnd().endsWith(SSE_ROTATE_COMMENT)).toBe(true);
+      expect(text).toContain(`${SSE_ROTATE_COMMENT}\n\n`);
+      expect(d.closedCount).toBe(1);
+    } finally {
+      timers.restore();
+    }
   });
 
   it("streams frames as SSE and honors the requested cursor", async () => {

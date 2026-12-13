@@ -3,7 +3,7 @@ import { isCsrfSafe } from "../auth";
 
 describe("isCsrfSafe", () => {
   it("allows requests with no Origin header (non-browser clients)", () => {
-    expect(isCsrfSafe(null, "http://127.0.0.1:3000/my/api/session/pause")).toBe(true);
+    expect(isCsrfSafe(null, "http://127.0.0.1:3000/my/api/session/interrupt")).toBe(true);
   });
 
   it("allows same-origin requests", () => {
@@ -12,7 +12,7 @@ describe("isCsrfSafe", () => {
   });
 
   it("rejects cross-origin requests", () => {
-    expect(isCsrfSafe("https://evil.example.com", "http://127.0.0.1:3000/my/api/session/pause")).toBe(false);
+    expect(isCsrfSafe("https://evil.example.com", "http://127.0.0.1:3000/my/api/session/interrupt")).toBe(false);
   });
 
   it("rejects garbage Origin values", () => {

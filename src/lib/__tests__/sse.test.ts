@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../../config/constants";
 import { sseResponse } from "../sse";
 
 describe("sseResponse", () => {
@@ -37,6 +38,38 @@ describe("sseResponse", () => {
     expect(res.status).toBe(200);
     const reader = res.body!.getReader();
     reader.cancel();
+  });
+
+  it("ends the stream itself once it reaches its maximum lifetime", async () => {
+    jest.useFakeTimers();
+    try {
+      let polls = 0;
+      const res = sseResponse(new Request("http://localhost/x"), {
+        payload: () => ({ n: ++polls }),
+        pollIntervalMs: 1000,
+        debounceMs: 5,
+      });
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      await reader.read();
+
+      jest.advanceTimersByTime(SSE_MAX_STREAM_MS);
+      // Drain what the polls queued: the stream ends by itself, and its last
+      // frame announces the hand-off so the client reconnects quietly.
+      let text = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value);
+      }
+      expect(text.trimEnd().endsWith(SSE_ROTATE_COMMENT)).toBe(true);
+
+      const pollsAtEnd = polls;
+      jest.advanceTimersByTime(10_000);
+      expect(polls).toBe(pollsAtEnd);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("passes initial and poll sources to unchanged", async () => {

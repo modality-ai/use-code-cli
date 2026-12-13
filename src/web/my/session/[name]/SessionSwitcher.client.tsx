@@ -230,13 +230,13 @@ export function SessionCard({
           // the full text stays in title and the link's aria-label.
           <span
             data-waiting-reason=""
-            className="line-clamp-2 font-code text-xs break-words text-orange"
+            className="line-clamp-2 font-code text-xs wrap-break-word text-orange"
             title={statusDetail(s, now)}
           >
             {reason}
           </span>
         )}
-        <span className="line-clamp-2 text-xs break-words text-text-muted" title={prompt || undefined}>
+        <span className="line-clamp-2 text-xs wrap-break-word text-text-muted" title={prompt || undefined}>
           {prompt || <em>No prompt yet</em>}
         </span>
       </a>

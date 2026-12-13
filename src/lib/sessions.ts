@@ -441,7 +441,7 @@ export function findSessions(sessions: SessionInfo[], target: string): SessionIn
  * Forgiving variant for web page URLs: same exact/prefix matching, but when
  * nothing matched it falls back to a case-insensitive substring match on the
  * name. A session's URL slug goes stale when it is auto-titled later (e.g.
- * /my/session/use-code-cli-d3 → "Pause button on use-code-cli-d3"); callers
+ * /my/session/use-code-cli-d3 → "Interrupt button on use-code-cli-d3"); callers
  * disambiguate multiple hits with pickBestSession.
  */
 export function findSessionsFuzzy(sessions: SessionInfo[], target: string): SessionInfo[] {

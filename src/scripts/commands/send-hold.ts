@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { type CLICommand } from "modality-cli-kit";
 import { resolveOneSession } from "../../lib/session-candidates";
-import { listFailed, listPendingByTarget, readTargetPause } from "../../lib/send-hold";
+import { listFailed, listPendingByTarget, readTargetHold } from "../../lib/send-hold";
 import { drainHoldQueue } from "../../lib/send-hold-drain";
-import { pauseTarget, resumeTarget } from "../../lib/session-pause";
+import { interruptTarget } from "../../lib/session-interrupt";
 import { readSessions, sessionLabel as label, type SessionInfo } from "../../lib/sessions";
 
 const SendHoldArgsSchema = z.object({
@@ -12,25 +12,18 @@ const SendHoldArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Drain every target's queue now (waits for each target to be idle) instead of only listing"),
-  pause: z
+  stop: z
     .boolean()
     .optional()
     .default(false)
     .describe(
-      "Pause the target: stop its running turn and hold its queue, so no held message can start a new turn (requires a target)",
-    ),
-  resume: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "Resume the target: wake a frozen process, release its queue, and deliver anything held during the pause (requires a target)",
+      "Interrupt the target: stop its running turn and discard its held queue, leaving it idle so the next message sent starts a new turn (requires a target)",
     ),
   target: z
     .string()
     .optional()
     .describe(
-      "Target session name, pid or sessionId; required with --pause/--resume, optional with --drain (omit to drain every target)",
+      "Target session name, pid or sessionId; required with --stop, optional with --drain (omit to drain every target)",
     ),
 });
 
@@ -40,9 +33,8 @@ export interface SendHoldDeps {
   listPendingByTarget?: typeof listPendingByTarget;
   drainHoldQueue?: typeof drainHoldQueue;
   readSessions?: (all: boolean) => Promise<SessionInfo[]>;
-  pauseTarget?: typeof pauseTarget;
-  resumeTarget?: typeof resumeTarget;
-  readTargetPause?: typeof readTargetPause;
+  interruptTarget?: typeof interruptTarget;
+  readTargetHold?: typeof readTargetHold;
 }
 
 function formatAge(ms: number): string {
@@ -54,52 +46,71 @@ function formatAge(ms: number): string {
 }
 
 /**
- * List (and optionally drain, pause or resume) the hold queue: messages sent to
- * a busy session that wait for it to go idle so they become their own turns.
+ * How a hold is cleared, now that an interrupt is the only thing that clears one.
+ *
+ * The hold exists only for the seconds an interrupt's stop ladder takes, and
+ * interruptTarget always releases it at the end - including on an idle session,
+ * where the ladder stops nothing. So an interrupt is also the recovery for a
+ * hold left behind by one that died mid-stop.
+ */
+const CLEAR_HOLD_HINT = "use-code-cli send-hold <target> --stop";
+
+/**
+ * List (and optionally drain or interrupt) the hold queue: messages sent to a
+ * busy session that wait for it to go idle so they become their own turns.
  */
 async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
   const listFn = deps?.listPendingByTarget ?? listPendingByTarget;
-  const readPauseFn = deps?.readTargetPause ?? readTargetPause;
+  const readHoldFn = deps?.readTargetHold ?? readTargetHold;
 
-  if (args.pause || args.resume) {
-    if (args.pause && args.resume) {
-      return { success: false, message: "Use either --pause or --resume, not both." };
-    }
+  if (args.stop) {
     if (!args.target) {
-      const flag = args.pause ? "--pause" : "--resume";
-      return { success: false, message: `${flag} needs a target session (name, pid or sessionId).` };
+      return { success: false, message: "--stop needs a target session (name, pid or sessionId)." };
     }
     const resolved = await resolveOneSession(args.target, deps?.readSessions ?? readSessions, { label });
     if ("error" in resolved) return { success: false, message: resolved.error };
-    return args.pause
-      ? (deps?.pauseTarget ?? pauseTarget)(resolved.session)
-      : (deps?.resumeTarget ?? resumeTarget)(resolved.session);
+    return (deps?.interruptTarget ?? interruptTarget)(resolved.session);
   }
 
   if (args.drain) {
     const drainFn = deps?.drainHoldQueue ?? drainHoldQueue;
+    // Resolve the target to a pid first. The item labels alone cannot match a
+    // held target whose queue is empty - it is reported with no items at all,
+    // and that is exactly the target whose hold the user has to be told about -
+    // and they accept no partial name, while --stop does.
+    let wantedPid: number | undefined;
+    if (args.target) {
+      const resolved = await resolveOneSession(args.target, deps?.readSessions ?? readSessions, { label });
+      // A queue outlives its session (a dead pid can still hold messages), so an
+      // unresolvable target is not an error here: the raw string still matches
+      // below against the pid and the queued items' own labels.
+      if (!("error" in resolved)) wantedPid = resolved.session.pid;
+    }
     const targets = (await listFn()).filter(
-      (t) => !args.target || String(t.targetPid) === args.target || t.items.some((i) => i.targetName === args.target || i.targetSessionId === args.target),
+      (t) =>
+        !args.target ||
+        t.targetPid === wantedPid ||
+        String(t.targetPid) === args.target ||
+        t.items.some((i) => i.targetName === args.target || i.targetSessionId === args.target),
     );
     if (targets.length === 0) return { success: true, message: "Nothing queued to drain." };
     const lines: string[] = [];
-    let anyPaused = false;
+    let anyHeld = false;
     for (const t of targets) {
       const result = await drainFn(t.targetPid);
-      // The gate is read here as well as in the drainer: a paused target with
-      // an empty queue drains as "empty", which hides the pause the user has to
+      // The hold is read here as well as in the drainer: a held target with an
+      // empty queue drains as "empty", which hides the hold the user has to
       // clear before anything they send next can be delivered.
-      const paused = result.outcome === "paused" || (await readPauseFn(t.targetPid)) !== undefined;
-      anyPaused ||= paused;
-      const outcome = paused ? "paused" : result.outcome;
+      const held = result.outcome === "held" || (await readHoldFn(t.targetPid)) !== undefined;
+      anyHeld ||= held;
       lines.push(
-        `${t.targetPid}: ${outcome} — delivered ${result.delivered.length}, remaining ${result.remaining}`,
+        `${t.targetPid}: ${held ? "held" : result.outcome} — delivered ${result.delivered.length}, remaining ${result.remaining}`,
       );
     }
-    // A paused target delivers nothing; say what clears it instead of leaving
-    // the user to wonder why the drain did nothing.
-    if (anyPaused) {
-      lines.push("", "Paused targets deliver nothing. Release one with: use-code-cli send-hold <target> --resume");
+    // A held target delivers nothing; say what clears it instead of leaving the
+    // user to wonder why the drain did nothing.
+    if (anyHeld) {
+      lines.push("", `A held target delivers nothing. An interrupt clears the hold: ${CLEAR_HOLD_HINT}`);
     }
     return { success: true, message: lines.join("\n"), data: { drained: targets.map((t) => t.targetPid) } };
   }
@@ -108,10 +119,10 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
   if (targets.length === 0) return { success: true, message: "No held messages." };
   const now = Date.now();
   const lines = ["TARGET  QUEUE ID  POS  AGE  STATUS  PREVIEW"];
-  const paused: number[] = [];
+  const held: number[] = [];
   for (const t of targets) {
-    const pause = await readPauseFn(t.targetPid);
-    if (pause) paused.push(t.targetPid);
+    const hold = await readHoldFn(t.targetPid);
+    if (hold) held.push(t.targetPid);
     // Exhausted deliveries are not queued any more, but they must not vanish
     // silently: they are listed last so the user can see what was never sent.
     const items = [...t.items, ...(await listFailed(t.targetPid))];
@@ -121,9 +132,9 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
         `${item.targetName ?? item.targetSessionId ?? t.targetPid}  ${item.id}  ${item.seq}  ${formatAge(now - item.enqueuedAt)}  ${item.status}${item.lastError ? ` (${item.lastError})` : ""}  ${preview}`,
       );
     }
-    if (pause) {
+    if (hold) {
       lines.push(
-        `${t.targetPid}  —  —  ${formatAge(now - pause.at)}  ⏸ paused${pause.frozen ? " (process frozen)" : ""}  ${t.items.length} held, nothing delivers until --resume`,
+        `${t.targetPid}  —  —  ${formatAge(now - hold.at)}  ⏸ held  ${t.items.length} held, nothing delivers until it is released (stuck? ${CLEAR_HOLD_HINT})`,
       );
     }
   }
@@ -132,7 +143,7 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
     message: lines.join("\n"),
     data: {
       targets: targets.map((t) => ({ targetPid: t.targetPid, pending: t.items.length })),
-      paused,
+      held,
     },
   };
 }
@@ -141,7 +152,7 @@ export const sendHoldCommand: CLICommand<SendHoldDeps, SendHoldArgs, any> = {
   name: "send-hold",
   aliases: ["queue"],
   description:
-    "List messages held for busy sessions (delivered when they go idle), drain them now with --drain, or pause/resume a target with --pause/--resume (pause stops its turn and holds its queue)",
+    "List messages held for busy sessions (delivered when they go idle), drain them now with --drain, or interrupt a target with --stop (stops its running turn and discards its held queue)",
   inputSchema: SendHoldArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => runSendHold(args),
@@ -149,8 +160,7 @@ export const sendHoldCommand: CLICommand<SendHoldDeps, SendHoldArgs, any> = {
   examples: [
     "use-code-cli send-hold",
     "use-code-cli send-hold --drain",
-    "use-code-cli send-hold alpha --pause",
-    "use-code-cli send-hold alpha --resume",
+    "use-code-cli send-hold alpha --stop",
     "use-code-cli queue",
   ],
 };

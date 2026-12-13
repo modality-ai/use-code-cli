@@ -66,7 +66,7 @@ export default function RunningIndicator({
   reason?: string | null;
   /** When the session file last changed, so an old reason can be marked. */
   updatedAt?: number | string | null;
-  /** An error to say instead of the running line (a send/pause failure): the
+  /** An error to say instead of the running line (a send/interrupt failure): the
    *  indicator is the one place chat feedback lives, so it is not hidden. */
   error?: string | null;
   className?: string;

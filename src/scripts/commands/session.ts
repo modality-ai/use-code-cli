@@ -2,7 +2,7 @@ import { z } from "zod";
 import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
-import { ambiguousSessionMessage, resolveOneSession } from "../../lib/session-candidates";
+import { resolveOneSession } from "../../lib/session-candidates";
 import {
   appendSessionTitle,
   findSessions,
@@ -22,8 +22,7 @@ import {
   type SessionCron,
   type SessionInfo,
 } from "../../lib/sessions";
-import { deliver, liveSessions, pauseSession, stopTurn } from "../../lib/peer";
-import { pauseTarget, resumeTarget } from "../../lib/session-pause";
+import { deliver, liveSessions } from "../../lib/peer";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -49,27 +48,6 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Kill the target session's process (online sessions only)"),
-  pause: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "Freeze (SIGSTOP) the target session's process without killing it — the session stays alive; paused sessions auto-resume (SIGCONT) on inbound messages; with --turn, stop only the running turn instead (the process keeps reading input)",
-    ),
-  turn: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "With --pause: stop the running turn in band (Escape to the session's terminal, or the messaging socket's interrupt when the build serves it) instead of freezing the process",
-    ),
-  unpause: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "Wake a frozen (SIGSTOP'd) session with SIGCONT (online sessions only); paused sessions also auto-resume on inbound messages",
-    ),
   delete: z
     .boolean()
     .optional()
@@ -117,8 +95,6 @@ export interface SessionDeps {
   readSessions?: (all: boolean) => Promise<SessionInfo[]>;
   killSession?: (pid: number, signal: NodeJS.Signals | 0) => void;
   forkSession?: (s: SessionInfo) => Promise<ForkResult>;
-  /** Stops a running turn (`--pause --turn`); injectable so tests can stub the wait. */
-  stopTurn?: typeof stopTurn;
 }
 
 function ago(ms?: number): string {
@@ -401,19 +377,6 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     };
   }
 
-  // Pause mode: freeze the process (SIGSTOP) without killing the session, or
-  // with --turn stop just the running turn (input stays readable) and hold the
-  // send-hold queue, which is the same path `send-hold --pause` takes.
-  // killFn is passed through so a caller's (or a test's) signal stub reaches
-  // the SIGCONT inside the pause path, not just the kill paths below.
-  const signalDeps = { kill: (pid: number, signal: NodeJS.Signals) => killFn(pid, signal) };
-  if (args.pause && args.turn) return pauseTarget(s, { ...signalDeps, stopTurn: deps?.stopTurn });
-  if (args.pause) return pauseSession(s, signalDeps);
-
-  // Unpause mode: wake a frozen (SIGSTOP'd) process with SIGCONT and release
-  // the queue, so a pause set from the web or `send-hold --pause` clears here too.
-  if (args.unpause) return resumeTarget(s, signalDeps);
-
   // Stop mode: kill the session's process.
   if (args.stop) {
     if (!s.online) {
@@ -546,7 +509,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --pause freezes (SIGSTOP), --unpause wakes (SIGCONT); paused sessions auto-resume on inbound messages; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except the most recently updated one. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except the most recently updated one. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
@@ -556,7 +519,6 @@ export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
     "use-code-cli session design-tool-05 --rename fix-auth",
     "use-code-cli session po-my-project --cwd /home/user/workspace/my-project",
     "use-code-cli session design-tool-05 --stop",
-    "use-code-cli session 123e4567-e89b-42d3-a456-426614174000 --pause",
     "use-code-cli session po-mcp-qdrant --delete",
     "use-code-cli session po-mcp-qdrant --delete-all",
     "use-code-cli session po-mcp-qdrant --only-latest",

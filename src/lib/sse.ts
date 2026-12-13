@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from "node:fs";
+import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../config/constants";
 import { requestAcceptsGzip, streamSink } from "./web/gzip";
 
 /** MIME/headers for every SSE response produced here. */
@@ -13,8 +14,9 @@ interface SsePushOptions {
   payload: () => Promise<unknown> | unknown;
   /** Directories to watch for filesystem changes (transcript/session write bursts). */
   watchDirs?: string[];
-  /** Optional per-event filename filter (receives null when not reported). */
-  watchFilter?: (filename: string | null) => boolean;
+  /** Optional per-event filter: the changed filename (null when the platform
+   *  does not report it) and the watched directory the event came from. */
+  watchFilter?: (filename: string | null, dir: string) => boolean;
   /** Return true when nothing changed since the last push (skips the work entirely). */
   unchanged?: (source?: string) => boolean;
   /** Minimum ms between full pushes; writes arriving sooner coalesce into one trailing push. */
@@ -49,6 +51,7 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
   let trailing: ReturnType<typeof setTimeout> | null = null;
   let lastPush = 0;
   let poll: ReturnType<typeof setInterval> | null = null;
+  let lifetime: ReturnType<typeof setTimeout> | null = null;
   let closeStream: (() => void) | null = null;
   const watchers: FSWatcher[] = [];
 
@@ -58,6 +61,7 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
     if (debounce) clearTimeout(debounce);
     if (trailing) clearTimeout(trailing);
     if (poll) clearInterval(poll);
+    if (lifetime) clearTimeout(lifetime);
     for (const w of watchers) w.close();
     request.signal.removeEventListener("abort", cleanup);
     try { closeStream?.(); } catch { /* already closed */ }
@@ -109,7 +113,7 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
         if (closed) break;
         try {
           const w = watch(dir, (_event: string | null, filename: string | null) => {
-            if (!watchFilter || watchFilter(filename)) schedule("watch");
+            if (!watchFilter || watchFilter(filename, dir)) schedule("watch");
           });
           watchers.push(w);
         } catch {
@@ -119,6 +123,20 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
 
       if (pollMs > 0 && !closed) {
         poll = setInterval(() => { if (!closed) schedule("poll"); }, pollMs);
+      }
+
+      // Hand the client over to a fresh stream before this one can outlive it
+      // (see SSE_MAX_STREAM_MS): a reader that is still there reconnects and
+      // loses nothing (every connect re-sends a full snapshot), and one that
+      // left takes its watchers, timers and transcript with it. Unref'd so it
+      // never keeps a process alive on its own.
+      if (!closed) {
+        lifetime = setTimeout(() => {
+          if (closed) return;
+          try { sink.write(`${SSE_ROTATE_COMMENT}\n\n`); } catch { /* client went away */ }
+          cleanup();
+        }, SSE_MAX_STREAM_MS);
+        lifetime.unref?.();
       }
 
       if (!closed) doPush();

@@ -570,6 +570,46 @@ describe("SSR transcript tail", () => {
   });
 });
 
+describe("peers (switcher chips in the SSR markup)", () => {
+  /** The listing projectPeers reads, isolated from the machine's sessions. */
+  const withListing = async (rows: any[], run: () => Promise<void>) => {
+    const { clearSessionsCache } = await import("../../../../../lib/live");
+    const spy = spyOn(scripts.aiTool, "execute").mockResolvedValue({ success: true, data: rows } as any);
+    clearSessionsCache();
+    try {
+      await run();
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
+  };
+
+  it("ships the same-project chips, only when asked", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    await withListing(
+      [
+        { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", hero: "SARAH" },
+        { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy", hero: "JAMES" },
+        { name: "gamma", sessionId: "s3", cwd: "/work/other", status: "idle", hero: "PETER" },
+      ],
+      async () => {
+        const r = await fetchSessionData("alpha", { includeEntries: false, peers: true });
+        expect(r.data?.peers?.map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
+        const plain = await fetchSessionData("alpha", { includeEntries: false });
+        expect(plain.data && "peers" in plain.data).toBe(false);
+      },
+    );
+  });
+
+  it("omits the field when the listing comes back empty, so placeholders stand", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    await withListing([], async () => {
+      const r = await fetchSessionData("alpha", { includeEntries: false, peers: true });
+      expect(r.data && "peers" in r.data).toBe(false);
+    });
+  });
+});
+
 describe("projectSize (switcher strip reservation)", () => {
   it("counts live sessions sharing the cwd, only when asked", async () => {
     listed = [

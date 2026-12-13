@@ -1270,7 +1270,7 @@ describe("ChatInput 🎯 entry point", () => {
   const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} {...props} />,
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} {...props} />,
     );
     return { container, chatRef, pick: () => container.querySelector("#chat-pick") as HTMLButtonElement | null };
   };
@@ -2074,7 +2074,7 @@ describe("context image on Add to message (§1b)", () => {
     const up = abortable();
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} />,
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     chatRef.current!.value = "draft";
@@ -2100,7 +2100,7 @@ describe("context image on Add to message (§1b)", () => {
     fakeApi({ fail: "upload" });
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} onPause={() => {}} paused={false} onResume={() => {}} />,
+      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     const openAndAdd = async () => {

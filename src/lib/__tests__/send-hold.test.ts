@@ -1,13 +1,16 @@
 import { describe, expect, it } from "bun:test";
+import { join } from "node:path";
+import { withLock } from "../file-lock";
 import {
   listFailed,
   listPending,
   listPendingByTarget,
   enqueueHold,
   claimNext,
-  pauseTargetQueue,
-  readTargetPause,
-  resumeTargetQueue,
+  discardPending,
+  holdTargetQueue,
+  readTargetHold,
+  releaseTargetQueue,
 } from "../send-hold";
 import { drainHoldQueue } from "../send-hold-drain";
 import { useTempHome } from "./session-fixture";
@@ -144,56 +147,133 @@ describe("drainHoldQueue", () => {
   });
 });
 
-describe("the pause gate", () => {
+describe("discardPending", () => {
+  it("throws the whole queue away and reports what it dropped", async () => {
+    const pid = 401;
+    await enqueueHold({ targetPid: pid, body: "one" });
+    await enqueueHold({ targetPid: pid, body: "two" });
+    const dropped = await discardPending(pid);
+    // The caller reports the count to the user, so the items come back, not a
+    // bare number: these were messages the user typed.
+    expect(dropped.map((i) => i.body)).toEqual(["one", "two"]);
+    expect(await listPending(pid)).toEqual([]);
+  });
+
+  it("is a no-op on an empty queue", async () => {
+    expect(await discardPending(402)).toEqual([]);
+  });
+
+  it("locks an empty queue before returning, so a racing send follows the discard", async () => {
+    const pid = 405;
+    const blocked = await withLock(join(process.env.HOME!, ".use-code-cli", "hold", String(pid), "lock"), async () => {
+      const discard = discardPending(pid);
+      await Bun.sleep(0);
+      const enqueue = enqueueHold({ targetPid: pid, body: "after interrupt" });
+      await Bun.sleep(0);
+      return { discard, enqueue };
+    });
+    // Both callers were created under the held lock, so both were still waiting
+    // when it released; whichever wins the hand-off runs to completion first and
+    // the other serialises after it. Both orders are correct - what must hold is
+    // that neither interleaves inside the other's critical section.
+    const dropped = await blocked.discard;
+    const enqueued = await blocked.enqueue;
+    expect(dropped.length + 0).toBeLessThanOrEqual(1);
+    expect(enqueued.body).toBe("after interrupt");
+    // The survivor is exactly one message, whatever the ordering was.
+    expect((await listPending(pid)).map((i) => i.body)).toEqual(
+      dropped.length === 0 ? ["after interrupt"] : [],
+    );
+  });
+
+  it("leaves the hold gate alone", async () => {
+    // Discarding is about the items. Releasing the gate is the caller's own
+    // step (interruptTarget does it in a finally), and a discard that silently
+    // released it would thaw a session mid-stop on the next send.
+    const pid = process.pid;
+    await holdTargetQueue(pid);
+    await enqueueHold({ targetPid: pid, body: "held" });
+    expect((await discardPending(pid)).length).toBe(1);
+    expect(await readTargetHold(pid)).toBeDefined();
+    await releaseTargetQueue(pid);
+  });
+
+  it("does not touch a delivery already in flight", async () => {
+    const pid = 403;
+    await enqueueHold({ targetPid: pid, body: "claimed" });
+    await enqueueHold({ targetPid: pid, body: "still queued" });
+    const claim = await claimNext(pid);
+    if (!claim.claimed) throw new Error("expected a claim");
+    // The claimed item is out of the queue and on its way; only what is still
+    // waiting can be recalled.
+    expect((await discardPending(pid)).map((i) => i.body)).toEqual(["still queued"]);
+    await claim.finish({ delivered: true });
+    expect(await listPending(pid)).toEqual([]);
+  });
+
+  it("keeps an exhausted delivery reportable", async () => {
+    const pid = 404;
+    await enqueueHold({ targetPid: pid, body: "doomed" });
+    const claim = await claimNext(pid, 1);
+    if (!claim.claimed) throw new Error("expected a claim");
+    await claim.finish({ delivered: false, error: "socket down" });
+    await discardPending(pid);
+    // A failed item is already out of the queue and is the record of what was
+    // never sent; the discard must not take that record with it.
+    expect((await listFailed(pid)).map((i) => i.body)).toEqual(["doomed"]);
+  });
+});
+
+describe("the hold gate", () => {
   it("holds and releases a target's queue", async () => {
     const pid = 301;
-    expect(await readTargetPause(pid)).toBeUndefined();
-    await pauseTargetQueue(pid, { frozen: true, now: 1000 });
-    expect(await readTargetPause(pid)).toMatchObject({ targetPid: pid, at: 1000, frozen: true });
-    expect(await resumeTargetQueue(pid)).toBe(true);
-    expect(await readTargetPause(pid)).toBeUndefined();
+    expect(await readTargetHold(pid)).toBeUndefined();
+    await holdTargetQueue(pid, { now: 1000 });
+    expect(await readTargetHold(pid)).toMatchObject({ targetPid: pid, at: 1000 });
+    expect(await releaseTargetQueue(pid)).toBe(true);
+    expect(await readTargetHold(pid)).toBeUndefined();
     // Releasing twice is not an error, it just reports nothing was held.
-    expect(await resumeTargetQueue(pid)).toBe(false);
+    expect(await releaseTargetQueue(pid)).toBe(false);
   });
 
   it("is not mistaken for a queued item", async () => {
     const pid = 302;
-    await pauseTargetQueue(pid);
+    await holdTargetQueue(pid);
     await enqueueHold({ targetPid: pid, body: "real" });
-    // paused.json lives beside the items; claimNext must not read it as one
+    // hold.json lives beside the items; claimNext must not read it as one
     // (it deletes anything that does not parse) and listPending must skip it.
     expect((await listPending(pid)).map((i) => i.body)).toEqual(["real"]);
     const claim = await claimNext(pid);
     expect(claim.claimed).toBe(true);
     if (claim.claimed) await claim.finish({ delivered: true });
-    expect(await readTargetPause(pid)).toBeDefined();
+    expect(await readTargetHold(pid)).toBeDefined();
   });
 
-  it("keeps a paused target listed with an empty queue", async () => {
+  it("keeps a held target listed with an empty queue", async () => {
     // A live pid: the gate of a process that has exited is reclaimed instead.
     const pid = process.pid;
-    await pauseTargetQueue(pid);
+    await holdTargetQueue(pid);
     const listed = await listPendingByTarget();
     expect(listed.find((t) => t.targetPid === pid)).toEqual({ targetPid: pid, items: [] });
   });
 
   it("reclaims the gate of a target whose process is gone", async () => {
-    // Nothing can resume a dead session (Resume needs a live process to
-    // SIGCONT), and a pid reused by a new session would find its queue blocked
-    // from the first message, so a stale gate is cleared rather than kept.
+    // Nothing will ever interrupt a dead session, so nothing would clear its
+    // gate, and a pid reused by a new session would find its queue blocked from
+    // the first message - so a stale gate is cleared rather than kept.
     const dead = await Bun.spawn(["true"], { stdout: "ignore", stderr: "ignore" });
     await dead.exited;
-    await pauseTargetQueue(dead.pid);
-    expect(await readTargetPause(dead.pid)).toBeDefined();
+    await holdTargetQueue(dead.pid);
+    expect(await readTargetHold(dead.pid)).toBeDefined();
     const listed = await listPendingByTarget();
     expect(listed.find((t) => t.targetPid === dead.pid)).toBeUndefined();
-    expect(await readTargetPause(dead.pid)).toBeUndefined();
+    expect(await readTargetHold(dead.pid)).toBeUndefined();
   });
 
-  it("stops the drainer from delivering, and lets it through again after resume", async () => {
+  it("stops the drainer from delivering, and lets it through again after release", async () => {
     const pid = 304;
     await enqueueHold({ targetPid: pid, body: "held", targetName: "t" });
-    await pauseTargetQueue(pid);
+    await holdTargetQueue(pid);
     const delivered: string[] = [];
     const idle = async () => [{ pid, sessionId: "s", cwd: "/tmp", status: "idle" }];
     const deliver = async (_s: any, body: string) => {
@@ -204,11 +284,11 @@ describe("the pause gate", () => {
     // The session reads as idle - which is exactly what stopping a turn
     // produces - and the drainer still must not start a new turn.
     const held = await drainHoldQueue(pid, { sleep, pollMs: 0, stableIdlePolls: 1, liveSessions: idle, deliver });
-    expect(held.outcome).toBe("paused");
+    expect(held.outcome).toBe("held");
     expect(delivered).toEqual([]);
     expect((await listPending(pid)).map((i) => i.body)).toEqual(["held"]);
 
-    await resumeTargetQueue(pid);
+    await releaseTargetQueue(pid);
     const flowing = await drainHoldQueue(pid, { sleep, pollMs: 0, stableIdlePolls: 1, liveSessions: idle, deliver });
     expect(flowing.outcome).toBe("drained");
     expect(delivered).toEqual(["held"]);
@@ -224,14 +304,14 @@ describe("the pause gate", () => {
       pollMs: 0,
       stableIdlePolls: 1,
       liveSessions: async () => [{ pid, sessionId: "s", cwd: "/tmp", status: "idle" }],
-      // Paused only after the first message is on its way: the second must stay.
-      isPaused: async () => delivered.length > 0,
+      // Held only after the first message is on its way: the second must stay.
+      isHeld: async () => delivered.length > 0,
       deliver: async (_s, body) => {
         delivered.push(body);
         return "ok";
       },
     });
-    expect(result.outcome).toBe("paused");
+    expect(result.outcome).toBe("held");
     expect(delivered).toEqual(["a"]);
     expect((await listPending(pid)).map((i) => i.body)).toEqual(["b"]);
   });

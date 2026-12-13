@@ -5,41 +5,10 @@ import { sseResponse } from "../../../../../lib/sse";
 import { type TranscriptEntry } from "../../../../../lib/transcript";
 import { readTranscriptTail, type TranscriptTailState } from "../../../../../lib/transcript-tail";
 import { aiTool } from "../../../../../scripts/index";
-import { fetchSessions } from "../../../../../lib/live";
+import { sessionsDir } from "../../../../../lib/sessions";
+import { projectPeers } from "../../../session/[name]/project-peers";
 import { fetchSessionData, fetchSessionStatus, resolveSessionTarget, stripRedundantText, stripToolResults, stripThinking, type SessionData } from "../../../session/[name]/session-data";
 import type { PeerSummary } from "../../../session/[name]/project-sessions";
-
-/**
- * Same-project session summaries for the chat page's switcher strip, so the
- * page needs only ONE long-lived stream (this one) instead of also opening
- * /my/api/sessions/events. Summaries only: no transcripts, no entries.
- * Membership is exact cwd equality, matching sameProject() on the client.
- */
-export async function projectPeers(cwd: string | null | undefined): Promise<PeerSummary[]> {
-  if (!cwd) return [];
-  let list: Awaited<ReturnType<typeof fetchSessions>>;
-  try {
-    list = await fetchSessions();
-  } catch {
-    // The strip degrades to empty rather than failing the stream.
-    return [];
-  }
-  return list
-    .filter((s) => s.cwd === cwd)
-    .map((s): PeerSummary => ({
-      sessionId: s.sessionId,
-      name: s.name,
-      status: s.status,
-      waitingFor: s.waitingFor,
-      hero: s.hero,
-      updatedAt: s.updatedAt,
-      statusUpdatedAt: s.statusUpdatedAt,
-      cwd: s.cwd,
-      branch: s.branch,
-      lastPrompt: s.lastPrompt,
-      launchedBy: s.launchedBy,
-    }));
-}
 
 const TOOL_MARKER = /"type"\s*:\s*"(?:tool_use|tool_result)"/;
 const THINK_CLOSE_MARKER = /<\/think/;
@@ -108,17 +77,23 @@ export async function GET(request: Request): Promise<Response> {
     return Response.json({ success: false, error: result?.message || "session not found" }, { status: 404 });
   }
 
-  // Peers are throttled to SESSION_PEERS_TTL_MS, independently of the poll.
-  // The last known list is re-sent on each push so the strip never goes blank.
+  // Peers are throttled to SESSION_PEERS_TTL_MS, independently of the poll,
+  // and re-read at once when a session file changes (peersDirty): a sibling
+  // going busy/waiting shows up in the strip as fast as in the sessions page,
+  // without a listing per poll. The last known list is re-sent on each push so
+  // the strip never goes blank.
   let lastPeers: PeerSummary[] | undefined;
   let lastPeersAt = 0;
   let lastPeersCwd: string | null = null;
+  let peersDirty = false;
+  const peersStale = () => wantPeers && (peersDirty || Date.now() - lastPeersAt >= SESSION_PEERS_TTL_MS);
   const peersFor = async (cwd: string | null | undefined): Promise<PeerSummary[] | undefined> => {
     if (!wantPeers) return undefined;
     const now = Date.now();
-    const fresh = lastPeers !== undefined && now - lastPeersAt < SESSION_PEERS_TTL_MS;
+    const fresh = !peersStale() && lastPeers !== undefined;
     // A project change must not show another project's chips.
     if (fresh && lastPeersCwd === (cwd ?? null)) return lastPeers;
+    peersDirty = false;
     lastPeers = await projectPeers(cwd);
     lastPeersAt = now;
     lastPeersCwd = cwd ?? null;
@@ -207,11 +182,20 @@ export async function GET(request: Request): Promise<Response> {
     }
   };
 
+  const sessionFiles = sessionsDir();
   return sseResponse(request, {
-    watchDirs: [dirname(transcriptPath)],
+    // The session files carry every peer's status, so a sibling's change wakes
+    // this stream instead of waiting for the next peers refresh.
+    watchDirs: wantPeers ? [dirname(transcriptPath), sessionFiles] : [dirname(transcriptPath)],
     // Watch the parent directory (per-file watches are unreliable under Bun
     // on macOS) and filter events down to this transcript's basename.
-    watchFilter: (filename) => !filename || filename === basename(transcriptPath),
+    watchFilter: (filename, dir) => {
+      if (dir === sessionFiles) {
+        peersDirty = true;
+        return true;
+      }
+      return !filename || filename === basename(transcriptPath);
+    },
     minIntervalMs: 200,
     debounceMs: 80,
     pollIntervalMs: SESSION_EVENTS_POLL_INTERVAL_MS,
@@ -221,7 +205,7 @@ export async function GET(request: Request): Promise<Response> {
       // Peers can change without our transcript changing (a sibling goes
       // idle): force a push when the peers list is due for a refresh. While it
       // is fresh, transcript bytes alone decide, exactly as before.
-      if (wantPeers && Date.now() - lastPeersAt >= SESSION_PEERS_TTL_MS) return false;
+      if (peersStale()) return false;
       const current = transcriptStat();
       if (!current || !cachedStat) return false;
       return current.size === cachedStat.size && current.mtimeMs === cachedStat.mtimeMs;

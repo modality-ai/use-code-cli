@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pauseSession, unpauseSession, interruptFrame } from "../peer";
+import { interruptFrame } from "../peer";
 import { promptFromLine, readSessionsLive } from "../sessions";
 
 const originalHome = process.env.HOME;
@@ -145,7 +145,7 @@ describe("findSessions", () => {
 describe("findSessionsFuzzy", () => {
   const sessions = [
     { sessionId: "s1", name: "alpha", pid: 10 } as any,
-    { sessionId: "s2", name: "Pause button on alpha", pid: 20 } as any,
+    { sessionId: "s2", name: "Interrupt button on alpha", pid: 20 } as any,
   ];
   it("still matches exactly and by prefix like findSessions", () => {
     expect(findSessionsFuzzy(sessions, "s1").map((x: any) => x.sessionId)).toEqual(["s1"]);
@@ -155,122 +155,20 @@ describe("findSessionsFuzzy", () => {
     expect(findSessionsFuzzy(sessions, "on alpha").map((x: any) => x.sessionId)).toEqual(["s2"]);
   });
   it("matches case-insensitively", () => {
-    expect(findSessionsFuzzy(sessions, "pause button").map((x: any) => x.sessionId)).toEqual(["s2"]);
+    expect(findSessionsFuzzy(sessions, "interrupt button").map((x: any) => x.sessionId)).toEqual(["s2"]);
   });
   it("returns empty when nothing matches", () => {
     expect(findSessionsFuzzy(sessions, "zzz")).toEqual([]);
   });
   it("returns multiple substring hits for callers to disambiguate", () => {
     const many = [
-      { sessionId: "a", name: "Pause button on one", pid: 1 } as any,
-      { sessionId: "b", name: "Pause button on two", pid: 2 } as any,
+      { sessionId: "a", name: "Interrupt button on one", pid: 1 } as any,
+      { sessionId: "b", name: "Interrupt button on two", pid: 2 } as any,
     ];
-    expect(findSessionsFuzzy(many, "pause button").map((x: any) => x.sessionId)).toEqual(["a", "b"]);
+    expect(findSessionsFuzzy(many, "interrupt button").map((x: any) => x.sessionId)).toEqual(["a", "b"]);
   });
   it("returns all named sessions for an empty target", () => {
     expect(findSessionsFuzzy(sessions, "").map((x: any) => x.sessionId)).toEqual(["s1", "s2"]);
-  });
-});
-
-describe("pauseSession", () => {
-  it("refuses to pause an offline session", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: false } as any;
-    const out = await pauseSession(s);
-    expect(out.success).toBe(false);
-    expect(out.message).toBe(
-      "Session alpha is offline; nothing to pause. (Only active sessions can be paused.)",
-    );
-  });
-
-  it("sends SIGSTOP to the process and reports the pause", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const signals: Array<{ pid: number; signal: NodeJS.Signals }> = [];
-    const out = await pauseSession(s, {
-      kill: (pid, signal) => signals.push({ pid, signal }),
-    });
-    expect(signals).toEqual([{ pid: 10, signal: "SIGSTOP" }]);
-    expect(out.success).toBe(true);
-    expect(out.message).toBe(
-      "Paused session alpha (pid 10) — process frozen; resume with SIGCONT.",
-    );
-    expect(out.data).toEqual({
-      sessionId: "s1",
-      pid: 10,
-      name: "alpha",
-      pause: "sigstop",
-    });
-  });
-
-  it("propagates a failed pause", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const out = await pauseSession(s, {
-      kill: () => {
-        throw new Error("EPERM");
-      },
-    });
-    expect(out.success).toBe(false);
-    expect(out.message).toBe("Could not pause session alpha (pid 10): EPERM.");
-  });
-
-  it("falls back to the raw error string for non-Error throws", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const out = await pauseSession(s, {
-      kill: () => {
-        throw "boom";
-      },
-    });
-    expect(out.success).toBe(false);
-    expect(out.message).toBe("Could not pause session alpha (pid 10): boom.");
-  });
-});
-
-describe("unpauseSession", () => {
-  it("refuses to resume an offline session", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: false } as any;
-    const out = await unpauseSession(s);
-    expect(out.success).toBe(false);
-    expect(out.message).toBe(
-      "Session alpha is offline; nothing to unpause. (Only active sessions can be unpaused.)",
-    );
-  });
-
-  it("sends SIGCONT to the process and reports the resume", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const signals: Array<{ pid: number; signal: NodeJS.Signals }> = [];
-    const out = await unpauseSession(s, {
-      kill: (pid, signal) => signals.push({ pid, signal }),
-    });
-    expect(signals).toEqual([{ pid: 10, signal: "SIGCONT" }]);
-    expect(out.success).toBe(true);
-    expect(out.message).toBe("Unpaused session alpha (pid 10).");
-    expect(out.data).toEqual({
-      sessionId: "s1",
-      pid: 10,
-      name: "alpha",
-      unpause: "sigcont",
-    });
-  });
-
-  it("propagates a failed resume", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const out = await unpauseSession(s, {
-      kill: () => {
-        throw new Error("EPERM");
-      },
-    });
-    expect(out.success).toBe(false);
-    expect(out.message).toBe("Could not unpause session alpha (pid 10): EPERM.");
-  });
-
-  it("falls back to the raw error string for non-Error throws", async () => {
-    const s = { sessionId: "s1", name: "alpha", pid: 10, online: true } as any;
-    const out = await unpauseSession(s, {
-      kill: () => {
-        throw "boom";
-      },
-    });
-    expect(out.success).toBe(false);
-    expect(out.message).toBe("Could not unpause session alpha (pid 10): boom.");
   });
 });
 

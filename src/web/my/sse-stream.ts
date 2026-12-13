@@ -5,6 +5,8 @@
  * GET. This reader keeps the same frame contract while using fetch + a
  * ReadableStream, with the reconnect/stop semantics the schedule viewers need.
  */
+import { SSE_ROTATE_COMMENT } from "../../config/constants";
+
 export interface SseStreamHandlers {
   onMessage: (data: unknown) => void;
   /** The response is a live stream (2xx with a body); fires on every (re)connect. */
@@ -176,6 +178,9 @@ export function connectSseStream(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    // The server announced it is ending this stream on purpose, so the end
+    // that follows is a hand-off, not a failure.
+    let rotating = false;
 
     try {
       while (!closed) {
@@ -187,7 +192,8 @@ export function connectSseStream(
         while (match) {
           const frame = buffer.slice(0, match.index);
           buffer = buffer.slice(match.index + match[0].length);
-          handleFrame(frame);
+          if (frame.trim() === SSE_ROTATE_COMMENT) rotating = true;
+          else handleFrame(frame);
           match = FRAME_END.exec(buffer);
         }
       }
@@ -199,6 +205,12 @@ export function connectSseStream(
     }
 
     if (closed) return;
+    if (rotating) {
+      // Straight back on, with no disconnect reported: the next connect
+      // re-sends a full snapshot, so nothing was missed.
+      connect();
+      return;
+    }
     handlers.onDisconnect?.(new Error("SSE stream ended"));
     scheduleReconnect();
   };

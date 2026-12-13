@@ -1,6 +1,7 @@
 import { readSessions, findSessionsFuzzy } from "../../../../../lib/sessions";
 import { readJsonBody } from "../../../../../lib/web/request";
 import { pickBestSession } from "../../../session/[name]/session-data";
+import { resolveSessionFuzzy } from "../resolve-session";
 import { aiTool } from "../../../../../scripts/index";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,24 +19,6 @@ const defaultDeps: ReopenDeps = {
   pickBestSession,
   execute: (args) => aiTool.execute(args),
 };
-
-/**
- * Best session record for a project: live ones first, then all. Shared by the
- * pre-create check and the post-create status read so both see the same thing.
- */
-async function resolveSession(
-  deps: ReopenDeps,
-  project: string,
-): Promise<{ status?: string | null; online?: boolean } | null> {
-  let all = await deps.readSessions(false);
-  let matches = deps.findSessionsFuzzy(all, project);
-  if (matches.length === 0) {
-    all = await deps.readSessions(true);
-    matches = deps.findSessionsFuzzy(all, project);
-  }
-  if (matches.length === 0) return null;
-  return deps.pickBestSession(matches) ?? null;
-}
 
 function validate(body: unknown): { name: string; id: string; project: string } | Response {
   const fields = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -56,7 +39,7 @@ export async function reopenSession(request: Request, deps: ReopenDeps = default
   const { name, id, project } = parsed;
 
   // The project must resolve to a known session workspace.
-  const s = await resolveSession(deps, project);
+  const s = await resolveSessionFuzzy(project, deps);
   if (!s) return Response.json({ success: false, error: "project not found" }, { status: 404 });
 
   let result: Awaited<ReturnType<ReopenDeps["execute"]>>;
@@ -76,7 +59,7 @@ export async function reopenSession(request: Request, deps: ReopenDeps = default
   const data = result.data ?? {};
   // Resolve the session again and report what it actually is. Never claim a
   // status without evidence: if it cannot be determined, omit it.
-  const live = await resolveSession(deps, project);
+  const live = await resolveSessionFuzzy(project, deps);
   const body: {
     success: true;
     sessionId: string;

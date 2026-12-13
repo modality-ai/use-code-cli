@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { SSE_ROTATE_COMMENT } from "../../../config/constants";
 import { connectSseStream } from "../sse-stream";
 import { createSseStream, type ControlledSseStream } from "./sse-test-stream";
 
@@ -178,6 +179,40 @@ describe("connectSseStream", () => {
     streams[0]!.fail();
     await waitFor("second open", () => events.filter((e) => e === "open").length === 2);
     expect(events).toEqual(["disconnect", "open", "disconnect", "open"]);
+  });
+
+  it("reconnects silently when the server hands the stream over", async () => {
+    const events: string[] = [];
+    const messages: unknown[] = [];
+    globalThis.fetch = mock(async () => nextStream().response) as any;
+
+    closes.push(
+      connectSseStream(
+        "/events",
+        {
+          onMessage: (data) => messages.push(data),
+          onOpen: () => events.push("open"),
+          onDisconnect: () => events.push("disconnect"),
+        },
+        { initialMs: 1, jitterMs: 0 },
+      ),
+    );
+    await waitFor("first open", () => streams.length === 1);
+
+    // The server's planned end: the rotate comment, then the body closes.
+    streams[0]!.pushRaw(`${SSE_ROTATE_COMMENT}\n\n`);
+    streams[0]!.close();
+    await waitFor("second open", () => streams.length === 2);
+
+    // A hand-off, not a failure: no disconnect reported, and the comment is
+    // not delivered as a message.
+    expect(events).toEqual(["open", "open"]);
+    expect(messages).toEqual([]);
+
+    // The replacement stream is a working one.
+    streams[1]!.push({ n: 1 });
+    await waitFor("message on the new stream", () => messages.length === 1);
+    expect(messages).toEqual([{ n: 1 }]);
   });
 
   it("does not fire onOpen for a non-OK response", async () => {

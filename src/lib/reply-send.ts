@@ -9,7 +9,7 @@ import {
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
-import { enqueueHold, readTargetPause, type HoldItem } from "./send-hold";
+import { enqueueHold, readTargetHold, type HoldItem } from "./send-hold";
 import { startHoldDrainer } from "./send-hold-spawn";
 import { sessionLabel as label } from "./sessions";
 
@@ -30,7 +30,7 @@ interface SendWithReplyArgs {
   force?: boolean;
   /**
    * Queue priority on the receiver, for callers that act on an explicit user
-   * intent to preempt (Pause: "now" aborts the running turn, and the message
+   * intent to preempt (Interrupt: "now" aborts the running turn, and the message
    * becomes the next one). Defaults to "next": an ordinary send never
    * interrupts, because aborting can discard the turn's queued work.
    */
@@ -59,7 +59,7 @@ export interface SendWithReplyDeps {
   /** Hold-queue hooks; the real ones are used unless a test injects its own. */
   enqueueHold?: (input: Parameters<typeof enqueueHold>[0]) => Promise<HoldItem>;
   startHoldDrainer?: (targetPid: number) => number | undefined;
-  readTargetPause?: typeof readTargetPause;
+  readTargetHold?: typeof readTargetHold;
 }
 
 /**
@@ -72,10 +72,11 @@ export interface SendWithReplyDeps {
  * swallow the message. When the target is busy (or waiting), the message is
  * held in a durable sender-side queue and a detached drainer delivers it once
  * the session is idle, so it gets a turn of its own and an answer, in order
- * with the messages before it. A paused target is held for the same reason
- * even though it reads idle: stopping its turn is exactly what made it read
- * that way, so delivering would restart the session the pause just stopped
- * (and SIGCONT a frozen one). An unpaused idle target is delivered to directly.
+ * with the messages before it. A target mid-interrupt is held for the same
+ * reason even though it reads idle: stopping its turn is exactly what made it
+ * read that way, so delivering would restart the session the stop is still
+ * landing on (and SIGCONT a frozen one). An idle target with no gate is
+ * delivered to directly.
  * Interrupting would be worse on both counts: it discards the turn's queued
  * work, and in Claude Code 2.1.332 the messaging socket does not serve
  * control_request frames, so it is a no-op anyway.
@@ -98,7 +99,7 @@ export async function sendWithReply({
   const deliverFn = deps?.deliver ?? deliver;
   const enqueueHoldFn = deps?.enqueueHold ?? enqueueHold;
   const startHoldDrainerFn = deps?.startHoldDrainer ?? startHoldDrainer;
-  const readTargetPauseFn = deps?.readTargetPause ?? readTargetPause;
+  const readTargetHoldFn = deps?.readTargetHold ?? readTargetHold;
   const labelFn = deps?.label ?? label;
 
   if (inReplyTo && !force) {
@@ -148,12 +149,13 @@ export async function sendWithReply({
 
   const notes: string[] = [];
   const targetBusy = session.status === "busy" || session.status === "waiting";
-  // A paused target reads idle, so the status alone would send this straight
-  // into the session the pause just stopped. The gate is the second reason to
-  // hold, and it also keeps this message behind the ones already queued.
-  const targetPaused = targetBusy ? false : (await readTargetPauseFn(session.pid)) !== undefined;
+  // A target mid-interrupt reads idle, so the status alone would send this
+  // straight into the session the stop is still landing on. The gate is the
+  // second reason to hold, and it also keeps this message behind the ones
+  // already queued.
+  const targetHeld = targetBusy ? false : (await readTargetHoldFn(session.pid)) !== undefined;
   let held: HoldItem | undefined;
-  if (targetBusy || targetPaused) {
+  if (targetBusy || targetHeld) {
     // A busy turn folds a queued message into itself (the CLI logs
     // absorbed_mid_turn) and may never answer it: hold it until the session is
     // idle so it becomes its own turn.
@@ -166,9 +168,9 @@ export async function sendWithReply({
         id: msgId,
         sender: senderIdentity,
       });
-      // No drainer for a paused target: it would read the gate and exit. Resume
-      // starts one, which is what releases everything held during the pause.
-      if (!targetPaused) startHoldDrainerFn(session.pid);
+      // No drainer for a held target: it would read the gate and exit. The
+      // interrupt that raised the gate discards the queue and releases it.
+      if (!targetHeld) startHoldDrainerFn(session.pid);
     } catch (err) {
       // Fail closed: nothing was delivered and nothing is queued.
       return { success: false, message: `could not queue the message for ${labelFn(session)}: ${(err as Error).message}` };
@@ -184,9 +186,9 @@ export async function sendWithReply({
     }
   }
 
-  if (held && targetPaused) {
+  if (held && targetHeld) {
     notes.push(
-      `the session is paused, so nothing is delivered to it: queued as queue id ${held.id} (position ${held.seq}) and held until the session is resumed (use-code-cli send-hold ${labelFn(session)} --resume).`,
+      `the session is being interrupted, so nothing is delivered to it right now: queued as queue id ${held.id} (position ${held.seq}). An interrupt discards what it was holding, so this may be dropped - check use-code-cli send-hold before sending it again, or it may arrive twice.`,
     );
   } else if (held) {
     notes.push(

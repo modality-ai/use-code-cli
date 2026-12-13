@@ -544,6 +544,24 @@ describe("stopTurn", () => {
     expect(outcome).toMatchObject({ via: "now", confirmed: false });
   });
 
+  it("never freezes a process whose stop was delivered but could not be confirmed", async () => {
+    const signals: string[] = [];
+    const outcome = await stopTurn(session(), {
+      refresh: running,
+      kill: (_pid, signal) => void signals.push(signal),
+      listJobs: async () => [],
+      deliverNow: async () => "msg-4",
+      // The status read failed, not the delivery: the turn's end cannot be told
+      // either way, which is an unconfirmed stop and not grounds to SIGSTOP a
+      // session that has already been told to stop.
+      confirmStop: async () => {
+        throw new Error("sessions dir unreadable");
+      },
+    });
+    expect(outcome).toMatchObject({ stopped: true, via: "now", confirmed: false });
+    expect(signals).toEqual([]);
+  });
+
   it("falls back to SIGSTOP when the stop message cannot be delivered", async () => {
     const signals: string[] = [];
     const outcome = await stopTurn(session(), {
@@ -556,7 +574,10 @@ describe("stopTurn", () => {
     });
     expect(outcome.stopped).toBe(true);
     expect(outcome.via).toBe("sigstop");
-    expect(signals).toEqual(["SIGSTOP"]);
+    // Freeze, retry the soft stop through it, and - since that retry thaws the
+    // process on its way in and still failed - freeze again. Reporting sigstop
+    // over a process that is running again would be a lie.
+    expect(signals).toEqual(["SIGSTOP", "SIGSTOP"]);
   });
 
   it("falls through to the now abort when the terminal's control socket times out", async () => {
@@ -600,9 +621,10 @@ describe("stopTurn", () => {
     });
     expect(outcome.stopped).toBe(true);
     expect(outcome.via).toBe("sigstop");
-    expect(signals).toEqual([{ pid: 4242, signal: "SIGSTOP" }]);
-    // The reason must say the session is frozen and needs Resume.
-    expect(outcome.stopped && outcome.via === "sigstop" && outcome.reason).toContain("needs Resume");
+    expect(signals).toEqual([{ pid: 4242, signal: "SIGSTOP" }, { pid: 4242, signal: "SIGSTOP" }]);
+    // The reason must say the session is frozen and how it comes back: nothing
+    // resumes it, the next message delivered to it thaws it.
+    expect(outcome.stopped && outcome.via === "sigstop" && outcome.reason).toContain("thaw it on delivery");
   });
 
   it("freezes when the terminal refuses input and the socket serves no interrupt", async () => {
@@ -615,7 +637,7 @@ describe("stopTurn", () => {
       sendJobInput: async () => false,
     });
     expect(outcome.via).toBe("sigstop");
-    expect(signals).toEqual(["SIGSTOP"]);
+    expect(signals).toEqual(["SIGSTOP", "SIGSTOP"]);
   });
 
   it("reports honestly only when even SIGSTOP fails", async () => {
@@ -631,7 +653,7 @@ describe("stopTurn", () => {
     expect(outcome.stopped === false && outcome.reason).toContain("SIGSTOP failed: kill ESRCH");
   });
 
-  // The double-press bug: a second Pause on an already-stopped session must not
+  // The double-press bug: a second Interrupt on an already-stopped session must not
   // send a second Escape (a lone Escape on an idle session can exit the TUI).
   it("sends nothing when no turn is running (second press / idle session)", async () => {
     const written: string[] = [];

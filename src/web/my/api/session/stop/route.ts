@@ -1,6 +1,5 @@
-import { readSessions, findSessionsFuzzy } from "../../../../../lib/sessions";
 import { readJsonBody } from "../../../../../lib/web/request";
-import { pickBestSession } from "../../../session/[name]/session-data";
+import { resolveSessionFuzzy } from "../resolve-session";
 import { aiTool } from "../../../../../scripts/index";
 
 function statusForFailure(message: string): number {
@@ -17,13 +16,7 @@ export async function POST(request: Request): Promise<Response> {
   const name = String(body?.name || "").trim();
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
 
-  let all = await readSessions(false);
-  let matches = findSessionsFuzzy(all, name);
-  if (matches.length === 0) {
-    all = await readSessions(true);
-    matches = findSessionsFuzzy(all, name);
-  }
-  const s = matches.length === 0 ? null : pickBestSession(matches);
+  const s = await resolveSessionFuzzy(name);
   if (!s) return Response.json({ success: false, error: "session not found" }, { status: 404 });
   if (!s.online) return Response.json({ success: false, error: "session is offline; cannot stop it" }, { status: 409 });
 

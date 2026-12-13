@@ -1,3 +1,4 @@
+import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../../../../../config/constants";
 import {
   getControlTarget,
   subscribeJobStream,
@@ -63,6 +64,7 @@ export async function streamJob(
   const enc = new TextEncoder();
   let closed = false;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let lifetime: ReturnType<typeof setTimeout> | null = null;
   let subscription: JobStreamSubscription | null = null;
   let closeStream: (() => void) | null = null;
 
@@ -70,6 +72,7 @@ export async function streamJob(
     if (closed) return;
     closed = true;
     if (heartbeat) clearInterval(heartbeat);
+    if (lifetime) clearTimeout(lifetime);
     request.signal.removeEventListener("abort", cleanup);
     try {
       subscription?.close();
@@ -104,6 +107,17 @@ export async function streamJob(
       // The job socket only pushes on output, so a silent job would look
       // dead to a tunnel/proxy; the comment keeps the connection warm.
       heartbeat = setInterval(() => send(": heartbeat\n\n"), HEARTBEAT_MS);
+
+      // Same bound as lib/sse.ts (see SSE_MAX_STREAM_MS): a tunnel can strand
+      // this stream after the reader left, with nothing but heartbeats to
+      // show for it. The rotate comment tells the client to reconnect at once
+      // and its cursor makes the hand-off invisible.
+      lifetime = setTimeout(() => {
+        if (closed) return;
+        send(`${SSE_ROTATE_COMMENT}\n\n`);
+        cleanup();
+      }, SSE_MAX_STREAM_MS);
+      lifetime.unref?.();
 
       // A throw from subscribe would otherwise skip cleanup and leave the
       // heartbeat interval running for a stream that will never carry data.

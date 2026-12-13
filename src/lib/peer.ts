@@ -9,7 +9,6 @@ import {
   readTranscriptModel,
   sessionsDir,
   sessionLabel,
-  type SessionInfo,
 } from "./sessions";
 
 export interface LiveSession {
@@ -359,7 +358,7 @@ async function terminalJobId(
  * First line of the stop message: names the stop so the transcript says why
  * the turn ended.
  */
-export const STOP_MARKER = "Stopped by pause --turn.";
+export const STOP_MARKER = "Interrupted by the user.";
 
 /**
  * What a stop delivers as a priority-"now" message when no terminal can take
@@ -386,9 +385,10 @@ export type StopTurnOutcome =
   /** The turn was stopped over the messaging socket (control_request). */
   | { stopped: true; via: "interrupt"; requestId: string }
   /**
-   * Last resort: the process was frozen (SIGSTOP). It cannot act until it is
-   * resumed, so the reason says so - but an agent that cannot be stopped any
-   * other way is worse than one that is frozen.
+   * Last resort: the process was frozen (SIGSTOP) and the soft stop still could
+   * not be delivered through it. It stays frozen, and the next message sent to
+   * it thaws it on delivery (deliver SIGCONTs a stopped session) - an agent
+   * that cannot be stopped any other way is worse than one that is frozen.
    */
   | { stopped: true; via: "sigstop"; reason: string }
   /**
@@ -422,6 +422,38 @@ const CONFIRM_TIMEOUT_MS = 3_000;
 const CONFIRM_POLL_MS = 250;
 
 /**
+ * Rung 3 of the stop ladder, used twice: on its own, and again through the
+ * freeze of rung 4. `deliverAs` is what deliverNow is handed - the retry marks
+ * the session stopped, because deliverNow SIGCONTs a stopped session before
+ * writing, which is how that retry thaws the freeze it reaches through.
+ *
+ * undefined means the delivery itself failed, and that is the only outcome
+ * that justifies falling to the next rung. Once the stop message is out, a
+ * confirmation that cannot be read is an unconfirmed stop - never a reason to
+ * escalate to freezing a process that has just been told to stop.
+ */
+async function deliverSoftStop(
+  current: LiveSession,
+  deps: StopTurnDeps,
+  deliverAs: LiveSession = current,
+): Promise<StopTurnOutcome | undefined> {
+  let msgId: string;
+  try {
+    msgId = await (deps.deliverNow ?? deliverNow)(deliverAs, STOP_INSTRUCTION);
+  } catch {
+    return undefined;
+  }
+  let confirmed: boolean | undefined;
+  try {
+    confirmed = await (deps.confirmStop ?? confirmTurnEnded)(current);
+  } catch {
+    // The status read failed, so the turn's end cannot be told either way.
+    confirmed = undefined;
+  }
+  return { stopped: true, via: "now", msgId, confirmed: confirmed === true };
+}
+
+/**
  * Stop a session's running turn. Paths, tried in order:
  *  1. The session's terminal (pty job sharing its pid): write Escape, the same
  *     abort as the user pressing it. This is the only in-band path that works
@@ -433,12 +465,16 @@ const CONFIRM_POLL_MS = 250;
  *     the partial text survive, only the un-generated remainder is lost, and
  *     a running tool finishes first. Whether it worked is checked, never
  *     assumed - the send alone proves nothing.
- *  4. SIGSTOP, as a last resort when even the message cannot be delivered:
- *     the process is frozen and needs Resume. An agent that cannot be stopped
- *     at all is worse than a frozen one.
+ *  4. SIGSTOP, as a last resort when even the message cannot be delivered,
+ *     followed by one more attempt at (3) through the freeze: SIGSTOP/SIGCONT
+ *     interrupts a blocking read, so a receiver that had stopped reading its
+ *     socket may take the stop after all. If it does the outcome is (3)'s and
+ *     nothing stays frozen; if it does not the process is left frozen and the
+ *     next message sent thaws it. An agent that cannot be stopped at all is
+ *     worse than a frozen one.
  *
  * Escape is only ever sent while a turn is running: a lone Escape on an idle
- * session is not an interrupt, and pressing Pause twice must not turn into a
+ * session is not an interrupt, and pressing Interrupt twice must not turn into a
  * second Escape (which the TUI can read as exit). The session is re-read first,
  * so a second call on an already-stopped session sends nothing.
  */
@@ -467,21 +503,35 @@ export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise
     const requestId = await (deps.interrupt ?? interrupt)(current, "user-stop");
     return { stopped: true, via: "interrupt", requestId };
   }
+  // Delivery failure is the only thing that falls through to the freeze.
+  const landed = await deliverSoftStop(current, deps);
+  if (landed) return landed;
+  // Last resort: freeze the process, then try the soft stop once more through
+  // the freeze.
+  //
+  // The freeze is a lever here, not the destination. The rung above failed
+  // because delivery itself threw, and a process wedged on a blocking read is
+  // one reason for that: SIGSTOP/SIGCONT interrupts those syscalls (EINTR), so
+  // a receiver that was not reading its socket can start again. deliverNow
+  // SIGCONTs a stopped session before writing, so the retry thaws it itself.
+  //
+  // When that lands the turn is genuinely stopped and nothing is left frozen,
+  // which is by far the better outcome. When it does not, the thaw deliverNow
+  // performed has to be undone: the freeze is re-applied, because this rung's
+  // whole promise is that an agent nothing else could stop is stopped. Reporting
+  // `sigstop` over a process that is actually running again would be a lie, and
+  // the caller decides what to tell the user from exactly this.
+  const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
   try {
-    const msgId = await (deps.deliverNow ?? deliverNow)(current, STOP_INSTRUCTION);
-    const confirm = deps.confirmStop ?? confirmTurnEnded;
-    const confirmed = await confirm(current);
-    return { stopped: true, via: "now", msgId, confirmed: confirmed === true };
-  } catch {
-    // Delivery itself failed: fall through to the freeze.
-  }
-  // Last resort: freeze the process. It must be resumed to act again.
-  try {
-    (deps.kill ?? ((pid, signal) => process.kill(pid, signal)))(s.pid, "SIGSTOP");
+    kill(s.pid, "SIGSTOP");
+    const throughTheFreeze = await deliverSoftStop(current, deps, { ...current, stopped: true });
+    if (throughTheFreeze) return throughTheFreeze;
+    // Still undeliverable. Re-freeze what deliverNow thawed and say so.
+    kill(s.pid, "SIGSTOP");
     return {
       stopped: true,
       via: "sigstop",
-      reason: `the process was frozen (SIGSTOP) and needs Resume before it can act again${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames and the stop message could not be delivered`,
+      reason: `the process was frozen (SIGSTOP) and the stop message could not be delivered through the freeze either${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames. The next message sent to it will thaw it on delivery`,
     };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
@@ -578,70 +628,6 @@ export async function currentModel(
 ): Promise<{ model?: string; source: "transcript" }> {
   const model = await readTranscriptModel({ cwd: s.cwd, sessionId: s.sessionId });
   return { model, source: "transcript" };
-}
-
-/**
- * Pause a resolved session by freezing its process (SIGSTOP). The session
- * stays alive and can be resumed with SIGCONT.
- */
-export async function pauseSession(
-  s: SessionInfo,
-  deps: {
-    /** Signal delivery; injectable so tests can stub. */
-    kill?: (pid: number, signal: NodeJS.Signals) => void;
-  } = {},
-): Promise<{ success: boolean; message: string; data?: Record<string, unknown> }> {
-  console.log("[pause] pauseSession: session=%s pid=%d online=%s", sessionLabel(s), s.pid, s.online);
-  if (!s.online) {
-    console.log("[pause] offline guard: session offline, nothing to pause");
-    return {
-      success: false,
-      message: `Session ${sessionLabel(s)} is offline; nothing to pause. (Only active sessions can be paused.)`,
-    };
-  }
-  const kill = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
-  try {
-    console.log("[pause] sending SIGSTOP to pid %d", s.pid);
-    kill(s.pid, "SIGSTOP");
-    console.log("[pause] SIGSTOP delivered to pid %d", s.pid);
-    return {
-      success: true,
-      message: `Paused session ${sessionLabel(s)} (pid ${s.pid}) — process frozen; resume with SIGCONT.`,
-      data: { sessionId: s.sessionId, pid: s.pid, name: sessionLabel(s), pause: "sigstop" },
-    };
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    console.log("[pause] SIGSTOP failed for pid %d: %s", s.pid, reason);
-    return {
-      success: false,
-      message: `Could not pause session ${sessionLabel(s)} (pid ${s.pid}): ${reason}.`,
-    };
-  }
-}
-export async function unpauseSession(
-  s: SessionInfo,
-  deps: {
-    kill?: (pid: number, signal: NodeJS.Signals) => void;
-  } = {},
-): Promise<{ success: boolean; message: string; data?: Record<string, unknown> }> {
-  if (!s.online) {
-    return {
-      success: false,
-      message: `Session ${sessionLabel(s)} is offline; nothing to unpause. (Only active sessions can be unpaused.)`,
-    };
-  }
-  const kill = deps.kill ?? ((pid, signal) => process.kill(pid, signal));
-  try {
-    kill(s.pid, "SIGCONT");
-    return {
-      success: true,
-      message: `Unpaused session ${sessionLabel(s)} (pid ${s.pid}).`,
-      data: { sessionId: s.sessionId, pid: s.pid, name: sessionLabel(s), unpause: "sigcont" },
-    };
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    return { success: false, message: `Could not unpause session ${sessionLabel(s)} (pid ${s.pid}): ${reason}.` };
-  }
 }
 
 /** Envelope tag Claude Code uses for cross-session messages. */

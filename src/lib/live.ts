@@ -1,5 +1,3 @@
-import { statSync, watch, type FSWatcher } from "node:fs";
-import { projectsDir, sessionsDir } from "./sessions";
 import { cleanPrompt } from "./prompt";
 import { aiTool } from "../scripts/index";
 
@@ -58,47 +56,4 @@ export async function fetchSessions(): Promise<LiveSession[]> {
     if (sessionsCache?.promise === promise) sessionsCache = null;
     throw error;
   }
-}
-
-export type SessionsListener = (sessions: LiveSession[]) => void;
-
-const listeners = new Set<SessionsListener>();
-const watchers: FSWatcher[] = [];
-let debounce: ReturnType<typeof setTimeout> | null = null;
-
-function notify() {
-  if (debounce) clearTimeout(debounce);
-  // Small debounce: bursts of transcript writes should trigger one refresh.
-  debounce = setTimeout(async () => {
-    if (listeners.size === 0) return;
-    const sessions = await fetchSessions();
-    for (const l of listeners) {
-      try { l(sessions); } catch { /* client gone */ }
-    }
-  }, 400);
-}
-
-function ensureWatchers() {
-  if (watchers.length) return;
-  for (const dir of [projectsDir(), sessionsDir()]) {
-    try {
-      if (statSync(dir).isDirectory()) {
-        const w = watch(dir, { recursive: true } as any, notify);
-        watchers.push(w);
-      }
-    } catch {
-      // Watcher unavailable on this platform: SSE clients still get the
-      // initial snapshot and can use the manual Refresh button.
-    }
-  }
-}
-
-export function subscribeSessions(listener: SessionsListener): () => void {
-  ensureWatchers();
-  listeners.add(listener);
-  // immediate initial snapshot for this subscriber
-  fetchSessions().then(list => {
-    if (listeners.has(listener)) listener(list);
-  }).catch(() => {});
-  return () => { listeners.delete(listener); };
 }

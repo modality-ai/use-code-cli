@@ -2,7 +2,7 @@ import { statSync, writeFileSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { deliver, liveSessions, type LiveSession } from "./peer";
-import { claimNext, listPending, readTargetPause, type HoldItem } from "./send-hold";
+import { claimNext, listPending, readTargetHold, type HoldItem } from "./send-hold";
 import { useCodeCliDir } from "./state-paths";
 
 /**
@@ -32,8 +32,8 @@ export interface DrainDeps {
   idleTimeoutMs?: number;
   /** Max time to wait for one delivered turn to finish. */
   turnTimeoutMs?: number;
-  /** The pause gate; injectable so tests can hold a queue without touching disk. */
-  isPaused?: (targetPid: number) => Promise<boolean>;
+  /** The hold gate; injectable so tests can hold a queue without touching disk. */
+  isHeld?: (targetPid: number) => Promise<boolean>;
   log?: (line: string) => void;
 }
 
@@ -111,7 +111,7 @@ export interface DrainResult {
   targetPid: number;
   delivered: HoldItem[];
   remaining: number;
-  outcome: "drained" | "already-draining" | "target-gone" | "idle-timeout" | "turn-timeout" | "empty" | "paused";
+  outcome: "drained" | "already-draining" | "target-gone" | "idle-timeout" | "turn-timeout" | "empty" | "held";
 }
 
 /**
@@ -127,18 +127,19 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
   const stableIdlePolls = Math.max(1, deps.stableIdlePolls ?? DEFAULTS.stableIdlePolls);
   const idleTimeoutMs = deps.idleTimeoutMs ?? DEFAULTS.idleTimeoutMs;
   const turnTimeoutMs = deps.turnTimeoutMs ?? DEFAULTS.turnTimeoutMs;
-  const isPaused = deps.isPaused ?? (async (pid: number) => !!(await readTargetPause(pid)));
+  const isHeld = deps.isHeld ?? (async (pid: number) => !!(await readTargetHold(pid)));
   const log = deps.log ?? (() => {});
 
   const delivered: HoldItem[] = [];
   if ((await listPending(targetPid)).length === 0) {
     return { targetPid, delivered, remaining: 0, outcome: "empty" };
   }
-  // Paused: do not even claim the drainer slot. Resume starts a fresh drainer,
-  // so exiting here is cheaper than parking a poller for the idle timeout.
-  if (await isPaused(targetPid)) {
-    log(`[hold] target ${targetPid} is paused, not delivering`);
-    return { targetPid, delivered, remaining: (await listPending(targetPid)).length, outcome: "paused" };
+  // Held: do not even claim the drainer slot. The interrupt that raised the
+  // gate discards this queue and releases it within seconds, so exiting here is
+  // cheaper than parking a poller for the idle timeout.
+  if (await isHeld(targetPid)) {
+    log(`[hold] target ${targetPid} is held, not delivering`);
+    return { targetPid, delivered, remaining: (await listPending(targetPid)).length, outcome: "held" };
   }
   if (!(await acquireDrainer(targetPid))) {
     return { targetPid, delivered, remaining: (await listPending(targetPid)).length, outcome: "already-draining" };
@@ -157,14 +158,14 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
 
     // Resolves the session once it is stably idle (a single idle reading is a
     // gap between turns, see stableIdlePolls), undefined when it went away,
-    // null on timeout, or "paused" when the gate went up while waiting.
-    const waitStableIdle = async (timeoutMs: number): Promise<LiveSession | undefined | null | "paused"> => {
+    // null on timeout, or "held" when the gate went up while waiting.
+    const waitStableIdle = async (timeoutMs: number): Promise<LiveSession | undefined | null | "held"> => {
       const deadline = now() + timeoutMs;
       let streak = 0;
       for (;;) {
         // Checked before the status read: a session that was just stopped reads
-        // as idle, and that idle reading is exactly what the pause must not use.
-        if (await isPaused(targetPid)) return "paused";
+        // as idle, and that idle reading is exactly what the gate must not use.
+        if (await isHeld(targetPid)) return "held";
         const s = await find();
         streak = s && !isTurnRunning(s) ? streak + 1 : 0;
         if (streak >= stableIdlePolls) return s;
@@ -175,7 +176,7 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
 
     for (;;) {
       const idle = await waitStableIdle(idleTimeoutMs);
-      if (idle === "paused") { outcome = "paused"; break; }
+      if (idle === "held") { outcome = "held"; break; }
       if (idle === null) { outcome = "idle-timeout"; break; }
       if (idle === undefined) { outcome = "target-gone"; break; }
       log(`[hold] target ${targetPid} is idle, delivering`);
@@ -211,7 +212,7 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
       // the idle reading to hold) so the next message is a NEW turn instead of
       // folding into this one.
       const finished = await waitStableIdle(turnTimeoutMs);
-      if (finished === "paused") { outcome = "paused"; break; }
+      if (finished === "held") { outcome = "held"; break; }
       if (finished === null) { outcome = "turn-timeout"; break; }
     }
   } finally {

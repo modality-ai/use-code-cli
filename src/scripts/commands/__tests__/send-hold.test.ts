@@ -20,15 +20,20 @@ function item(overrides: Partial<HoldItem> = {}): HoldItem {
   };
 }
 
-function makeDeps(targets: Target[], failed: HoldItem[] = [], paused: number[] = []) {
+function makeDeps(targets: Target[], failed: HoldItem[] = [], held: number[] = [], sessions: any[] = []) {
   const drained: number[] = [];
   return {
     drained,
     deps: {
       listPendingByTarget: async () => targets,
+      // --drain resolves its target to a pid first (a held target with an
+      // empty queue carries no item label to match on). Injected so no test
+      // reads the real state dir; empty means nothing resolves and the raw
+      // string still matches the pid and the items' own labels.
+      readSessions: async () => sessions,
       // Injected so the listing never reads the real state dir.
-      readTargetPause: async (pid: number) =>
-        paused.includes(pid) ? { targetPid: pid, at: Date.now() - 5000, frozen: false } : undefined,
+      readTargetHold: async (pid: number) =>
+        held.includes(pid) ? { targetPid: pid, at: Date.now() - 5000 } : undefined,
       drainHoldQueue: async (pid: number) => {
         drained.push(pid);
         return { outcome: "delivered" as const, delivered: ["m1"], remaining: 0 };
@@ -58,7 +63,7 @@ describe("send-hold command", () => {
     expect(lines[1]).toContain("po  msg-1  1  ");
     expect(lines[1]).toContain("queued");
     expect(lines[1]).toContain("line one line two");
-    expect(result.data).toEqual({ targets: [{ targetPid: 100, pending: 1 }], paused: [] });
+    expect(result.data).toEqual({ targets: [{ targetPid: 100, pending: 1 }], held: [] });
   });
 
   it("falls back to the session id and target pid for the label", async () => {
@@ -103,6 +108,22 @@ describe("send-hold command", () => {
     expect(drained).toEqual([200]);
   });
 
+  it("drains a held target with an empty queue, matched by session name", async () => {
+    // The gate is reported with no items at all, so there is no item label to
+    // match: without resolving the name to a pid, the one target whose hold
+    // the user has to be told about is the one --drain could never find.
+    const { deps, drained } = makeDeps(
+      [{ targetPid: 4242, items: [] }],
+      [],
+      [4242],
+      [{ pid: 4242, sessionId: "s-1", name: "alpha", cwd: "/tmp/a", online: true, status: "idle", updatedAt: 1 }],
+    );
+    const result = await run({ drain: true, target: "alpha" }, deps);
+    expect(drained).toEqual([4242]);
+    expect(result.message).toContain("4242: held");
+    expect(result.message).toContain("--stop");
+  });
+
   it("says nothing is queued to drain when the target does not match", async () => {
     const { deps, drained } = makeDeps([{ targetPid: 100, items: [item()] }]);
     const result = await run({ drain: true, target: "nope" }, deps);
@@ -121,83 +142,71 @@ describe("send-hold command", () => {
   });
 });
 
-describe("send-hold --pause / --resume", () => {
+describe("send-hold --stop", () => {
   const live = [
     { pid: 4242, sessionId: "s-1", name: "alpha", cwd: "/tmp/a", online: true, status: "busy", updatedAt: 1 },
     { pid: 4343, sessionId: "s-2", name: "beta", cwd: "/tmp/b", online: true, status: "idle", updatedAt: 1 },
   ] as any[];
 
-  function pauseDeps() {
-    const paused: any[] = [];
-    const resumed: any[] = [];
+  function stopDeps() {
+    const interrupted: any[] = [];
     return {
-      paused,
-      resumed,
+      interrupted,
       deps: {
         readSessions: async () => live,
-        pauseTarget: async (s: any) => {
-          paused.push(s);
-          return { success: true, message: "paused", data: { pid: s.pid, queueHeld: true } };
-        },
-        resumeTarget: async (s: any) => {
-          resumed.push(s);
-          return { success: true, message: "resumed", data: { pid: s.pid, queueReleased: true } };
+        interruptTarget: async (s: any) => {
+          interrupted.push(s);
+          return { success: true, message: "stopped", data: { pid: s.pid, discarded: 0 } };
         },
       },
     };
   }
 
-  it("pauses the resolved target", async () => {
-    const { deps, paused } = pauseDeps();
-    const result = await run({ pause: true, target: "alpha" }, deps);
+  it("interrupts the resolved target", async () => {
+    const { deps, interrupted } = stopDeps();
+    const result = await run({ stop: true, target: "alpha" }, deps);
     expect(result.success).toBe(true);
-    expect(paused.map((s) => s.pid)).toEqual([4242]);
+    expect(interrupted.map((s) => s.pid)).toEqual([4242]);
   });
 
-  it("resumes the resolved target", async () => {
-    const { deps, resumed } = pauseDeps();
-    const result = await run({ resume: true, target: "4343" }, deps);
+  it("resolves a target by pid as well as by name", async () => {
+    const { deps, interrupted } = stopDeps();
+    const result = await run({ stop: true, target: "4343" }, deps);
     expect(result.success).toBe(true);
-    expect(resumed.map((s) => s.pid)).toEqual([4343]);
+    expect(interrupted.map((s) => s.pid)).toEqual([4343]);
   });
 
   it("needs a target", async () => {
-    const { deps, paused } = pauseDeps();
-    const result = await run({ pause: true }, deps);
+    const { deps, interrupted } = stopDeps();
+    const result = await run({ stop: true }, deps);
     expect(result.success).toBe(false);
-    expect(result.message).toContain("needs a target");
-    expect(paused).toEqual([]);
+    expect(result.message).toContain("--stop needs a target");
+    expect(interrupted).toEqual([]);
   });
 
-  it("refuses an unknown target instead of pausing something else", async () => {
-    const { deps, paused } = pauseDeps();
-    const result = await run({ pause: true, target: "nope" }, deps);
+  it("refuses an unknown target instead of interrupting something else", async () => {
+    const { deps, interrupted } = stopDeps();
+    const result = await run({ stop: true, target: "nope" }, deps);
     expect(result.success).toBe(false);
     expect(result.message).toContain('No session matches "nope"');
-    expect(paused).toEqual([]);
+    expect(interrupted).toEqual([]);
   });
 
-  it("refuses --pause and --resume together", async () => {
-    const { deps, paused, resumed } = pauseDeps();
-    const result = await run({ pause: true, resume: true, target: "alpha" }, deps);
-    expect(result.success).toBe(false);
-    expect(paused).toEqual([]);
-    expect(resumed).toEqual([]);
-  });
-
-  it("shows a paused target in the listing, with no queued message to hang it on", async () => {
+  it("shows a held target in the listing, with no queued message to hang it on", async () => {
     const { deps } = makeDeps([{ targetPid: 100, items: [] }], [], [100]);
     const result = await run({ drain: false }, deps);
-    expect(result.message).toContain("⏸ paused");
-    expect(result.message).toContain("nothing delivers until --resume");
-    expect(result.data).toMatchObject({ paused: [100] });
+    expect(result.message).toContain("\u23f8 held");
+    expect(result.message).toContain("nothing delivers until it is released (stuck? use-code-cli send-hold <target> --stop)");
+    expect(result.data).toMatchObject({ held: [100] });
   });
 
-  it("says how to release a queue a drain found paused", async () => {
+  it("names the interrupt as what clears a hold a drain ran into", async () => {
     const { deps } = makeDeps([{ targetPid: 100, items: [item()] }]);
-    (deps as any).drainHoldQueue = async () => ({ outcome: "paused" as const, delivered: [], remaining: 1 });
+    (deps as any).drainHoldQueue = async () => ({ outcome: "held" as const, delivered: [], remaining: 1 });
     const result = await run({ drain: true }, deps);
-    expect(result.message).toContain("100: paused");
-    expect(result.message).toContain("--resume");
+    expect(result.message).toContain("100: held");
+    // There is no --resume any more; the hint must point at what still exists.
+    expect(result.message).toContain("--stop");
+    expect(result.message).not.toContain("--resume");
   });
 });

@@ -26,10 +26,38 @@ export const SESSION_EVENTS_POLL_INTERVAL_MS = 1500;
  * How long the chat stream reuses one same-project peers list. The stream
  * polls every 1.5s but peers only feed the switcher chips, so recomputing the
  * session list on every poll would cost a full scan per poll (the 1s
- * fetchSessions cache always misses at 1.5s). 12s keeps chips fresh while
- * amortising the scan to a fraction of that baseline.
+ * fetchSessions cache always misses at 1.5s).
+ *
+ * This is only the backstop for changes no watcher reports: the stream also
+ * watches the session files and re-reads the list at once when one of them
+ * changes, which is what every status transition writes. So the TTL can stay
+ * short enough that a missed event is not visible, without the scan-per-poll
+ * cost (the fetchSessions cache still shares one listing across streams).
  */
-export const SESSION_PEERS_TTL_MS = 12_000;
+export const SESSION_PEERS_TTL_MS = 3_000;
+
+/**
+ * How long one SSE stream is served before the server ends it and the client
+ * reconnects.
+ *
+ * A stream normally ends when the browser goes away: the request's abort
+ * signal fires and the watchers, timers and parsed transcript it holds are
+ * released. Behind a Cloudflare quick tunnel that abort never reaches the
+ * origin — cloudflared keeps the connection, writes keep succeeding, and the
+ * stream polls forever for a reader that left. Every reload through the
+ * tunnel would strand one more. Ending the stream on a timer bounds how many
+ * can pile up (and how long each lives) without needing to know who left.
+ */
+export const SSE_MAX_STREAM_MS = 10 * 60_000;
+
+/**
+ * Sent as the last frame of a stream the server ends on purpose (see
+ * SSE_MAX_STREAM_MS). An SSE comment: consumers that do not know it skip it
+ * as they skip any comment, and the reader that does treats the end as
+ * planned — reconnect at once, no "reconnecting" state for a hand-off the
+ * user never needed to see.
+ */
+export const SSE_ROTATE_COMMENT = ": rotate";
 
 /**
  * Safety-net poll for the sessions-list SSE stream. fs watchers push changes
