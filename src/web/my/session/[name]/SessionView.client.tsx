@@ -883,6 +883,10 @@ export default function SessionView(props: BootProps) {
       ? "⚠️ unavailable"
       : `${statusEmoji(status)} ${status}${waitingReason} · ${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
   const chatOpen = meta.success && meta.online;
+  // A stop worth retrying: the turn was stopped but the outcome is in doubt
+  // (the "now" abort timed out, or the last press errored). A confirmed stop has
+  // nothing left to retry - the next action is a message, not another press.
+  const stopRetryable = turnStopped && (stopUnconfirmed || !!interruptError);
 
   // A session that is running again has superseded the stop: a frozen process
   // that reached busy was thawed by a delivery, and the stop markers describe a
@@ -1003,11 +1007,12 @@ export default function SessionView(props: BootProps) {
   };
 
   const interrupt = async () => {
-    // Never send a second Escape: with the turn already stopped (or the
-    // session idle) a lone Escape is not an interrupt, and the TUI can read it
-    // as exit. The button is disabled in that state, and this guard
-    // keeps a stale render from getting through anyway.
-    if (interrupting || turnStopped || meta.status === "idle") return;
+    // Pressing again is allowed on purpose: a stop that did not take (still
+    // busy, unconfirmed, or an error) can be retried. A lone Escape on an idle
+    // session could exit the TUI, but that is guarded server-side: stopTurn
+    // re-reads the live status and sends nothing when the session is already
+    // idle ("nothing to stop"). Only one request is in flight at a time.
+    if (interrupting) return;
     setInterrupting(true);
     setInterruptError(null);
     setChatStatus("interrupting...");
@@ -1266,20 +1271,19 @@ export default function SessionView(props: BootProps) {
               type="button"
               className="border-border bg-surface text-text-primary hover:bg-border/30 focus-visible:ring-accent-collaboration focus-visible:ring-offset-surface min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
               onClick={interrupt}
-              // A second Escape must never be sent (a lone Escape on an idle
-              // session can exit the TUI). The guard that actually holds is
-              // server-side: stopTurn re-reads the live status first and sends
-              // nothing when the session is already idle. This disabled state is
-              // the UX half of it - it stops the click rather than the Escape,
-              // and `turnStopped` is cleared again by the status effect above,
-              // so it is not by itself what makes a double stop safe.
-              disabled={sending || interrupting || turnStopped}
+              // Stays enabled after a stop so a stop that did not take can be
+              // retried. What keeps a repeat press from sending a lone Escape to
+              // an idle session (which can exit the TUI) is server-side: stopTurn
+              // re-reads the live status first and sends nothing when idle.
+              disabled={sending || interrupting}
               aria-label={
-                turnStopped
-                  ? "The turn was stopped - send a message to start a new turn"
-                  : meta.status === "waiting"
-                    ? "Interrupt anyway - the session is waiting for you and interrupting is not the way to answer it"
-                    : "Interrupt: stop the running turn (the session keeps running)"
+                stopRetryable
+                  ? "Interrupt again - press if the turn did not stop; otherwise send a message to start a new turn"
+                  : turnStopped
+                    ? "The turn was stopped - send a message to start a new turn"
+                    : meta.status === "waiting"
+                      ? "Interrupt anyway - the session is waiting for you and interrupting is not the way to answer it"
+                      : "Interrupt: stop the running turn (the session keeps running)"
               }
               title={meta.status === "waiting" ? "Interrupt anyway" : undefined}
             >

@@ -814,12 +814,19 @@ describe("SessionView tool fold refetch", () => {
     expect(marker?.textContent).toContain("turn stopped");
     expect(marker?.textContent).toContain("send a message to start a new turn");
     expect(container.textContent).not.toContain("process frozen");
+    // A confirmed stop has nothing to retry: the label points at the next
+    // message, not at another press.
+    expect(container.querySelector("#chat-interrupt")?.getAttribute("aria-label")).toContain(
+      "The turn was stopped",
+    );
   });
 
-  // The old bug: a second press sent a second Escape, and a lone Escape on an
-  // idle session can exit the TUI.
-  it("a second Interrupt press sends no second Escape", async () => {
-    const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
+  // A stop that did not take must be retryable. A lone Escape on an idle
+  // session can exit the TUI, but that guard lives server-side (stopTurn
+  // re-reads the live status and sends nothing when idle), so the client may
+  // send the request again.
+  it("Interrupt can be pressed again to retry a stop that did not take", async () => {
+    const calls = mockInterrupt({ success: true, turnStopped: true, idle: false, via: "now", confirmed: false });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
     const { container } = render(<SessionView name="alpha" initial={busy as any} />);
@@ -827,13 +834,10 @@ describe("SessionView tool fold refetch", () => {
     const interruptBtn = () => container.querySelector("#chat-interrupt") as HTMLButtonElement;
     await act(() => { interruptBtn().click(); }, 50);
     expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(1);
-    // After the turn is stopped the button is disabled: a second press cannot
-    // reach the handler...
-    expect(interruptBtn().disabled).toBe(true);
-    expect(interruptBtn().getAttribute("aria-label")).toContain("send a message to start a new turn");
+    expect(interruptBtn().disabled).toBe(false);
+    expect(interruptBtn().getAttribute("aria-label")).toContain("Interrupt again");
     await act(() => { interruptBtn().click(); }, 50);
-    // ...and no second interrupt request (hence no second ESC) went out.
-    expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(2);
   });
 
   it("submitting after Interrupt sends the message and continues the turn", async () => {
