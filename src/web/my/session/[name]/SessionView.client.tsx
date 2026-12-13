@@ -325,6 +325,13 @@ export default function SessionView(props: BootProps) {
   // The running turn was stopped in band (Pause), the process is not frozen:
   // input stays usable and the next message starts a new turn.
   const [turnStopped, setTurnStopped] = useState(false);
+  // The "now" abort was sent but the session was not seen to go idle. Tracked
+  // separately because an unconfirmed stop must not be shown as a stopped turn.
+  const [stopUnconfirmed, setStopUnconfirmed] = useState(false);
+  // The send-hold queue is held: every Pause sets this, not just the SIGSTOP
+  // one, so Resume has to be offered for a session that was never frozen -
+  // otherwise the gate stays up with no control in the UI that can clear it.
+  const [queueHeld, setQueueHeld] = useState(false);
   // Why Pause could not stop the turn (no terminal, socket serves no
   // interrupt): shown in the running row instead of pretending it worked.
   const [pauseError, setPauseError] = useState<string | null>(null);
@@ -762,6 +769,10 @@ export default function SessionView(props: BootProps) {
     if (meta.status === "busy" || meta.status === "waiting") {
       setPaused(false);
       setTurnStopped(false);
+      setStopUnconfirmed(false);
+      // queueHeld is deliberately not cleared here: a session can start a new
+      // turn on its own while its queue is still gated, and only Resume (or a
+      // pause cleared elsewhere) releases it.
     }
   }, [meta.status]);
 
@@ -793,8 +804,11 @@ export default function SessionView(props: BootProps) {
       window.scrollTo({ top: document.documentElement.scrollHeight });
     } catch {}
     setSending(true);
-    // Submitting is what continues a stopped turn: the marker has done its job.
+    // The stop markers have done their job once a new message is on its way.
+    // `queueHeld` stays: a paused queue holds this message too (the send path
+    // reads the same gate), and Resume is still what releases it.
     setTurnStopped(false);
+    setStopUnconfirmed(false);
     try {
       // Submitting while paused does not flip the state behind the user's
       // back: the message goes out (the CLI wakes a frozen session on
@@ -890,7 +904,10 @@ export default function SessionView(props: BootProps) {
         // Last resort: SIGSTOP froze the process, so it needs Resume.
         if (d?.frozen || d?.via === "sigstop") setPaused(true);
         setTurnStopped(d?.idle !== true);
-        setChatStatus(d?.idle ? "nothing to stop" : "turn stopped");
+        // Only the "now" path reports confirmation; null means "not in doubt".
+        setStopUnconfirmed(d?.confirmed === false);
+        setQueueHeld(d?.queueHeld === true);
+        setChatStatus(d?.idle ? "nothing to stop" : d?.confirmed === false ? "stop sent, unconfirmed" : "turn stopped");
         try {
           const metaRes = await fetch(
             "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
@@ -940,6 +957,16 @@ export default function SessionView(props: BootProps) {
       if (r.ok && d?.success) {
         setPaused(false);
         setCanReopen(false);
+        // The gate is down and the stop markers describe a pause that no longer
+        // exists; leaving them up would keep pointing at a Resume button that
+        // has just done its job.
+        setQueueHeld(false);
+        setTurnStopped(false);
+        setStopUnconfirmed(false);
+        // chatStatus only renders when it parses as an error, so there is no
+        // post-hoc line to put `wasFrozen` in. The warning belongs before the
+        // click anyway: #turn-frozen says the turn continues while Resume is
+        // still the thing the user is deciding about.
         setChatStatus("resumed");
       } else {
         setCanReopen(true);
@@ -1158,40 +1185,76 @@ export default function SessionView(props: BootProps) {
               Re-create unavailable: {reopenDisabledReason}
             </p>
           )}
-          {(meta.status === "busy" || paused || pausing || resuming) && (
+          {/* Waiting is included on purpose: a session parked on a permission
+              prompt has a live turn, and the row that explains the wait used to
+              carry no control at all while the button's own "Pause anyway"
+              branches below were written for exactly this state. */}
+          {(meta.status === "busy" || meta.status === "waiting" || paused || queueHeld || pausing || resuming) && (
             <button
               id="chat-pause"
               type="button"
               className="shrink-0 min-h-10 rounded-lg border border-border bg-surface px-3 text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-              onClick={paused ? resume : pause}
-              // After a stopped turn the button must not send a second
-              // Escape (a lone Escape on an idle session can exit the TUI):
-              // it stays disabled until a new turn starts.
-              disabled={sending || pausing || resuming || (!paused && turnStopped)}
+              onClick={paused || queueHeld ? resume : pause}
+              // A second Escape must never be sent (a lone Escape on an idle
+              // session can exit the TUI). The guard that actually holds is
+              // server-side: stopTurn re-reads the live status first and sends
+              // nothing when the session is already idle. This disabled state is
+              // the UX half of it - it stops the click rather than the Escape,
+              // and `turnStopped` is cleared again by the status effect above,
+              // so it is not by itself what makes a double stop safe.
+              disabled={sending || pausing || resuming || (!paused && !queueHeld && turnStopped)}
               aria-label={
                 paused
                   ? "Resume the session"
-                  : turnStopped
-                    ? "The turn was stopped - send a message to continue"
-                    : meta.status === "waiting"
-                      ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
-                      : "Pause: stop the running turn (the session keeps running)"
+                  : queueHeld
+                    ? "Resume: release the held messages (the session is not frozen)"
+                    : turnStopped
+                      ? "The turn was stopped - send a message to continue"
+                      : meta.status === "waiting"
+                        ? "Pause anyway - the session is waiting for you and pausing is not the way to answer it"
+                        : "Pause: stop the running turn (the session keeps running)"
               }
-              title={meta.status === "waiting" && !paused ? "Pause anyway" : undefined}
-            >{paused ? "▶️ Resume" : turnStopped ? "⏸️ Pause" : meta.status === "waiting" ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
+              title={meta.status === "waiting" && !paused && !queueHeld ? "Pause anyway" : undefined}
+            >{paused || queueHeld ? "▶️ Resume" : turnStopped ? "⏸️ Pause" : meta.status === "waiting" ? "⏸️ Pause anyway" : "⏸️ Pause"}</button>
           )}
           {/* A stopped turn is not a frozen session: say so, and say what the
               next action is, since the turn may still finish on its own. */}
           {turnStopped && !paused && (
-            <span id="turn-stopped" className="text-text-muted shrink-0 text-xs">
-              ⏹ turn stopped · the session is still running · send a message to continue
+            stopUnconfirmed ? (
+              // The abort was sent over a message, not a signal, and the session
+              // did not go idle in time. Saying "stopped" here would be a claim
+              // the server never made - say what was actually done instead.
+              <span id="turn-stopped" className="text-orange shrink-0 text-xs">
+                ⏹ stop sent · not confirmed — the session may still be working · check the transcript
+              </span>
+            ) : queueHeld ? (
+              // Resume is named only where the button is actually offered, which
+              // is what `queueHeld` decides.
+              <span id="turn-stopped" className="text-text-muted shrink-0 text-xs">
+                ⏹ turn stopped · messages you send are held · press Resume to deliver them
+              </span>
+            ) : (
+              <span id="turn-stopped" className="text-text-muted shrink-0 text-xs">
+                ⏹ turn stopped · the session is still running · send a message to continue
+              </span>
+            )
+          )}
+          {/* The gate outlives the stopped-turn marker: a session that starts a
+              new turn on its own still has a held queue, and Resume is the only
+              thing that releases it. */}
+          {queueHeld && !paused && !turnStopped && (
+            <span id="queue-held" className="text-text-muted shrink-0 text-xs">
+              ⏸ queue held · nothing is delivered until Resume
             </span>
           )}
-          {/* A frozen session is not a running one: it can do nothing until
-              it is resumed, so say exactly that next to the Resume button. */}
+          {/* A frozen session is not a running one: it can do nothing until it
+              is resumed. Resume is not an undo, though - SIGSTOP froze the
+              process mid-turn, so SIGCONT puts that same turn back on the CPU.
+              Promising only "it can act again" hid the part the user has to
+              decide about, so the turn is named here. */}
           {paused && (
             <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
-              ❄ process frozen · press Resume before it can act again
+              ❄ process frozen · Resume wakes it and the interrupted turn continues
             </span>
           )}
           {/* The real outcome when the turn could not be stopped. */}

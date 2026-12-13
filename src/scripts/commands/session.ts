@@ -2,7 +2,7 @@ import { z } from "zod";
 import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
-import { ambiguousSessionMessage } from "../../lib/session-candidates";
+import { ambiguousSessionMessage, resolveOneSession } from "../../lib/session-candidates";
 import {
   appendSessionTitle,
   findSessions,
@@ -12,7 +12,6 @@ import {
   readMonitors,
   type SessionMonitor,
   readSessions,
-  resolveOfflineSession,
   deleteSession,
   duplicateSession,
   readTranscriptMeta,
@@ -23,7 +22,8 @@ import {
   type SessionCron,
   type SessionInfo,
 } from "../../lib/sessions";
-import { deliver, liveSessions, pauseSession, stopTurn, unpauseSession, type LiveSession } from "../../lib/peer";
+import { deliver, liveSessions, pauseSession, stopTurn } from "../../lib/peer";
+import { pauseTarget, resumeTarget } from "../../lib/session-pause";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -290,79 +290,6 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, on
   };
 }
 
-/** `session --pause --turn`: stop the running turn without freezing the process. */
-async function stopTurnResult(s: SessionInfo, deps?: SessionDeps) {
-  if (!s.online) {
-    return {
-      success: false,
-      message: `Session ${label(s)} is offline; nothing to pause. (Only active sessions can be paused.)`,
-    };
-  }
-  // stopped is not on SessionInfo's live projection; a frozen process cannot
-  // act on Escape, so it must be woken first (same as deliver does).
-  const live = s as unknown as LiveSession & { stopped?: boolean };
-  if (live.stopped) {
-    try {
-      process.kill(s.pid, "SIGCONT");
-    } catch {
-      // best-effort: the stopTurn outcome below reports what really happened
-    }
-  }
-  const outcome = await (deps?.stopTurn ?? stopTurn)(live);
-  if (!outcome.stopped) {
-    if (outcome.idle) {
-      return {
-        success: true,
-        message: `Nothing to stop: no turn is running on session ${label(s)} (pid ${s.pid}).`,
-        data: { pid: s.pid, name: label(s), stopped: false, idle: true },
-      };
-    }
-    return {
-      success: false,
-      message: `Could not stop the turn of session ${label(s)} (pid ${s.pid}): ${outcome.reason}.`,
-      data: { pid: s.pid, name: label(s), stopped: false },
-    };
-  }
-  const message =
-    outcome.via === "terminal"
-      ? `Stopped the running turn of session ${label(s)} (pid ${s.pid}) with Escape; the process keeps running and reads the next message.`
-      : outcome.via === "interrupt"
-        ? `Sent an interrupt to session ${label(s)} (pid ${s.pid}) over its messaging socket; the process keeps running.`
-        : outcome.via === "now"
-          ? nowMessage(s, outcome.confirmed)
-          : `Froze session ${label(s)} (pid ${s.pid}) with SIGSTOP as a last resort: ${outcome.reason}.`;
-  return {
-    success: true,
-    message,
-    data: {
-      pid: s.pid,
-      name: label(s),
-      stopped: true,
-      via: outcome.via,
-      frozen: outcome.via === "sigstop",
-      ...(outcome.via === "now" && { confirmed: outcome.confirmed }),
-    },
-  };
-}
-
-/**
- * The "now" abort's wording: what survives, and whether it was seen to work.
- * The send alone proves nothing, and the abort is step-wise - never call it
- * cancelled or discarded when the work already done is kept.
- */
-function nowMessage(s: SessionInfo, confirmed: boolean): string {
-  const head = `Aborted the running response of session ${label(s)} (pid ${s.pid}) and asked it to stop. Work already done is kept; the rest of that response was not generated.`;
-  const tool = `A tool call that is running finishes first.`;
-  // Confirmation watches for idle. Measured: the follow-up stop instruction
-  // usually produces a short confirming turn, so a confirmed stop is common -
-  // but the session can also start new work, which is why unconfirmed is
-  // reported as a caution rather than a failure.
-  const tail = confirmed
-    ? `The session confirmed it stopped and is idle.`
-    : `The abort and the stop instruction were sent, but the session did not go idle within a few seconds - check its transcript before relying on it.`;
-  return `${head} ${tool} ${tail}`;
-}
-
 async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
@@ -383,37 +310,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     return deleteMatchingSessions(matches, args.force, onlyLatest);
   }
 
-  const live = await readSessionsFn(false);
-  let matches = findSessions(live, args.target);
-  if (matches.length === 0) {
-    // Fast path: direct lookup by sessionId (offline) avoids the full scan.
-    const off = await resolveOfflineSession(args.target);
-    if (off) {
-      matches = [off];
-    } else {
-      // Fall back to the full scan for name/prefix matching.
-      matches = findSessions(await readSessionsFn(true), args.target);
-    }
-  }
-
-  if (matches.length === 0) {
-    return {
-      success: false,
-      message: `No session matches "${args.target}". Try: use-code-cli sessions --all`,
-    };
-  }
-
-  if (matches.length > 1) {
-    return {
-      success: false,
-      message: ambiguousSessionMessage(args.target, matches, label),
-    };
-  }
-
-  const s = matches[0];
-  if (!s) {
-    return { success: false, message: `No session matches "${args.target}".` };
-  }
+  const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
+  if ("error" in resolved) return { success: false, message: resolved.error };
+  const s = resolved.session;
 
   if (args["stop-all-monitor"]) {
     if (!s.online) {
@@ -494,12 +393,17 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   }
 
   // Pause mode: freeze the process (SIGSTOP) without killing the session, or
-  // with --turn stop just the running turn (input stays readable).
-  if (args.pause && args.turn) return stopTurnResult(s, deps);
-  if (args.pause) return pauseSession(s);
+  // with --turn stop just the running turn (input stays readable) and hold the
+  // send-hold queue, which is the same path `send-hold --pause` takes.
+  // killFn is passed through so a caller's (or a test's) signal stub reaches
+  // the SIGCONT inside the pause path, not just the kill paths below.
+  const signalDeps = { kill: (pid: number, signal: NodeJS.Signals) => killFn(pid, signal) };
+  if (args.pause && args.turn) return pauseTarget(s, { ...signalDeps, stopTurn: deps?.stopTurn });
+  if (args.pause) return pauseSession(s, signalDeps);
 
-  // Unpause mode: wake a frozen (SIGSTOP'd) process with SIGCONT.
-  if (args.unpause) return unpauseSession(s);
+  // Unpause mode: wake a frozen (SIGSTOP'd) process with SIGCONT and release
+  // the queue, so a pause set from the web or `send-hold --pause` clears here too.
+  if (args.unpause) return resumeTarget(s, signalDeps);
 
   // Stop mode: kill the session's process.
   if (args.stop) {

@@ -555,14 +555,21 @@ describe("SessionView tool fold refetch", () => {
     expect(container.querySelector("#chat-status #chat-pause")).toBeNull();
   });
 
-  it("keeps Pause out while waiting: the indicator explains, Pause is not the answer", async () => {
+  it("offers Pause anyway while waiting, next to the indicator that explains the wait", async () => {
+    // A waiting session has a live turn (parked on a permission prompt), so the
+    // control belongs here. It is deliberately labelled "anyway": pausing is not
+    // how the prompt gets answered, which is what the wording has always said -
+    // the button just never rendered in the one state those words describe.
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
     bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
     expect(container.querySelector("#chat-running")).not.toBeNull();
-    // Same rule as before the move: Pause is only offered while busy/paused.
-    expect(container.querySelector("#chat-pause")).toBeNull();
+    const pause = container.querySelector("#chat-pause") as HTMLButtonElement;
+    expect(pause).not.toBeNull();
+    expect(pause.textContent).toContain("Pause anyway");
+    expect(pause.getAttribute("aria-label")).toContain("pausing is not the way to answer it");
+    expect(pause.disabled).toBe(false);
   });
 
   it("offers no Pause when idle and not paused", async () => {
@@ -742,6 +749,12 @@ describe("SessionView tool fold refetch", () => {
         calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
         return { ok: true, json: async () => pauseResponse } as any;
       }
+      // Before the generic /my/api/session branch, which would otherwise swallow
+      // it: Resume is a real round-trip the pause tests need to see.
+      if (u.includes("/my/api/session/resume")) {
+        calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
+        return { ok: true, json: async () => ({ success: true, queueReleased: true, wasFrozen: false }) } as any;
+      }
       if (u.includes("/my/api/talk")) {
         calls.push({ url: u, body: init?.body ? JSON.parse(init.body) : null });
         return { ok: true, json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
@@ -771,6 +784,105 @@ describe("SessionView tool fold refetch", () => {
     expect(indicator.querySelector(".chat-running-dot")).toBeNull();
     // The existing marker/hint semantics are untouched.
     expect(container.querySelector("#turn-stopped")?.textContent).toContain("send a message to continue");
+  });
+
+  it("does not present an unconfirmed \"now\" abort as a stopped turn", async () => {
+    // The "now" path aborts by message and then watches for idle. When that
+    // watch times out the server reports confirmed:false, and the UI must say
+    // what was actually done instead of claiming the turn stopped.
+    mockPause(
+      { success: true, paused: false, turnStopped: true, idle: false, via: "now", confirmed: false },
+      "idle",
+    );
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const marker = container.querySelector("#turn-stopped") as HTMLElement;
+    expect(marker.textContent).toContain("not confirmed");
+    expect(marker.textContent).toContain("may still be working");
+    expect(marker.textContent).not.toContain("turn stopped ·");
+  });
+
+  it("says that Resume brings the frozen turn back, not just the session", async () => {
+    // SIGSTOP froze the process mid-turn; SIGCONT resumes that turn. The marker
+    // used to promise only that the session "can act again", which hid the part
+    // the user has to decide about.
+    mockPause(
+      { success: true, paused: true, frozen: true, turnStopped: true, via: "sigstop" },
+      "idle",
+    );
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const frozen = container.querySelector("#turn-frozen") as HTMLElement;
+    expect(frozen).not.toBeNull();
+    expect(frozen.textContent).toContain("interrupted turn continues");
+    // And the button is Resume, not a second Pause.
+    expect(container.querySelector("#chat-pause")?.textContent).toContain("Resume");
+  });
+
+  it("offers Resume after an ordinary Pause, because the queue is held", async () => {
+    // Every successful Pause holds the queue, not just the SIGSTOP one. Without
+    // a Resume here the gate stays up with no control in the UI that clears it,
+    // while the marker tells the user held messages are waiting for one.
+    const calls = mockPause(
+      { success: true, paused: false, turnStopped: true, idle: false, via: "terminal", queueHeld: true },
+      "idle",
+    );
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    const pauseBtn = () => container.querySelector("#chat-pause") as HTMLButtonElement;
+    await act(() => { pauseBtn().click(); }, 50);
+    expect(pauseBtn().textContent).toContain("Resume");
+    expect(pauseBtn().disabled).toBe(false);
+    expect(container.querySelector("#turn-stopped")?.textContent).toContain("press Resume");
+    // It is not a frozen session: no freeze marker, and the label says so.
+    expect(container.querySelector("#turn-frozen")).toBeNull();
+    expect(pauseBtn().getAttribute("aria-label")).toContain("not frozen");
+    // Pressing it resumes rather than sending a second stop.
+    await act(() => { pauseBtn().click(); }, 50);
+    expect(calls.filter((c) => c.url.includes("/resume"))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes("/pause"))).toHaveLength(1);
+  });
+
+  it("clears the stop markers once Resume has released the queue", async () => {
+    mockPause(
+      { success: true, paused: false, turnStopped: true, idle: false, via: "terminal", queueHeld: true },
+      "idle",
+    );
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    const pauseBtn = () => container.querySelector("#chat-pause") as HTMLButtonElement;
+    await act(() => { pauseBtn().click(); }, 50);
+    await act(() => { pauseBtn().click(); }, 50);
+    // The pause is over: nothing may still point at a Resume that already ran.
+    expect(container.querySelector("#turn-stopped")).toBeNull();
+    expect(container.querySelector("#queue-held")).toBeNull();
+    expect(container.querySelector("#turn-frozen")).toBeNull();
+  });
+
+  it("keeps saying turn stopped when the stop is not in doubt", async () => {
+    // confirmed is null for every path but "now": those stops are certain.
+    mockPause(
+      { success: true, paused: false, turnStopped: true, idle: false, via: "terminal", confirmed: null },
+      "idle",
+    );
+    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+    bootInitial = busy;
+    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    await act();
+    await act(() => { (container.querySelector("#chat-pause") as HTMLButtonElement).click(); }, 50);
+    const marker = container.querySelector("#turn-stopped") as HTMLElement;
+    expect(marker.textContent).toContain("turn stopped");
+    expect(marker.textContent).not.toContain("not confirmed");
   });
 
   it("a waiting status after a stop supersedes the stopped turn", async () => {

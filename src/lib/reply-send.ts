@@ -9,7 +9,7 @@ import {
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
 import { cleanRepliesForSender, findReply, recordReply } from "./reply-ledger";
-import { enqueueHold, type HoldItem } from "./send-hold";
+import { enqueueHold, readTargetPause, type HoldItem } from "./send-hold";
 import { startHoldDrainer } from "./send-hold-spawn";
 import { sessionLabel as label } from "./sessions";
 
@@ -59,6 +59,7 @@ export interface SendWithReplyDeps {
   /** Hold-queue hooks; the real ones are used unless a test injects its own. */
   enqueueHold?: (input: Parameters<typeof enqueueHold>[0]) => Promise<HoldItem>;
   startHoldDrainer?: (targetPid: number) => number | undefined;
+  readTargetPause?: typeof readTargetPause;
 }
 
 /**
@@ -71,7 +72,10 @@ export interface SendWithReplyDeps {
  * swallow the message. When the target is busy (or waiting), the message is
  * held in a durable sender-side queue and a detached drainer delivers it once
  * the session is idle, so it gets a turn of its own and an answer, in order
- * with the messages before it. An idle target is delivered to directly.
+ * with the messages before it. A paused target is held for the same reason
+ * even though it reads idle: stopping its turn is exactly what made it read
+ * that way, so delivering would restart the session the pause just stopped
+ * (and SIGCONT a frozen one). An unpaused idle target is delivered to directly.
  * Interrupting would be worse on both counts: it discards the turn's queued
  * work, and in Claude Code 2.1.332 the messaging socket does not serve
  * control_request frames, so it is a no-op anyway.
@@ -94,6 +98,7 @@ export async function sendWithReply({
   const deliverFn = deps?.deliver ?? deliver;
   const enqueueHoldFn = deps?.enqueueHold ?? enqueueHold;
   const startHoldDrainerFn = deps?.startHoldDrainer ?? startHoldDrainer;
+  const readTargetPauseFn = deps?.readTargetPause ?? readTargetPause;
   const labelFn = deps?.label ?? label;
 
   if (inReplyTo && !force) {
@@ -143,8 +148,12 @@ export async function sendWithReply({
 
   const notes: string[] = [];
   const targetBusy = session.status === "busy" || session.status === "waiting";
+  // A paused target reads idle, so the status alone would send this straight
+  // into the session the pause just stopped. The gate is the second reason to
+  // hold, and it also keeps this message behind the ones already queued.
+  const targetPaused = targetBusy ? false : (await readTargetPauseFn(session.pid)) !== undefined;
   let held: HoldItem | undefined;
-  if (targetBusy) {
+  if (targetBusy || targetPaused) {
     // A busy turn folds a queued message into itself (the CLI logs
     // absorbed_mid_turn) and may never answer it: hold it until the session is
     // idle so it becomes its own turn.
@@ -157,7 +166,9 @@ export async function sendWithReply({
         id: msgId,
         sender: senderIdentity,
       });
-      startHoldDrainerFn(session.pid);
+      // No drainer for a paused target: it would read the gate and exit. Resume
+      // starts one, which is what releases everything held during the pause.
+      if (!targetPaused) startHoldDrainerFn(session.pid);
     } catch (err) {
       // Fail closed: nothing was delivered and nothing is queued.
       return { success: false, message: `could not queue the message for ${labelFn(session)}: ${(err as Error).message}` };
@@ -173,7 +184,11 @@ export async function sendWithReply({
     }
   }
 
-  if (held) {
+  if (held && targetPaused) {
+    notes.push(
+      `the session is paused, so nothing is delivered to it: queued as queue id ${held.id} (position ${held.seq}) and held until the session is resumed (use-code-cli send-hold ${labelFn(session)} --resume).`,
+    );
+  } else if (held) {
     notes.push(
       `the session was ${session.status} when this was sent, so it was not handed to the running turn: queued for delivery when idle as queue id ${held.id} (position ${held.seq}). A background drainer delivers it as its own turn once the session is idle.`,
     );

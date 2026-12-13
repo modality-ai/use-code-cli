@@ -1,12 +1,13 @@
 /**
- * Shared rendering for "which session did you mean?" candidate lists.
+ * Shared "which session did you mean?" resolution and candidate rendering.
  *
- * Every command that resolves a session by name / sessionId / pid prints the
- * same rows and offers the same correction, so the handle shown is always the
- * stable one to copy — the sessionId, never the ephemeral pid.
+ * Every command that resolves a session by name / sessionId / pid goes through
+ * resolveOneSession, so they all accept the same handles and refuse with the
+ * same wording; the handle shown is always the stable one to copy — the
+ * sessionId, never the ephemeral pid.
  */
 
-import { sessionLabel } from "./sessions";
+import { findSessions, resolveOfflineSession, sessionLabel, type SessionInfo } from "./sessions";
 
 /** The fields a candidate row needs. `SessionInfo` and `LiveSession` both fit. */
 export interface SessionCandidate {
@@ -52,4 +53,39 @@ export function chooseSessionMessage<T extends SessionCandidate>(
   label?: SessionCandidateLabel<T>,
 ): string {
   return `${prefix}:\n${describeSessionCandidates(sessions, label)}`;
+}
+
+/** One resolved session, or the refusal to print instead. */
+export type SessionResolution = { session: SessionInfo } | { error: string };
+
+/**
+ * Resolve exactly one session from a name, sessionId or pid: live sessions
+ * first, then a direct sessionId lookup for an offline one (which skips the
+ * full scan), then the full scan for name and prefix matching.
+ *
+ * Shared so `session`, `send-hold` and anything else that takes a target cannot
+ * drift into accepting different handles for the same session.
+ */
+export async function resolveOneSession(
+  target: string,
+  readSessionsFn: (all: boolean) => Promise<SessionInfo[]>,
+  deps: {
+    resolveOffline?: (target: string) => Promise<SessionInfo | undefined>;
+    label?: SessionCandidateLabel<SessionInfo>;
+  } = {},
+): Promise<SessionResolution> {
+  const resolveOffline = deps.resolveOffline ?? resolveOfflineSession;
+  let matches = findSessions(await readSessionsFn(false), target);
+  if (matches.length === 0) {
+    const offline = await resolveOffline(target);
+    matches = offline ? [offline] : findSessions(await readSessionsFn(true), target);
+  }
+  if (matches.length === 0) {
+    return { error: `No session matches "${target}". Try: use-code-cli sessions --all` };
+  }
+  if (matches.length > 1) {
+    return { error: ambiguousSessionMessage(target, matches, deps.label) };
+  }
+  const session = matches[0];
+  return session ? { session } : { error: `No session matches "${target}".` };
 }

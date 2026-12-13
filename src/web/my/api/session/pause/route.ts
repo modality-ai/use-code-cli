@@ -1,18 +1,7 @@
 import { readSessions, findSessionsFuzzy, type SessionInfo } from "../../../../../lib/sessions";
 import { readJsonBody } from "../../../../../lib/web/request";
 import { pickBestSession } from "../../../session/[name]/session-data";
-import { sessionStatusRank } from "../../../../../lib/status";
 import { aiTool } from "../../../../../scripts/index";
-
-// Pure predicate: a session has returned to idle when it went offline or its
-// status dropped below "active" (rank >= 3 means busy/waiting/active work in flight).
-// Typed over the fields it reads so tests can pass minimal stand-ins.
-export function hasReturnedToIdle(
-  session: { online?: boolean; status?: string | null } | null,
-): boolean {
-  if (!session || !session.online) return true;
-  return sessionStatusRank(session.status ?? undefined) < 3;
-}
 
 async function resolveSession(name: string): Promise<SessionInfo | null> {
   console.log("[pause] resolveSession: name=%s (live)", name);
@@ -33,6 +22,14 @@ export async function POST(request: Request): Promise<Response> {
   const name = String(body?.name || "").trim();
   // turn: stop the running turn in band, keeping the process (and input)
   // alive. Absent/false keeps the SIGSTOP freeze, which is a separate feature.
+  //
+  // The two are not symmetric and only one has a caller in the browser: the web
+  // Pause button always sends turn:true, so the freeze branch below exists for
+  // API and `use-code-cli session --pause` parity, not for the UI. The
+  // consequence is easy to misread, so state it: in the web client a `paused`
+  // (Resume-offered) session can only come from the stop ladder's SIGSTOP last
+  // resort, or from reloading a page whose session was already frozen - never
+  // from pressing Pause on a healthy session.
   const turn = body?.turn === true;
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
   console.log("[pause] POST: name=%s turn=%s", name, turn);
@@ -47,12 +44,18 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ success: false, error: "session is offline; cannot pause it" }, { status: 409 });
   }
 
-  // Freeze the session's process (SIGSTOP) without killing it. Route through
-  // the shared CLI command so the pause path matches `use-code-cli session --pause`.
-  const result = (await aiTool.execute({ command: "session", target: name, pause: true, turn, json: true })) as {
+  // Turn mode goes through `send-hold --pause`: stopping the turn and holding
+  // the target's queue are one action, or a queued message restarts the session
+  // seconds later (and delivery SIGCONTs a frozen one). Without --turn this is
+  // the separate SIGSTOP freeze, which `session --pause` still owns.
+  const result = (await aiTool.execute(
+    turn
+      ? { command: "send-hold", target: name, pause: true, json: true }
+      : { command: "session", target: name, pause: true, json: true },
+  )) as {
     success?: boolean;
     message?: string;
-    data?: { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean };
+    data?: { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; queueHeld?: boolean };
   };
   console.log("[pause] pause result: success=%s message=%s", result?.success, result?.message);
   if (!result?.success) {
@@ -61,7 +64,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ success: false, error: result?.message || "pause failed" }, { status });
   }
 
-  const data = result.data as { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean } | undefined;
+  const data = result.data as { pid?: number; name?: string; pause?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; queueHeld?: boolean } | undefined;
 
   // Turn mode: never report a paused/idle session unless the last-resort
   // SIGSTOP actually froze it - then `paused` is true so the UI offers Resume.
@@ -72,9 +75,16 @@ export async function POST(request: Request): Promise<Response> {
       paused: frozen,
       turnStopped: data?.stopped === true,
       via: data?.via ?? null,
+      // Only the "now" abort reports whether it was seen to work; null for every
+      // other path, where the stop is not in doubt. Never defaulted to true: an
+      // unconfirmed stop must not reach the UI as a stopped turn.
+      confirmed: data?.via === "now" ? data?.confirmed === true : null,
       // The session needs Resume before it can act again.
       frozen,
       idle: data?.idle === true,
+      // Every successful pause holds the queue, not only the SIGSTOP one, so
+      // the client needs this to know Resume is the control that clears it.
+      queueHeld: data?.queueHeld === true,
       message: result.message,
       pid: data?.pid ?? s.pid,
       name: data?.name ?? s.name ?? name,

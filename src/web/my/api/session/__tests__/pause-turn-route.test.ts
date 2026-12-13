@@ -42,29 +42,50 @@ describe("POST /my/api/session/pause", () => {
     resetAiTool();
   });
 
-  it("keeps the SIGSTOP freeze by default (no turn flag forwarded)", async () => {
+  it("keeps the SIGSTOP freeze by default, on the session command", async () => {
     const res = await post({ name: "alpha" });
     expect(res.status).toBe(200);
-    expect(calls[0]).toMatchObject({ command: "session", target: "alpha", pause: true, turn: false });
+    // Without --turn this is the separate freeze feature, which send-hold does
+    // not own: it must not pick up a queue hold it never asked for.
+    expect(calls[0]).toMatchObject({ command: "session", target: "alpha", pause: true });
+    expect(calls[0].turn).toBeUndefined();
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(body.paused).toBe(true);
   });
 
-  it("stops only the turn when turn is true, and never reports the session as paused", async () => {
-    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal" } });
+  it("routes turn mode through send-hold so the queue is held with the turn", async () => {
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal", queueHeld: true } });
     const res = await post({ name: "alpha", turn: true });
     expect(res.status).toBe(200);
-    expect(calls[0]).toMatchObject({ command: "session", target: "alpha", pause: true, turn: true });
+    expect(calls[0]).toMatchObject({ command: "send-hold", target: "alpha", pause: true });
     const body = await res.json();
-    expect(body).toMatchObject({ success: true, paused: false, turnStopped: true, via: "terminal" });
+    expect(body).toMatchObject({ success: true, paused: false, turnStopped: true, via: "terminal", queueHeld: true });
+  });
+
+  it("reports an unconfirmed \"now\" abort as unconfirmed, never as stopped", async () => {
+    aiToolImpl = async () => ({
+      success: true,
+      message: "Aborted the running response ... did not go idle within a few seconds ...",
+      data: { pid: 30078, name: "alpha", stopped: true, via: "now", confirmed: false, queueHeld: true },
+    });
+    const res = await post({ name: "alpha", turn: true });
+    const body = await res.json();
+    expect(body).toMatchObject({ success: true, via: "now", confirmed: false });
+  });
+
+  it("leaves confirmed null on paths where the stop is not in doubt", async () => {
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal" } });
+    const res = await post({ name: "alpha", turn: true });
+    const body = await res.json();
+    expect(body.confirmed).toBeNull();
   });
 
   it("surfaces the SIGSTOP last resort as frozen, with Resume offered", async () => {
     aiToolImpl = async () => ({
       success: true,
       message: "Froze session alpha (pid 30078) with SIGSTOP as a last resort: ... needs Resume ...",
-      data: { pid: 30078, name: "alpha", stopped: true, via: "sigstop", frozen: true },
+      data: { pid: 30078, name: "alpha", stopped: true, via: "sigstop", frozen: true, queueHeld: true },
     });
     const res = await post({ name: "alpha", turn: true });
     expect(res.status).toBe(200);
@@ -78,12 +99,13 @@ describe("POST /my/api/session/pause", () => {
     aiToolImpl = async () => ({
       success: true,
       message: "Nothing to stop: no turn is running on session alpha (pid 30078).",
-      data: { pid: 30078, name: "alpha", stopped: false, idle: true },
+      data: { pid: 30078, name: "alpha", stopped: false, idle: true, queueHeld: true },
     });
     const res = await post({ name: "alpha", turn: true });
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toMatchObject({ success: true, paused: false, turnStopped: false, idle: true });
+    // Nothing to stop, but the queue is still held: that is the pause.
+    expect(body).toMatchObject({ success: true, paused: false, turnStopped: false, idle: true, queueHeld: true });
   });
 
   it("returns 409 only when even SIGSTOP failed", async () => {

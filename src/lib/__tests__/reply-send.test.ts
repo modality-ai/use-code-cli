@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { sendWithReply, type SendWithReplyDeps } from "../reply-send";
-import { listPending } from "../send-hold";
+import { listPending, pauseTargetQueue } from "../send-hold";
 import type { LiveSession } from "../peer";
 import { useTempHome } from "./session-fixture";
 
@@ -306,5 +306,51 @@ describe("three quick sends to a busy session", () => {
     expect(res.success).toBe(true);
     expect(res.message).not.toContain("queue id");
     expect(log).toEqual(["deliver:1"]);
+  });
+});
+
+describe("a send to a paused session", () => {
+  it("is held instead of delivered, even though the session reads idle", async () => {
+    // A paused session reads idle because stopping its turn is what made it read
+    // that way. Delivering here would restart the session the pause just
+    // stopped - and SIGCONT a frozen one on the way in.
+    const log: string[] = [];
+    await pauseTargetQueue(11);
+    const res = await sendWithReply({
+      session: hqSession("idle", { pid: 11 }),
+      message: "after the pause",
+      oneWay: true,
+      deps: holdDeps(log),
+    });
+    expect(res.success).toBe(true);
+    expect(log).toEqual([]);
+    expect((await listPending(11)).map((i) => i.body)).toEqual(["after the pause"]);
+    expect(res.message).toContain("paused");
+    expect(res.message).toContain("--resume");
+  });
+
+  it("starts no drainer for it: only Resume releases the gate", async () => {
+    const started: number[] = [];
+    await pauseTargetQueue(12);
+    await sendWithReply({
+      session: hqSession("idle", { pid: 12 }),
+      message: "held",
+      oneWay: true,
+      deps: { ...holdDeps([]), startHoldDrainer: (pid) => { started.push(pid); return undefined; } },
+    });
+    expect(started).toEqual([]);
+  });
+
+  it("still delivers straight to an idle session with no gate", async () => {
+    const log: string[] = [];
+    const res = await sendWithReply({
+      session: hqSession("idle", { pid: 13 }),
+      message: "go",
+      oneWay: true,
+      deps: holdDeps(log),
+    });
+    expect(res.success).toBe(true);
+    expect(log).toEqual(["deliver:go"]);
+    expect(await listPending(13)).toEqual([]);
   });
 });

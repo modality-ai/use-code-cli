@@ -18,6 +18,8 @@ import { useCodeCliDir } from "./state-paths";
  *   <targetPid>/<seq>-<msgId>.json   queued messages, name order is send order
  *   <targetPid>/claimed/...         drained copies (crash recovery only)
  *   <targetPid>/lock               serialises enqueue and drain for one target
+ *   <targetPid>/paused.json        the pause gate: no delivery while it exists
+ *   <targetPid>/drainer.json       the current drainer's ownership claim
  */
 
 export type HoldStatus = "queued" | "delivering" | "failed";
@@ -50,6 +52,17 @@ function lockFile(pid: number): string {
   return join(targetDir(pid), "lock");
 }
 
+function pausedFile(pid: number): string {
+  return join(targetDir(pid), "paused.json");
+}
+
+/**
+ * Bookkeeping files that share a target's directory with its queued items.
+ * They must never be read as items: claimNext() takes the first .json by name
+ * and deletes anything that does not parse as one.
+ */
+const RESERVED_FILES = new Set(["paused.json", "drainer.json"]);
+
 function itemName(seq: number, id: string): string {
   return `${String(seq).padStart(10, "0")}-${id}.json`;
 }
@@ -77,7 +90,9 @@ async function readItem(path: string): Promise<HoldItem | undefined> {
 
 async function listFiles(dir: string): Promise<string[]> {
   try {
-    return (await readdir(dir)).filter((f) => f.endsWith(".json")).sort();
+    return (await readdir(dir))
+      .filter((f) => f.endsWith(".json") && !RESERVED_FILES.has(f))
+      .sort();
   } catch {
     return [];
   }
@@ -106,10 +121,99 @@ export async function listPendingByTarget(): Promise<{ targetPid: number; items:
     const pid = Number(name);
     if (!Number.isInteger(pid) || pid <= 0) continue;
     const items = await listPending(pid);
-    if (items.length) out.push({ targetPid: pid, items });
+    // A paused target is reported even with an empty queue: the gate is state
+    // the user has to be able to see (and clear) without a message to hang it on.
+    // Only while its process is alive, though - removeIfEmpty clears the rest.
+    if (items.length || ((await readTargetPause(pid)) && isTargetAlive(pid))) out.push({ targetPid: pid, items });
     else await removeIfEmpty(pid);
   }
   return out.sort((a, b) => a.targetPid - b.targetPid);
+}
+
+/**
+ * The pause gate for one target's queue: while it exists the drainer delivers
+ * nothing, so stopping a turn cannot be undone by the next queued message
+ * starting a new one (delivery also SIGCONTs a frozen process, which would
+ * thaw a session the user deliberately froze).
+ */
+export interface HoldPause {
+  targetPid: number;
+  at: number;
+  /** True when the stop ladder had to fall through to SIGSTOP. */
+  frozen: boolean;
+}
+
+/** Hold a target's queue. Idempotent: pausing twice just refreshes the marker. */
+export async function pauseTargetQueue(
+  targetPid: number,
+  input: { frozen?: boolean; now?: number } = {},
+): Promise<HoldPause> {
+  const dir = targetDir(targetPid);
+  const pause: HoldPause = {
+    targetPid,
+    at: input.now ?? Date.now(),
+    frozen: input.frozen === true,
+  };
+  const path = pausedFile(targetPid);
+  const tmp = `${path}.tmp.${process.pid}`;
+  const write = async (): Promise<void> => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(tmp, JSON.stringify(pause, null, 2));
+    await rename(tmp, path);
+  };
+  try {
+    await write();
+  } catch (err) {
+    // removeIfEmpty can rmdir this target's directory between the mkdir and the
+    // write. Losing the gate is not an option (the caller has already stopped,
+    // or is about to stop, a turn), so re-create it and write again.
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    await write();
+  }
+  return pause;
+}
+
+/** The target's pause, or undefined when its queue is flowing. */
+export async function readTargetPause(targetPid: number): Promise<HoldPause | undefined> {
+  try {
+    const value = JSON.parse(await readFile(pausedFile(targetPid), "utf8")) as Partial<HoldPause>;
+    // An unparseable or truncated marker still means "paused": a half-written
+    // gate must fail closed, never let a paused session be driven.
+    return { targetPid, at: typeof value?.at === "number" ? value.at : 0, frozen: value?.frozen === true };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    // Fail closed, but say why: an unreadable gate cannot be cleared by Resume
+    // either (unlink fails the same way), so a silent one is a wedged queue.
+    console.error(
+      "[hold] pause marker for pid %d is unreadable, treating the queue as paused: %s",
+      targetPid,
+      (err as Error)?.message ?? String(err),
+    );
+    return { targetPid, at: 0, frozen: false };
+  }
+}
+
+/**
+ * Whether the target process still exists. EPERM means it does: the signal was
+ * refused, not undeliverable.
+ */
+function isTargetAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/** Release a target's queue. Returns true when it really was paused. */
+export async function resumeTargetQueue(targetPid: number): Promise<boolean> {
+  try {
+    await unlink(pausedFile(targetPid));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -120,6 +224,15 @@ async function removeIfEmpty(pid: number): Promise<void> {
   const dir = targetDir(pid);
   // A failed item still sits in claimed/ and stays reportable until it is cleared.
   if ((await listFailed(pid)).length > 0) return;
+  // A paused target keeps its directory: dropping it would silently release
+  // the gate and let the next send drain into a paused session. A gate left by
+  // a process that has since exited is the opposite case - Resume needs a live
+  // process to SIGCONT, so nothing can ever clear it, and a pid reused by a new
+  // session would find its queue blocked from the first message.
+  if (await readTargetPause(pid)) {
+    if (isTargetAlive(pid)) return;
+    await resumeTargetQueue(pid);
+  }
   try { await rmdir(join(dir, "claimed")); } catch {}
   try { await rmdir(dir); } catch {}
 }
