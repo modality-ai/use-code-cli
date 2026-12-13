@@ -6,6 +6,7 @@ import {
   interceptLinks,
   registerHistory,
 } from "organism-react-ajax";
+import SideNav from "./side-nav";
 
 /**
  * Client-side navigation for every page with a client bundle, built on
@@ -158,13 +159,20 @@ export default function AppShell({ themePath, Component, props, location }: AppS
     };
   }, []);
 
+  // The nav comes after the page, not before: AjaxPage opens with a Suspense
+  // boundary, and #root's first content must stay its marker so the browser
+  // hydrates the same shell tree the server streamed. The rail is
+  // position: fixed, so its place in the DOM does not affect layout.
   return (
-    <AjaxPage
-      themes={themesRef.current}
-      themePath={page.themePath}
-      themeProps={page.props}
-      themeKey={page.key}
-      callback={callback}
-    />
+    <>
+      <AjaxPage
+        themes={themesRef.current}
+        themePath={page.themePath}
+        themeProps={page.props}
+        themeKey={page.key}
+        callback={callback}
+      />
+      <SideNav pathname={pathOf(page.key) || "/"} />
+    </>
   );
 }

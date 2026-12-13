@@ -39,8 +39,8 @@ export default function RootLayout({ children, title = "use-code-cli", cssHref, 
           />
         )}
       </head>
-      <body className="bg-paper text-text-primary font-body">
-        <div id="root" className="max-w-240 mx-auto my-6 p-4 mt-0">{children}</div>
+      <body className="bg-paper text-text-primary font-body lg:pl-28">
+        <div id="root" className="container my-6 mt-0 py-4 max-lg:mt-12">{children}</div>
       </body>
     </html>
   );

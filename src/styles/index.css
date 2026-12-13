@@ -28,6 +28,19 @@
   --radius-pill: 14px;
 }
 
+/* App column: the same idea as Tailwind's container utility
+   (width 100%, margin inline auto, padding), expressed for v4 with this
+   design's own max width. Tailwind's default container instead caps at each
+   breakpoint (768px between 768 and 1024, 1024px above...), which would make
+   the transcript narrower between md and lg and wider above lg than the
+   60rem column it is designed around. One max width keeps every page on the
+   same column at every viewport. The 4rem inline padding is #root's p-4. */
+@utility container {
+  max-width: 60rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --color-paper: #1a1b1e;

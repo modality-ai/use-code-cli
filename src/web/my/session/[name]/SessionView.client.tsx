@@ -392,6 +392,10 @@ export default function SessionView(props: BootProps) {
     };
   }, []);
   const [sending, setSending] = useState(false);
+  // Horizontal gutter the fixed bottom bar mirrors from the message window,
+  // so the input lines up with the transcript at every breakpoint. null until
+  // measured: the bar then falls back to its own p-2 padding.
+  const [gutter, setGutter] = useState<string | null>(null);
   const [sendCount, setSendCount] = useState(0); // tells ChatInput to reset auto-grow height after a clear
   const [interrupting, setInterrupting] = useState(false);
   // The running turn was stopped in band (Interrupt), the process is not frozen:
@@ -801,6 +805,7 @@ export default function SessionView(props: BootProps) {
     if (!bar || !content) return;
     let raf = 0;
     let lastPb = "";
+    let lastGutter = "";
     const apply = () => {
       if (raf) return;
       raf = scheduleFrame(() => {
@@ -809,6 +814,32 @@ export default function SessionView(props: BootProps) {
         if (next !== lastPb) {
           lastPb = next;
           content.style.paddingBottom = next;
+        }
+        // Mirror the transcript's real left inset so the bar's controls share
+        // its box: the message window's offset from #root's content edge
+        // (which already carries #root's own padding) plus its own padding.
+        // jsdom has no layout, so a DOM without getComputedStyle keeps the
+        // fallback padding instead.
+        const view = content.ownerDocument.defaultView;
+        if (view?.getComputedStyle) {
+          const root = content.parentElement;
+          const rootStyle = root && view.getComputedStyle(root);
+          const contentStyle = view.getComputedStyle(content);
+          const rootBorder = root
+            ? parseFloat(rootStyle?.borderLeftWidth || "0") || 0
+            : 0;
+          const offset =
+            root
+              ? content.getBoundingClientRect().left -
+                root.getBoundingClientRect().left -
+                rootBorder +
+                (parseFloat(contentStyle.paddingLeft) || 0)
+              : parseFloat(contentStyle.paddingLeft) || 0;
+          const g = `${offset}px`;
+          if (g !== lastGutter) {
+            lastGutter = g;
+            setGutter(g);
+          }
         }
       });
     };
@@ -1129,7 +1160,7 @@ export default function SessionView(props: BootProps) {
     (initial?.data?.name as string | undefined) || name || "Session";
 
   return (
-    <div ref={contentRef} className="p-3">
+    <div ref={contentRef} className="p-3" id="message-window">
       <div className="mb-1 flex items-center gap-2 sm:gap-3">
         <a
           href="/my/sessions"
@@ -1353,86 +1384,100 @@ export default function SessionView(props: BootProps) {
       )}
       <div
         ref={bottomBarRef}
-        className="bg-surface fixed right-0 bottom-0 left-0 z-20 flex flex-col gap-2 p-2"
+        className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-28"
         style={{
           paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))",
         }}
         role="region"
         aria-label="Session controls"
       >
-        <SwitcherStrip
-          list={project.list}
-          projectSize={initial?.data?.projectSize}
-          settled={peersSettled}
-          cur={cur}
-          state={project.state}
-          now={now}
-          expanded={switcherOpen}
-          onOpen={openSwitcher}
-        />
+        {/* Same box as the message window: #root's container column plus
+            the measured inset of #message-window. The bar spans the viewport
+            for its background, but its controls line up with the transcript
+            column instead of the screen edges (the container's padding until
+            measured). */}
         <div
-          className="flex items-center gap-1"
-          role="toolbar"
-          aria-label="Session scroll controls"
+          className="container flex flex-col gap-2"
+          style={
+            gutter
+              ? { paddingLeft: gutter, paddingRight: gutter }
+              : undefined
+          }
         >
-          <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
-            <input
-              id="autoscroll"
-              ref={autoscrollRef}
-              type="checkbox"
-              checked={autoScroll}
-              onChange={() => {
-                const sc = autoscrollRef.current;
-                const on = !sc || sc.checked;
-                autoScrollOn = on;
-                setAutoScroll(on);
-                liveRef.current = on;
-                if (on) catchUp();
-              }}
-            />
-            Auto-scroll
-          </label>
-          <button
-            type="button"
-            id="scroll-top"
-            aria-label="Scroll to top"
-            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-            onClick={goTop}
+          <SwitcherStrip
+            list={project.list}
+            projectSize={initial?.data?.projectSize}
+            settled={peersSettled}
+            cur={cur}
+            state={project.state}
+            now={now}
+            expanded={switcherOpen}
+            onOpen={openSwitcher}
+          />
+          <div
+            className="flex items-center gap-1"
+            role="toolbar"
+            aria-label="Session scroll controls"
           >
-            ↑
-          </button>
-          <button
-            type="button"
-            id="scroll-bottom"
-            aria-label="Scroll to bottom"
-            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-            onClick={() =>
-              scrollToBottom(contentRef.current, bottomBarRef.current)
-            }
-          >
-            ↓
-          </button>
-          <span
-            id="session-state"
-            role="status"
-            aria-live="polite"
-            // The header has one line; hover keeps Claude Code's own words.
-            title={waiting ? waitingFull(waiting) : undefined}
-            data-waiting-kind={waiting ? waiting.kind : undefined}
-            className="text-text-muted ml-auto text-xs whitespace-nowrap"
-          >
-            {stateText}
-          </span>
+            <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
+              <input
+                id="autoscroll"
+                ref={autoscrollRef}
+                type="checkbox"
+                checked={autoScroll}
+                onChange={() => {
+                  const sc = autoscrollRef.current;
+                  const on = !sc || sc.checked;
+                  autoScrollOn = on;
+                  setAutoScroll(on);
+                  liveRef.current = on;
+                  if (on) catchUp();
+                }}
+              />
+              Auto-scroll
+            </label>
+            <button
+              type="button"
+              id="scroll-top"
+              aria-label="Scroll to top"
+              className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
+              onClick={goTop}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              id="scroll-bottom"
+              aria-label="Scroll to bottom"
+              className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
+              onClick={() =>
+                scrollToBottom(contentRef.current, bottomBarRef.current)
+              }
+            >
+              ↓
+            </button>
+            <span
+              id="session-state"
+              role="status"
+              aria-live="polite"
+              // The header has one line; hover keeps Claude Code's own words.
+              title={waiting ? waitingFull(waiting) : undefined}
+              data-waiting-kind={waiting ? waiting.kind : undefined}
+              className="text-text-muted ml-auto text-xs whitespace-nowrap"
+            >
+              {stateText}
+            </span>
+          </div>
+          <ChatInput
+            chatOpen={chatOpen}
+            chatRef={chatRef}
+            sending={sending}
+            uploadedImage={uploadedImage}
+            onImageChange={setUploadedImage}
+            onSend={send}
+            resetSignal={sendCount}
+          />
         </div>
-        <ChatInput
-          chatOpen={chatOpen}
-          chatRef={chatRef}
-          sending={sending}
-          uploadedImage={uploadedImage}
-          onImageChange={setUploadedImage}
-          onSend={send}
-          resetSignal={sendCount}
-        />
       </div>
       <SessionSwitcher
         open={switcherOpen}

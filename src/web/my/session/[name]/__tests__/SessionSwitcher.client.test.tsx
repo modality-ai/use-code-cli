@@ -231,7 +231,9 @@ describe("session switcher — SessionView integration", () => {
     const nav = strip(container);
     expect(nav).not.toBeNull();
     const region = container.querySelector('[role="region"][aria-label="Session controls"]');
-    expect(region?.firstElementChild).toBe(nav);
+    // The region is a full-bleed fixed bar; its single child is the centered
+    // wrapper that lines the controls up with the message window.
+    expect(region?.firstElementChild?.firstElementChild).toBe(nav);
     // Other projects never leak into the strip.
     expect(nav?.textContent).not.toContain("elsewhere");
     expect(nav?.querySelectorAll("li")).toHaveLength(2);
@@ -1585,10 +1587,12 @@ describe("strip placeholder: no layout jump while peers load", () => {
     const { container } = render(<SessionView name="peter" initial={initial as any} />);
     await act();
     const bottom = container.querySelector('[aria-label="Session controls"]')!;
-    expect(bottom.firstElementChild!.hasAttribute("data-switcher-placeholder")).toBe(true);
+    // First row of the bottom region, inside the centered width wrapper.
+    const row = () => bottom.firstElementChild!.firstElementChild!;
+    expect(row().hasAttribute("data-switcher-placeholder")).toBe(true);
     await act(() => { sessionStream()?.push({ success: true, data: { peers: PROJECT } }); }, 20);
     // Same slot (first row of the bottom region), now the real strip.
-    expect(bottom.firstElementChild!.hasAttribute("data-switcher-strip")).toBe(true);
+    expect(row().hasAttribute("data-switcher-strip")).toBe(true);
     expect(placeholder(container)).toBeNull();
   });
 
