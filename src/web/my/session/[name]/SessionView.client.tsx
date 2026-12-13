@@ -180,7 +180,6 @@ const Entry = memo(function Entry({
  * fully scrolled past the container's padding edge feeds the sticky indicator
  * React state. Guarded set — the post-paint effect runs every render.
  */
-const BAR_BAND = 34; // px — reserved layout space, matches the bar's height
 
 export function updateBar(
   root: HTMLElement | null,
@@ -292,10 +291,6 @@ export default function SessionView(props: BootProps) {
     sessionId: initial?.data?.sessionId ?? null,
     cwd: initial?.data?.cwd ?? null,
   });
-  // Set when the session was launched by our pty host (terminal-started).
-  const [launchedBy, setLaunchedBy] = useState<"pty" | null>(
-    initial?.data?.launchedBy ?? null
-  );
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
   const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
@@ -503,7 +498,6 @@ export default function SessionView(props: BootProps) {
 
   const applyMeta = (d: any) => {
     // Identity (session id + project cwd) may arrive with any meta refresh.
-    if (d.data?.launchedBy !== undefined) setLaunchedBy(d.data?.launchedBy ?? null);
     if (d.data?.sessionId || d.data?.cwd) {
       setIdentity((prev) => ({
         sessionId: d.data?.sessionId ? String(d.data.sessionId) : prev.sessionId,
