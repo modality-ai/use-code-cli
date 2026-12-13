@@ -1,6 +1,13 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { normalizeText } from "../../../../lib/output/format";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
@@ -8,13 +15,28 @@ import { onlineEmoji, statusEmoji } from "./store";
 import { errorStatus, parseStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
 import RunningIndicator from "./RunningIndicator.client";
-import OptimisticEntryRow, { type OptimisticEntry } from "./OptimisticEntry.client";
+import OptimisticEntryRow, {
+  type OptimisticEntry,
+} from "./OptimisticEntry.client";
 import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
-import { type PeerSummary, hydrateCurrentPeer, isCurrent, middleTruncate, recallPeers, rememberPeers, useNow, usePeerSessions } from "./project-sessions";
-import { classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
+import {
+  type PeerSummary,
+  hydrateCurrentPeer,
+  isCurrent,
+  middleTruncate,
+  recallPeers,
+  rememberPeers,
+  useNow,
+  usePeerSessions,
+} from "./project-sessions";
+import {
+  classifyWaiting,
+  waitingFull,
+  waitingSummary,
+} from "../../../../lib/waiting-text";
 import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
@@ -25,7 +47,8 @@ import { RENDER_BATCH, entryKey, windowStart } from "./transcript-window";
 export const H1_MOBILE_MAX = 12;
 
 /** Layout effect in the browser, plain effect during SSR (no warning). */
-const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+const useIsoLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /** "Auto-scroll to bottom" preference, carried across in-place session switches
  *  (a remount would otherwise reset the checkbox to its default). */
@@ -46,6 +69,48 @@ const cancelFrame = (id: number): void => {
   if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
   else clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
 };
+
+/** Breathing room between the fixed bottom bar and the last row above it.
+ *  Shared by the content's bottom padding and the scroll target below, so the
+ *  two mechanisms cannot drift apart. */
+const BOTTOM_BAR_GAP = 8;
+
+/**
+ * The flow-content tail of the transcript column: rows in render order, with
+ * the running indicator (and Interrupt) last. The fixed bottom bar is also a
+ * child of the column but is out of flow, so it is deliberately not selected.
+ */
+const TAIL_SELECTOR = "[data-entry-key], [data-optimistic], [data-running-row]";
+
+/**
+ * Scroll so the column above the fixed bottom bar ends just clear of it.
+ *
+ * "Scroll to the bottom" is bar-aware only as far as the content's
+ * `padding-bottom` has caught up with the bar's height, and that padding lands
+ * a frame after a resize. Measuring the bar here makes every call correct on
+ * its own frame: the bar can grow or shrink and the last row is never covered.
+ *
+ * The target is the column's last flow row, not the last entry: optimistic
+ * sends and the running indicator follow the transcript, so aiming at the last
+ * entry would push them under the bar instead.
+ */
+function scrollToBottom(
+  content: HTMLElement | null,
+  bar: HTMLElement | null
+): void {
+  setTimeout(() => {
+    const rows = content?.querySelectorAll<HTMLElement>(TAIL_SELECTOR);
+    const last = rows && rows.length > 0 ? rows[rows.length - 1]! : null;
+    if (!last) {
+      window.scrollTo({ top: document.documentElement.scrollHeight });
+      return;
+    }
+    const barHeight = bar?.offsetHeight ?? 0;
+    const bottom = last.getBoundingClientRect().bottom + window.scrollY;
+    const landing = window.innerHeight - barHeight - BOTTOM_BAR_GAP;
+    window.scrollTo({ top: Math.max(0, bottom - landing) });
+  }, 300);
+}
 
 // Client-side view for one session, Next.js style: page.tsx imports this
 // 'use client' component. The server renders the initial transcript; this
@@ -118,13 +183,19 @@ function EntryBody({
       )}
 
       {e.html ? (
-        <MdContent html={e.html} className="entry-body md-content max-w-none pl-4" />
+        <MdContent
+          html={e.html}
+          className="entry-body md-content max-w-none pl-4"
+        />
       ) : e.text ? (
         <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
       ) : null}
 
       {e.truncated && (
-        <div className="pl-4 text-xs italic text-text-muted" data-truncated="true">
+        <div
+          className="text-text-muted pl-4 text-xs italic"
+          data-truncated="true"
+        >
           ⏹ stopped here - the rest of this turn was not generated
         </div>
       )}
@@ -157,7 +228,11 @@ const Entry = memo(function Entry({
   dataKey?: string;
 }) {
   return (
-    <div className="mb-2 entry" data-role={e.role || ""} data-entry-key={dataKey}>
+    <div
+      className="entry mb-2"
+      data-role={e.role || ""}
+      data-entry-key={dataKey}
+    >
       <div
         className={
           "relative font-semibold " +
@@ -274,10 +349,19 @@ export default function SessionView(props: BootProps) {
           online: initial.data?.online !== false,
           status: (initial.data?.status as string | null) || "idle",
           waitingFor: (initial.data?.waitingFor as string | null) || null,
-          updatedAt: (initial.data?.updatedAt as number | string | null) ?? null,
-          statusUpdatedAt: (initial.data?.statusUpdatedAt as number | string | null) ?? null,
+          updatedAt:
+            (initial.data?.updatedAt as number | string | null) ?? null,
+          statusUpdatedAt:
+            (initial.data?.statusUpdatedAt as number | string | null) ?? null,
         }
-      : { success: false, online: false, status: "idle", waitingFor: null, updatedAt: null, statusUpdatedAt: null }
+      : {
+          success: false,
+          online: false,
+          status: "idle",
+          waitingFor: null,
+          updatedAt: null,
+          statusUpdatedAt: null,
+        }
   );
   const [hero, setHero] = useState<string | null>(
     () => initial?.data?.hero ?? null
@@ -287,7 +371,10 @@ export default function SessionView(props: BootProps) {
   // error is handed to it instead of rendered as a separate status line.
   const chatStatusParsed = parseStatus(chatStatus);
   // Identity the same-project switcher keys off (current chip, project line).
-  const [identity, setIdentity] = useState<{ sessionId: string | null; cwd: string | null }>({
+  const [identity, setIdentity] = useState<{
+    sessionId: string | null;
+    cwd: string | null;
+  }>({
     sessionId: initial?.data?.sessionId ?? null,
     cwd: initial?.data?.cwd ?? null,
   });
@@ -349,7 +436,10 @@ export default function SessionView(props: BootProps) {
   // and nothing the user is reading unmounts (see transcript-window.ts).
   const [pin, setPin] = useState<string | null>(null);
   const start = windowStart(entries, pin);
-  const shown = useMemo(() => (start > 0 ? entries.slice(start) : entries), [entries, start]);
+  const shown = useMemo(
+    () => (start > 0 ? entries.slice(start) : entries),
+    [entries, start]
+  );
   // The context bar pairs mounted .entry nodes with entries by index, so it
   // reads the mounted slice, never the full list.
   const shownRef = useRef(shown);
@@ -369,8 +459,12 @@ export default function SessionView(props: BootProps) {
     if (start <= 0) return;
     const next = Math.max(0, start - RENDER_BATCH);
     const firstKey = entryKey(entries[start], start);
-    const el = contentRef.current?.querySelector<HTMLElement>(`[data-entry-key="${firstKey}"]`);
-    anchorRef.current = el ? { key: firstKey, top: el.getBoundingClientRect().top } : null;
+    const el = contentRef.current?.querySelector<HTMLElement>(
+      `[data-entry-key="${firstKey}"]`
+    );
+    anchorRef.current = el
+      ? { key: firstKey, top: el.getBoundingClientRect().top }
+      : null;
     // Disabled only with an anchor: the layout effect re-enables it on the
     // anchor path alone, so anchorless it would stay off for the page's life.
     const scroller = document.scrollingElement as HTMLElement | null;
@@ -401,12 +495,19 @@ export default function SessionView(props: BootProps) {
   useEffect(() => {
     const editable = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
-      return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+      return (
+        !!el &&
+        (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
+      );
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || editable(e.target)) return;
       const home = e.key === "Home" && !e.altKey && !e.shiftKey;
-      const cmdUp = e.key === "ArrowUp" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+      const cmdUp =
+        e.key === "ArrowUp" &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey;
       if (!home && !cmdUp) return;
       e.preventDefault();
       goTopRef.current();
@@ -426,7 +527,9 @@ export default function SessionView(props: BootProps) {
     const a = anchorRef.current;
     if (!a) return;
     anchorRef.current = null;
-    const el = contentRef.current?.querySelector<HTMLElement>(`[data-entry-key="${a.key}"]`);
+    const el = contentRef.current?.querySelector<HTMLElement>(
+      `[data-entry-key="${a.key}"]`
+    );
     if (el) {
       const delta = el.getBoundingClientRect().top - a.top;
       if (delta) window.scrollBy(0, delta);
@@ -443,9 +546,11 @@ export default function SessionView(props: BootProps) {
   useEffect(() => {
     const mark = () => (userScrolledRef.current = true);
     const opts = { passive: true } as const;
-    for (const t of ["wheel", "touchmove", "keydown", "pointerdown"]) window.addEventListener(t, mark, opts);
+    for (const t of ["wheel", "touchmove", "keydown", "pointerdown"])
+      window.addEventListener(t, mark, opts);
     return () => {
-      for (const t of ["wheel", "touchmove", "keydown", "pointerdown"]) window.removeEventListener(t, mark);
+      for (const t of ["wheel", "touchmove", "keydown", "pointerdown"])
+        window.removeEventListener(t, mark);
     };
   }, []);
   const hasEarlier = start > 0;
@@ -454,9 +559,10 @@ export default function SessionView(props: BootProps) {
     if (!el || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(
       (records) => {
-        if (userScrolledRef.current && records.some((r) => r.isIntersecting)) loadEarlierRef.current();
+        if (userScrolledRef.current && records.some((r) => r.isIntersecting))
+          loadEarlierRef.current();
       },
-      { rootMargin: "600px 0px 0px 0px" },
+      { rootMargin: "600px 0px 0px 0px" }
     );
     io.observe(el);
     return () => io.disconnect();
@@ -479,7 +585,11 @@ export default function SessionView(props: BootProps) {
   // recallPeers is client-only, so the fallback is what SSR rendered.
   const ssrPeers = (initial?.data?.peers as PeerSummary[] | undefined) ?? null;
   const [peers, setPeers] = useState<PeerSummary[] | null>(
-    () => recallPeers({ sessionId: (initial?.data?.sessionId as string | undefined) ?? null, name }) ?? ssrPeers,
+    () =>
+      recallPeers({
+        sessionId: (initial?.data?.sessionId as string | undefined) ?? null,
+        name,
+      }) ?? ssrPeers
   );
   // The stream answered (message, 204 or HTTP error): a list still missing
   // then means "no peers" (older server), so the placeholder stands down.
@@ -500,7 +610,9 @@ export default function SessionView(props: BootProps) {
     // Identity (session id + project cwd) may arrive with any meta refresh.
     if (d.data?.sessionId || d.data?.cwd) {
       setIdentity((prev) => ({
-        sessionId: d.data?.sessionId ? String(d.data.sessionId) : prev.sessionId,
+        sessionId: d.data?.sessionId
+          ? String(d.data.sessionId)
+          : prev.sessionId,
         cwd: d.data?.cwd ? String(d.data.cwd) : prev.cwd,
       }));
     }
@@ -517,9 +629,17 @@ export default function SessionView(props: BootProps) {
           status: (d.data?.status as string | null) || "idle",
           waitingFor: (d.data?.waitingFor as string | null) || null,
           updatedAt: (d.data?.updatedAt as number | string | null) ?? null,
-          statusUpdatedAt: (d.data?.statusUpdatedAt as number | string | null) ?? null,
+          statusUpdatedAt:
+            (d.data?.statusUpdatedAt as number | string | null) ?? null,
         }
-      : { success: false, online: false, status: "idle", waitingFor: null, updatedAt: null, statusUpdatedAt: null };
+      : {
+          success: false,
+          online: false,
+          status: "idle",
+          waitingFor: null,
+          updatedAt: null,
+          statusUpdatedAt: null,
+        };
     // Repeated identical SSE pushes must not churn meta or reconnecting state.
     setMeta((prev) => (sameMeta(prev, next) ? prev : next));
     // A successful meta refresh proves connectivity even if SSE never recovers.
@@ -543,7 +663,8 @@ export default function SessionView(props: BootProps) {
             return false;
           // Ids are physical transcript lines, so they stay valid when the SSR
           // tail is replaced by the full transcript; indexes do not.
-          if (typeof o.baseId === "number" && typeof e.id === "number") return e.id > o.baseId;
+          if (typeof o.baseId === "number" && typeof e.id === "number")
+            return e.id > o.baseId;
           return idx >= (o.baseCount ?? 0);
         });
         if (matched) {
@@ -619,7 +740,11 @@ export default function SessionView(props: BootProps) {
             if (Array.isArray(peerList)) {
               const nextPeers = peerList as PeerSummary[];
               rememberPeers(nextPeers);
-              setPeers((prev) => (JSON.stringify(prev) === JSON.stringify(nextPeers) ? prev : nextPeers));
+              setPeers((prev) =>
+                JSON.stringify(prev) === JSON.stringify(nextPeers)
+                  ? prev
+                  : nextPeers
+              );
             }
             applyMeta(d);
             if (!pendingSendRef.current) setReconnecting(false);
@@ -660,8 +785,7 @@ export default function SessionView(props: BootProps) {
       raf = scheduleFrame(run);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    if (liveRef.current)
-      setBar((b) => updateBar(contentRef.current, shown, b));
+    if (liveRef.current) setBar((b) => updateBar(contentRef.current, shown, b));
     return () => {
       window.removeEventListener("scroll", onScroll);
       if (raf) cancelFrame(raf);
@@ -681,7 +805,7 @@ export default function SessionView(props: BootProps) {
       if (raf) return;
       raf = scheduleFrame(() => {
         raf = 0;
-        const next = `${bar.offsetHeight + 8}px`;
+        const next = `${bar.offsetHeight + BOTTOM_BAR_GAP}px`;
         if (next !== lastPb) {
           lastPb = next;
           content.style.paddingBottom = next;
@@ -720,7 +844,7 @@ export default function SessionView(props: BootProps) {
     const sc = autoscrollRef.current;
     if (!root) return;
     if (sc?.checked) {
-      window.scrollTo({ top: document.documentElement.scrollHeight });
+      scrollToBottom(root, bottomBarRef.current);
       return;
     }
   }, [entries]);
@@ -734,7 +858,7 @@ export default function SessionView(props: BootProps) {
   const route = initial?.data?.name ?? name;
   useIsoLayoutEffect(() => {
     const sc = autoscrollRef.current;
-    if (sc?.checked) window.scrollTo({ top: document.documentElement.scrollHeight });
+    if (sc?.checked) scrollToBottom(contentRef.current, bottomBarRef.current);
   }, [route]);
 
   // The header always names the status: RunningIndicator only mounts for
@@ -742,7 +866,16 @@ export default function SessionView(props: BootProps) {
   const status = meta.status || "idle";
   // null until the client knows the clock, so SSR and hydration agree.
   const now = useNow();
-  const waiting = status === "waiting" ? classifyWaiting({ status, waitingFor: meta.waitingFor, statusUpdatedAt: meta.statusUpdatedAt, updatedAt: meta.updatedAt, now }) : null;
+  const waiting =
+    status === "waiting"
+      ? classifyWaiting({
+          status,
+          waitingFor: meta.waitingFor,
+          statusUpdatedAt: meta.statusUpdatedAt,
+          updatedAt: meta.updatedAt,
+          now,
+        })
+      : null;
   const waitingReason = waiting ? ` — ${waitingSummary(waiting)}` : "";
   const stateText = reconnecting
     ? "🔄 reconnecting…"
@@ -788,7 +921,7 @@ export default function SessionView(props: BootProps) {
     if (input) input.value = "";
     setSendCount((n) => n + 1);
     try {
-      window.scrollTo({ top: document.documentElement.scrollHeight });
+      scrollToBottom(contentRef.current, bottomBarRef.current);
     } catch {}
     setSending(true);
     // The stop markers have done their job once a new message is on its way -
@@ -895,7 +1028,13 @@ export default function SessionView(props: BootProps) {
         // Only the "now" path reports confirmation; null means "not in doubt".
         setStopUnconfirmed(d?.confirmed === false);
         setDiscarded(Number(d?.discarded) || 0);
-        setChatStatus(d?.idle ? "nothing to stop" : d?.confirmed === false ? "stop sent, unconfirmed" : "turn stopped");
+        setChatStatus(
+          d?.idle
+            ? "nothing to stop"
+            : d?.confirmed === false
+              ? "stop sent, unconfirmed"
+              : "turn stopped"
+        );
         try {
           const metaRes = await fetch(
             "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
@@ -907,8 +1046,11 @@ export default function SessionView(props: BootProps) {
               online: metaJson.data?.online !== false,
               status: (metaJson.data?.status as string | null) || "idle",
               waitingFor: (metaJson.data?.waitingFor as string | null) || null,
-              updatedAt: (metaJson.data?.updatedAt as number | string | null) ?? null,
-              statusUpdatedAt: (metaJson.data?.statusUpdatedAt as number | string | null) ?? null,
+              updatedAt:
+                (metaJson.data?.updatedAt as number | string | null) ?? null,
+              statusUpdatedAt:
+                (metaJson.data?.statusUpdatedAt as number | string | null) ??
+                null,
             });
             // The session API reports a SIGSTOP'd process as stopped; a turn
             // stopped in band never sets it.
@@ -941,10 +1083,24 @@ export default function SessionView(props: BootProps) {
   // SESSION_PEERS_TTL_MS; unchanged overlay output keeps the peers identity.
   const project = usePeerSessions(
     useMemo(
-      () => hydrateCurrentPeer(peers, { sessionId: identity.sessionId, name, status: meta.status, waitingFor: meta.waitingFor, online: meta.online }),
-      [peers, identity.sessionId, name, meta.status, meta.waitingFor, meta.online],
+      () =>
+        hydrateCurrentPeer(peers, {
+          sessionId: identity.sessionId,
+          name,
+          status: meta.status,
+          waitingFor: meta.waitingFor,
+          online: meta.online,
+        }),
+      [
+        peers,
+        identity.sessionId,
+        name,
+        meta.status,
+        meta.waitingFor,
+        meta.online,
+      ]
     ),
-    identity.cwd,
+    identity.cwd
   );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Element that opened the switcher (click target); focus returns here on
@@ -957,9 +1113,15 @@ export default function SessionView(props: BootProps) {
   const cur = { sessionId: identity.sessionId, name };
   // Alt+K / Alt+←/→ stay as headless shortcuts; the visible way to switch
   // is the bottom chip strip and its "N ▴" button.
-  useSwitcherShortcuts({ list: project.list, cur, expanded: switcherOpen, onOpen: openSwitcher });
+  useSwitcherShortcuts({
+    list: project.list,
+    cur,
+    expanded: switcherOpen,
+    onOpen: openSwitcher,
+  });
   const currentLive = project.list.find((s) => isCurrent(s, cur));
-  const title = (initial?.data?.name as string | undefined) || name || "Session";
+  const title =
+    (initial?.data?.name as string | undefined) || name || "Session";
 
   return (
     <div ref={contentRef} className="p-3">
@@ -984,7 +1146,11 @@ export default function SessionView(props: BootProps) {
           <span className="sr-only sm:not-sr-only">{title}</span>
         </h1>
       </div>
-      <ProjectLine hero={hero} branch={currentLive?.branch} cwd={identity.cwd} />
+      <ProjectLine
+        hero={hero}
+        branch={currentLive?.branch}
+        cwd={identity.cwd}
+      />
       <ContextBar
         bar={bar}
         open={barOpen === bar?.index}
@@ -1003,17 +1169,23 @@ export default function SessionView(props: BootProps) {
         )}
       </ContextBar>
       {entries.length === 0 && optimistic.length === 0 ? (
-        <p className="text-text-muted">{snapshotSeen ? "No messages yet." : "Loading session transcript..."}</p>
+        <p className="text-text-muted">
+          {snapshotSeen ? "No messages yet." : "Loading session transcript..."}
+        </p>
       ) : (
         <>
           {hasEarlier && (
             // Sentinel for scroll-up loading, plus a keyboard/a11y fallback.
-            <div ref={sentinelRef} data-earlier-sentinel="" className="mb-2 flex justify-center">
+            <div
+              ref={sentinelRef}
+              data-earlier-sentinel=""
+              className="mb-2 flex justify-center"
+            >
               <button
                 type="button"
                 data-show-earlier=""
                 onClick={loadEarlier}
-                className="cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-sm text-text-muted hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+                className="border-border bg-surface text-text-muted hover:bg-border/30 focus-visible:ring-accent-collaboration cursor-pointer rounded-sm border px-3 py-1 text-sm focus-visible:ring-2 focus-visible:outline-none"
               >
                 Show earlier messages ({start})
               </button>
@@ -1049,8 +1221,17 @@ export default function SessionView(props: BootProps) {
           with the conversation. Outside the transcript branch so it also
           shows while empty, and with a stable key so optimistic
           reconciliation never remounts it. */}
-      {(meta.status === "busy" || meta.status === "waiting" || frozen || interrupting || turnStopped || interruptError || chatStatusParsed.isError) && (
-        <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2" data-running-row="">
+      {(meta.status === "busy" ||
+        meta.status === "waiting" ||
+        frozen ||
+        interrupting ||
+        turnStopped ||
+        interruptError ||
+        chatStatusParsed.isError) && (
+        <div
+          className="mb-2 flex min-w-0 flex-wrap items-center gap-2"
+          data-running-row=""
+        >
           <RunningIndicator
             key="chat-running"
             // A stopped turn is not a running one. Rule: after a confirmed stop
@@ -1077,11 +1258,13 @@ export default function SessionView(props: BootProps) {
               prompt has a live turn, and the row that explains the wait used to
               carry no control at all while the button's own "Interrupt anyway"
               branches below were written for exactly this state. */}
-          {(meta.status === "busy" || meta.status === "waiting" || interrupting) && (
+          {(meta.status === "busy" ||
+            meta.status === "waiting" ||
+            interrupting) && (
             <button
               id="chat-interrupt"
               type="button"
-              className="shrink-0 min-h-10 rounded-lg border border-border bg-surface px-3 text-text-primary cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              className="border-border bg-surface text-text-primary hover:bg-border/30 focus-visible:ring-accent-collaboration focus-visible:ring-offset-surface min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
               onClick={interrupt}
               // A second Escape must never be sent (a lone Escape on an idle
               // session can exit the TUI). The guard that actually holds is
@@ -1099,7 +1282,11 @@ export default function SessionView(props: BootProps) {
                     : "Interrupt: stop the running turn (the session keeps running)"
               }
               title={meta.status === "waiting" ? "Interrupt anyway" : undefined}
-            >{meta.status === "waiting" && !turnStopped ? "⏹️ Interrupt anyway" : "⏹️ Interrupt"}</button>
+            >
+              {meta.status === "waiting" && !turnStopped
+                ? "⏹️ Interrupt anyway"
+                : "⏹️ Interrupt"}
+            </button>
           )}
           {/* A stopped turn is not a dead session: say so, and say what the next
               action is, since the turn may still finish on its own. Never over a
@@ -1107,24 +1294,32 @@ export default function SessionView(props: BootProps) {
               so "send a message to start a new turn" would contradict
               #turn-frozen below, which says that same message brings the frozen
               turn back with it. */}
-          {turnStopped && !frozen && (
-            stopUnconfirmed ? (
+          {turnStopped &&
+            !frozen &&
+            (stopUnconfirmed ? (
               // The abort was sent over a message, not a signal, and the session
               // did not go idle in time. Saying "stopped" here would be a claim
               // the server never made - say what was actually done instead.
               <span id="turn-stopped" className="text-orange shrink-0 text-xs">
-                ⏹ stop sent · not confirmed — the session may still be working · check the transcript
+                ⏹ stop sent · not confirmed — the session may still be working ·
+                check the transcript
               </span>
             ) : (
               // The interrupt left nothing behind, which is the whole point:
               // nothing held, nothing to resume, the queue thrown away. The
               // discarded count is named because those were the user's own
               // typed-ahead messages.
-              <span id="turn-stopped" className="text-text-muted shrink-0 text-xs">
-                ⏹ turn stopped{discarded > 0 ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}` : ""} · send a message to start a new turn
+              <span
+                id="turn-stopped"
+                className="text-text-muted shrink-0 text-xs"
+              >
+                ⏹ turn stopped
+                {discarded > 0
+                  ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
+                  : ""}{" "}
+                · send a message to start a new turn
               </span>
-            )
-          )}
+            ))}
           {/* The ladder's last resort. Nothing in the UI thaws a frozen process
               because nothing in this codebase resumes anything any more: the
               next message does it, since delivery SIGCONTs a stopped session.
@@ -1132,12 +1327,21 @@ export default function SessionView(props: BootProps) {
               to know before they send. */}
           {frozen && (
             <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
-              ❄ process frozen{discarded > 0 ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}` : ""} · your next message wakes it, and the frozen turn continues alongside it
+              ❄ process frozen
+              {discarded > 0
+                ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
+                : ""}{" "}
+              · your next message wakes it, and the frozen turn continues
+              alongside it
             </span>
           )}
           {/* The real outcome when the turn could not be stopped. */}
           {interruptError && (
-            <span id="interrupt-error" role="status" className="text-orange min-w-0 basis-full text-xs">
+            <span
+              id="interrupt-error"
+              role="status"
+              className="text-orange min-w-0 basis-full text-xs"
+            >
               ⚠ Could not stop the turn: {interruptError}
             </span>
           )}
@@ -1199,7 +1403,7 @@ export default function SessionView(props: BootProps) {
             aria-label="Scroll to bottom"
             className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
             onClick={() =>
-              window.scrollTo({ top: document.documentElement.scrollHeight })
+              scrollToBottom(contentRef.current, bottomBarRef.current)
             }
           >
             ↓

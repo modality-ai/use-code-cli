@@ -1309,3 +1309,118 @@ describe("SessionView go-to-top with a windowed transcript", () => {
     expect(calls).toEqual(["to:0"]);
   });
 });
+
+describe("scroll to bottom is bar-aware", () => {
+  const TOTAL = 400;
+  const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+
+  // The test DOM has no layout, so the geometry the helper reads is glued on:
+  // the bottom bar reports BAR_HEIGHT and the tail row reports a DOM position
+  // measured from the top of a VIEWPORT-tall page. What the helper computes
+  // from those numbers is the whole contract.
+  const VIEWPORT = 800;
+  const BAR_HEIGHT = 186;
+  const PAGE_HEIGHT = 10_000;
+  const TAIL_TOP = 9_400;
+  const TAIL_HEIGHT = 40;
+  const GAP = 8;
+  /** Where the tail's LAST edge must sit when the scroll lands. */
+  const LANDING = TAIL_TOP + TAIL_HEIGHT - (VIEWPORT - BAR_HEIGHT - GAP);
+
+  let scrollY = 0;
+  let restore: (() => void) | null = null;
+  let scrolls: number[] = [];
+
+  const layout = (barHeight: number) => {
+    const win = (globalThis as any).window;
+    const proto = (globalThis as any).window.HTMLElement.prototype;
+    const origRect = proto.getBoundingClientRect;
+    const origTo = win.scrollTo;
+    const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
+    const origScrollY = Object.getOwnPropertyDescriptor(win, "scrollY");
+    const origOffset = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+    const origScrollHeight = Object.getOwnPropertyDescriptor(document.documentElement, "scrollHeight");
+    scrollY = 0;
+    scrolls = [];
+    Object.defineProperty(win, "innerHeight", { configurable: true, get: () => VIEWPORT });
+    Object.defineProperty(win, "scrollY", { configurable: true, get: () => scrollY });
+    Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, get: () => PAGE_HEIGHT });
+    Object.defineProperty(proto, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute("aria-label") === "Session controls" ? barHeight : 0;
+      },
+    });
+    win.scrollTo = (arg: any) => { const top = typeof arg === "object" ? arg.top : 0; scrolls.push(top); scrollY = top; };
+    proto.getBoundingClientRect = function (this: HTMLElement) {
+      const tail = this.hasAttribute("data-entry-key") || this.hasAttribute("data-running-row") || this.hasAttribute("data-optimistic");
+      const top = tail ? TAIL_TOP - scrollY : 0;
+      const height = tail ? TAIL_HEIGHT : 0;
+      return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} };
+    };
+    restore = () => {
+      proto.getBoundingClientRect = origRect;
+      // Never read `proto.offsetHeight` here: it would invoke the getter above
+      // with the prototype as `this`.
+      if (origOffset) Object.defineProperty(proto, "offsetHeight", origOffset);
+      else delete (proto as any).offsetHeight;
+      win.scrollTo = origTo;
+      if (origInner) Object.defineProperty(win, "innerHeight", origInner);
+      if (origScrollY) Object.defineProperty(win, "scrollY", origScrollY);
+      else delete win.scrollY;
+      if (origScrollHeight) Object.defineProperty(document.documentElement, "scrollHeight", origScrollHeight);
+      else delete (document.documentElement as any).scrollHeight;
+    };
+  };
+  afterEach(() => { restore?.(); restore = null; });
+
+  const mount = async () => {
+    const initial = { success: true, data: { name: "alpha", entries: full.slice(-40), online: true, status: "idle" } };
+    bootInitial = initial;
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act();
+    return r.container as HTMLElement;
+  };
+
+  it("the ↓ button lands the last row just above the bar, not under it", async () => {
+    const c = await mount();
+    layout(BAR_HEIGHT);
+    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    expect(scrolls.at(-1)).toBe(LANDING);
+    // Sanity: it is a bar offset SHORT of the naive bottom-of-page scroll.
+    expect(scrolls.at(-1)!).toBeLessThan(PAGE_HEIGHT - VIEWPORT);
+  });
+
+  it("tracks the bar as it grows and shrinks", async () => {
+    const c = await mount();
+    layout(BAR_HEIGHT);
+    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    const tall = scrolls.at(-1)!;
+    restore?.();
+    restore = null;
+    layout(80);
+    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    const short = scrolls.at(-1)!;
+    // A shorter bar leaves more room below the tail, so it has to scroll less:
+    // the landing moves UP the page by exactly the height the bar gave back.
+    expect(short).toBeLessThan(tall);
+    expect(tall - short).toBe(BAR_HEIGHT - 80);
+  });
+
+  it("a send scrolls the same way (the optimistic row is not left under the bar)", async () => {
+    const c = await mount();
+    layout(BAR_HEIGHT);
+    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = "hello";
+    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    expect(scrolls.length).toBeGreaterThan(0);
+    expect(scrolls.at(-1)).toBe(LANDING);
+  });
+
+  it("autoscroll on transcript growth uses the bar-aware target", async () => {
+    const c = await mount();
+    layout(BAR_HEIGHT);
+    await act(() => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); }, 10);
+    expect(scrolls.at(-1)).toBe(LANDING);
+  });
+});
