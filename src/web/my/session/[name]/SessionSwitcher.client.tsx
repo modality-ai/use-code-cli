@@ -592,7 +592,20 @@ export default function SessionSwitcher({
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-text-muted"
             >
-              ⌕
+              {/* A text glyph (⌕) inherits the body size and reads tiny next to
+                  the 44px input; a 16px SVG keeps the magnifier in proportion. */}
+              <svg
+                className="h-4 w-4"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.5 10.5 L14 14" />
+              </svg>
             </span>
             <input
               ref={searchRef}
@@ -602,7 +615,7 @@ export default function SessionSwitcher({
               defaultValue=""
               onInput={(e) => search(e.currentTarget.value)}
               placeholder="Search name, hero, branch, prompt"
-              className="min-h-11 w-full rounded-lg border border-border bg-surface pr-3 pl-8 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-collaboration focus:ring-2 focus:ring-accent-collaboration/25 focus:outline-none"
+              className="min-h-11 w-full rounded-lg border border-border bg-surface pr-3 pl-9 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-collaboration focus:ring-2 focus:ring-accent-collaboration/25 focus:outline-none"
             />
           </label>
         </div>
