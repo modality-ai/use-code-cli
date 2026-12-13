@@ -47,6 +47,27 @@ describe("ambiguousSessionMessage", () => {
     const out = ambiguousSessionMessage("x", [named], (s) => s.name!.toUpperCase());
     expect(out).toContain("  PO-MCP-QDRANT  id=");
   });
+
+  it("keeps the existing rows unchanged and appends the matching ids at the bottom", () => {
+    const out = ambiguousSessionMessage("po", [named, unnamed]);
+    const lines = out.split("\n");
+    expect(lines[0]).toBe('"po" is ambiguous; use a full name or sessionId:');
+    expect(lines.slice(1, 3)).toEqual([
+      `  po-mcp-qdrant  id=${named.sessionId}  /w/po-mcp-qdrant`,
+      `  ${unnamed.sessionId}  id=${unnamed.sessionId}  /w/plain`,
+    ]);
+    expect(lines.slice(3)).toEqual([
+      "Matching session ids:",
+      `  ${named.sessionId}`,
+      `  ${unnamed.sessionId}`,
+    ]);
+  });
+
+  it("lists every matching id in candidate order", () => {
+    const out = ambiguousSessionMessage("po", [named, unnamed]);
+    const idsSection = out.slice(out.indexOf("Matching session ids:"));
+    expect(idsSection).toBe(`Matching session ids:\n  ${named.sessionId}\n  ${unnamed.sessionId}`);
+  });
 });
 
 describe("chooseSessionMessage", () => {

@@ -313,6 +313,15 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
   if ("error" in resolved) return { success: false, message: resolved.error };
   const s = resolved.session;
+  // Keep the original single-session output, then surface any other session
+  // sharing this exact name (e.g. a stale offline transcript) so a duplicate
+  // is not silently hidden behind the live match.
+  const duplicateIds =
+    s.name === undefined
+      ? []
+      : (await readSessionsFn(true))
+          .filter((o) => o.sessionId !== s.sessionId && o.name === s.name)
+          .map((o) => o.sessionId);
 
   if (args["stop-all-monitor"]) {
     if (!s.online) {
@@ -484,6 +493,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     s.online
       ? howToTalk(name)
       : `This session is offline — start it in ${s.cwd} before talking to it.`,
+    ...(duplicateIds.length > 0
+      ? ["", "Matching session ids:", ...duplicateIds.map((id) => `  ${id}`)]
+      : []),
   ];
 
   return {
@@ -513,6 +525,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       talk: s.online
         ? { target: name, command: `use-code-cli talk ${name} "your message"` }
         : null,
+      duplicateSessionIds: duplicateIds,
       crons: crons.map((c) => ({
         id: c.id,
         cron: c.cron,

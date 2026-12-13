@@ -33,14 +33,15 @@ export function describeSessionCandidates<T extends SessionCandidate>(
 /**
  * The standard refusal when a target names more than one session:
  * `"<target>" is ambiguous; use a full name or sessionId:` followed by the
- * candidate rows.
+ * candidate rows, then a `Matching session ids:` section listing each id.
  */
 export function ambiguousSessionMessage<T extends SessionCandidate>(
   target: string,
   sessions: readonly T[],
   label?: SessionCandidateLabel<T>,
 ): string {
-  return `"${target}" is ambiguous; use a full name or sessionId:\n${describeSessionCandidates(sessions, label)}`;
+  const ids = sessions.map((s) => `  ${s.sessionId}`).join("\n");
+  return `"${target}" is ambiguous; use a full name or sessionId:\n${describeSessionCandidates(sessions, label)}\nMatching session ids:\n${ids}`;
 }
 
 /**

@@ -188,6 +188,24 @@ describe("session command", () => {
     expect(res.out + res.err).not.toContain("pid=");
   });
 
+  it("keeps the single-session output and appends duplicate matching ids at the bottom", async () => {
+    const h = setup();
+    const live = h.addSession("po-dup", "idle");
+    const offline = h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000);
+
+    const res = await h.run("session", "po-dup");
+
+    expect(res.code).toBe(0);
+    // Original behavior: the single live session is shown, not an ambiguity error.
+    expect(res.out).toContain(`pid`);
+    expect(res.out).toContain(live.sessionId);
+    expect(res.out).not.toContain("is ambiguous");
+    // New section: the other matching id, at the bottom.
+    expect(res.out).toContain("Matching session ids:");
+    expect(res.out).toContain(offline.sessionId);
+    expect(res.out.trimEnd().endsWith(offline.sessionId)).toBe(true);
+  });
+
   it("deletes every session matching a prefix with --delete-all --force", async () => {
     const h = setup();
     const a = h.addSession("po-alpha", "idle");
