@@ -55,7 +55,7 @@ const FOCUSABLE =
   'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * Ctrl+←/→ inside the open switcher: move focus to the previous/next card in
+ * Alt+←/→ inside the open switcher: move focus to the previous/next card in
  * rendered order, wrapping at both ends. From outside the cards (tabs, search)
  * → lands on the first card and ← on the last. Enter then opens it natively.
  */
@@ -121,7 +121,7 @@ export function SessionCard({
   now: number | null;
   /** Visible name budget for this layout (sheet vs dialog). */
   nameMax?: number;
-  /** Keyboard selection (Ctrl+←/→): ringed regardless of :focus-visible. */
+  /** Keyboard selection (Alt+←/→): ringed regardless of :focus-visible. */
   selected?: boolean;
   /** Selection identity; must match the key the switcher compares against. */
   cardKey?: string;
@@ -198,7 +198,20 @@ export function SessionCard({
               PO
             </span>
           )}
-          <span className="ml-auto font-code text-xs text-text-muted">
+          {s.launchedBy === "pty" && (
+            // Terminal-backed session. aria-hidden: sessionLabel() speaks
+            // "(launched from a terminal)"; shrink-0: the name truncates first.
+            <span
+              aria-hidden="true"
+              data-launched-by="pty"
+              className="shrink-0 rounded-sm border border-dashed border-text-muted/60 bg-border/20 px-1 py-px font-code text-[10px] font-semibold leading-none text-text-muted"
+            >
+              ⌨
+            </span>
+          )}
+          {/* On overflow only the least important part - the short "ago" - may
+              shrink; "Current" always stays whole. */}
+          <span className={"ml-auto font-code text-xs text-text-muted" + (current ? "" : " min-w-0 truncate")}>
             {current ? <span className="font-semibold text-text-primary">Current</span> : ago}
           </span>
         </div>
@@ -278,7 +291,7 @@ export default function SessionSwitcher({
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [tab, setTab] = useState<SwitcherTab>("all");
   const [query, setQuery] = useState("");
-  // The visibly selected card (Ctrl+←/→). Focus alone is invisible here:
+  // The visibly selected card (Alt+←/→). Focus alone is invisible here:
   // programmatic focus() is not :focus-visible in Chrome.
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -368,10 +381,10 @@ export default function SessionSwitcher({
         onCloseRef.current();
         return;
       }
-      // The overlay owns Ctrl+←/→ while open (the page-level switch shortcuts stand down), even
+      // The overlay owns Alt+←/→ while open (the page-level switch shortcuts stand down), even
       // from the search field: its word-jump is given up for card selection.
-      const ctrlOnly = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
-      if (ctrlOnly && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {
+      const altArrowOnly = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (altArrowOnly && (event.code === "ArrowLeft" || event.code === "ArrowRight")) {
         const dialog = dialogRef.current;
         if (!dialog) return;
         event.preventDefault();
@@ -439,7 +452,7 @@ export default function SessionSwitcher({
       aria-label="Filter sessions"
       className={desktop ? "flex rounded-lg bg-shell p-1" : "grid grid-cols-2 rounded-lg bg-shell p-1"}
       onKeyDown={(e) => {
-        // Modified arrows are card selection (Ctrl+←/→), not tab switching.
+        // Modified arrows are card selection (Alt+←/→), not tab switching.
         if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
@@ -659,7 +672,8 @@ export default function SessionSwitcher({
         </div>
         {desktop && (
           <p className="border-t border-border px-4 py-2 font-code text-xs text-text-muted">
-            Ctrl+←/→ select · Enter open · Tab move · Esc close
+            Alt{" "}
+            <kbd className="inline-flex items-center justify-center rounded-sm border border-border bg-surface px-0.5 font-code text-[10px] leading-none text-text-muted">⌥</kbd>+←/→ select · Enter open · Tab move · Esc close
           </p>
         )}
       </div>

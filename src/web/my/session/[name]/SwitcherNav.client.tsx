@@ -30,11 +30,11 @@ export const navigate = {
  * Headless session-switch shortcuts (no DOM; the visible way to switch is the
  * bottom chip strip and its "N ▴" button):
  *   Alt+K         open the switcher overlay
- *   Ctrl+← / →    previous / next same-project session (in place)
+ *   Alt+← / →     previous / next same-project session (in place)
  *   Alt+1 … Alt+9 jump to the 1st … 9th session in the strip order
  *   Alt+0         jump to the 10th session
  * Never while typing (isEditableTarget). While the overlay is open it owns
- * Ctrl+←/→ for card selection (SessionSwitcher), so these stand down. Matching
+ * Alt+←/→ for card selection (SessionSwitcher), so these stand down. Matching
  * uses `event.code` so the macOS Option-composed "˚" still triggers Alt+K.
  * The digit shortcuts use `event.code` too: on macOS Alt+1 produces "¡".
  */
@@ -66,8 +66,10 @@ export function useSwitcherShortcuts({
       const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can, list: sessions, cur: shown } = live.current;
       if (!can) return;
       const altOnly = e.altKey && !e.ctrlKey && !e.metaKey;
-      // Exact modifier: Ctrl+Shift/Alt/Cmd+Arrow belong to the browser/OS.
-      const ctrlOnly = !overlayOpen && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+      // Alt, not Ctrl: on macOS Ctrl+←/→ is Mission Control's "Move left a
+      // space", so it rarely reaches the page. Exact modifier only: the other
+      // modifier combinations belong to the browser/OS.
+      const altArrowOnly = !overlayOpen && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
       const digit = altOnly ? digitShortcutIndex(e.code) : null;
       if (altOnly && e.code === "KeyK") {
         e.preventDefault();
@@ -80,10 +82,10 @@ export function useSwitcherShortcuts({
           // otherwise remount the page and scroll the transcript to the top).
           if (!isSameSession(target, shown)) navigate.to(sessionHref(target));
         }
-      } else if (ctrlOnly && e.code === "ArrowLeft" && p) {
+      } else if (altArrowOnly && e.code === "ArrowLeft" && p) {
         e.preventDefault();
         navigate.to(sessionHref(p));
-      } else if (ctrlOnly && e.code === "ArrowRight" && n) {
+      } else if (altArrowOnly && e.code === "ArrowRight" && n) {
         e.preventDefault();
         navigate.to(sessionHref(n));
       }

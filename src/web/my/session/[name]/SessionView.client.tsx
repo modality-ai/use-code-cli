@@ -1046,7 +1046,7 @@ export default function SessionView(props: BootProps) {
     setSwitcherOpen(true);
   };
   const cur = { sessionId: identity.sessionId, name };
-  // Alt+K / Ctrl+←/→ stay as headless shortcuts; the visible way to switch
+  // Alt+K / Alt+←/→ stay as headless shortcuts; the visible way to switch
   // is the bottom chip strip and its "N ▴" button.
   useSwitcherShortcuts({ list: project.list, cur, expanded: switcherOpen, onOpen: openSwitcher });
   const currentLive = project.list.find((s) => isCurrent(s, cur));
@@ -1289,7 +1289,7 @@ export default function SessionView(props: BootProps) {
           role="toolbar"
           aria-label="Session scroll controls"
         >
-          <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-xs focus-within:ring-2">
+          <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
             <input
               id="autoscroll"
               ref={autoscrollRef}
@@ -1304,27 +1304,27 @@ export default function SessionView(props: BootProps) {
                 if (on) catchUp();
               }}
             />
-            Auto-scroll to bottom
+            Auto-scroll
           </label>
           <button
             type="button"
             id="scroll-top"
             aria-label="Scroll to top"
-            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration min-h-11 cursor-pointer rounded-lg border px-3 text-xs focus-visible:ring-2 focus-visible:outline-none"
+            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
             onClick={goTop}
           >
-            ↑ Top
+            ↑
           </button>
           <button
             type="button"
             id="scroll-bottom"
             aria-label="Scroll to bottom"
-            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration min-h-11 cursor-pointer rounded-lg border px-3 text-xs focus-visible:ring-2 focus-visible:outline-none"
+            className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
             onClick={() =>
               window.scrollTo({ top: document.documentElement.scrollHeight })
             }
           >
-            ↓ Bottom
+            ↓
           </button>
           <span
             id="session-state"

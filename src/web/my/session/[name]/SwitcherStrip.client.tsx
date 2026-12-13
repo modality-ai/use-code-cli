@@ -128,7 +128,7 @@ function SessionChip({
           data-launched-by="pty"
           className="shrink-0 rounded-sm border border-dashed border-text-muted/60 bg-border/20 px-1 py-px font-code text-[10px] font-semibold leading-none text-text-muted"
         >
-          {">_"}
+          ⌨
         </span>
       )}
       {po && (

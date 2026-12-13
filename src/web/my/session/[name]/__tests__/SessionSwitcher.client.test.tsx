@@ -463,18 +463,20 @@ describe("session switcher — SessionView integration", () => {
     expect(badge.className).toContain("text-surface");
   });
 
-  it("Alt+K opens the switcher and Ctrl+← / Ctrl+→ navigate, but not while typing", async () => {
+  it("Alt+K opens the switcher and Alt+← / Alt+→ navigate, but not while typing", async () => {
     const visits: string[] = [];
     navigate.to = (href) => visits.push(href);
     const { container } = await mountWith(PROJECT);
-    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
-    await key(document.body, { code: "ArrowLeft", key: "ArrowLeft", ctrlKey: true });
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true });
+    await key(document.body, { code: "ArrowLeft", key: "ArrowLeft", altKey: true });
     expect(visits).toEqual(["/my/session/id-po-use-code-cli", "/my/session/id-james-tunnel"]);
 
-    // Exact modifier only; the old Alt+[ / Alt+] no longer navigate.
-    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true, shiftKey: true });
-    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true, altKey: true });
-    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true, metaKey: true });
+    // Exact modifier only; Ctrl+Arrow (macOS Mission Control space switch) is
+    // ignored, as are the other combinations and the old Alt+[ / Alt+].
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true, shiftKey: true });
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true, ctrlKey: true });
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true, metaKey: true });
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
     await key(document.body, { code: "ArrowRight", key: "ArrowRight" });
     await key(document.body, { code: "BracketRight", key: "‘", altKey: true });
     expect(visits).toHaveLength(2);
@@ -527,21 +529,21 @@ describe("session switcher — SessionView integration", () => {
     expect(visits).toEqual(["/my/session/id-s09"]);
   });
 
-  it("Ctrl+←/→ selects cards instead of navigating sessions while the switcher is open", async () => {
+  it("Alt+←/→ selects cards instead of navigating sessions while the switcher is open", async () => {
     const visits: string[] = [];
     navigate.to = (href) => visits.push(href);
     const { container } = await mountWith(PROJECT);
     await act(() => openButton(container).click(), 10);
     expect(dialog()).not.toBeNull();
-    await key(document.activeElement ?? document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
-    await key(document.activeElement ?? document.body, { code: "ArrowLeft", key: "ArrowLeft", ctrlKey: true });
+    await key(document.activeElement ?? document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true });
+    await key(document.activeElement ?? document.body, { code: "ArrowLeft", key: "ArrowLeft", altKey: true });
     expect(visits).toEqual([]);
     expect(dialog()!.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.hasAttribute("data-session-card")).toBe(true);
 
-    // Closed again: Ctrl+→ is page-level next session once more.
+    // Closed again: Alt+→ is page-level next session once more.
     await key(document, { key: "Escape" });
-    await key(document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    await key(document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true });
     expect(visits).toEqual(["/my/session/id-po-use-code-cli"]);
   });
 
@@ -812,62 +814,63 @@ describe("SessionSwitcher content", () => {
     expect(tab("All").getAttribute("aria-selected")).toBe("true");
   });
 
-  it("Ctrl+←/→ selects cards in rendered order, wrapping; Enter target is the focused card", async () => {
+  it("Alt+←/→ selects cards in rendered order, wrapping; Enter target is the focused card", async () => {
     renderOpen();
     await act();
     const ids = cards().map((c) => c.getAttribute("data-session-card"));
     const focused = () => (document.activeElement as HTMLElement | null)?.getAttribute("data-session-card");
-    const ctrl = (code: "ArrowLeft" | "ArrowRight") =>
-      key(document.activeElement ?? document.body, { code, key: code, ctrlKey: true });
+    const nav = (code: "ArrowLeft" | "ArrowRight") =>
+      key(document.activeElement ?? document.body, { code, key: code, altKey: true });
 
     tab("All").focus();
-    const first = await ctrl("ArrowRight");
+    const first = await nav("ArrowRight");
     expect(first.defaultPrevented).toBe(true);
     expect(focused()).toBe(ids[0]);
-    await ctrl("ArrowRight");
+    await nav("ArrowRight");
     expect(focused()).toBe(ids[1]);
-    await ctrl("ArrowLeft");
-    await ctrl("ArrowLeft");
+    await nav("ArrowLeft");
+    await nav("ArrowLeft");
     expect(focused()).toBe(ids[ids.length - 1]);
-    await ctrl("ArrowRight");
+    await nav("ArrowRight");
     expect(focused()).toBe(ids[0]);
 
-    // Only Ctrl alone: Ctrl+Shift and Ctrl+Up/Down are not bound.
-    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true, shiftKey: true });
-    await key(document.activeElement!, { code: "ArrowDown", key: "ArrowDown", ctrlKey: true });
+    // Only Alt alone: Alt+Shift, Alt+Ctrl and Alt+Up/Down are not bound.
+    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", altKey: true, shiftKey: true });
+    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", altKey: true, ctrlKey: true });
+    await key(document.activeElement!, { code: "ArrowDown", key: "ArrowDown", altKey: true });
     expect(focused()).toBe(ids[0]);
   });
 
-  it("Ctrl+←/→ visibly rings the selected card (not just :focus-visible), moving with each press", async () => {
+  it("Alt+←/→ visibly rings the selected card (not just :focus-visible), moving with each press", async () => {
     renderOpen();
     await act();
     const ids = cards().map((c) => c.getAttribute("data-session-card"));
     const selected = () => document.querySelector('[data-session-card][data-card-selected]');
     const selectedId = () => selected()?.getAttribute("data-session-card");
-    const ctrl = (code: "ArrowLeft" | "ArrowRight") =>
-      key(document.activeElement ?? document.body, { code, key: code, ctrlKey: true });
+    const nav = (code: "ArrowLeft" | "ArrowRight") =>
+      key(document.activeElement ?? document.body, { code, key: code, altKey: true });
 
-    // Nothing is selected before the first Ctrl+Arrow.
+    // Nothing is selected before the first Alt+Arrow.
     expect(selected()).toBeNull();
     expect(document.querySelectorAll("[data-card-selected]")).toHaveLength(0);
 
     tab("All").focus();
-    await ctrl("ArrowRight");
+    await nav("ArrowRight");
     expect(selectedId()).toBe(ids[0]);
     // The ring class is unconditional (not focus-visible-gated).
     expect(selected()!.className.split(/\s+/)).toContain("ring-2");
     expect(selected()!.className).toContain("ring-accent-collaboration");
     expect(selected()!.hasAttribute("data-card-selected")).toBe(true);
 
-    await ctrl("ArrowRight");
+    await nav("ArrowRight");
     expect(selectedId()).toBe(ids[1]);
     expect(document.querySelectorAll('[data-session-card][data-card-selected]')).toHaveLength(1);
 
-    await ctrl("ArrowLeft");
+    await nav("ArrowLeft");
     expect(selectedId()).toBe(ids[0]);
 
     // Wraps backwards from the first card to the last.
-    await ctrl("ArrowLeft");
+    await nav("ArrowLeft");
     expect(selectedId()).toBe(ids[ids.length - 1]);
   });
 
@@ -876,24 +879,24 @@ describe("SessionSwitcher content", () => {
     await act();
     const selected = () => document.querySelector('[data-session-card][data-card-selected]');
     tab("All").focus();
-    await key(document.activeElement ?? document.body, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    await key(document.activeElement ?? document.body, { code: "ArrowRight", key: "ArrowRight", altKey: true });
     expect(selected()).not.toBeNull();
 
     await act(() => tab("Needs you").click(), 10);
     expect(selected()).toBeNull();
   });
 
-  it("Ctrl+→ from the search field selects the first card, and Ctrl+← on a tab does not switch tabs", async () => {
+  it("Alt+→ from the search field selects the first card, and Alt+← on a tab does not switch tabs", async () => {
     media["(min-width: 1024px)"] = true;
     renderOpen();
     await act(undefined, 10);
     const search = document.querySelector('input[type="search"]') as HTMLInputElement;
     search.focus();
-    await key(search, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    await key(search, { code: "ArrowRight", key: "ArrowRight", altKey: true });
     expect((document.activeElement as HTMLElement).getAttribute("data-session-card")).toBe("id-arch-review");
 
     tab("All").focus();
-    await key(tab("All"), { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    await key(tab("All"), { code: "ArrowRight", key: "ArrowRight", altKey: true });
     expect(tab("All").getAttribute("aria-selected")).toBe("true");
   });
 
@@ -959,6 +962,16 @@ describe("switcher button carries no terminal chrome", () => {
     expect(html).not.toContain("chat-pty-chip");
     expect(html).not.toContain("started from a terminal");
     expect(html).toContain('data-launched-by="pty"');
+  });
+
+  it("card header shows the compact pty chip only for a pty-launched session, aria-hidden", () => {
+    const pty = renderToStaticMarkup(<SessionCard s={sess("peter", { launchedBy: "pty" })} current={false} now={null} />);
+    const plain = renderToStaticMarkup(<SessionCard s={sess("arch-review")} current={false} now={null} />);
+    expect(pty).toContain('data-launched-by="pty"');
+    expect(pty).toContain('aria-hidden="true"');
+    expect(pty).toContain("⌨");
+    expect(plain).not.toContain("data-launched-by");
+    expect(plain).not.toContain("⌨");
   });
 
   it("renders nothing for a lone session again (no pty exception)", () => {
@@ -1222,13 +1235,13 @@ describe("switcher Stop button", () => {
     expect(window.location.href).toBe(before);
   });
 
-  it("Ctrl+→ from a focused Stop button moves to the next card", async () => {
+  it("Alt+→ from a focused Stop button moves to the next card", async () => {
     renderOpen();
     await act();
     const ids = cardIds();
     const i = ids.indexOf("id-james-tunnel");
     stopFor("james-tunnel")!.focus();
-    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true });
+    await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", altKey: true });
     expect((document.activeElement as HTMLElement).getAttribute("data-session-card")).toBe(ids[i + 1]!);
   });
 
