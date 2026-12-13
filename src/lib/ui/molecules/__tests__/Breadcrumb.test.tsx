@@ -33,7 +33,7 @@ describe("Breadcrumb", () => {
 
     const separators = [...nav.querySelectorAll('[aria-hidden="true"]')];
     expect(separators.length).toBe(1);
-    expect(separators[0].textContent).toBe("/");
+    expect(separators[0]!.textContent).toBe("/");
   });
 
   it("renders the current item as a span when currentAs is span", () => {

@@ -104,7 +104,7 @@ describe("pickBestSession", () => {
 
 describe("stripToolResults", () => {
   it("removes input/result/resultHtml from every tool", () => {
-    const entries = [
+    const entries: any[] = [
       { tools: [{ id: "t1", name: "bash", input: { cmd: "ls" }, result: "out", resultHtml: "<p>out</p>" }] },
     ];
     stripToolResults(entries);
@@ -115,7 +115,7 @@ describe("stripToolResults", () => {
   });
 
   it("keeps only a normalized nested description while deleting the rest of the payload", () => {
-    const entries = [
+    const entries: any[] = [
       {
         tools: [
           {
@@ -135,7 +135,7 @@ describe("stripToolResults", () => {
     ];
     stripToolResults(entries);
     const [withDescription, blankDescription, nonStringDescription] =
-      entries[0]!.tools!;
+      entries[0]!.tools! as any[];
     expect(withDescription.input).toEqual({
       description: "Run the full Bun test suite",
     });
@@ -150,7 +150,7 @@ describe("stripToolResults", () => {
   });
 
   it("keeps only a normalized nested file_path for read/edit/write tools", () => {
-    const entries = [
+    const entries: any[] = [
       {
         tools: [
           {
@@ -180,7 +180,7 @@ describe("stripToolResults", () => {
       },
     ];
     stripToolResults(entries);
-    const [read, edit, write, none, upper] = entries[0]!.tools!;
+    const [read, edit, write, none, upper] = entries[0]!.tools! as any[];
     expect(read.input).toEqual({ file_path: "/tmp/a b.txt" });
     expect(edit.input).toEqual({ file_path: "/tmp/edit.txt" });
     expect(write.input).toEqual({ file_path: "/tmp/write.txt" });
@@ -195,7 +195,7 @@ describe("stripToolResults", () => {
   });
 
   it("drops input for an unknown tool even when it has a description", () => {
-    const entries = [
+    const entries: any[] = [
       {
         tools: [
           {
@@ -210,7 +210,7 @@ describe("stripToolResults", () => {
       },
     ];
     stripToolResults(entries);
-    const [unknown] = entries[0]!.tools!;
+    const [unknown] = entries[0]!.tools! as any[];
     expect(unknown.input).toBeUndefined();
     expect(unknown.result).toBeUndefined();
     expect(unknown.resultHtml).toBeUndefined();
@@ -220,7 +220,7 @@ describe("stripToolResults", () => {
   });
 
   it("keeps only the method for counter tools, including qualified names", () => {
-    const entries = [
+    const entries: any[] = [
       {
         tools: [
           {
@@ -239,7 +239,7 @@ describe("stripToolResults", () => {
       },
     ];
     stripToolResults(entries);
-    const [counter, qualified] = entries[0]!.tools!;
+    const [counter, qualified] = entries[0]!.tools! as any[];
     expect(counter.input).toEqual({ method: "*review" });
     expect(qualified.input).toEqual({ method: "*assemble" });
     for (const tool of [counter, qualified]) {
@@ -260,7 +260,7 @@ describe("stripToolResults", () => {
 
 describe("stripThinking", () => {
   it("moves thinking into hasThinking and removes the body", () => {
-    const entries = [
+    const entries: any[] = [
       { text: "hi", thinking: "reasoning" },
       { text: "ho", thinking: "" },
     ];
@@ -272,7 +272,7 @@ describe("stripThinking", () => {
   });
 
   it("is a no-op for entries without a thinking key", () => {
-    const entries = [{ text: "hi" }];
+    const entries: any[] = [{ text: "hi" }];
     expect(() => stripThinking(entries)).not.toThrow();
     expect(entries[0]!.hasThinking).toBeUndefined();
   });
@@ -304,21 +304,21 @@ describe("fetchThinking", () => {
 
 describe("findToolById", () => {
   it("returns the tool data when id matches", () => {
-    const entries = [
+    const entries: any[] = [
       { tools: [{ id: "t1", name: "bash", input: { cmd: "ls" }, result: "out", resultHtml: "<p>out</p>" }] },
     ];
     expect(findToolById(entries, "t1")).toEqual({ input: { cmd: "ls" }, result: "out", resultHtml: "<p>out</p>" });
   });
 
   it("returns undefined when id does not match", () => {
-    const entries = [
+    const entries: any[] = [
       { tools: [{ id: "t1", name: "bash" }] },
     ];
     expect(findToolById(entries, "nope")).toBeUndefined();
   });
 
   it("searches across multiple entries", () => {
-    const entries = [
+    const entries: any[] = [
       { tools: [{ id: "a", name: "x" }] },
       { tools: [{ id: "b", name: "y", result: "found" }] },
     ];

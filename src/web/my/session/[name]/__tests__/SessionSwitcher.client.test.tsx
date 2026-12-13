@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { act, render, waitFor } from "reshow-unit";
+import { act, render } from "reshow-unit";
 import SessionView, { H1_MOBILE_MAX, forgetAutoScroll } from "../SessionView.client";
 import SwitcherStrip, { chipLook, shouldFade } from "../SwitcherStrip.client";
 import SessionSwitcher, {
@@ -89,23 +89,14 @@ afterEach(() => {
   document.body.style.overflow = "";
 });
 
-/** The stream serving /my/api/sessions/events (latest connection). */
-function sessionsStream() {
-  const events = sse.fetchCalls.filter((c) => c.url.includes("/events"));
-  let idx = -1;
-  events.forEach((c, i) => {
-    if (c.url.includes("/my/api/sessions/events")) idx = i;
-  });
-  return sse.streams[idx];
-}
 
 /** The page's own stream (/my/api/session/events?peers=1) now carries the
  *  strip's peers, so the strip is fed from it rather than a second stream. */
 function sessionStream() {
   const events = sse.fetchCalls.filter((c) => c.url.includes("/events"));
   for (let i = events.length - 1; i >= 0; i--) {
-    if (/\/my\/api\/session\/events/.test(events[i].url)) {
-      const idx = sse.fetchCalls.indexOf(events[i]);
+    if (/\/my\/api\/session\/events/.test(events[i]!.url)) {
+      const idx = sse.fetchCalls.indexOf(events[i]!);
       return sse.streams[idx];
     }
   }
@@ -141,6 +132,12 @@ describe("session switcher — SessionView integration", () => {
     const scrolls: number[] = [];
     const originalScrollTo = win.scrollTo;
     win.scrollTo = (arg: any, y?: number) => scrolls.push(arg && typeof arg === "object" ? arg.top : y);
+    // Fake timers for the WHOLE case: the landing is a deferred setTimeout,
+    // and mount schedules one too. Enabling them after mount would leave that
+    // earlier timer on the real queue, which an advance could never fire.
+    // act() is the async form because a bare act() wait is a real timer,
+    // which never resolves while timers are faked.
+    jest["useFakeTimers"]();
     try {
       // The page is tall: "bottom" is a real number, not 0.
       Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, value: 4321 });
@@ -151,20 +148,30 @@ describe("session switcher — SessionView integration", () => {
       const counts: number[] = [];
       for (const target of targets) {
         scrolls.length = 0;
-        const { container } = await mountWith(PROJECT);
+        const { container } = render(<SessionView name="peter" initial={bootInitial as any} />);
+        await act(async () => {});
+        await act(async () => {
+          sessionStream()?.push({ success: true, data: { peers: PROJECT } });
+          jest.advanceTimersByTime(20);
+        });
         const chip = container.querySelector(`[data-session-chip="${target}"]`) as HTMLAnchorElement;
         expect(chip, `the ${target} chip should be in the strip`).not.toBeNull();
         const noNav = (e: Event) => e.preventDefault();
         container.addEventListener("click", noNav, { capture: true });
-        await act(() => chip.click(), 20);
+        // Commit the click, then fire the landing it deferred (the advance
+        // also drains the mount-time landing still on the fake queue).
+        await act(async () => { chip.click(); });
+        await act(async () => { jest.advanceTimersByTime(350); });
         container.removeEventListener("click", noNav, { capture: true });
         counts.push(scrolls.length);
         cleanup();
+        jest.clearAllTimers();
       }
       // Every swap lands at the bottom (at least once), not just the first.
       expect(counts.map((n) => n > 0)).toEqual([true, true, true]);
       expect(scrolls.every((top) => top === 4321)).toBe(true);
     } finally {
+      jest["useRealTimers"]();
       win.scrollTo = originalScrollTo;
     }
   });
@@ -372,7 +379,7 @@ describe("session switcher — SessionView integration", () => {
       } else {
         const win = document.defaultView as any;
         const backdrop = document.querySelector("[data-switcher-backdrop]")!;
-        await act(() => backdrop.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true })), 10);
+        await act(() => {backdrop.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true }))}, 10);
       }
       expect(dialog()).toBeNull();
       expect(document.activeElement).toBe(trigger);
@@ -928,7 +935,7 @@ describe("SessionSwitcher content", () => {
     await act();
     const backdrop = document.querySelector("[data-switcher-backdrop]")!;
     const win = document.defaultView as any;
-    await act(() => backdrop.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true })), 10);
+    await act(() => {backdrop.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true }))}, 10);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -1122,7 +1129,7 @@ describe("switcher Stop button", () => {
     dom.setFetch((async (url: string, init?: RequestInit) => {
       stopCalls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
       return { ok: stopReply.ok, json: async () => stopReply.body } as any;
-    }) as typeof fetch);
+    }) as unknown as typeof fetch);
   });
   const renderOpen = (list: ProjectSession[] = PROJECT) =>
     render(<SessionSwitcher open onClose={() => {}} list={list} cur={cur} state="ready" now={null} cwd={CWD} />);
@@ -1200,7 +1207,7 @@ describe("switcher Stop button", () => {
     dom.setFetch((async () => {
       await new Promise<void>((r) => (release = r));
       return { ok: true, json: async () => ({ success: true }) } as any;
-    }) as typeof fetch);
+    }) as unknown as typeof fetch);
     renderOpen();
     await act();
     await act(() => stopFor("james-tunnel")!.click(), 10);

@@ -55,7 +55,7 @@ describe("launchedBy on the session payload", () => {
       const res = await fetchSessionData("alpha", { includeEntries: false });
       expect(res.data?.launchedBy).toBeNull();
     } finally {
-      parents[SESSION_PID] = saved;
+      parents[SESSION_PID] = saved!;
     }
   });
 });

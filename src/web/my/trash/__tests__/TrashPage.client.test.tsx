@@ -55,6 +55,8 @@ function makeScheduleEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntr
     createdAt: "2026-11-20T09:00:00.000Z",
     updatedAt: "2026-11-23T09:00:00.000Z",
     completions: {},
+    sessionId: null,
+    dispatches: {},
     deletedAt: "2026-11-23T09:00:00.000Z",
     ...overrides,
   };

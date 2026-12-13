@@ -136,19 +136,19 @@ describe("push-inbox store", () => {
   });
 
   it("lists newest-first with an opaque cursor and store-wide counters", async () => {
-    const ids = ["a".repeat(36), "b".repeat(36), "c".repeat(36), "d".repeat(36), "e".repeat(36)];
+    const ids: string[] = ["a".repeat(36), "b".repeat(36), "c".repeat(36), "d".repeat(36), "e".repeat(36)];
     seed(ids.map((id, index) => item(id, BASE + index)));
 
     const first = await listInbox({ limit: 2 });
-    expect(first.items.map((entry) => entry.id)).toEqual([ids[4], ids[3]]);
+    expect(first.items.map((entry) => entry.id)).toEqual([ids[4]!, ids[3]!]);
     expect(first.nextCursor).not.toBeNull();
     expect(first).toMatchObject({ unreadCount: 5, totalActive: 5, totalTrash: 0 });
 
-    const second = await listInbox({ limit: 2, cursor: first.nextCursor });
-    expect(second.items.map((entry) => entry.id)).toEqual([ids[2], ids[1]]);
+    const second = await listInbox({ limit: 2, cursor: first.nextCursor! });
+    expect(second.items.map((entry) => entry.id)).toEqual([ids[2]!, ids[1]!]);
 
-    const third = await listInbox({ limit: 2, cursor: second.nextCursor });
-    expect(third.items.map((entry) => entry.id)).toEqual([ids[0]]);
+    const third = await listInbox({ limit: 2, cursor: second.nextCursor! });
+    expect(third.items.map((entry) => entry.id)).toEqual([ids[0]!]);
     expect(third.nextCursor).toBeNull();
 
     await expect(listInbox({ cursor: "not-a-cursor" })).rejects.toThrow("invalid inbox cursor");
@@ -160,7 +160,7 @@ describe("push-inbox store", () => {
     const first = await listInbox({ limit: 1 });
     expect(first.items.map((entry) => entry.id)).toEqual(["legacy-id:2"]);
 
-    const second = await listInbox({ limit: 1, cursor: first.nextCursor });
+    const second = await listInbox({ limit: 1, cursor: first.nextCursor! });
     expect(second.items.map((entry) => entry.id)).toEqual(["legacy-id:1"]);
     expect(second.nextCursor).toBeNull();
   });

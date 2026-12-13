@@ -16,7 +16,7 @@ const session: LiveSession = {
 };
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
-  const delivered: { body: string; msgId: string }[] = [];
+  const delivered: { body: string; msgId: string | undefined }[] = [];
   const recorded: unknown[] = [];
   const deps = {
     findReply: async () => undefined,
@@ -24,9 +24,9 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     cleanRepliesForSender: async () => 0,
     currentSession: async () => ({ pid: 7, sessionId: "sender-session", name: "sender", cwd: "/tmp/proj" } as LiveSession),
     liveSessions: async () => [],
-    deliver: async (_s: LiveSession, body: string, msgId: string) => {
+    deliver: async (_s: LiveSession, body: string, msgId?: string) => {
       delivered.push({ body, msgId });
-      return msgId;
+      return msgId ?? "generated-msg-id";
     },
     label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
     ...overrides,
@@ -197,9 +197,9 @@ describe("sendWithReply priority", () => {
       cleanRepliesForSender: async () => 0,
       currentSession: async () => undefined,
       liveSessions: async () => [],
-      deliver: async (_s: LiveSession, _b: string, msgId: string, d?: unknown) => {
+      deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
         calls.push(d);
-        return msgId;
+        return msgId ?? "generated-msg-id";
       },
       label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
     };
@@ -215,9 +215,9 @@ describe("sendWithReply priority", () => {
       cleanRepliesForSender: async () => 0,
       currentSession: async () => undefined,
       liveSessions: async () => [],
-      deliver: async (_s: LiveSession, _b: string, msgId: string, d?: unknown) => {
+      deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
         calls.push(d);
-        return msgId;
+        return msgId ?? "generated-msg-id";
       },
       label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
     };

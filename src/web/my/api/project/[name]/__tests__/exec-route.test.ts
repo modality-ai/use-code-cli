@@ -75,7 +75,7 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     calls.length = 0;
     mockResult = {
       success: true,
-      background: true,
+      ...({ background: true } as any),
       data: { cwd: "/tmp/proj", background: true, jobId: "job-2", pid: 123, log: "/tmp/log" },
     };
     const res = await POST(request({ name: "proj", command: "sleep 2", background: true }));

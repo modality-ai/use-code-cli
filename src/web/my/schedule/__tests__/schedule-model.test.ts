@@ -49,8 +49,8 @@ describe("schedule-model date helpers", () => {
   it("returns a 7-day week starting Sunday", () => {
     const week = weekOf("2026-11-22");
     expect(week.length).toBe(7);
-    expect(week[0].getDate()).toBe(22);
-    expect(week[6].getDate()).toBe(28);
+    expect(week[0]!.getDate()).toBe(22);
+    expect(week[6]!.getDate()).toBe(28);
   });
 
   it("builds an empty schedule", () => {

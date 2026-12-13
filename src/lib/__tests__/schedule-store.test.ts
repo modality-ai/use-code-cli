@@ -433,7 +433,7 @@ describe("schedule store v3 dispatches", () => {
     mkdirSync(stateDir, { recursive: true });
     for (const [name, key, marker] of cases) {
       const entry = makeEntry(`invalid-${name.replace(/\W+/g, "-")}`);
-      entry.dispatches[key] = marker;
+      entry.dispatches[key] = marker as any;
       const raw = JSON.stringify({
         version: 3,
         generator: "use-code-cli",

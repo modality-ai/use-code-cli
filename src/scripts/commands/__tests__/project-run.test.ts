@@ -70,7 +70,7 @@ function setup() {
   };
 
   async function run(input: Partial<ProjectRunArgs>) {
-    return projectRunCommand.create(deps)(args(input));
+    return projectRunCommand.create!(deps)(args(input));
   }
 
   return { home, run };
@@ -191,7 +191,7 @@ describe("project run (in-process command)", () => {
     const h = setup();
     let spawnCalls = 0;
     let registered = 0;
-    const res = await projectRunCommand.create({
+    const res = await projectRunCommand.create!({
       spawnDetachedHost: async ({ logPath, cwd, command }) => {
         writeFileSync(logPath, `Command: ${command}\nCwd: ${cwd}\n---\n`);
         return { jobId: "pty-detached-1", pid: 5150 };
@@ -207,7 +207,7 @@ describe("project run (in-process command)", () => {
   it("passes watchScreen and kind through to the detached host", async () => {
     const h = setup();
     let received: Record<string, unknown> | undefined;
-    const res = await projectRunCommand.create({
+    const res = await projectRunCommand.create!({
       spawnDetachedHost: async (input) => {
         received = input as unknown as Record<string, unknown>;
         writeFileSync(input.logPath, `Command: ${input.command}\nCwd: ${input.cwd}\n---\n`);
@@ -221,7 +221,7 @@ describe("project run (in-process command)", () => {
 
   it("enforces MAX_LIVE_JOBS from the journal for detached jobs", async () => {
     const h = setup();
-    const res = await projectRunCommand.create({
+    const res = await projectRunCommand.create!({
       countLiveJobsImpl: async () => MAX_LIVE_JOBS,
       spawnDetachedHost: async () => { throw new Error("must not spawn past the limit"); },
     })(args({ project: h.home, detach: true, cmd: "echo over-limit" }));

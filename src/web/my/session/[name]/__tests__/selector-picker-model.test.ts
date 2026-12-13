@@ -186,16 +186,16 @@ describe("F2 divergence: Parent walks DOM ancestry, not area order", () => {
   });
   it("skips zero-size ancestors and survives a dangling parent", () => {
     const n: PickNode[] = [
-      [0, 0, 0, 100, 100, -1, "div", "", "", 0],
-      [1, 0, 0, 0, 0, 0, "div", "", "", 0], // display:contents wrapper
-      [2, 10, 10, 20, 20, 1, "div", "", "", 0],
-      [3, 50, 50, 5, 5, 99, "div", "", "", 0], // parent not in the dump
+      [0, 0, 0, 100, 100, -1, "div", "", "", 0, 0],
+      [1, 0, 0, 0, 0, 0, "div", "", "", 0, 0], // display:contents wrapper
+      [2, 10, 10, 20, 20, 1, "div", "", "", 0, 0],
+      [3, 50, 50, 5, 5, 99, "div", "", "", 0, 0], // parent not in the dump
     ];
     expect(ancestry(n, 2).map((r) => r.i)).toEqual([0, 2]);
     expect(ancestry(n, 3).map((r) => r.i)).toEqual([3]);
   });
   it("zero-size rects never win the hit-test", () => {
-    expect(hitTest([[0, 0, 0, 100, 100, -1, "div", "", "", 0], [1, 10, 10, 0, 0, 0, "div", "", "", 0]], 10, 10)!.i).toBe(0);
+    expect(hitTest([[0, 0, 0, 100, 100, -1, "div", "", "", 0, 0], [1, 10, 10, 0, 0, 0, "div", "", "", 0, 0]], 10, 10)!.i).toBe(0);
   });
 });
 
@@ -209,12 +209,12 @@ describe("V4 by DOM change", () => {
 
 describe("tag (F1 read-only label, F4 clamping)", () => {
   it("reads the tag column", () => {
-    expect(rectOf([3, 1, 2, 30, 40, 0, "button", "button", "Send", 0])).toEqual({ i: 3, x: 1, y: 2, w: 30, h: 40, tag: "button" });
+    expect(rectOf([3, 1, 2, 30, 40, 0, "button", "button", "Send", 0, 0])).toEqual({ i: 3, x: 1, y: 2, w: 30, h: 40, tag: "button" });
   });
   it("hit-test and ancestry keep the tag for the hover label", () => {
     const tagged: PickNode[] = [
-      [0, 0, 0, 100, 100, -1, "html", "", "", 0],
-      [1, 10, 10, 50, 20, 0, "button", "", "", 0],
+      [0, 0, 0, 100, 100, -1, "html", "", "", 0, 0],
+      [1, 10, 10, 50, 20, 0, "button", "", "", 0, 0],
     ];
     expect(tagLabel(hitTest(tagged, 20, 20)!.tag, hitTest(tagged, 20, 20)!)).toBe("button · 50×20");
     expect(ancestry(tagged, 1).map((r) => r.tag)).toEqual(["html", "button"]);
@@ -369,7 +369,7 @@ describe("capture verdict (see reconcile mirror) and error states", () => {
     expect(jpegCaption({ jpegQuality: 80 })).toBe("Saved as JPEG (quality 80) to fit the size limit; fine text may look softer.");
     expect(jpegCaption({ jpegQuality: 50 })).toBe("Saved as JPEG (quality 50) to fit the size limit; fine text may look softer.");
     expect(jpegCaption({})).toBeNull();
-    expect(jpegCaption(base)).toBeNull();
+    expect(jpegCaption(base as any)).toBeNull();
   });
   it("maps API codes to S6/S8a/S8b/S8e/S8d/S8c with the verbatim detail", () => {
     expect(errorView("not-found", 'No element matches selector "#x".').state).toBe("S6");
@@ -520,16 +520,16 @@ describe("Element list (§3c)", () => {
   const cap = { mode: "page" as const, dpr: 2, scroll: { x: 0, y: 1000 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 4000 } };
   const full = { ...cap, mode: "full" as const };
   const L: PickNode[] = [
-    [0, 0, 0, 1280, 4000, -1, "body", "body", "", 0],
-    [1, 0, 1000, 1280, 56, 0, "header", "banner", "", 0],
-    [2, 20, 1010, 80, 20, 1, "a", "link", "Sessions", NODE_FLAG_TESTID],
-    [3, 0, 1060, 1280, 640, 0, "main", "main", "", 0],
-    [4, 20, 1070, 640, 32, 3, "h2", "heading", "Chat", 0],
-    [5, 20, 1110, 300, 44, 3, "div", "div", "plain text", 0],
-    [6, 20, 1160, 300, 44, 3, "div", "div", "has id", NODE_FLAG_STABLE_ID],
-    [7, 340, 1160, 320, 44, 3, "button", "button", "Send", NODE_FLAG_TESTID],
-    [8, 0, 3800, 1280, 120, 0, "footer", "contentinfo", "", 0],
-    [9, 20, 3820, 64, 20, 8, "a", "link", "Privacy", 0],
+    [0, 0, 0, 1280, 4000, -1, "body", "body", "", 0, 0],
+    [1, 0, 1000, 1280, 56, 0, "header", "banner", "", 0, 0],
+    [2, 20, 1010, 80, 20, 1, "a", "link", "Sessions", NODE_FLAG_TESTID, 0],
+    [3, 0, 1060, 1280, 640, 0, "main", "main", "", 0, 0],
+    [4, 20, 1070, 640, 32, 3, "h2", "heading", "Chat", 0, 0],
+    [5, 20, 1110, 300, 44, 3, "div", "div", "plain text", 0, 0],
+    [6, 20, 1160, 300, 44, 3, "div", "div", "has id", NODE_FLAG_STABLE_ID, 0],
+    [7, 340, 1160, 320, 44, 3, "button", "button", "Send", NODE_FLAG_TESTID, 0],
+    [8, 0, 3800, 1280, 120, 0, "footer", "contentinfo", "", 0, 0],
+    [9, 20, 3820, 64, 20, 8, "a", "link", "Privacy", 0, 0],
   ];
   const opt = (items: ListItem[]) => items.filter((it) => it.kind === "option") as Extract<ListItem, { kind: "option" }>[];
 
@@ -546,8 +546,8 @@ describe("Element list (§3c)", () => {
   it("in view = the rect intersects the viewport rect at capture time", () => {
     expect(inViewAtCapture(L[7]!, cap)).toBe(true);
     expect(inViewAtCapture(L[9]!, cap)).toBe(false);
-    expect(inViewAtCapture([0, 0, 900, 10, 101, -1, "div", "", "", 0], cap)).toBe(true); // straddles the top edge
-    expect(inViewAtCapture([0, 0, 900, 10, 100, -1, "div", "", "", 0], cap)).toBe(false); // ends exactly at it
+    expect(inViewAtCapture([0, 0, 900, 10, 101, -1, "div", "", "", 0, 0], cap)).toBe(true); // straddles the top edge
+    expect(inViewAtCapture([0, 0, 900, 10, 100, -1, "div", "", "", 0, 0], cap)).toBe(false); // ends exactly at it
   });
   it("page capture: in-view interesting rows only, DOM order, group rows + one indent step", () => {
     const m = buildList(L, cap, false);

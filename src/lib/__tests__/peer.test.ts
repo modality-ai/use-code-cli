@@ -65,7 +65,7 @@ describe("interrupt", () => {
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-ok-${Date.now()}.sock`);
-    const received: Buffer[] = [];
+    const received: (Buffer | string)[] = [];
     const server = createServer((conn) => {
       conn.on("data", (c) => received.push(c));
       conn.on("end", () => {});
@@ -81,7 +81,7 @@ describe("interrupt", () => {
       // Give the client a moment to finish flushing.
       await new Promise((r) => setTimeout(r, 1));
 
-      const text = Buffer.concat(received).toString("utf8");
+      const text = Buffer.concat(received as Buffer[]).toString("utf8");
       const lines = text.trim().split("\n");
       expect(lines.length).toBe(2);
       expect(JSON.parse(lines[0]!)).toEqual({ type: "auth", token: "tok-xyz" });
@@ -103,7 +103,7 @@ describe("interrupt", () => {
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-default-${Date.now()}.sock`);
-    const received: Buffer[] = [];
+    const received: (Buffer | string)[] = [];
     const server = createServer((conn) => {
       conn.on("data", (c) => received.push(c));
     });
@@ -113,7 +113,7 @@ describe("interrupt", () => {
       const s = { pid, sessionId: "s1", cwd: "/tmp", messagingSocketPath: sock } as any;
       const requestId = await interrupt(s, undefined, { idleMs: 10, settleMs: 5, deadlineMs: 30 });
       await new Promise((r) => setTimeout(r, 1));
-      const text = Buffer.concat(received).toString("utf8");
+      const text = Buffer.concat(received as Buffer[]).toString("utf8");
       const lines = text.trim().split("\n");
       const frame = JSON.parse(lines[1]!);
       expect(frame.request.subtype).toBe("interrupt");
@@ -148,7 +148,7 @@ describe("interrupt", () => {
     await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
     const sock = join(tmpdir(), `peer-reason-${Date.now()}.sock`);
-    const received: Buffer[] = [];
+    const received: (Buffer | string)[] = [];
     const server = createServer((conn) => {
       conn.on("data", (c) => received.push(c));
     });
@@ -158,7 +158,7 @@ describe("interrupt", () => {
       const s = { pid, sessionId: "s1", cwd: "/tmp", messagingSocketPath: sock } as any;
       const requestId = await interrupt(s, "timeout", { idleMs: 10, settleMs: 5, deadlineMs: 30 });
       await new Promise((r) => setTimeout(r, 1));
-      const text = Buffer.concat(received).toString("utf8");
+      const text = Buffer.concat(received as Buffer[]).toString("utf8");
       const lines = text.trim().split("\n");
       const frame = JSON.parse(lines[1]!);
       expect(frame.request.reason).toBe("timeout");
@@ -246,7 +246,7 @@ async function withCapture(
   await writeFile(keyPath, JSON.stringify({ peerToken: "tok-xyz" }), "utf8");
 
   const sock = join(tmpdir(), `peer-${tag}-${Date.now()}.sock`);
-  const received: Buffer[] = [];
+  const received: (Buffer | string)[] = [];
   const server = createServer((conn) => {
     conn.on("data", (chunk) => received.push(chunk));
   });
@@ -261,7 +261,7 @@ async function withCapture(
     };
     await body(session, async () => {
       await Bun.sleep(20);
-      return Buffer.concat(received).toString("utf8");
+      return Buffer.concat(received as Buffer[]).toString("utf8");
     });
   } finally {
     server.close();

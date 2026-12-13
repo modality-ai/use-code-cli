@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { TimerMockManager } from "modality-bun-kit";
 import { SSE_ROTATE_COMMENT } from "../../../../../../config/constants";
-import type { JobStreamEvent, JobStreamSubscription } from "../../../../../lib/pty";
+import type { JobStreamEvent, JobStreamSubscription } from "../../../../../../lib/pty";
 import { streamJob, type StreamDeps } from "../route";
 
 const CONTROL_PATH = "/tmp/pty-control/pty-1-1.sock";

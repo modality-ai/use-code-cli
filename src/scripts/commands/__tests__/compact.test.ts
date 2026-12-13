@@ -77,14 +77,14 @@ describe("compact command", () => {
     expect(result.success).toBe(true);
     expect(result.message).toContain("1,000 → 100 bytes (5 entries)");
     expect(result.data).toMatchObject({ sessionId: "sid-1", transcriptPath: "/tmp/transcript.jsonl", entries: 5 });
-    expect(compressArgs).toEqual(["/tmp/transcript.jsonl", undefined, "/w/one"]);
+    expect(compressArgs).toEqual(["/tmp/transcript.jsonl", undefined, "/w/one"] as any);
   });
 
   it("passes the summary through", async () => {
     allSessions = [session()];
     compressArgs = undefined;
-    await run({ target: "po", summary: "recap" });
-    expect(compressArgs?.[1]).toBe("recap");
+    await run({ target: "po", summary: "recap" } as any);
+    expect((compressArgs as any)?.[1]).toBe("recap");
   });
 
   it("falls back to offline sessions when no live match is found", async () => {

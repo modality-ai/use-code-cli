@@ -5,7 +5,7 @@ import { ptyInputCommand } from "../pty-input";
 describe("pty-input", () => {
   it("writes to a local job terminal", async () => {
     let written = "";
-    const result = await ptyInputCommand.create({
+    const result = await ptyInputCommand.create!({
       getJob: () => ({ proc: { terminal: { write: (data: string) => { written = data; } } } }) as any,
     })({ jobId: "pty-local", data: "y\r" } as any);
     expect(result.success).toBe(true);
@@ -14,7 +14,7 @@ describe("pty-input", () => {
 
   it("sends keystrokes through the control socket for a remote job", async () => {
     let sent = "";
-    const result = await ptyInputCommand.create({
+    const result = await ptyInputCommand.create!({
       getJob: () => undefined,
       listJobs: async () => [{ jobId: "pty-remote", controlPath: "/tmp/pty.sock" }] as any,
       sendInput: async (controlPath, data) => {
@@ -31,7 +31,7 @@ describe("pty-input", () => {
     // The web server owns nothing after the migration; the owner is pty-host.
     const getJobCalls: string[] = [];
     let sent = "";
-    const result = await ptyInputCommand.create({
+    const result = await ptyInputCommand.create!({
       getJob: (jobId) => { getJobCalls.push(jobId); return undefined; },
       listJobs: async () => [{
         jobId: "pty-host-7",
@@ -61,7 +61,7 @@ describe("pty-input", () => {
   });
 
   it("maps control transport failures to 504/500 and keeps 404 for a missing control path", async () => {
-    const send = (error: ControlTransportError) => ptyInputCommand.create({
+    const send = (error: ControlTransportError) => ptyInputCommand.create!({
       getJob: () => undefined,
       listJobs: async () => [{ jobId: "pty-remote", controlPath: "/tmp/pty.sock" }] as any,
       sendInput: async () => { throw error; },
@@ -76,7 +76,7 @@ describe("pty-input", () => {
     expect(transport.data?.statusCode).toBe(500);
     expect(transport.message).not.toContain("not found");
 
-    const missing = await ptyInputCommand.create({
+    const missing = await ptyInputCommand.create!({
       getJob: () => undefined,
       listJobs: async () => [] as any,
     })({ jobId: "pty-remote", data: "q" } as any);

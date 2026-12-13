@@ -44,7 +44,7 @@ function session(pid: number, status = "waiting", waitingFor = "permission promp
 }
 
 function run(jobId: string, sessions: SessionInfo[], blind = true) {
-  return approveCommand.create({ readSessions: async () => sessions })({ jobId, blind } as any);
+  return approveCommand.create!({ readSessions: async () => sessions })({ jobId, blind } as any);
 }
 
 describe("approve", () => {
@@ -110,7 +110,7 @@ describe("approve", () => {
 
   it("approves a job owned by another process through its control socket", async () => {
     const paths: string[] = [];
-    const result = await approveCommand.create({
+    const result = await approveCommand.create!({
       listJobs: async () => [{ jobId: "pty-remote-1", pid: 41009, approvable: true, controlPath: "/tmp/remote.sock" }] as any,
       readSessions: async () => [session(41009)],
       writeApproval: async (path) => { paths.push(path); return true; },

@@ -132,7 +132,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "first question" }],
       })({} as PromptsArgs);
@@ -154,7 +154,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [
           { kind: "typed", line: 1, timestamp: Date.parse("2026-10-20T10:00:00.000Z"), text: "older prompt" },
@@ -182,11 +182,11 @@ describe("prompts", () => {
       readPrompts: async () => [{ kind: "typed" as const, line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "please fix the parser" }],
     };
 
-    const hit = await promptsCommand.create(deps)({ search: "parser" } as PromptsArgs);
+    const hit = await promptsCommand.create!(deps)({ search: "parser" } as PromptsArgs);
     expect(hit.success).toBe(true);
     expect(hit.message).toContain("please fix the parser");
 
-    const miss = await promptsCommand.create(deps)({ search: "missile" } as PromptsArgs);
+    const miss = await promptsCommand.create!(deps)({ search: "missile" } as PromptsArgs);
     expect(miss.success).toBe(true);
     expect(miss.message).toContain('No prompts contain "missile"');
   });
@@ -202,7 +202,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "Deploy the Missile" }],
       })({ search: "MISSILE" } as PromptsArgs);
@@ -222,7 +222,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "peer", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "check the build" }],
       })({ search: "check the build" } as PromptsArgs);
@@ -245,7 +245,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [
           { kind: "typed", line: 1, timestamp: Date.parse("2026-10-24T10:00:00.000Z"), text: "one" },
@@ -282,7 +282,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [designSession, stockSession],
         readPrompts: async (s: any) => s.name === "use-design-05"
           ? [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "design prompt" }]
@@ -305,7 +305,7 @@ describe("prompts", () => {
       online: false,
       status: "offline",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [offlineSession],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "ancient wisdom here" }],
       })({ search: "ancient wisdom" } as PromptsArgs);
@@ -336,7 +336,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [s1, s2],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "nothing relevant" }],
       })({ search: "zzz-nope" } as PromptsArgs);
@@ -349,7 +349,7 @@ describe("prompts", () => {
   it("rejects a non-positive --limit value", () => {
     let err: any;
     try {
-      promptsCommand.inputSchema.parse({ limit: "0" });
+      promptsCommand.inputSchema!.parse({ limit: "0" });
     } catch (e) {
       err = e;
     }
@@ -368,7 +368,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "json prompt" }],
       })({ search: "json" } as PromptsArgs);
@@ -391,7 +391,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 2, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "second line prompt" }],
       })({ search: "second line" } as PromptsArgs);
@@ -411,7 +411,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 3, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "full prompt text here" }],
       })({ show: "L3" } as PromptsArgs);
@@ -431,7 +431,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 5, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "referenced prompt" }],
       })({ show: "L5" } as PromptsArgs);
@@ -451,7 +451,7 @@ describe("prompts", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 3, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "only prompt" }],
       })({ show: "L99" } as PromptsArgs);
@@ -463,7 +463,7 @@ describe("prompts", () => {
   it("rejects a non-numeric --show value", () => {
     let err: any;
     try {
-      promptsCommand.inputSchema.parse({ show: "abc" });
+      promptsCommand.inputSchema!.parse({ show: "abc" });
     } catch (e) {
       err = e;
     }
@@ -494,7 +494,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [designSession, stockSession],
         readPrompts: async (s: any) => s.name === "use-design-da"
           ? [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "deploy the design" }]
@@ -518,7 +518,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "find me by id" }],
       })({ target: sessionId } as PromptsArgs);
@@ -538,7 +538,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [
           { kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "design only" },
@@ -562,7 +562,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "targeted search match" }],
       })({ target: "use-design-da", search: "targeted" } as PromptsArgs);
@@ -582,7 +582,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "alpha prompt" }],
       })({ target: "nope", search: "deploy" } as PromptsArgs);
@@ -613,7 +613,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [s1, s2],
         readPrompts: async (s: any) => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: `${s.name} prompt` }],
       })({ target: "use-design", search: "deploy" } as PromptsArgs);
@@ -640,7 +640,7 @@ describe("prompts — target", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await promptsCommand.create({
+    const result = await promptsCommand.create!({
         readSessions: async () => [session],
         readPrompts: async () => [{ kind: "typed", line: 1, timestamp: Date.parse("2026-10-26T10:00:00.000Z"), text: "some other text" }],
       })({ target: "use-design-da", search: "zzz-nope" } as PromptsArgs);

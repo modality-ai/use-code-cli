@@ -30,6 +30,7 @@ function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
     createdAt: "2026-11-20T09:00:00.000Z",
     updatedAt: "2026-11-21T10:00:00.000Z",
     completions: {},
+    dispatches: {},
     deletedAt: null,
     ...overrides,
   };
@@ -69,7 +70,7 @@ afterEach(() => {
 });
 
 function installRoutes(
-  routes: Record<string, (init?: RequestInit) => { status?: number; ok?: boolean; body: unknown } | { status?: number; ok?: boolean; body: unknown }>,
+  routes: Record<string, ((init?: RequestInit) => { status?: number; ok?: boolean; body: unknown }) | { status?: number; ok?: boolean; body: unknown }>,
 ) {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);

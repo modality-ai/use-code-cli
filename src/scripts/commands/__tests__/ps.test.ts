@@ -165,7 +165,7 @@ describe("ps", () => {
     Date.now = () => now;
     try {
       const t = captureTable();
-      const result = await psCommand.create({
+      const result = await psCommand.create!({
         ...t.deps,
         listJobs: async () => [
           {
@@ -183,19 +183,19 @@ describe("ps", () => {
             finishedAt: now - 5_000,
             log: "/tmp/pty.log",
           },
-        ],
+        ] as any,
       })({ all: true } as any);
       expect(result.success).toBe(true);
       expect(t.calls).toHaveLength(1);
-      expect(t.calls[0].headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
-      expect(t.calls[0].rows).toEqual([
+      expect(t.calls[0]!.headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
+      expect(t.calls[0]!.rows).toEqual([
         ["4242", "pty-1-4242", "R", "01:01:01", "bun run dev"],
         ["9999", "pty-1-9999", "Z", "00:01:00", "/tmp/pty.log"],
       ]);
-      expect(t.calls[0].opts.align).toEqual(["right", "left", "left", "left", "left"]);
-      expect(t.calls[0].opts.align[0]).toBe("right");
+      expect(t.calls[0]!.opts.align).toEqual(["right", "left", "left", "left", "left"]);
+      expect(t.calls[0]!.opts.align[0]).toBe("right");
       expect(result.data).toHaveLength(2);
-      expect(result.data[0].jobId).toBe("pty-1-4242");
+      expect(result.data[0]!.jobId).toBe("pty-1-4242");
     } finally {
       Date.now = originalNow;
     }
@@ -207,7 +207,7 @@ describe("ps", () => {
     Date.now = () => now;
     try {
       const t = captureTable();
-      const result = await psCommand.create({
+      const result = await psCommand.create!({
         ...t.deps,
         listJobs: async () => [
           {
@@ -225,15 +225,15 @@ describe("ps", () => {
             finishedAt: now - 5_000,
             log: "/tmp/pty.log",
           },
-        ],
+        ] as any,
       })({} as any);
       expect(result.success).toBe(true);
       expect(t.calls).toHaveLength(1);
-      expect(t.calls[0].rows).toHaveLength(1);
-      expect(t.calls[0].rows[0][1]).toBe("pty-1-4242");
-      expect(t.calls[0].rows.some((row) => row[1] === "pty-1-9999")).toBe(false);
+      expect(t.calls[0]!.rows).toHaveLength(1);
+      expect(t.calls[0]!.rows[0]![1]).toBe("pty-1-4242");
+      expect(t.calls[0]!.rows.some((row) => row[1] === "pty-1-9999")).toBe(false);
       expect(result.data).toHaveLength(1);
-      expect(result.data[0].jobId).toBe("pty-1-4242");
+      expect(result.data[0]!.jobId).toBe("pty-1-4242");
     } finally {
       Date.now = originalNow;
     }
@@ -245,7 +245,7 @@ describe("ps", () => {
     Date.now = () => now;
     try {
       const t = captureTable();
-      const result = await psCommand.create({
+      const result = await psCommand.create!({
         ...t.deps,
         listJobs: async () => [
           {
@@ -263,11 +263,11 @@ describe("ps", () => {
             startedAt: now,
             command: "bun run dev",
           },
-        ],
+        ] as any,
       })({ all: true } as any);
       expect(result.success).toBe(true);
       expect(t.calls).toHaveLength(1);
-      expect(t.calls[0].rows.map((row) => row[1])).toEqual(["pty-1-9999", "pty-1-4242"]);
+      expect(t.calls[0]!.rows.map((row) => row[1])).toEqual(["pty-1-9999", "pty-1-4242"]);
       expect(result.data).toHaveLength(2);
       expect(result.data.map((job: any) => job.jobId)).toEqual(["pty-1-9999", "pty-1-4242"]);
     } finally {
@@ -277,12 +277,12 @@ describe("ps", () => {
 
   it("returns data without rendering a table in JSON mode", async () => {
     const t = captureTable({ isJsonMode: () => true });
-    const result = await psCommand.create({
+    const result = await psCommand.create!({
       ...t.deps,
       listJobs: async () => [
         { jobId: "pty-1-4242", pid: 4242, status: "running" },
         { jobId: "pty-1-9999", pid: 9999, status: "exited" },
-      ],
+      ] as any,
     })({ all: true } as any);
     expect(result.success).toBe(true);
     expect(t.calls).toHaveLength(0);
@@ -292,14 +292,14 @@ describe("ps", () => {
 
   it("renders headers with no rows when no jobs exist and uses (no command) fallback", async () => {
     const empty = captureTable();
-    const emptyResult = await psCommand.create({
+    const emptyResult = await psCommand.create!({
       ...empty.deps,
-      listJobs: async () => [],
+      listJobs: async () => [] as any,
     })({} as any);
     expect(emptyResult.success).toBe(true);
     expect(empty.calls).toHaveLength(1);
-    expect(empty.calls[0].headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
-    expect(empty.calls[0].rows).toEqual([]);
+    expect(empty.calls[0]!.headers).toEqual(["PID", "JOB", "STAT", "ELAPSED", "COMMAND"]);
+    expect(empty.calls[0]!.rows).toEqual([]);
     expect(Array.isArray(emptyResult.data)).toBe(true);
     expect(emptyResult.data).toEqual([]);
 
@@ -308,17 +308,17 @@ describe("ps", () => {
     Date.now = () => now;
     try {
       const t = captureTable();
-      const fallback = await psCommand.create({
+      const fallback = await psCommand.create!({
         ...t.deps,
         listJobs: async () => [{
           jobId: "pty-1-1",
           pid: 1,
           status: "running",
           startedAt: now,
-        }],
+        }] as any,
       })({} as any);
       expect(fallback.success).toBe(true);
-      expect(t.calls[0].rows[0][4]).toBe("(no command)");
+      expect(t.calls[0]!.rows[0]![4]).toBe("(no command)");
     } finally {
       Date.now = originalNow;
     }
@@ -329,7 +329,7 @@ describe("ps", () => {
     const originalNow = Date.now;
     Date.now = () => now;
     try {
-      const result = await psCommand.create({
+      const result = await psCommand.create!({
         listJobs: async () => [{
           jobId: "pty-1-4242",
           pid: 4242,
@@ -342,7 +342,7 @@ describe("ps", () => {
           owner: "cli",
           live: true,
           approvable: true,
-        }],
+        }] as any,
       })({ target: "pty-1-4242" } as any);
       expect(result.success).toBe(true);
       expect(result.message).toContain("JOB      pty-1-4242");
@@ -366,14 +366,14 @@ describe("ps", () => {
   });
 
   it("labels a legacy job without an owner field as server-owned", async () => {
-    const result = await psCommand.create({
+    const result = await psCommand.create!({
       listJobs: async () => [{
         jobId: "pty-legacy-1",
         pid: 4243,
         status: "exited",
         startedAt: Date.now() - 1000,
         live: false,
-      }],
+      }] as any,
     })({ target: "pty-legacy-1" } as any);
     expect(result.message).toContain("OWNER    server (legacy)");
   });
@@ -383,7 +383,7 @@ describe("ps", () => {
     const originalNow = Date.now;
     Date.now = () => now;
     try {
-      const result = await psCommand.create({
+      const result = await psCommand.create!({
         listJobs: async () => [{
           jobId: "pty-1-4242",
           pid: 4242,
@@ -391,7 +391,7 @@ describe("ps", () => {
           startedAt: now - 754_000,
           finishedAt: now - 4_000,
           exitCode: 0,
-        }],
+        }] as any,
       })({ target: "pty-1-4242" } as any);
       expect(result.success).toBe(true);
       expect(result.message).toContain("STATE    Z");
@@ -404,14 +404,14 @@ describe("ps", () => {
   });
 
   it("returns 404 for unknown job detail", async () => {
-    const result = await psCommand.create({ listJobs: async () => [] })({ target: "pty-nope" } as any);
+    const result = await psCommand.create!({ listJobs: async () => [] as any })({ target: "pty-nope" } as any);
     expect(result.success).toBe(false);
     expect(result.data?.statusCode).toBe(404);
     expect(result.message).toContain("Unknown job");
   });
 
   it("requires a job id for --stop", async () => {
-    const result = await psCommand.create({})({ stop: true } as any);
+    const result = await psCommand.create!({})({ stop: true } as any);
     expect(result.success).toBe(false);
     expect(result.message).toBe("jobId required for --stop");
     expect(result.data?.statusCode).toBe(400);
@@ -420,7 +420,7 @@ describe("ps", () => {
   it("stops a live job with SIGTERM", async () => {
     let alive = true;
     const signals: Array<NodeJS.Signals | 0> = [];
-    const result = await psCommand.create({
+    const result = await psCommand.create!({
       listJobs: async () => [fakeJob("pty-1-4242", true)],
       kill: (pid, signal) => {
         expect(pid).toBe(4242);
@@ -439,7 +439,7 @@ describe("ps", () => {
 
   it("escalates to SIGKILL when SIGTERM is ignored", async () => {
     const signals: Array<NodeJS.Signals | 0> = [];
-    const result = await psCommand.create({
+    const result = await psCommand.create!({
       listJobs: async () => [fakeJob("pty-1-4242", true)],
       kill: (_pid, signal) => { signals.push(signal); },
       sleep: () => {},
@@ -449,13 +449,13 @@ describe("ps", () => {
   });
 
   it("reports unknown and already-exited jobs", async () => {
-    const missing = await psCommand.create({
-      listJobs: async () => [],
+    const missing = await psCommand.create!({
+      listJobs: async () => [] as any,
     })({ target: "pty-999999-999", stop: true } as any);
     expect(missing.success).toBe(false);
     expect(missing.data?.statusCode).toBe(404);
 
-    const exited = await psCommand.create({
+    const exited = await psCommand.create!({
       listJobs: async () => [fakeJob("pty-1-4242", false)],
     })({ target: "pty-1-4242", stop: true } as any);
     expect(exited.success).toBe(false);
@@ -468,7 +468,7 @@ describe("ps", () => {
       const t = attachDeps({
         kill: (_pid: number, signal: string) => { killCalls.push(signal); },
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -496,7 +496,7 @@ describe("ps", () => {
     it("refreshes the screen on the poll interval", async () => {
       let n = 0;
       const t = attachDeps({ readScreen: async () => `screen-${++n}` });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -522,7 +522,7 @@ describe("ps", () => {
           approvable: ++checks === 1,
         }),
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -543,7 +543,7 @@ describe("ps", () => {
       const t = attachDeps({
         readScreen: async () => (++reads === 1 ? "screen-1" : null),
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -560,7 +560,7 @@ describe("ps", () => {
     it("restores the terminal on SIGINT and SIGTERM", async () => {
       for (const signal of ["SIGINT", "SIGTERM"]) {
         const t = attachDeps();
-        const pending = psCommand.create(t.deps)({
+        const pending = psCommand.create!(t.deps)({
           target: "pty-1-4242",
           attach: true,
         } as any);
@@ -578,7 +578,7 @@ describe("ps", () => {
 
     it("rejects non-TTY stdin, missing jobId, missing jobs, and exited jobs", async () => {
       const noTty = attachDeps({ tty: false });
-      const noTtyResult = await psCommand.create(noTty.deps)({
+      const noTtyResult = await psCommand.create!(noTty.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -588,13 +588,13 @@ describe("ps", () => {
       expect(noTty.stdin.modes).toEqual([]);
 
       const noId = attachDeps();
-      const noIdResult = await psCommand.create(noId.deps)({ attach: true } as any);
+      const noIdResult = await psCommand.create!(noId.deps)({ attach: true } as any);
       expect(noIdResult.success).toBe(false);
       expect(noIdResult.message).toBe("jobId required for --attach");
       expect(noIdResult.data?.statusCode).toBe(400);
 
       const missing = attachDeps({ getControlTarget: async () => undefined });
-      const missingResult = await psCommand.create(missing.deps)({
+      const missingResult = await psCommand.create!(missing.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -608,7 +608,7 @@ describe("ps", () => {
           approvable: false,
         }),
       });
-      const exitedResult = await psCommand.create(exited.deps)({
+      const exitedResult = await psCommand.create!(exited.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -618,7 +618,7 @@ describe("ps", () => {
     });
 
     it("rejects attach combined with stop and normalizes nested project ps to top-level ps", async () => {
-      const conflict = await psCommand.create({})({
+      const conflict = await psCommand.create!({})({
         target: "pty-1-4242",
         attach: true,
         stop: true,
@@ -638,7 +638,7 @@ describe("ps", () => {
 
     it("streams ANSI bytes with cursor deltas and reset-on-stale", async () => {
       const t = rawAttachDeps([streamFrame(7, "init\x1b[31m")]);
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -671,7 +671,7 @@ describe("ps", () => {
 
     it("forwards SIGWINCH size changes and removes the listener", async () => {
       const t = rawAttachDeps([streamFrame(1, "x")]);
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -694,7 +694,7 @@ describe("ps", () => {
     it("forwards a single Ctrl-] and detaches only on a double tap", async () => {
       let time = 1000;
       const t = attachDeps({ now: () => time });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -723,7 +723,7 @@ describe("ps", () => {
           statusCode: 504,
         }),
       });
-      const streamResult = await psCommand.create(streamError.deps)({
+      const streamResult = await psCommand.create!(streamError.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -739,7 +739,7 @@ describe("ps", () => {
           message: "runtime cannot resize this PTY",
         }),
       });
-      const resizeResult = await psCommand.create(resizeError.deps)({
+      const resizeResult = await psCommand.create!(resizeError.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -758,7 +758,7 @@ describe("ps", () => {
           approvable: ++checks === 1,
         }),
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -780,7 +780,7 @@ describe("ps", () => {
 
     it("preserves the subscribe error when the job is still live", async () => {
       const t = rawAttachDeps([streamFrame(2, "x")]);
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -800,7 +800,7 @@ describe("ps", () => {
 
     it("reports a subscription close on a live job as an error", async () => {
       const t = rawAttachDeps([streamFrame(1, "x")]);
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -829,7 +829,7 @@ describe("ps", () => {
           approvable: ++checks === 1,
         }),
       });
-      const result = await psCommand.create(t.deps)({
+      const result = await psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -849,7 +849,7 @@ describe("ps", () => {
           return { close: () => { closes++; } };
         },
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -879,7 +879,7 @@ describe("ps", () => {
           approvable: ++checks === 1,
         }),
       });
-      const result = await psCommand.create(t.deps)({
+      const result = await psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);
@@ -906,7 +906,7 @@ describe("ps", () => {
           };
         },
       });
-      const pending = psCommand.create(t.deps)({
+      const pending = psCommand.create!(t.deps)({
         target: "pty-1-4242",
         attach: true,
       } as any);

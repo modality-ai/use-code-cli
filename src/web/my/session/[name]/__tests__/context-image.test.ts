@@ -68,7 +68,7 @@ describe("context image abort (OQ-21, §1b.1)", () => {
   });
 
   it("a real upload error is not an abort", async () => {
-    globalThis.fetch = (async () => ({ ok: false, status: 413, json: async () => ({ success: false, error: "file too large" }) }) as Response) as typeof fetch;
+    globalThis.fetch = (async () => ({ ok: false, status: 413, json: async () => ({ success: false, error: "file too large" }) }) as Response) as unknown as typeof fetch;
     const err = await contextImageApi.upload(new Blob(["x"]), ID, new AbortController().signal).catch((e) => e);
     expect(isAbortError(err)).toBe(false);
     expect(String(err)).toContain("file too large");

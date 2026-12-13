@@ -54,7 +54,7 @@ describe("project-run-stream (existing pass-through)", () => {
       let onDataCb: ((data: Uint8Array) => void) | undefined;
       let resolveExited!: (code: number) => void;
       const result = await projectRunStream(
-        { target: dir, cmd: "x" },
+        { target: dir, cmd: "x", detach: false, keepAlive: false },
         {
           spawnPtyImpl: (_cmd, _cwd, onData) => {
             onDataCb = onData;
@@ -70,8 +70,8 @@ describe("project-run-stream (existing pass-through)", () => {
           registerJobImpl: async () => "job-stream-1",
         },
       );
-      expect(result.success).toBe(true);
-      const { stream, jobId, pid } = result.data as { stream: ReadableStream<Uint8Array>; jobId: string; pid: number };
+      expect(result!.success).toBe(true);
+      const { stream, jobId, pid } = result!.data as { stream: ReadableStream<Uint8Array>; jobId: string; pid: number };
       expect(jobId).toBe("job-stream-1");
       expect(pid).toBe(5151);
 
@@ -108,7 +108,7 @@ describe("project-run-stream JSONL done signal", () => {
     const h = spawnHarness();
     const cap = captureStdout();
     const runPromise = projectRunStream(
-      { target: dir, cmd: "x" },
+      { target: dir, cmd: "x", detach: false, keepAlive: false },
       { spawnPtyImpl: h.spawnPtyImpl, registerJobImpl: async () => "job-1" },
     );
     await h.spawned;
@@ -223,7 +223,7 @@ describe("project-run-stream JSONL done signal", () => {
       const h = spawnHarness();
       const cap = captureStdout();
       const runPromise = projectRunStream(
-        { target: dir, cmd: "x" },
+        { target: dir, cmd: "x", detach: false, keepAlive: false },
         { spawnPtyImpl: h.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
       await h.spawned;
@@ -255,7 +255,7 @@ describe("project-run-stream JSONL done signal", () => {
       const h = spawnHarness();
       const cap = captureStdout();
       const runPromise = projectRunStream(
-        { target: dir, cmd: "x" },
+        { target: dir, cmd: "x", detach: false, keepAlive: false },
         { spawnPtyImpl: h.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
       await h.spawned;
@@ -273,7 +273,7 @@ describe("project-run-stream JSONL done signal", () => {
       const h2 = spawnHarness();
       const cap2 = captureStdout();
       const runPromise2 = projectRunStream(
-        { target: dir, cmd: "x" },
+        { target: dir, cmd: "x", detach: false, keepAlive: false },
         { spawnPtyImpl: h2.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
       await h2.spawned;
@@ -298,7 +298,7 @@ describe("project-run-stream JSONL done signal", () => {
       const h = spawnHarness();
       const cap = captureStdout();
       const runPromise = projectRunStream(
-        { target: dir, cmd: "x", jsonl: true },
+        { target: dir, cmd: "x", detach: false, keepAlive: false, jsonl: true } as any,
         { spawnPtyImpl: h.spawnPtyImpl, registerJobImpl: async () => "job-1" },
       );
       await h.spawned;

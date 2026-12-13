@@ -17,6 +17,8 @@ const entry: ScheduleEntry = {
   timing: { kind: "once", cron: "0 18 22 11 *", timeZone: "UTC" },
   enabled: true,
   runnable: true,
+    sessionId: null,
+    dispatches: {},
   startsAt: "2026-11-22T18:00:00.000Z",
   endsOn: "2026-11-22",
   createdAt: "2026-11-20T09:00:00.000Z",

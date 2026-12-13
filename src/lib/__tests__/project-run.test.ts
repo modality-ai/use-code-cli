@@ -64,7 +64,7 @@ describe("runProjectCommand foreground", () => {
     try {
       let registeredMeta: Record<string, unknown> | undefined;
       const result = await runProjectCommand(
-        { target: dir, cmd: "printf 'ab'; printf 'cd'" },
+        { target: dir, cmd: "printf 'ab'; printf 'cd'", detach: false, keepAlive: false },
         {
           spawnPtyImpl: (_cmd, _cwd, onData) => {
             onData?.(Buffer.from("ab"));

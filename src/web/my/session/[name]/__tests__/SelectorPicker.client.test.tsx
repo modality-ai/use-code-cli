@@ -1270,7 +1270,7 @@ describe("ChatInput 🎯 entry point", () => {
   const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} {...props} />,
+      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} {...props} />,
     );
     return { container, chatRef, pick: () => container.querySelector("#chat-pick") as HTMLButtonElement | null };
   };
@@ -1940,7 +1940,7 @@ describe("context image on Add to message (§1b)", () => {
   it("OQ-26: no capture => no page-context segment, marker/line unchanged", async () => {
     attachOn();
     fakeApi();
-    routes["/my/api/see/pick-capture"] = () => ERR;
+    routes["/my/api/see/pick-capture"] = () => ({ status: 500, body: { success: false, error: "capture failed" } });
     const p = await open();
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
@@ -2074,7 +2074,7 @@ describe("context image on Add to message (§1b)", () => {
     const up = abortable();
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
+      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     chatRef.current!.value = "draft";
@@ -2100,7 +2100,7 @@ describe("context image on Add to message (§1b)", () => {
     fakeApi({ fail: "upload" });
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} chatStatus="" sending={false} busy={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
+      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     const openAndAdd = async () => {
@@ -2366,7 +2366,7 @@ describe("SelectorPicker mobile toolbar (<1024px)", () => {
     for (const g of groups()) {
       (g as any).scrollIntoView = () => seen.push(g.getAttribute("data-rail-group")!);
     }
-    let left: number | null = null;
+    let left: any = null;
     (rail() as any).scrollTo = (o: { left: number }) => { left = o.left; };
     await p.clickAt(1100, 1860); // pick locks → Capture
     expect(seen).toEqual(["capture"]);
@@ -2458,7 +2458,7 @@ describe("§3h browser tab selector", () => {
     await settle();
     await act(() => { rows()[1]!.click(); });
     await settle();
-    await act(() => { document.querySelector("[data-state='T4'] button")!.click(); });
+    await act(() => { (document.querySelector("[data-state='T4'] button") as HTMLElement)!.click(); });
     await settle();
     expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick-capture", body: { mode: "page", tab: { index: 3, titleFragment: "Example" } } });
   });
@@ -2479,7 +2479,7 @@ describe("§3h browser tab selector", () => {
     await settle();
     await act(() => { rows()[1]!.click(); });
     await settle();
-    await act(() => { Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan")!.click(); });
+    await act(() => { (Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan") as HTMLElement)!.click(); });
     await settle();
     expect(p.$("[data-state='T5']")!.textContent).toContain("That tab is gone or changed.");
     // The pin was dropped: the chip is back to the focused tab.
@@ -2493,7 +2493,7 @@ describe("§3h browser tab selector", () => {
     await settle();
     await act(() => { rows()[1]!.click(); });
     await settle();
-    await act(() => { Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan")!.click(); });
+    await act(() => { (Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan") as HTMLElement)!.click(); });
     await settle();
     expect(p.$("[data-state='T5']")!.textContent).toContain("No page found");
   });

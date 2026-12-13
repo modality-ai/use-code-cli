@@ -75,7 +75,7 @@ function makeArgs(extra: Record<string, unknown> = {}) {
 describe("talk-hero", () => {
   it("sends an argument message to the session whose hero matches", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,
@@ -88,7 +88,7 @@ describe("talk-hero", () => {
 
   it("reads the message from piped stdin when the argument is omitted", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,
@@ -101,7 +101,7 @@ describe("talk-hero", () => {
 
   it("errors when piped stdin is empty", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,
@@ -114,7 +114,7 @@ describe("talk-hero", () => {
 
   it("prefers the message argument over piped stdin", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,
@@ -128,7 +128,7 @@ describe("talk-hero", () => {
 
   it("passes multiline stdin content verbatim", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,
@@ -141,7 +141,7 @@ describe("talk-hero", () => {
 
   it("still requires a message when stdin is a terminal", async () => {
     const h = setup();
-    const res = await talkHeroCommand.create({
+    const res = await talkHeroCommand.create!({
       readSessions: async () => [h.session as any],
       readTranscriptMeta: async () => ({ hero: "JAMES" }),
       cwd: () => h.session.cwd,

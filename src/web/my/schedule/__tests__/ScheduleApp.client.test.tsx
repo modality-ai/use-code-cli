@@ -58,7 +58,7 @@ beforeEach(() => {
     ok: true,
     status: 200,
     json: async () => ({ success: true, data: schedule }),
-  })) as typeof fetch);
+  })) as unknown as typeof fetch);
   clearScheduleStorage();
 });
 
@@ -111,7 +111,7 @@ const installRouter = (
       status: response.status ?? 200,
       json: async () => response.body,
     };
-  }) as unknown as typeof fetch);
+  }) as unknown as unknown as typeof fetch);
 };
 
 const projectionRoutes = {
@@ -457,7 +457,7 @@ describe("ScheduleApp", () => {
       ok: false,
       status: 500,
       json: async () => ({ success: false }),
-    })) as typeof fetch);
+    })) as unknown as typeof fetch);
 
     const { container } = await mount();
     const text = container.textContent ?? "";
@@ -500,7 +500,7 @@ describe("ScheduleApp", () => {
         };
       }
       return { ok: true, status: 200, json: async () => ({ success: true, data: schedule }) };
-    }) as unknown as typeof fetch);
+    }) as unknown as unknown as typeof fetch);
 
     const { container } = await mount();
     await waitFor(() => (container.textContent ?? "").includes("Loop job"));
@@ -537,7 +537,7 @@ describe("ScheduleApp", () => {
       ok: true,
       status: 200,
       json: async () => ({ success: true, data: serverData }),
-    })) as typeof fetch);
+    })) as unknown as typeof fetch);
     const { container } = await mount(empty);
     expect(container.textContent).toContain("0 scheduled");
     expect(container.textContent).toContain("Disabled once");
@@ -930,7 +930,7 @@ describe("ScheduleApp header count per tab", () => {
       ok: true,
       status: 200,
       json: async () => ({ success: true, data: serverData }),
-    })) as typeof fetch);
+    })) as unknown as typeof fetch);
 
     const { container } = await mount(serverData);
     await act(() => { tabNamed(container, "Once").click(); });

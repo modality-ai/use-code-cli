@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, screen, act } from "reshow-unit";
@@ -403,7 +403,7 @@ describe("SessionView SSE transport", () => {
         return new Response(null, { status: 204 });
       }
       return { json: async () => defaultInitial } as any;
-    });
+    }) as unknown as typeof fetch;
     render(<SessionView name="Debug --init" initial={defaultInitial} />);
     await act();
     expect(eventCalls).toBe(1);
@@ -1015,6 +1015,15 @@ describe("SessionView SSR transcript tail", () => {
 });
 
 describe("SessionView windowed rendering", () => {
+  // The deferred scroll landing is a 300ms setTimeout: fake the timers so
+  // tests advance past it deterministically instead of sleeping for real.
+  // Every act() here is the async form (under fake timers the bare act()
+  // wait, a real setTimeout, never resolves); inside it, advanceTimersByTime
+  // fires the landing and the microtask flush applies it.
+  beforeEach(() => { jest["useFakeTimers"](); });
+  afterEach(() => { jest["useRealTimers"](); });
+  const advance = async (ms: number) => { jest.advanceTimersByTime(ms); };
+
   const TOTAL = 921;
   const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
   const tail = full.slice(-50);
@@ -1026,8 +1035,8 @@ describe("SessionView windowed rendering", () => {
     const initial = { success: true, data: { name: "alpha", entries: tail, online: true, status: "idle" } };
     bootInitial = initial;
     const r = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    await act(() => { snapshot(full); }, 10);
+    await act(async () => {});
+    await act(async () => { snapshot(full); await advance(10); });
     return r.container as HTMLElement;
   };
 
@@ -1076,7 +1085,7 @@ describe("SessionView windowed rendering", () => {
     fakeLayout();
     const first = rows(c)[0]!;
     const before = first.getBoundingClientRect().top;
-    await act(() => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); }, 10);
+    await act(async () => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); await advance(10); });
     expect(rows(c)).toHaveLength(200);
     expect(textOf(rows(c)[0]!)).toBe("msg-721");
     // Same DOM node (no remount) and the same viewport offset within a few px.
@@ -1091,7 +1100,7 @@ describe("SessionView windowed rendering", () => {
     for (let i = 0; i < 9; i++) {
       const b = c.querySelector("[data-show-earlier]") as HTMLButtonElement | null;
       if (!b) break;
-      await act(() => { b.click(); }, 5);
+      await act(async () => { b.click(); await advance(5); });
     }
     expect(rows(c)).toHaveLength(TOTAL);
     expect(textOf(rows(c)[0]!)).toBe("msg-0");
@@ -1113,10 +1122,10 @@ describe("SessionView windowed rendering", () => {
       const fire = () => observers.at(-1)!.cb([{ isIntersecting: true, target: observers.at(-1)!.el }]);
       expect(observers.at(-1)?.el?.hasAttribute("data-earlier-sentinel")).toBe(true);
       // First paint: sentinel briefly visible before autoscroll, no input yet.
-      await act(() => { fire(); }, 5);
+      await act(async () => { fire(); await advance(5); });
       expect(rows(c)).toHaveLength(100);
-      await act(() => { win.dispatchEvent(new win.Event("wheel")); }, 5);
-      await act(() => { fire(); }, 5);
+      await act(async () => { win.dispatchEvent(new win.Event("wheel")); await advance(5); });
+      await act(async () => { fire(); await advance(5); });
       expect(rows(c)).toHaveLength(200);
     } finally {
       (globalThis as any).IntersectionObserver = win.IntersectionObserver = orig;
@@ -1130,14 +1139,17 @@ describe("SessionView windowed rendering", () => {
     const origScrollTo = win.scrollTo;
     win.scrollTo = (arg: any) => { calls.push(arg); };
     try {
-      await act(() => {
+      await act(async () => {
         sse.current().push({
           success: true,
           append: true,
           appended: [{ id: TOTAL, role: "assistant", text: `msg-${TOTAL}` }],
           data: { name: "alpha", online: true, status: "idle" },
         });
-      }, 10);
+        // The landing is deferred 300ms after growth so the bottom bar's
+        // padding has settled: fire that timer instead of sleeping for it.
+        await advance(350);
+      });
       const r = rows(c);
       expect(r).toHaveLength(101); // window grew: msg-821 is still mounted
       expect(textOf(r[0]!)).toBe("msg-821");
@@ -1154,7 +1166,7 @@ describe("SessionView windowed rendering", () => {
     // No layout in the test DOM: every row counts as scrolled past, so the
     // bar picks the LAST mounted user row. With full-list indexing it would
     // be entries[99] (msg-98), not the newest user message (msg-920).
-    await act(() => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); }, 30);
+    await act(async () => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); await advance(30); });
     const label = c.querySelector('[aria-label^="Pinned message"]')?.getAttribute("aria-label") ?? "";
     expect(label).toContain("msg-920");
     expect(label).not.toContain("msg-98");
@@ -1311,6 +1323,14 @@ describe("SessionView go-to-top with a windowed transcript", () => {
 });
 
 describe("scroll to bottom is bar-aware", () => {
+  // The landing is a deferred setTimeout: fake timers make each assertion
+  // deterministic (advance past the delay inside act) instead of sleeping.
+  // act() here is the async form: a bare act() wait is a real timer and
+  // never resolves while timers are faked.
+  beforeEach(() => { jest["useFakeTimers"](); });
+  afterEach(() => { jest["useRealTimers"](); });
+  const advance = async (ms: number) => { jest.advanceTimersByTime(ms); };
+
   const TOTAL = 400;
   const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
 
@@ -1378,14 +1398,14 @@ describe("scroll to bottom is bar-aware", () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(-40), online: true, status: "idle" } };
     bootInitial = initial;
     const r = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
+    await act(async () => {});
     return r.container as HTMLElement;
   };
 
   it("the ↓ button lands the last row just above the bar, not under it", async () => {
     const c = await mount();
     layout(BAR_HEIGHT);
-    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
     expect(scrolls.at(-1)).toBe(LANDING);
     // Sanity: it is a bar offset SHORT of the naive bottom-of-page scroll.
     expect(scrolls.at(-1)!).toBeLessThan(PAGE_HEIGHT - VIEWPORT);
@@ -1394,12 +1414,12 @@ describe("scroll to bottom is bar-aware", () => {
   it("tracks the bar as it grows and shrinks", async () => {
     const c = await mount();
     layout(BAR_HEIGHT);
-    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
     const tall = scrolls.at(-1)!;
     restore?.();
     restore = null;
     layout(80);
-    await act(() => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); }, 10);
+    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
     const short = scrolls.at(-1)!;
     // A shorter bar leaves more room below the tail, so it has to scroll less:
     // the landing moves UP the page by exactly the height the bar gave back.
@@ -1412,7 +1432,7 @@ describe("scroll to bottom is bar-aware", () => {
     layout(BAR_HEIGHT);
     const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
-    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+    await act(async () => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); await advance(350); });
     expect(scrolls.length).toBeGreaterThan(0);
     expect(scrolls.at(-1)).toBe(LANDING);
   });
@@ -1420,7 +1440,7 @@ describe("scroll to bottom is bar-aware", () => {
   it("autoscroll on transcript growth uses the bar-aware target", async () => {
     const c = await mount();
     layout(BAR_HEIGHT);
-    await act(() => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); }, 10);
+    await act(async () => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); await advance(350); });
     expect(scrolls.at(-1)).toBe(LANDING);
   });
 });

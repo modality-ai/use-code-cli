@@ -102,7 +102,7 @@ function setup() {
 
     // Handle --- separator like preprocessTalkArgv
     const sepIndex = argv.indexOf("---", 1);
-    let talkArgs: TalkArgs = {};
+    let talkArgs: any = {};
     if (sepIndex !== -1) {
       const before = argv.slice(0, sepIndex);
       const tokens = argv.slice(sepIndex + 1);
@@ -119,7 +119,7 @@ function setup() {
       } else {
         message = tokens.join(" ");
       }
-      if (message.trim() === "") {
+      if (message!.trim() === "") {
         return { code: 1, out: "", err: "Message required after ---: nothing was supplied.", received: () => received };
       }
       // parse flags from before
@@ -142,12 +142,12 @@ function setup() {
     }
 
     // wait socket drain helper
-    const res = await talkCommand.create(deps)(talkArgs);
+    const res = await talkCommand.create!(deps)(talkArgs);
     return { code: res.success ? 0 : 1, out: res.message, err: res.success ? "" : res.message, received: () => received };
   }
 
   cleanups.push(() => {
-    server.stop(true);
+    server.stop();
     rmSync(home, { recursive: true, force: true });
   });
 
@@ -157,7 +157,7 @@ function setup() {
 function parseFlags(tokens: string[]): Record<string, any> {
   const out: Record<string, any> = {};
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
+    const t = tokens[i]!;
     if (t === "--one-way") out["one-way"] = true;
     else if (t === "--force") out.force = true;
     else if (t === "--self") out.self = true;

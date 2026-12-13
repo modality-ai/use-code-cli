@@ -74,8 +74,8 @@ describe("second parseSchedule", () => {
 
   it("rejects non-string and wrong field counts", () => {
     expect(second.parseSchedule(42)).toBeNull();
-    expect(second.parseSchedule("* * *").valid).toBe(false);
-    expect(second.parseSchedule("* * * * * * *").valid).toBe(false);
+    expect((second.parseSchedule("* * *") as any).valid).toBe(false);
+    expect((second.parseSchedule("* * * * * * *") as any).valid).toBe(false);
   });
 });
 

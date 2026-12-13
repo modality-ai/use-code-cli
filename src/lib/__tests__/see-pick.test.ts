@@ -50,9 +50,9 @@ function page(body: string, opts: { scroll?: { x: number; y: number }; top?: (x:
   Object.defineProperty(win, "scrollX", { value: scroll.x, configurable: true });
   Object.defineProperty(win, "scrollY", { value: scroll.y, configurable: true });
   Object.defineProperty(win, "devicePixelRatio", { value: 2, configurable: true });
-  win.Element.prototype.getBoundingClientRect = function (this: Element) {
+  (win as any).Element.prototype.getBoundingClientRect = function (this: Element) {
     const [x, y, w, h] = (this.getAttribute("data-r") ?? "0,0,0,0").split(",").map(Number) as Rect;
-    return { left: x, top: y, width: w, height: h, x, y, right: x + w, bottom: y + h, toJSON() {} } as DOMRect;
+    return { left: x, top: y, width: w, height: h, x, y, right: x + w, bottom: y + h, toJSON() {} } as any;
   };
   (doc as unknown as { elementFromPoint: (x: number, y: number) => Element | null }).elementFromPoint = opts.top ?? (() => null);
   return { win: win as unknown as globalThis.Window, doc: doc as unknown as Document };
@@ -624,7 +624,7 @@ describe("pageScript", () => {
 
   it("reports an in-page exception as pageError instead of throwing", () => {
     const view = page("");
-    view.win.Element.prototype.getBoundingClientRect = () => {
+    (view.win as any).Element.prototype.getBoundingClientRect = () => {
       throw new Error("layout gone");
     };
     expect(run(view.win, { op: "dump" })).toEqual({ pageError: "Error: layout gone" });
@@ -699,7 +699,7 @@ describe("evalInPage / countMatches (cdp output parsing)", () => {
 
 describe("pickCapture / pickElement", () => {
   const meta = { dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
-  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0]];
+  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0, 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0, 0]];
   const shot: SeeRunner = async () => ({ success: true, data: { path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "page" } });
 
   it("dumps, captures through see, then reads scroll again", async () => {
@@ -735,7 +735,7 @@ describe("pickCapture / pickElement", () => {
   });
 
   it("rankElements sends one rank op and returns its rows", async () => {
-    const rows = [{ i: 4, tag: "a", selector: "#top > a", kind: "structural", matchCount: 1 }, { i: 99, miss: true }];
+    const rows = [{ i: 4, tag: "a", selector: "#top > a", kind: "structural" as const, matchCount: 1 }, { i: 99, miss: true as const }];
     const calls: string[][] = [];
     const out = await rankElements(async (args) => (calls.push(args), runner(evalOut(rows))(args)), [4, 99]);
     expect(out).toEqual({ success: true, data: { rows } });
@@ -758,7 +758,7 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
   // The real `use-cdp-cli tab --json` result: ONE string, one line per tab.
   const twoTabs = "* 2. my/session/6e43e7c5-4870-40f5-8297-5764884ab255\n  3. Example";
   const meta = { dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
-  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0]];
+  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0, 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0, 0]];
   const shot: SeeRunner = async () => ({ success: true, data: { path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "page" } });
 
   it("parses the real tab --json string: multi-line, focused marker, index and fragment", () => {

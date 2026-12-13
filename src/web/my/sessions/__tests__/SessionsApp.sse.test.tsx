@@ -32,7 +32,7 @@ describe("SessionsApp SSE transport", () => {
         return new Response(null, { status: 204 });
       }
       return { json: async () => ({}) } as any;
-    });
+    }) as unknown as typeof fetch;
     render(<SessionsApp initial={[]} />);
     await act(() => {}, 10);
     expect(eventCalls).toBe(1);

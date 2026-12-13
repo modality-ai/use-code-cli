@@ -25,7 +25,7 @@ describe("buildServeOptions", () => {
   });
 
   it("--https / HTTPS=1|true|yes|on turns on the self-signed TLS intent plus http3, options beating env", () => {
-    const secure = { ...PLAIN, tls: SELF_SIGNED, http3: true };
+    const secure = { ...PLAIN, tls: SELF_SIGNED, http3: true } as const;
     const fromEnv = ["1", "TRUE", "yes", " On "].map((HTTPS) => buildServeOptions(opts, { HTTPS }));
     expect(fromEnv).toEqual([secure, secure, secure, secure]);
     expect(buildServeOptions({ ...opts, https: true }, { HTTPS: "0" })).toEqual(secure);

@@ -115,7 +115,7 @@ describe("pty-screen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("screen-ready\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("screen-ready\r\n"));
 
     const lines: string[] = [];
     const originalLog = console.log;
@@ -128,7 +128,7 @@ describe("pty-screen", () => {
       expect(lines.join("\n")).toContain("screen-ready");
     } finally {
       console.log = originalLog;
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -141,7 +141,7 @@ describe("pty-screen", () => {
     let listJobsCalls = 0;
     let readScreenCalls = 0;
     try {
-      const result = await ptyScreenCommand.create({
+      const result = await ptyScreenCommand.create!({
         getScreen: async (jobId) => { getScreenCalls++; expect(jobId).toBe("pty-remote-1"); return null; },
         listJobs: async () => {
           listJobsCalls++;
@@ -171,7 +171,7 @@ describe("pty-screen", () => {
     let release!: (screen: string) => void;
     let getScreenCalls = 0;
     try {
-      const resultPromise = ptyScreenCommand.create({
+      const resultPromise = ptyScreenCommand.create!({
         getScreen: (jobId) => {
           getScreenCalls++;
           expect(jobId).toBe("pty-async-1");
@@ -205,7 +205,7 @@ describe("pty-screen", () => {
     const jobId = await registerJob(proc);
 
     // Data arrives before any screen request: must stay in replay buffer, no Terminal construction.
-    procs[0]._emit(new TextEncoder().encode("screen-ready\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("screen-ready\r\n"));
     expect(terms.length).toBe(0);
     expect(getTerminalLoadCountForTests()).toBe(0);
 
@@ -217,7 +217,7 @@ describe("pty-screen", () => {
     expect(getScreen(jobId)).toContain("screen-ready");
     expect(terms.length).toBe(1);
 
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -226,7 +226,7 @@ describe("pty-screen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("screen-ready\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("screen-ready\r\n"));
 
     const first = getScreen(jobId);
     expect(first).toContain("screen-ready");
@@ -237,7 +237,7 @@ describe("pty-screen", () => {
     getScreen(jobId);
     expect(getScreenRenderCountForTests(jobId)).toBe(firstRenderCount);
 
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -247,16 +247,16 @@ describe("pty-screen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
 
-    procs[0]._emit(new TextEncoder().encode("first-screen\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("first-screen\r\n"));
     expect(getScreen(jobId)).toContain("first-screen");
     const rendersAfterFirst = getScreenRenderCountForTests(jobId);
 
-    procs[0]._emit(new TextEncoder().encode("second-screen\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("second-screen\r\n"));
     const updated = getScreen(jobId);
     expect(updated).toContain("second-screen");
     expect(getScreenRenderCountForTests(jobId)).toBeGreaterThan(rendersAfterFirst);
 
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 

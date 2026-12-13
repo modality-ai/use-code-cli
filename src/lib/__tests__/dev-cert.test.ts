@@ -35,7 +35,7 @@ describe("ensureDevCert", () => {
     // A concurrent writer left another pair's key beside this cert.
     const mismatched = freshDir();
     const pair = await ensureDevCert(mismatched);
-    const other = await selfsigned.generate(null, { keyType: "ec", curve: "P-256", algorithm: "sha256" });
+    const other = await selfsigned.generate(undefined, { keyType: "ec", curve: "P-256", algorithm: "sha256" });
     writeFileSync(pair.keyPath, other.private);
     const healed = await ensureDevCert(mismatched);
     expect([healed.generated, healed.spkiSha256 === spkiSha256(pair.cert)]).toEqual([true, false]);

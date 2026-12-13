@@ -85,7 +85,7 @@ describe("send-hold --stop end to end", () => {
   it("freezes with SIGSTOP only as a last resort, and says the next message thaws it", async () => {
     const h = setup();
     const { pid } = h.addSession("po-turn", "busy");
-    const result = await h.run(() =>
+    const result: any = await h.run(() =>
       (sendHoldCommand.create as any)({})({ stop: true, drain: false, target: "po-turn" }),
     );
     // The session is a bare `sleep`: no use-code-cli terminal, no messaging
@@ -134,7 +134,7 @@ describe("send-hold --stop end to end", () => {
       JSON.stringify({ pid, sessionId: `session-${pid}`, name: "po-now", cwd: "/w/po-now", status: "busy", messagingSocketPath: socketPath, startedAt: Date.now() - 60_000, updatedAt: Date.now() }),
     );
 
-    const result = await h.run(() =>
+    const result: any = await h.run(() =>
       (sendHoldCommand.create as any)({
         // The real stopTurn would wait out CONFIRM_TIMEOUT_MS watching for an
         // idle state this fixture can never reach; only the confirmation is

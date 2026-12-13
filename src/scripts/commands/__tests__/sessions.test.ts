@@ -26,7 +26,7 @@ describe("sessions", () => {
       online: true,
       status: "idle",
     } as any;
-    const result = await sessionsCommand.create({ readSessions: async () => [s1, s2] })({} as SessionsArgs);
+    const result = await sessionsCommand.create!({ readSessions: async () => [s1, s2] })({} as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
     const names = (result.data ?? []).map((r: any) => r.name);
@@ -38,7 +38,7 @@ describe("sessions", () => {
     const nameOnly = { pid: 2, sessionId: "s2", name: "alpha-other", cwd: "/repo/other", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
     const projectOnly = { pid: 3, sessionId: "s3", name: "beta-code", cwd: "/repo/code-beta", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
     const neither = { pid: 4, sessionId: "s4", name: "gamma-other", cwd: "/repo/other-gamma", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
-    const result = await sessionsCommand.create({ readSessions: async () => [both, nameOnly, projectOnly, neither] })({ "filter-name": "alpha", "filter-project": "code" } as SessionsArgs);
+    const result = await sessionsCommand.create!({ readSessions: async () => [both, nameOnly, projectOnly, neither] })({ "filter-name": "alpha", "filter-project": "code" } as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
     const names = (result.data ?? []).map((r: any) => r.name);
@@ -53,11 +53,11 @@ describe("sessions", () => {
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
-      await sessionsCommand.create({ readSessions: async () => [sess] })({ json: true } as any);
+      await sessionsCommand.create!({ readSessions: async () => [sess] })({ json: true } as any);
       expect(lines.some((l) => l.includes("state"))).toBe(false);
 
       lines.length = 0;
-      await sessionsCommand.create({ readSessions: async () => [sess] })({ human: true } as any);
+      await sessionsCommand.create!({ readSessions: async () => [sess] })({ human: true } as any);
       expect(lines.some((l) => l.includes("state"))).toBe(true);
     } finally {
       console.log = originalLog;
@@ -65,14 +65,14 @@ describe("sessions", () => {
   });
   it("kills a live session's process", async () => {
     const sess = { pid: 123, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "busy" } as any;
-    const result = await sessionCommand.create({ readSessions: async () => [sess], killSession: (pid: number, signal: any) => { if (signal === 0) throw new Error("ESRCH"); } })({ target: "alpha", stop: true } as any);
+    const result = await sessionCommand.create!({ readSessions: async () => [sess], killSession: (pid: number, signal: any) => { if (signal === 0) throw new Error("ESRCH"); } })({ target: "alpha", stop: true } as any);
 
     expect(result.success).toBe(true);
     expect(result.message).toMatch(/killed|terminated/i);
   });
   it("forks the session's transcript and pins the original name", async () => {
     const sess = { pid: 1, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "busy" } as any;
-    const result = await sessionCommand.create({
+    const result = await sessionCommand.create!({
         readSessions: async () => [sess],
         forkSession: async () => ({ newSessionId: "alpha-fork", transcriptPath: "/tmp/t", pinnedName: "alpha" }),
       })({ target: "alpha", duplicate: true } as any);
@@ -85,10 +85,10 @@ describe("sessions", () => {
     const waitingPty = { pid: 42001, sessionId: "s1", name: "waiting-pty", cwd: "/w/a", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const waitingExternal = { pid: 42002, sessionId: "s2", name: "waiting-external", cwd: "/w/b", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const idle = { pid: 42003, sessionId: "s3", name: "idle", cwd: "/w/c", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [waitingPty, waitingExternal, idle],
       listJobs: async () => [{ jobId: "pty-1-42001", pid: 42001, live: true, approvable: true }] as any,
-    })({ waiting: true, json: true } as SessionsArgs);
+    })({ waiting: true, json: true } as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
     const rows = result.data ?? [];
@@ -99,10 +99,10 @@ describe("sessions", () => {
 
   it("emits approvable in --json for every row", async () => {
     const sess = { pid: 42004, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
       listJobs: async () => [] as any,
-    })({ json: true } as SessionsArgs);
+    })({ json: true } as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
     expect(Object.hasOwn(result.data[0], "approvable")).toBe(true);
@@ -111,20 +111,20 @@ describe("sessions", () => {
 
   it("does not flag a waiting session whose reason is not a permission prompt", async () => {
     const sess = { pid: 42005, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "user input" } as any;
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
       listJobs: async () => [{ jobId: "pty-1-42005", pid: 42005, live: true, approvable: true }] as any,
-    })({ waiting: true, json: true } as SessionsArgs);
+    })({ waiting: true, json: true } as unknown as SessionsArgs);
 
     expect(result.data[0].approvable).toBe(false);
   });
 
   it("does not flag a live job without a reachable control socket", async () => {
     const sess = { pid: 42008, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
       listJobs: async () => [{ jobId: "pty-1-42008", pid: 42008, live: true, approvable: false }] as any,
-    })({ waiting: true, json: true } as SessionsArgs);
+    })({ waiting: true, json: true } as unknown as SessionsArgs);
 
     expect(result.data[0].approvable).toBe(false);
     expect(result.data[0].jobId).toBeNull();
@@ -132,10 +132,10 @@ describe("sessions", () => {
 
   it("does not flag a session whose PTY job has exited", async () => {
     const sess = { pid: 42006, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
       listJobs: async () => [{ jobId: "pty-1-42006", pid: 42006, live: false, approvable: false }] as any,
-    })({ waiting: true, json: true } as SessionsArgs);
+    })({ waiting: true, json: true } as unknown as SessionsArgs);
 
     expect(result.data[0].approvable).toBe(false);
   });
@@ -146,10 +146,10 @@ describe("sessions", () => {
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
-      await sessionsCommand.create({
+      await sessionsCommand.create!({
         readSessions: async () => [sess],
         listJobs: async () => [] as any,
-      })({ waiting: true, human: true } as SessionsArgs);
+      })({ waiting: true, human: true } as unknown as SessionsArgs);
     } finally {
       console.log = originalLog;
     }
@@ -166,10 +166,10 @@ describe("sessions", () => {
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
-      await sessionsCommand.create({
+      await sessionsCommand.create!({
         readSessions: async () => [sess],
         listJobs: async () => [] as any,
-      })({ waiting: true, human: true } as SessionsArgs);
+      })({ waiting: true, human: true } as unknown as SessionsArgs);
     } finally {
       console.log = originalLog;
     }
@@ -182,10 +182,10 @@ describe("sessions", () => {
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
-      await sessionsCommand.create({
+      await sessionsCommand.create!({
         readSessions: async () => [sess],
         listJobs: async () => [{ jobId: "pty-1-42007", pid: 42007, live: true, approvable: true }] as any,
-      })({ waiting: true, human: true } as SessionsArgs);
+      })({ waiting: true, human: true } as unknown as SessionsArgs);
     } finally {
       console.log = originalLog;
     }
@@ -202,12 +202,12 @@ describe("sessions", () => {
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
-      await sessionsCommand.create({
+      await sessionsCommand.create!({
         readSessions: async () => [sess],
         readTranscriptMeta: async () => ({}),
         searchTranscript: async () => ({ matches: 1, line: 7, snippet: "test" }),
         listJobs: async () => [] as any,
-      })({ search: "test", human: true } as SessionsArgs);
+      })({ search: "test", human: true } as unknown as SessionsArgs);
     } finally {
       console.log = originalLog;
     }
@@ -223,12 +223,12 @@ describe("sessions", () => {
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     const parseSpy = spyOn(Date, "parse").mockReturnValue(NaN);
     try {
-      await sessionsCommand.create({
+      await sessionsCommand.create!({
         readSessions: async () => [sess],
         readTranscriptMeta: async () => ({}),
         searchTranscript: async () => ({ matches: 1, line: 7, snippet: "test" }),
         listJobs: async () => [] as any,
-      })({ search: "test", human: true } as SessionsArgs);
+      })({ search: "test", human: true } as unknown as SessionsArgs);
     } finally {
       parseSpy.mockRestore();
       console.log = originalLog;
@@ -246,43 +246,43 @@ describe("sessions launchedBy", () => {
   }) as any;
 
   it("marks a session whose process tree belongs to a pty job", async () => {
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43001 })],
       listJobs: async () => [] as any,
       isPtyLaunched: async (pid) => pid === 43001,
-    })({ json: true } as SessionsArgs);
+    })({ json: true } as unknown as SessionsArgs);
 
     expect(result.data[0]).toMatchObject({ launchedBy: "pty" });
   });
 
   it("leaves a session started outside a terminal unmarked", async () => {
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43002 })],
       listJobs: async () => [] as any,
       isPtyLaunched: async () => false,
-    })({ json: true } as SessionsArgs);
+    })({ json: true } as unknown as SessionsArgs);
 
     expect(result.data[0].launchedBy).toBeNull();
   });
 
   it("emits launchedBy for every row, null included", async () => {
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43003 })],
       listJobs: async () => [] as any,
       isPtyLaunched: async () => false,
-    })({ json: true } as SessionsArgs);
+    })({ json: true } as unknown as SessionsArgs);
 
     expect(Object.hasOwn(result.data[0], "launchedBy")).toBe(true);
   });
 
   it("does not probe a pty job for an offline session", async () => {
     const seen: Array<number | null | undefined> = [];
-    const result = await sessionsCommand.create({
+    const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43004, online: false })],
       listJobs: async () => [] as any,
       // Mirrors the real signature: a null pid is never a pty launch.
       isPtyLaunched: async (pid) => { seen.push(pid); return pid !== null && pid !== undefined; },
-    })({ all: true, json: true } as SessionsArgs);
+    })({ all: true, json: true } as unknown as SessionsArgs);
 
     // Offline sessions pass null, never their stale pid.
     expect(seen).toEqual([null]);
@@ -291,7 +291,7 @@ describe("sessions launchedBy", () => {
 
   it("reuses the already-fetched job list instead of reading it again", async () => {
     let reads = 0;
-    await sessionsCommand.create({
+    await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43005 })],
       listJobs: async () => { reads++; return [] as any; },
       isPtyLaunched: async (_pid, deps) => {
@@ -299,7 +299,7 @@ describe("sessions launchedBy", () => {
         expect(await deps?.listJobs?.()).toEqual([]);
         return false;
       },
-    })({ json: true } as SessionsArgs);
+    })({ json: true } as unknown as SessionsArgs);
 
     expect(reads).toBe(1);
   });

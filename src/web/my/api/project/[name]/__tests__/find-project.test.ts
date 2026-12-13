@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { findProject } from "../../../../../../lib/projects";
+import { findProject, type ProjectInfo } from "../../../../../../lib/projects";
 
-const projects = [
-  { cwd: "/a/use-code-cli", dir: "use-code-cli" },
-  { cwd: "/b/demo", dir: "demo" },
-  { cwd: "/c/other/deep-demo" },
+const projects: ProjectInfo[] = [
+  { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 0, updatedAt: 0 },
+  { cwd: "/b/demo", dir: "demo", sessions: 0, updatedAt: 0 },
+  { cwd: "/c/other/deep-demo", dir: "deep-demo", sessions: 0, updatedAt: 0 },
 ];
 
 describe("findProject", () => {

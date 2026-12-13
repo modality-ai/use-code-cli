@@ -11,7 +11,7 @@ export const selectors: string[] = [];
 
 function add(selector: string, rect: [number, number, number, number], parent: number): number {
   const i = nodes.length;
-  nodes.push([i, ...rect, parent, "div", "", "", 0]);
+  nodes.push([i, ...rect, parent, "div", "", "", 0, 0]);
   selectors.push(selector);
   return i;
 }

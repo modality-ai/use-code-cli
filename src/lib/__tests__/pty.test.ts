@@ -36,6 +36,7 @@ import {
   subscribeJobStream,
   writeJobApproval,
 } from "../pty";
+import type { PtyProc } from "../pty";
 
 const testHome = mkdtempSync(join(tmpdir(), "pty-fast-"));
 const originalHome = process.env.HOME;
@@ -323,8 +324,8 @@ describe("spawnPty", () => {
       return makeFakeProc();
     });
     const proc = spawnPty("echo shell-mode", tmpdir(), (data) => { void data; });
-    procs[0]._emit(new TextEncoder().encode("shell-mode\r\n"));
-    procs[0]._resolveExit(0);
+    procs[0]!._emit(new TextEncoder().encode("shell-mode\r\n"));
+    procs[0]!._resolveExit(0);
     await proc.exited;
     expect(procs).toHaveLength(1);
   });
@@ -341,7 +342,7 @@ describe("spawnPty", () => {
       argv: ["env"],
       env: { PTY_TEST_MARKER: "marker-value" },
     });
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -356,7 +357,7 @@ describe("spawnPty", () => {
       argv: ["env"],
       env: { CLAUDE_CODE_SESSION_ID: "child", PTY_TEST_MARKER: "marker-value" },
     });
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -376,7 +377,7 @@ describe("spawnPty", () => {
         argv: ["env"],
         env: { CLAUDE_CODE_SESSION_ID: "child", PTY_TEST_MARKER: "marker-value", TERM: "should-be-overridden" },
       });
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     } finally {
       if (savedChildSession === undefined) delete process.env.CLAUDE_CODE_CHILD_SESSION;
@@ -390,7 +391,7 @@ describe("spawnPty", () => {
     const proc = spawnPty("unused", tmpdir(), (data) => {
       output += new TextDecoder().decode(data);
     }, { fast: true, argv: ["fake"] });
-    const p = procs[0];
+    const p = procs[0]!;
     for (let i = 1; i <= 20; i++) p._emit(new TextEncoder().encode(String(i).padStart(4, "0")));
     await flushMicrotasks();
     p._resolveExit(0);
@@ -403,7 +404,7 @@ describe("spawnPty", () => {
     const received: Uint8Array[] = [];
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, { fast: true, argv: ["fake"] });
-    const p = procs[0];
+    const p = procs[0]!;
     const expected = Array.from({ length: 200 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
     for (let i = 1; i <= 200; i++) p._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
     await flushMicrotasks();
@@ -422,7 +423,7 @@ describe("spawnPty", () => {
     const proc = spawnPty("unused", tmpdir(), (data) => {
       output += new TextDecoder().decode(data);
     }, { fast: true, argv: ["fake"], batchOutput: false });
-    const p = procs[0];
+    const p = procs[0]!;
     for (let i = 1; i <= 20; i++) p._emit(new TextEncoder().encode(String(i).padStart(4, "0")));
     p._resolveExit(0);
     await proc.exited;
@@ -450,12 +451,12 @@ describe("getScreen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("ready\r\nsecond\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("ready\r\nsecond\r\n"));
     const screen = getScreen(jobId)!;
     expect(screen).toContain("ready");
     expect(screen.endsWith("second")).toBe(true);
     expect(terms.length).toBeGreaterThan(0);
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -469,7 +470,7 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("deferred-ready\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("deferred-ready\r\n"));
 
       let settled = false;
       const pendingScreen = getScreenAsync(jobId).then((screen) => {
@@ -485,7 +486,7 @@ describe("getScreen", () => {
       const screen = await pendingScreen;
       expect(screen).toContain("deferred-ready");
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -500,13 +501,13 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("first-frame\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("first-frame\r\n"));
       const first = getScreenAsync(jobId);
       deferred!.flush();
       expect(await first).toContain("first-frame");
 
       // New data is queued but its write callback never fires: the cached frame wins.
-      procs[0]._emit(new TextEncoder().encode("second-frame\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("second-frame\r\n"));
       expect(deferred!._pending).toBeGreaterThan(0);
       const started = Date.now();
       const screen = await getScreenAsync(jobId, 10);
@@ -515,7 +516,7 @@ describe("getScreen", () => {
       expect(screen).toContain("first-frame");
       expect(screen).not.toBe("");
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -530,9 +531,9 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("parsed-before\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("parsed-before\r\n"));
       const pendingScreen = getScreenAsync(jobId, 500);
-      procs[0]._emit(new TextEncoder().encode("parsed-after\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("parsed-after\r\n"));
       expect(deferred!._pending).toBe(2);
 
       const started = Date.now();
@@ -542,7 +543,7 @@ describe("getScreen", () => {
       expect(screen).toContain("parsed-before");
       expect(screen).not.toContain("parsed-after");
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -573,7 +574,7 @@ describe("getScreen", () => {
       expect(terms[0]!.rows).toBe(24);
       expect(terms[0]!._resizeCalls).toEqual([]);
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -593,7 +594,7 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("hello\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("hello\r\n"));
       expect(getScreen(jobId)).toContain("");
 
       const control = (await getControlTarget(jobId))!;
@@ -613,7 +614,7 @@ describe("getScreen", () => {
       expect(terms[1]!.rows).toBe(24);
     } finally {
       setScreenIdleTtlMs(previousTtl);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -630,13 +631,13 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("stale\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("stale\r\n"));
       // The idle TTL disposes the first terminal while its write is still queued.
       expect(await getScreenAsync(jobId, 500)).toBe("");
       setScreenIdleTtlMs(previousTtl);
 
       terms[0]!.flush();
-      procs[0]._emit(new TextEncoder().encode("fresh\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("fresh\r\n"));
       const started = Date.now();
       const pendingScreen = getScreenAsync(jobId, 500);
       terms[1]!.flush();
@@ -644,7 +645,7 @@ describe("getScreen", () => {
       expect(Date.now() - started).toBeLessThan(250);
     } finally {
       setScreenIdleTtlMs(previousTtl);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -673,10 +674,10 @@ describe("getScreen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"], cols: 10, rows: 3 });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("12345678901234567890"));
+    procs[0]!._emit(new TextEncoder().encode("12345678901234567890"));
     const screen = getScreen(jobId)!;
     for (const line of screen.split("\n")) expect(line.length).toBeLessThanOrEqual(10);
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -688,7 +689,7 @@ describe("getScreen", () => {
     try {
       const output =
         Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\r\n") + "\r\n";
-      procs[0]._emit(new TextEncoder().encode(output));
+      procs[0]!._emit(new TextEncoder().encode(output));
 
       const viewport = getScreen(jobId)!;
       expect(viewport).not.toContain("line 1\n");
@@ -699,14 +700,14 @@ describe("getScreen", () => {
       expect(full).toContain("line 60");
       expect(full.split("\n").length).toBe(60);
 
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       await flushMicrotasks();
       const retained = getFinalScreen(jobId)!;
       expect(retained.split("\n")[0]).toBe("line 1");
       expect(retained.split("\n").length).toBe(60);
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       await flushMicrotasks();
     }
@@ -718,11 +719,11 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
     try {
-      procs[0]._emit(new TextEncoder().encode("\x1b[2Jtail\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("\x1b[2Jtail\r\n"));
       const full = (await getScreenAsync(jobId, 500, { full: true }))!;
       expect(full).toBe("tail");
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       await flushMicrotasks();
     }
@@ -736,7 +737,7 @@ describe("getScreen", () => {
     try {
       const output =
         Array.from({ length: 60 }, (_, i) => `tui ${i + 1}`).join("\r\n") + "\r\n";
-      procs[0]._emit(new TextEncoder().encode(output));
+      procs[0]!._emit(new TextEncoder().encode(output));
 
       const viewport = getScreen(jobId)!;
       const full = (await getScreenAsync(jobId, 500, { full: true }))!;
@@ -744,7 +745,7 @@ describe("getScreen", () => {
       expect(full).not.toContain("tui 1\n");
       expect(full).toContain("tui 60");
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       await flushMicrotasks();
     }
@@ -771,7 +772,7 @@ describe("getScreen", () => {
     Array.prototype.shift = function (this: unknown[]) { shifts++; return originalShift.call(this); };
     try {
       const jobId = await registerJob(proc);
-      const p = procs[0];
+      const p = procs[0]!;
       p._emit(new TextEncoder().encode("STARTMARK"));
       for (let i = 0; i < 12; i++) p._emit(new Uint8Array(4096).fill("0".charCodeAt(0)));
       p._emit(new TextEncoder().encode("ENDMARK"));
@@ -786,7 +787,7 @@ describe("getScreen", () => {
     } finally {
       Array.prototype.shift = originalShift;
       setMaxScreenReplayBytesForTests(previousReplayCap);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -803,7 +804,7 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("first\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("first\r\n"));
       let screen = getScreen(jobId)!;
       expect(screen).toContain("first");
       expect(terms.filter(t => t._disposed).length).toBe(0);
@@ -812,14 +813,14 @@ describe("getScreen", () => {
       for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
       expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
 
-      procs[0]._emit(new TextEncoder().encode("second\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("second\r\n"));
       screen = getScreen(jobId)!;
       expect(screen).toContain("second");
       expect(screen).toContain("first");
       expect(terms.length).toBeGreaterThanOrEqual(2);
     } finally {
       setScreenIdleTtlMs(previousTtl);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -831,7 +832,7 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     try {
       const jobId = await registerJob(proc);
-      procs[0]._emit(new TextEncoder().encode("kept-frame\r\n"));
+      procs[0]!._emit(new TextEncoder().encode("kept-frame\r\n"));
       expect(getScreen(jobId)).toContain("kept-frame");
       for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
       expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
@@ -841,7 +842,7 @@ describe("getScreen", () => {
       expect(terms.length).toBeGreaterThanOrEqual(2);
     } finally {
       setScreenIdleTtlMs(previousTtl);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -852,7 +853,7 @@ describe("getScreen", () => {
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
     getScreen(jobId); // materialize
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
     await flushMicrotasks();
     expect(terms[0]?._disposed).toBe(true);
@@ -863,9 +864,9 @@ describe("getScreen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("final-output\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("final-output\r\n"));
     expect(getScreen(jobId)).toContain("final-output");
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
     await flushMicrotasks();
     expect(getJob(jobId)).toBeUndefined();
@@ -877,8 +878,8 @@ describe("getScreen", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("unseen\r\n"));
-    procs[0]._resolveExit(0);
+    procs[0]!._emit(new TextEncoder().encode("unseen\r\n"));
+    procs[0]!._resolveExit(0);
     await proc.exited;
     await flushMicrotasks();
     expect(getFinalScreen(jobId)).toBeNull();
@@ -920,7 +921,7 @@ describe("control socket IPC", () => {
       throw new Error("listJobs must not run for a local job");
     });
     expect(listed).toBe(false);
-    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath, approvable: true });
+    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath!, approvable: true });
   });
 
   it("serves the screen and accepts keystrokes from another caller", async () => {
@@ -938,7 +939,7 @@ describe("control socket IPC", () => {
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
     const jobId = await registerJob(proc);
-    procs[0]._emit(new TextEncoder().encode("ipc-ready\r\n"));
+    procs[0]!._emit(new TextEncoder().encode("ipc-ready\r\n"));
     const controlPath = getJob(jobId)?.control?.path;
     expect(controlPath).toBeTruthy();
 
@@ -950,7 +951,7 @@ describe("control socket IPC", () => {
     }
     expect(String(screen)).toContain("ipc-ready");
     expect(await sendJobInput(controlPath!, "x")).toBe(true);
-    procs[0]._resolveExit(0);
+    procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
@@ -1065,7 +1066,7 @@ describe("listJobs liveness", () => {
       expect(probes.some(p => p.pid === proc.pid && p.signal === 0)).toBe(false);
     } finally {
       process.kill = originalKill;
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     }
   });
@@ -1109,7 +1110,7 @@ describe("listJobs liveness", () => {
       const jobId = await registerJob(proc);
       const job = (await listJobs()).find(j => j.jobId === jobId);
       expect(job?.live).toBe(true);
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
     } finally {
       process.kill = originalKill;
@@ -1144,8 +1145,8 @@ describe("PTY perf stats", () => {
     try {
       const procs = installFakeSpawn(() => makeFakeProc());
       const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-      procs[0]._emit(new TextEncoder().encode("perf-ready\r\n"));
-      procs[0]._resolveExit(0);
+      procs[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
+      procs[0]!._resolveExit(0);
       await proc.exited;
       const stats = getPtyPerfStats();
       expect(stats.dataChunks).toBeGreaterThan(0);
@@ -1156,8 +1157,8 @@ describe("PTY perf stats", () => {
     }
     const procs2 = installFakeSpawn(() => makeFakeProc());
     const proc2 = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    procs2[0]._emit(new TextEncoder().encode("perf-ready\r\n"));
-    procs2[0]._resolveExit(0);
+    procs2[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
+    procs2[0]!._resolveExit(0);
     await proc2.exited;
     expect(getPtyPerfStats().dataChunks).toBe(0);
     expect(getPtyPerfStats().dataBytes).toBe(0);
@@ -1169,9 +1170,9 @@ describe("PTY perf stats", () => {
     try {
       const procs = installFakeSpawn(() => makeFakeProc());
       const proc = spawnPty("unused", tmpdir(), (data) => { void data; }, { fast: true, argv: ["fake"] });
-      for (let i = 1; i <= 200; i++) procs[0]._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
+      for (let i = 1; i <= 200; i++) procs[0]!._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
       await flushMicrotasks();
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       await flushMicrotasks();
       const stats = getPtyPerfStats();
@@ -1220,7 +1221,7 @@ describe("PTY perf stats", () => {
       expect(stats.controlFastHits).toBe(1);
       expect(stats.controlFallbacks).toBe(1);
     } finally {
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
       await proc.exited;
       setPtyPerfStatsEnabled(previous);
       resetPtyPerfStats();
@@ -1231,7 +1232,7 @@ describe("PTY perf stats", () => {
 describe("raw stream and resize control", () => {
   async function withRawJob(
     run: (ctx: {
-      proc: FakeProc;
+      proc: PtyProc & { terminal?: FakeProc["terminal"] };
       jobId: string;
       path: string;
       emit: (text: string) => void;
@@ -1252,7 +1253,7 @@ describe("raw stream and resize control", () => {
     const exit = () => {
       if (exited) return;
       exited = true;
-      procs[0]._resolveExit(0);
+      procs[0]!._resolveExit(0);
     };
     try {
       await run({
@@ -1260,7 +1261,7 @@ describe("raw stream and resize control", () => {
         jobId,
         path,
         exit,
-        emit: (text: string) => procs[0]._emit(new TextEncoder().encode(text)),
+        emit: (text: string) => procs[0]!._emit(new TextEncoder().encode(text)),
       });
     } finally {
       exit();
@@ -1395,7 +1396,7 @@ describe("raw stream and resize control", () => {
       expect(invalid.message).toBe("invalid terminal size");
       expect(proc.terminal?._resizeCalls).toHaveLength(1);
 
-      delete proc.terminal!.resize;
+      delete (proc.terminal as { resize?: unknown }).resize;
       const unsupported = await resizeJobTerminal(path, 80, 24);
       expect(unsupported.ok).toBe(false);
       expect(unsupported.statusCode).toBe(501);

@@ -20,14 +20,14 @@ export const clearScheduleStorage = () => {
 export const query = (container: HTMLElement, selector: string) =>
   container.querySelector(selector) as HTMLElement | null;
 
-const dispatchValue = (field: HTMLInputElement | HTMLSelectElement) => {
+const dispatchValue = (field: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
   const EventCtor =
     (field.ownerDocument.defaultView as unknown as { Event?: typeof Event } | null)?.Event ?? Event;
   field.dispatchEvent(new EventCtor("input", { bubbles: true }));
   field.dispatchEvent(new EventCtor("change", { bubbles: true }));
 };
 
-export const typeInto = (input: HTMLInputElement, value: string) => {
+export const typeInto = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   input.value = value;
   dispatchValue(input);
 };

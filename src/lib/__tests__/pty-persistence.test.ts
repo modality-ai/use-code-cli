@@ -442,7 +442,7 @@ describe("journalEventsForUpdate", () => {
     const before = [{ jobId: "job-a", pid: 101, startedAt: 1 }];
     const after = [{ jobId: "job-a", pid: 102, startedAt: 1 }];
     expect(journalEventsForUpdate(before, after, 42)).toEqual([
-      { v: 1, at: 42, op: "upsert", record: after[0] },
+      { v: 1, at: 42, op: "upsert", record: after[0]! },
     ]);
   });
 

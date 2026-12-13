@@ -84,7 +84,7 @@ beforeEach(() => {
 afterEach(async () => {
   setLaunchTimeoutForTests(undefined);
   await stopTunnel({
-    lookup: () => "",
+    lookup: async () => "",
     kill: () => true,
   });
   registerLocalServer(null);
@@ -190,7 +190,7 @@ describe("named launch readiness", () => {
         return { status: 0, stdout: "", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
       setInterval: (fn: () => void) => {
@@ -240,7 +240,7 @@ describe("named launch readiness", () => {
         return { status: 0, stdout: "ok", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
       setInterval: (fn: () => void) => {
@@ -293,7 +293,7 @@ describe("named restart force-reconnect", () => {
         return { status: 0, stdout: "Created DNS record", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
       setInterval: (fn: () => void) => {
@@ -342,7 +342,7 @@ describe("named restart force-reconnect", () => {
         return { status: 0, stdout: "ok", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
       setInterval: (fn: () => void) => {
@@ -388,7 +388,7 @@ describe("named restart force-reconnect", () => {
         return { status: 0, stdout: "", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
       setInterval: (fn: () => void) => {
@@ -424,7 +424,7 @@ describe("named restart force-reconnect", () => {
         return { status: 0, stdout: "[]", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
     };
@@ -455,7 +455,7 @@ describe("named restart force-reconnect", () => {
         return { status: 0, stdout: "[]", stderr: "" };
       },
       which: () => "/fake/cloudflared",
-      lookup: () => "",
+      lookup: async () => "",
       kill: () => true,
       tailIntervalMs: 5,
     };
@@ -570,7 +570,7 @@ describe("orphan sweep and stop", () => {
 
     const killed: number[] = [];
     await stopTunnel({
-      lookup: (cmd: string) => cmd === "ps" ? "cloudflared --config x tunnel run" : "",
+      lookup: async (cmd: string) => cmd === "ps" ? "cloudflared --config x tunnel run" : "",
       kill: (pid: number) => { killed.push(pid); return true; },
     });
 

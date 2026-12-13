@@ -102,7 +102,7 @@ function setup(options: { config?: Record<string, unknown> | null } = {}) {
 describe("project-delete", () => {
   it("refuses without --yes and keeps the project and its trust", async () => {
     const proj = { dir: "w-use-stock", cwd: "/w/use-stock", sessions: 2, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({ readProjects: async () => [proj], readSessions: async () => [], existsSync: () => true, stat: async () => ({ isDirectory: () => true }) })({ target: "use-stock", yes: false } as ProjectDeleteArgs);
+    const result = await projectDeleteCommand.create!({ readProjects: async () => [proj], readSessions: async () => [], existsSync: () => true, stat: async () => ({ isDirectory: () => true }) })({ target: "use-stock", yes: false } as ProjectDeleteArgs);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain("without --yes");
@@ -111,31 +111,31 @@ describe("project-delete", () => {
   it("deletes the whole project directory with --yes", async () => {
     const proj = { dir: "w-use-stock", cwd: "/w/use-stock", sessions: 2, updatedAt: Date.now() } as any;
     const rmCalls: { path: string; opts: { recursive: boolean; force: boolean } }[] = [];
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async (p, opts) => { rmCalls.push({ path: p, opts }); },
-        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/use-stock", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
     expect(rmCalls.length).toBe(1);
-    expect(rmCalls[0].path).toBe("/tmp/fake-projects/w-use-stock");
+    expect(rmCalls[0]!.path).toBe("/tmp/fake-projects/w-use-stock");
   });
 
   it("resets the project's trust entry and preserves other config", async () => {
     const proj = { dir: "w-use-stock", cwd: "/w/use-stock", sessions: 2, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: ["/w/use-stock"], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: ["/w/use-stock"], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/use-stock", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -144,7 +144,7 @@ describe("project-delete", () => {
 
   it("--keep-config preserves the trust entry", async () => {
     const proj = { dir: "w-use-stock", cwd: "/w/use-stock", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
@@ -159,14 +159,14 @@ describe("project-delete", () => {
 
   it("accepts a unique workspace-path suffix", async () => {
     const proj = { dir: "Volumes-GoldenSnake-git-use-stock", cwd: "/Volumes/GoldenSnake/git/use-stock", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "git/use-stock", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -182,14 +182,14 @@ describe("project-delete", () => {
       stat: async () => ({ isDirectory: () => true }),
       projectsDir: "/tmp/fake-projects",
       rm: async () => {},
-      forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+      forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
     };
 
-    const blocked = await projectDeleteCommand.create(deps)({ target: "/w/alpha", yes: true } as ProjectDeleteArgs);
+    const blocked = await projectDeleteCommand.create!(deps)({ target: "/w/alpha", yes: true } as ProjectDeleteArgs);
     expect(blocked.success).toBe(false);
     expect(blocked.message).toContain("1 active session");
 
-    const forced = await projectDeleteCommand.create(deps)({ target: "/w/alpha", yes: true, force: true } as ProjectDeleteArgs);
+    const forced = await projectDeleteCommand.create!(deps)({ target: "/w/alpha", yes: true, force: true } as ProjectDeleteArgs);
     expect(forced.success).toBe(true);
     expect(forced.message).toContain("may restore its config entry");
   });
@@ -198,14 +198,14 @@ describe("project-delete", () => {
     const proj = { dir: "w-alpha", cwd: "/w/alpha", sessions: 1, updatedAt: Date.now() } as any;
     const session = { cwd: "/w/alpha" } as any;
     const rmCalls: any[] = [];
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [session],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async (p: any, opts: any) => { rmCalls.push({ p, opts }); },
-        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: ["/w"], configPath: "/tmp/.claude.json", dryRun: true }),
+        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: ["/w"], configPath: "/tmp/.claude.json", dryRun: true, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/alpha", "dry-run": true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -218,14 +218,14 @@ describe("project-delete", () => {
 
   it("resets trust under the git root for a folder inside a repository", async () => {
     const proj = { dir: "repo-packages-app", cwd: "/repo/sub/project", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: ["/repo/sub/project"], expiredAncestors: ["/repo"], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: ["/repo/sub/project"], expiredAncestors: ["/repo"], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/repo/sub/project", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -235,14 +235,14 @@ describe("project-delete", () => {
 
   it("writes through a symlinked ~/.claude.json without replacing the link", async () => {
     const proj = { dir: "w-alpha", cwd: "/w/alpha", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/alpha", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -251,14 +251,14 @@ describe("project-delete", () => {
 
   it("resets an existing folder whose transcripts are already gone", async () => {
     const candidate = "/tmp/existing-folder";
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: [candidate], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: [candidate], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: candidate, yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -267,14 +267,14 @@ describe("project-delete", () => {
 
   it("clears inherited trust on ancestors so the prompt returns", async () => {
     const proj = { dir: "w-alpha", cwd: "/w/alpha", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: ["/w"], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: ["/w/alpha"], expiredAncestors: ["/w"], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/alpha", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -284,14 +284,14 @@ describe("project-delete", () => {
 
   it("deletes without a config file", async () => {
     const proj = { dir: "w-alpha", cwd: "/w/alpha", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({
+    const result = await projectDeleteCommand.create!({
         readProjects: async () => [proj],
         readSessions: async () => [],
         existsSync: () => true,
         stat: async () => ({ isDirectory: () => true }),
         projectsDir: "/tmp/fake-projects",
         rm: async () => {},
-        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false }),
+        forgetProjectConfig: async () => ({ removed: [], expiredAncestors: [], configPath: "/tmp/.claude.json", dryRun: false, key: "/tmp/fake-projects/w-use-stock" }),
       })({ target: "/w/alpha", yes: true } as ProjectDeleteArgs);
 
     expect(result.success).toBe(true);
@@ -300,7 +300,7 @@ describe("project-delete", () => {
 
   it("reports an unknown target and lists alternatives", async () => {
     const projects = [{ dir: "w-alpha", cwd: "/w/alpha", sessions: 1, updatedAt: Date.now() } as any];
-    const result = await projectDeleteCommand.create({ readProjects: async () => projects, existsSync: () => false })({ target: "nope" } as ProjectDeleteArgs);
+    const result = await projectDeleteCommand.create!({ readProjects: async () => projects, existsSync: () => false })({ target: "nope" } as ProjectDeleteArgs);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('No project matches "nope"');
@@ -310,7 +310,7 @@ describe("project-delete", () => {
   it("refuses an ambiguous basename and names the candidates", async () => {
     const proj1 = { dir: "w-a-app", cwd: "/w/a/app", sessions: 1, updatedAt: Date.now() } as any;
     const proj2 = { dir: "w-b-app", cwd: "/w/b/app", sessions: 1, updatedAt: Date.now() } as any;
-    const result = await projectDeleteCommand.create({ readProjects: async () => [proj1, proj2] })({ target: "app" } as ProjectDeleteArgs);
+    const result = await projectDeleteCommand.create!({ readProjects: async () => [proj1, proj2] })({ target: "app" } as ProjectDeleteArgs);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain("ambiguous");

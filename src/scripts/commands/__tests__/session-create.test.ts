@@ -13,20 +13,20 @@ describe("sessionCreate", () => {
   };
 
   it("missing name fails", async () => {
-    const res = await sessionCreateCommand.create({})({});
+    const res = await sessionCreateCommand.create!({})({});
     expect(res.success).toBe(false);
     expect(res.message).toContain("--name");
   });
 
   it("invalid timeout fails", async () => {
-    const res = await sessionCreateCommand.create({})({ name: "demo", timeout: 0 });
+    const res = await sessionCreateCommand.create!({})({ name: "demo", timeout: 0 });
     expect(res.success).toBe(false);
     expect(res.message).toContain("timeout");
   });
 
   it("existing reuse returns created:false", async () => {
     const s = { pid: 42, sessionId: "sid-1", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({ ...depsBase, readSessions: async () => [s] })({ name: "demo" });
+    const res = await sessionCreateCommand.create!({ ...depsBase, readSessions: async () => [s] })({ name: "demo" });
     expect(res.success).toBe(true);
     expect(res.data.created).toBe(false);
     expect(res.data.resumed).toBe(false);
@@ -36,14 +36,14 @@ describe("sessionCreate", () => {
 
   it("id-conflict error", async () => {
     const s = { pid: 1, sessionId: "other", name: "demo", cwd, online: false, status: "offline", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({ ...depsBase, readSessions: async () => [s] })({ name: "demo", id: "123e4567-e89b-42d3-a456-42661417400f" });
+    const res = await sessionCreateCommand.create!({ ...depsBase, readSessions: async () => [s] })({ name: "demo", id: "123e4567-e89b-42d3-a456-42661417400f" });
     expect(res.success).toBe(false);
     expect(res.message).toContain("different session id");
   });
 
   it("successful create with generated id", async () => {
     const verifiedSession = { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
         ...depsBase,
         uuid: () => "gen-id",
         spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
@@ -59,7 +59,7 @@ describe("sessionCreate", () => {
   it("successful create with supplied id", async () => {
     const suppliedId = "123e4567-e89b-42d3-a456-426614174000";
     const verifiedSession = { pid: 7, sessionId: suppliedId, name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
         ...depsBase,
         spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
         waitForSpawnedSession: async (input) => {
@@ -73,7 +73,7 @@ describe("sessionCreate", () => {
   });
 
   it("non-UUID supplied id fails", async () => {
-    const res = await sessionCreateCommand.create({ ...depsBase })({ name: "demo", id: "supplied-id" });
+    const res = await sessionCreateCommand.create!({ ...depsBase })({ name: "demo", id: "supplied-id" });
     expect(res.success).toBe(false);
     expect(res.message).toContain("--id");
     expect(res.message).toContain("UUID");
@@ -87,7 +87,7 @@ describe("sessionCreate", () => {
     let spawnInput: { id: string; name: string; resume?: boolean } | undefined;
     let verifyId: string | undefined;
 
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       readSessions: async () => [offline],
       uuid: () => { throw new Error("uuid must not be called on resume"); },
@@ -113,7 +113,7 @@ describe("sessionCreate", () => {
 
   it("created session carries the spawner's jobId into --json and the message", async () => {
     const verifiedSession = { pid: 6112, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       uuid: () => "gen-id",
       spawnSession: async () => ({ success: true, logPath: "/tmp/log", jobId: "pty-1-6112", pid: 6112 }),
@@ -132,7 +132,7 @@ describe("sessionCreate", () => {
     const sid = "123e4567-e89b-42d3-a456-426614174002";
     const offline = { pid: 42, sessionId: sid, name: "existing-name", cwd, online: false, status: "offline", updatedAt: 10 } as SessionInfo;
     const live = { ...offline, pid: 7001, online: true, status: "idle" };
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       readSessions: async () => [offline],
       spawnSession: async () => ({ success: true, logPath: "/tmp/resume.log", jobId: "pty-2-7001", pid: 7001 }),
@@ -147,7 +147,7 @@ describe("sessionCreate", () => {
 
   it("omits jobId entirely when the spawner reported none", async () => {
     const verifiedSession = { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       uuid: () => "gen-id",
       spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
@@ -161,7 +161,7 @@ describe("sessionCreate", () => {
   });
 
   it("a failed verification still reports the job it left behind", async () => {
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       uuid: () => "gen-id",
       spawnSession: async () => ({ success: true, logPath: "/tmp/log", jobId: "pty-3-9009", pid: 9009 }),
@@ -177,7 +177,7 @@ describe("sessionCreate", () => {
     const createdLive = { pid: 7, sessionId: "new-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
     const spawnInputs: Array<{ id: string; name: string; resume?: boolean }> = [];
 
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       uuid: () => "new-id",
       spawnSession: async (input) => {
@@ -191,13 +191,13 @@ describe("sessionCreate", () => {
     expect(res.data.created).toBe(true);
     expect(res.data.resumed).toBe(false);
     expect(spawnInputs).toHaveLength(1);
-    expect(spawnInputs[0].resume).toBeUndefined();
+    expect(spawnInputs[0]!.resume).toBeUndefined();
   });
 
   it("resume fails when session never becomes live", async () => {
     const offline = { pid: 42, sessionId: "sid-1", name: "demo", cwd, online: false, status: "offline", updatedAt: 10 } as SessionInfo;
 
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
       ...depsBase,
       readSessions: async () => [offline],
       spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
@@ -242,8 +242,8 @@ describe("sessionCreate", () => {
     };
 
     const [left, right] = await Promise.all([
-      sessionCreateCommand.create(deps)({ name: "concurrent-demo", id: "123e4567-e89b-42d3-a456-42661417400a" }),
-      sessionCreateCommand.create(deps)({ name: "concurrent-demo", id: "123e4567-e89b-42d3-a456-42661417400b" }),
+      sessionCreateCommand.create!(deps)({ name: "concurrent-demo", id: "123e4567-e89b-42d3-a456-42661417400a" }),
+      sessionCreateCommand.create!(deps)({ name: "concurrent-demo", id: "123e4567-e89b-42d3-a456-42661417400b" }),
     ]);
     const results = [left, right];
     const created = results.filter((r) => r.success && r.data.created === true);
@@ -255,7 +255,7 @@ describe("sessionCreate", () => {
   });
 
   it("missing claude failure", async () => {
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
         ...depsBase,
         spawnSession: async () => ({ success: false, message: "claude binary not found on PATH" }),
       })({ name: "demo" });
@@ -264,7 +264,7 @@ describe("sessionCreate", () => {
   });
 
   it("timeout failure", async () => {
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
         ...depsBase,
         spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),
         waitForSpawnedSession: async () => ({ success: false, message: "Timed out", logPath: "/tmp/log" }),
@@ -276,7 +276,7 @@ describe("sessionCreate", () => {
 
   it("log read failure tolerated", async () => {
     const verifiedSession = { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
-    const res = await sessionCreateCommand.create({
+    const res = await sessionCreateCommand.create!({
         ...depsBase,
         uuid: () => "gen-id",
         spawnSession: async () => ({ success: true, logPath: "/tmp/log" }),

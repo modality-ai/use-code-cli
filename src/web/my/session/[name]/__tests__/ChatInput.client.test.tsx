@@ -13,7 +13,7 @@ const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {
       chatOpen
       chatRef={React.createRef<HTMLTextAreaElement>()}
       sending={false}
-      busy={false}
+     
       uploadedImage={null}
       onImageChange={() => {}}
       onSend={() => {}}
