@@ -142,6 +142,8 @@ export interface ServeOptions {
   idleTimeout: number;
   tls?: TlsPem | typeof SELF_SIGNED;
   http3?: true;
+  /** Extra loopback listener (the IPv6 half of a dual-stack loopback bind). */
+  companion?: { hostname: string; ipv6Only: true };
 }
 
 interface TlsPem {
@@ -172,6 +174,11 @@ export function buildServeOptions(
     hostname: options.host ?? env.HOST ?? "127.0.0.1",
     idleTimeout: IDLE_TIMEOUT_S,
   };
+  // Loopback default is dual-stack: `localhost` resolves to ::1 first, so an
+  // IPv4-only listener leaves http://localhost dead (or hijacked by whatever
+  // else holds [::1]:port). Binding :: instead would open the port to the LAN
+  // (and change the tunnel origin), so add a second loopback-only ::1 listener.
+  if (base.hostname === "127.0.0.1") base.companion = { hostname: "::1", ipv6Only: true };
   if (!(options.https ?? envFlag(env.HTTPS))) return base;
 
   // The TCP listener stays on (never `http1: false`): it serves HTTPS/1.1 and
@@ -310,18 +317,32 @@ export async function start(options: StartOptions = {}): Promise<ReturnType<type
   const app = createApp();
   const serveOptions = await resolveTls(buildServeOptions({ ...options, fetch: app.fetch }, process.env));
 
-  const server = Bun.serve(serveOptions);
-  for (const line of listeningLines(serveOptions, server.port ?? serveOptions.port)) console.log(line);
+  const { companion, ...primaryOptions } = serveOptions;
+  const server = Bun.serve(primaryOptions);
+  const lines = listeningLines(serveOptions, server.port ?? serveOptions.port);
+  if (companion) {
+    try {
+      Bun.serve({ ...primaryOptions, hostname: companion.hostname, ipv6Only: true } as typeof primaryOptions);
+      lines.push(`${APP_NAME} also listening on http://[${companion.hostname}]:${server.port} (localhost resolves to ::1)`);
+    } catch {
+      // Something else holds [::1]:port; the IPv4 listener still serves.
+      lines.push(`warning: could not listen on [${companion.hostname}]:${server.port} (already in use?); http://localhost may not reach this server`);
+    }
+  }
+  for (const line of lines) console.log(line);
+  // The tunnel keeps the IPv4 loopback origin: cloudflared has always
+  // forwarded there, and a dual-stack hostname would change the origin URL.
+  const tunnelServer = { hostname: primaryOptions.hostname, port: server.port };
   const tunnelWarning = tunnelBlockedByTls(serveOptions);
   if (tunnelWarning) {
     console.warn(tunnelWarning);
     // initTunnel also starts the cron scheduler; keep that running.
     void startScheduler();
-    if (await disableTunnel(server, tunnelWarning)) {
+    if (await disableTunnel(tunnelServer, tunnelWarning)) {
       console.log("Stopped the tunnel a previous http run left on this port (see tunnel.log)");
     }
   } else {
-    void initTunnel(server);
+    void initTunnel(tunnelServer);
   }
   return server;
 }

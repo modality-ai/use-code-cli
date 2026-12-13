@@ -8,12 +8,20 @@ import { buildServeOptions, createApp, listeningLines, resolveTls, SELF_SIGNED, 
 import { httpsEnv } from "../../lib/server-entry";
 
 const handler = () => new Response("ok");
-const PLAIN = { fetch: handler, port: 4000, hostname: "127.0.0.1", idleTimeout: 255 };
+// Loopback default is dual-stack: the ::1 companion listener rides along.
+const COMPANION = { hostname: "::1", ipv6Only: true } as const;
+const PLAIN = { fetch: handler, port: 4000, hostname: "127.0.0.1", idleTimeout: 255, companion: COMPANION };
 const opts = { fetch: handler, port: 4000, host: "127.0.0.1" };
 
 describe("buildServeOptions", () => {
   it("is exactly the plain http config by default", () => {
     expect([buildServeOptions(opts, {}), buildServeOptions(opts, { HTTPS: "0" })]).toEqual([PLAIN, PLAIN]);
+  });
+
+  it("adds the ::1 companion only for the loopback default", () => {
+    expect(buildServeOptions(opts, {}).companion).toEqual(COMPANION);
+    expect(buildServeOptions({ fetch: handler, host: "0.0.0.0" }, {}).companion).toBeUndefined();
+    expect(buildServeOptions({ fetch: handler, host: "::" }, {}).companion).toBeUndefined();
   });
 
   it("--https / HTTPS=1|true|yes|on turns on the self-signed TLS intent plus http3, options beating env", () => {
@@ -24,7 +32,7 @@ describe("buildServeOptions", () => {
     expect(["no", "off", "2", ""].map((HTTPS) => buildServeOptions(opts, { HTTPS }))).toEqual([PLAIN, PLAIN, PLAIN, PLAIN]);
     expect(buildServeOptions({ ...opts, https: false }, { HTTPS: "1" })).toEqual(PLAIN);
     // HOST and PORT come from env only when no option is given.
-    expect(buildServeOptions({ fetch: handler }, { HOST: "::1", PORT: "4100" })).toEqual({ ...PLAIN, hostname: "::1", port: 4100 });
+    expect(buildServeOptions({ fetch: handler }, { HOST: "::1", PORT: "4100" })).toEqual({ ...PLAIN, hostname: "::1", port: 4100, companion: undefined });
     expect(buildServeOptions(opts, { HOST: "::1", PORT: "4100" })).toEqual(PLAIN);
     expect("reusePort" in buildServeOptions(opts, { HTTPS: "1" })).toBe(false);
   });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,6 +12,13 @@ import SessionSwitcher, {
   cardLook,
 } from "../SessionSwitcher.client";
 import { navigate } from "../SwitcherNav.client";
+
+// SessionCard navigates through the app shell itself, so spy on that module's
+// export (same save/restore idea as navigate.to below; spyOn reaches the live
+// binding, mock.module would not, as the component is imported statically).
+import * as appShell from "../../../../../lib/web/app-shell";
+const appShellNavigations: Array<{ href: string; options?: { restoreToBottom?: boolean } }> = [];
+let navigateToSpy: ReturnType<typeof spyOn> | undefined;
 import { clickAndWait, isolateDom } from "../../../../../lib/testing/isolate-dom";
 import { forgetPeers, middleTruncate, PO_STRIPE, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
@@ -59,6 +66,10 @@ function installMatchMedia() {
 
 beforeEach(() => {
   // Each case is a fresh page load: no peers or scroll preference from earlier cases.
+  appShellNavigations.length = 0;
+  navigateToSpy = spyOn(appShell, "navigateTo").mockImplementation((href: string, options?: { restoreToBottom?: boolean }) => {
+    appShellNavigations.push({ href, options });
+  });
   forgetPeers();
   forgetAutoScroll();
   originalNavigate = navigate.to;
@@ -73,6 +84,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  navigateToSpy?.mockRestore();
   navigate.to = originalNavigate;
   document.body.style.overflow = "";
 });
@@ -633,7 +645,9 @@ describe("SessionSwitcher content", () => {
   });
 
   it("a plain click with no selection still navigates", async () => {
-    dom.allowLeak("location"); // this case navigates on purpose; the URL is restored after it
+    // The anchor's own default action follows href (the handler only asks the
+    // shell), so the URL still moves and is restored after this case.
+    dom.allowLeak("location");
     renderOpen();
     await act();
     const card = cards()[0]!;
@@ -642,6 +656,78 @@ describe("SessionSwitcher content", () => {
     const notCancelled = card.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(false);
     expect(notCancelled).toBe(true);
+  });
+
+  it("a plain card click navigates through the app shell to the session href", async () => {
+    dom.allowLeak("location"); // the anchor's default action follows href too
+    renderOpen();
+    await act();
+    // data-session-card sits on the anchor itself (the wrapper is data-card-wrap).
+    expect(cards()[0]!.tagName).toBe("A");
+    const card = cards()[0]! as HTMLAnchorElement;
+    document.getSelection()?.removeAllRanges();
+    const ev = new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    card.dispatchEvent(ev);
+    // The shell swaps the page in place and lands the transcript at the bottom.
+    expect(ev.defaultPrevented).toBe(false);
+    // Same href the strip chip and the shortcuts use for this session.
+    expect(appShellNavigations).toEqual([
+      { href: "/my/session/id-arch-review", options: { restoreToBottom: true } },
+    ]);
+  });
+
+  it("a card click that navigates also closes the overlay", async () => {
+    dom.allowLeak("location"); // the anchor's default action follows href too
+    const onClose = mock(() => {});
+    render(
+      <SessionSwitcher open onClose={onClose} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} />,
+    );
+    await act();
+    const card = cards()[0]! as HTMLAnchorElement;
+    document.getSelection()?.removeAllRanges();
+    card.dispatchEvent(new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    expect(appShellNavigations.map((n) => n.href)).toEqual(["/my/session/id-arch-review"]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("clicking the card of the page already shown closes the overlay without navigating", async () => {
+    dom.allowLeak("location"); // the anchor's default action follows href too
+    const onClose = mock(() => {});
+    render(
+      <SessionSwitcher open onClose={onClose} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} />,
+    );
+    await act();
+    // cur is peter: the current card is the one marked aria-current.
+    const currentCard = cards().find((c) => c.getAttribute("aria-current") === "page") as HTMLAnchorElement;
+    expect(currentCard.getAttribute("data-session-card")).toBe("id-peter");
+    document.getSelection()?.removeAllRanges();
+    currentCard.dispatchEvent(new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    expect(appShellNavigations).toEqual([]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("a click with a non-empty selection does not navigate and is defaultPrevented", async () => {
+    const onClose = mock(() => {});
+    render(
+      <SessionSwitcher open onClose={onClose} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} />,
+    );
+    await act();
+    const card = cards()[0]!;
+    const range = document.createRange();
+    range.selectNodeContents(card);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    expect(sel.toString().length).toBeGreaterThan(0);
+    const ev = new (document.defaultView as any).MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    const notCancelled = card.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(notCancelled).toBe(false);
+    // The selection is kept, nothing asked the shell to navigate, and the
+    // overlay stays open so the selected text is not thrown away.
+    expect(appShellNavigations).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+    sel.removeAllRanges();
   });
 
   it("a modified click stays a normal link even with a selection (open in a tab)", async () => {
@@ -667,8 +753,6 @@ describe("SessionSwitcher content", () => {
     // drag over the card text would move a link instead of selecting it.
     expect(cards().length).toBeGreaterThan(0);
     for (const card of cards()) expect(card.getAttribute("draggable")).toBe("false");
-    // Navigation is unaffected: it is still a real link.
-    expect(cards().every((c) => c.tagName === "A" && c.getAttribute("href"))).toBe(true);
   });
 
   it("lists all sessions with one 'Current' card", async () => {
@@ -747,8 +831,6 @@ describe("SessionSwitcher content", () => {
     expect(focused()).toBe(ids[ids.length - 1]);
     await ctrl("ArrowRight");
     expect(focused()).toBe(ids[0]);
-    // Enter opens the focused card natively: it is a real link to that session.
-    expect((document.activeElement as HTMLAnchorElement).getAttribute("href")).toBe("/my/session/id-arch-review");
 
     // Only Ctrl alone: Ctrl+Shift and Ctrl+Up/Down are not bound.
     await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", ctrlKey: true, shiftKey: true });

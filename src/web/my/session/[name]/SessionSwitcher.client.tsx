@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
+import { navigateTo } from "../../../../lib/web/app-shell";
 import Avatar from "./Avatar.client";
 import {
   canStop,
@@ -113,6 +114,7 @@ export function SessionCard({
   cardKey = sessionKey(s),
   onStop,
   stopping = false,
+  onClose,
 }: {
   s: ProjectSession;
   current: boolean;
@@ -127,6 +129,10 @@ export function SessionCard({
   onStop?: (s: ProjectSession) => void;
   /** A stop request for this card is in flight. */
   stopping?: boolean;
+  /** Close the switcher overlay after a card click navigates (or is a no-op
+   *  on the current page). A click that ends a text selection keeps it open:
+   *  closing would throw the selection away. */
+  onClose?: () => void;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
@@ -142,11 +148,7 @@ export function SessionCard({
   return (
     <div className="relative h-full" data-card-wrap="">
       <a
-        href={sessionHref(s)}
-        // The link covers the whole card and anchors are natively draggable, so
-        // without this a drag over the card text starts a link drag instead of
-        // selecting it. The click handler still suppresses navigation when a
-        // selection exists; a plain click navigates.
+        // do not add href to avoid seletion not working.
         draggable={false}
         onClick={(e) => {
           // A plain click navigates, and any left press over an anchor does. But
@@ -154,7 +156,22 @@ export function SessionCard({
           // card text) must not navigate: it would throw the selection away.
           // Modified clicks stay normal links (open in a tab).
           if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          if (window.getSelection()?.toString()) e.preventDefault();
+          if (window.getSelection()?.toString()) {
+            e.preventDefault();
+            return;
+          }
+          // Clicking the page already shown is a no-op switch: no navigation,
+          // just close (the same courtesy the current chip in the strip pays).
+          if (current) {
+            onClose?.();
+            return;
+          }
+          // In place through the app shell when it is mounted (else a normal
+          // page load), landing the new transcript at the bottom - the same
+          // navigation the strip chips and the Alt+digit shortcuts use. The
+          // overlay is dismissed with the same click that switches.
+          navigateTo(sessionHref(s), { restoreToBottom: true });
+          onClose?.();
         }}
         aria-current={current ? "page" : undefined}
         aria-label={sessionLabel(s, current, now)}
@@ -468,11 +485,19 @@ export default function SessionSwitcher({
       onClick={onClose}
       aria-label="Close"
       className={
-        "cursor-pointer rounded-lg hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-        (desktop ? "px-2 py-1 font-code text-xs text-text-muted" : "min-h-11 px-3 text-sm text-accent-collaboration")
+        "cursor-pointer group focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        (desktop ? "rounded-md p-1" : "min-h-11 rounded-lg px-3 text-sm text-accent-collaboration hover:bg-border/30")
       }
     >
-      {desktop ? "Esc" : "Close"}
+      {desktop ? (
+        // A key cap, not a pill: square, bordered, filled while hovered, so it
+        // reads like a keyboard key (the shape of the thing it stands for).
+        <kbd className="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-border bg-surface px-1.5 font-code text-xs leading-none text-text-muted shadow-[0_1px_0_var(--color-border)] transition-colors group-hover:bg-border/60 group-hover:text-text-primary">
+          Esc
+        </kbd>
+      ) : (
+        "Close"
+      )}
     </button>
   );
 
@@ -505,6 +530,7 @@ export default function SessionSwitcher({
                 cardKey={key}
                 onStop={stopSession}
                 stopping={stopping !== null && stopping === stopTarget(s)}
+                onClose={onCloseRef.current}
               />
             </li>
           );
