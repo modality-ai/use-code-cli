@@ -46,6 +46,14 @@ export function isShellPath(pathname: string): boolean {
   return pathname.startsWith("/my/") && !pathname.startsWith("/my/api/");
 }
 
+/**
+ * True while AppShell draws the navigation rail itself. Layout blocks that
+ * also declare a side-nav (the engine owns the shell one day) render nothing
+ * then, so the rail is never drawn twice - and the flag is identical on the
+ * server and in the browser, so hydration stays in sync.
+ */
+export const ShellNavContext = React.createContext(false);
+
 const pathOf = (href: string): string => {
   try {
     const u = new URL(href, window.location.href);
@@ -165,6 +173,7 @@ export default function AppShell({ themePath, Component, props, location }: AppS
   // position: fixed, so its place in the DOM does not affect layout.
   return (
     <>
+      <ShellNavContext.Provider value={true}>
       <AjaxPage
         themes={themesRef.current}
         themePath={page.themePath}
@@ -173,6 +182,7 @@ export default function AppShell({ themePath, Component, props, location }: AppS
         callback={callback}
       />
       <SideNav pathname={pathOf(page.key) || "/"} />
+      </ShellNavContext.Provider>
     </>
   );
 }

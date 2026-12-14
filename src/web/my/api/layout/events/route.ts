@@ -17,7 +17,7 @@ const isDev = () => process.env.NODE_ENV !== "production";
  * projects) from re-pushing the layout. Production sends the connect push and
  * then only keeps the stream open: the layout is applied on page load (Q3).
  */
-export function GET(request: Request): Response {
+export async function GET(request: Request): Promise<Response> {
   const dev = isDev();
   if (dev) {
     // The directory must exist before fs.watch can watch it.
@@ -36,4 +36,9 @@ export function GET(request: Request): Response {
     pollIntervalMs: dev ? 1000 : 0,
     debounceMs: 200,
   });
+}
+
+/** POST alias: the browser cannot use EventSource for a tunnel-safe stream. */
+export async function POST(request: Request): Promise<Response> {
+  return GET(request);
 }

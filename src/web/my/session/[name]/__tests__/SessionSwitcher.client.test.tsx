@@ -65,6 +65,12 @@ function installMatchMedia() {
 }
 
 beforeEach(() => {
+  // The layout's blocks are lazy mods (React.lazy, cached after the first
+  // resolve): warm them so the lazy boundary settles within act()'s wait.
+  void import("../../../../../mods/composer.mod");
+  void import("../../../../../mods/session-switcher.mod");
+  void import("../../../../../mods/session-header.mod");
+  void import("../../../../../mods/context-bar.mod");
   // Each case is a fresh page load: no peers or scroll preference from earlier cases.
   appShellNavigations.length = 0;
   navigateToSpy = spyOn(appShell, "navigateTo").mockImplementation((href: string, options?: { restoreToBottom?: boolean }) => {

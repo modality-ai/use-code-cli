@@ -3,8 +3,11 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, act } from "reshow-unit";
 import SessionsApp from "../SessionsApp.client";
+import { defaultLayout } from "../../../../lib/layout/default-layout";
+import { injectBlockProps } from "../../../../lib/layout/data";
 import { measureCharWidth } from "../PathTail.client";
 import { createSseTestSession } from "../../__tests__/sse-test-stream";
+import { sessionsBlockProps } from "../page";
 
 const sse = createSseTestSession();
 
@@ -487,5 +490,188 @@ describe("SessionsApp PTY badge", () => {
       "gamma",
     );
     expect(container.querySelector('[data-launched-by="pty"]')).not.toBeNull();
+  });
+});
+
+describe("SessionsApp layout cards (V6)", () => {
+  const rows = [
+    { name: "alpha", sessionId: "sid-1", status: "busy", cwd: "/work/alpha", lastPrompt: "first" },
+    { name: "beta", sessionId: "sid-2", status: "idle", cwd: "/work/beta", lastPrompt: "second" },
+  ];
+  /** The layout the page serves: the default one with the list's props. */
+  const layout = () =>
+    injectBlockProps(defaultLayout, {
+      "sessions-list": {
+        heading: "Sessions",
+        sessions: rows.map((s) => ({ name: s.name, status: s.status, cwd: s.cwd, lastPrompt: s.lastPrompt })),
+      },
+    }) as never;
+
+  const stopCalls = () => sse.fetchCalls.filter((c: any) => String(c.url).includes("/my/api/session/stop"));
+
+  it("gives every card the Stop and cwd controls, like legacy", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const cards = [...container.querySelectorAll('[role="listitem"]')] as HTMLElement[];
+    expect(cards.length).toBe(2);
+    for (const card of cards) {
+      expect(card.querySelector('button[aria-label^="Stop session"]')).not.toBeNull();
+      // The cwd affordance is PathTail's copy button, labelled with the full path.
+      expect(card.querySelector('button[aria-label^="/work/"]')).not.toBeNull();
+    }
+    // No duplicate controls: the tree is not rendered alongside.
+    expect(container.querySelectorAll('[role="listitem"]').length).toBe(2);
+    // The rest of the card is intact.
+    expect(container.textContent).toContain("alpha");
+    expect(container.textContent).toContain("busy");
+    expect(container.textContent).toContain("second");
+  });
+
+  it("stops the pressed card only: the endpoint gets its session and only it spins", async () => {
+    let resolveStop: (v: any) => void = () => {};
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      if (String(url).includes("/my/api/session/stop")) return new Promise((r) => { resolveStop = r; }) as any;
+      return { json: async () => ({}) } as any;
+    });
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const alphaStop = container.querySelector('button[aria-label="Stop session alpha"]') as HTMLButtonElement;
+    const betaStop = container.querySelector('button[aria-label="Stop session beta"]') as HTMLButtonElement;
+    await act(() => { alphaStop.click(); }, 10);
+
+    const calls = stopCalls();
+    expect(calls.length).toBe(1);
+    expect(JSON.parse(String(calls[0]!.init?.body)).name).toBe("sid-1");
+    const now = (label: string) => container.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
+    expect(now("Stop session alpha").disabled).toBe(true);
+    expect(now("Stop session alpha").textContent).toContain("Stopping");
+    expect(now("Stop session beta").disabled).toBe(false);
+    expect(now("Stop session beta").textContent).toBe("Stop");
+
+    await act(async () => { resolveStop({ ok: true, status: 200, json: async () => ({ success: true }) }); }, 10);
+    // The stopped card is gone; the other one is untouched.
+    expect(container.querySelector('button[aria-label="Stop session alpha"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Stop session beta"]')).not.toBeNull();
+  });
+
+  it("shows an error on the card that failed without removing it", async () => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      if (String(url).includes("/my/api/session/stop")) {
+        return { ok: false, status: 500, json: async () => ({ success: false, message: "boom" }) } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    await act(() => { (container.querySelector('button[aria-label="Stop session alpha"]') as HTMLButtonElement).click(); }, 10);
+
+    const card = [...container.querySelectorAll('[role="listitem"]')].find((c) => c.textContent?.includes("alpha")) as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain("boom");
+    // The other card carries no error, and the list still has both.
+    const other = [...container.querySelectorAll('[role="listitem"]')].find((c) => c.textContent?.includes("beta")) as HTMLElement;
+    expect(other.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelectorAll('[role="listitem"]').length).toBe(2);
+  });
+
+  it("keeps its own Stop and cwd controls", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={injectBlockProps(defaultLayout, sessionsBlockProps(rows)) as never} />);
+    await act();
+    expect(container.querySelectorAll('button[aria-label^="Stop session"]').length).toBe(2);
+    expect(container.querySelectorAll('button[aria-label^="/work/"]').length).toBe(2);
+  });
+});
+
+describe("SessionsApp layout heading, breadcrumb and live tick (V5/V10)", () => {
+  const rows = [{ name: "alpha", sessionId: "sid-1", status: "idle", cwd: "/work/alpha" }];
+  const layout = () =>
+    injectBlockProps(defaultLayout, {
+      "sessions-list": {
+        heading: "Sessions",
+        sessions: rows.map((s) => ({ name: s.name, status: s.status, cwd: s.cwd })),
+      },
+    }) as never;
+
+  it("keeps the heading an h1 with the classes, in both trees", async () => {
+    const legacy = render(<SessionsApp initial={rows as never} layout={injectBlockProps(defaultLayout, sessionsBlockProps(rows)) as never} />);
+    await act();
+    const legacyH1 = legacy.container.querySelector('nav[aria-label="Breadcrumb"] h1') as HTMLElement;
+    cleanup();
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const h1 = container.querySelector('section[aria-label="Sessions"] h1') as HTMLElement;
+    expect(h1).not.toBeNull();
+    expect(h1.tagName).toBe("H1");
+    for (const cls of ["text-2xl", "font-semibold", "font-display"]) {
+      expect(h1.className).toContain(cls);
+      expect(legacyH1.className).toContain(cls);
+    }
+    expect(h1.textContent).toBe("Sessions");
+  });
+
+  it("renders the same breadcrumb links as legacy", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement;
+    expect(nav).not.toBeNull();
+    expect(nav.querySelector('a[href="/"]')?.textContent).toBe("Home");
+    expect(nav.querySelector("h1")?.textContent).toBe("Sessions");
+  });
+
+  it("draws the live timestamp from the shared tick, not a timer of its own", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    // Nothing before the first tick: SSR markup stays deterministic.
+    expect(container.querySelector("[data-live-updated]")).toBeNull();
+    const push = (data: unknown[]) =>
+      act(() => {
+        sse.current().push({ data });
+      }, 10);
+    await push(rows);
+    const first = container.querySelector("[data-live-updated]")?.textContent;
+    expect(first).toContain("Live · updated");
+    // A later listing moves the same element's text: one tick, page-owned.
+    await new Promise((r) => setTimeout(r, 5));
+    await push(rows);
+    const second = container.querySelector("[data-live-updated]")?.textContent;
+    expect(second).toContain("Live · updated");
+    expect(container.querySelectorAll("[data-live-updated]").length).toBe(1);
+  });
+});
+
+describe("identity cues on layout cards (V11)", () => {
+  const rows = [
+    { name: "term", sessionId: "sid-1", status: "idle", cwd: "/work/term", hero: "PETER", launchedBy: "pty" },
+    { name: "owner", sessionId: "sid-2", status: "idle", cwd: "/work/owner", hero: "SARAH" },
+    { name: "plain", sessionId: "sid-3", status: "idle", cwd: "/work/plain", hero: "JAMES" },
+  ];
+  const layout = () =>
+    injectBlockProps(defaultLayout, {
+      "sessions-list": {
+        heading: "Sessions",
+        sessions: rows.map((s) => ({ name: s.name, hero: s.hero, launchedBy: s.launchedBy, status: s.status, cwd: s.cwd })),
+      },
+    }) as never;
+  const card = (container: HTMLElement, name: string) =>
+    [...container.querySelectorAll("[data-session-card]")].find((c) => c.textContent?.includes(name)) as HTMLElement;
+
+  it("shows the pty pill on terminal-launched cards only", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const pill = card(container, "term").querySelector('[data-launched-by="pty"]');
+    expect(pill?.textContent).toContain("PTY");
+    expect(pill?.getAttribute("aria-label")).toBe("Launched from terminal");
+    expect(card(container, "owner").querySelector('[data-launched-by="pty"]')).toBeNull();
+    expect(card(container, "plain").querySelector('[data-launched-by="pty"]')).toBeNull();
+  });
+
+  it("keeps the PO card's own look and tag", async () => {
+    const { container } = render(<SessionsApp initial={rows as never} layout={layout()} />);
+    await act();
+    const po = card(container, "owner");
+    expect(po.getAttribute("data-look")).toBe("po");
+    expect(po.querySelector("[data-po-tag]")?.textContent).toBe("PO");
+    expect(card(container, "plain").getAttribute("data-look")).toBeNull();
+    expect(card(container, "plain").querySelector("[data-po-tag]")).toBeNull();
   });
 });

@@ -144,7 +144,7 @@ describe("tree helpers", () => {
     expect(next).not.toBe(defaultLayout);
     expect(blocksOf(next.root).find((b) => b.id === "session-transcript")!.content.mod).toBe("context-bar");
     // The original is untouched.
-    expect(blocksOf(defaultLayout.root).find((b) => b.id === "session-transcript")!.content.mod).toBe("placeholder");
+    expect(blocksOf(defaultLayout.root).find((b) => b.id === "session-transcript")!.content.mod).toBe("session-transcript");
   });
 
   it("setBlockMod returns null for an unknown id", () => {

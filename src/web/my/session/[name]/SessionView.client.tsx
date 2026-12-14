@@ -38,6 +38,8 @@ import {
   waitingSummary,
 } from "../../../../lib/waiting-text";
 import SwitcherStrip from "./SwitcherStrip.client";
+import LayoutScreen from "../../../../lib/web/layout-screen";
+import type { LayoutDocument } from "../../../../lib/layout/types";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
 import { RENDER_BATCH, entryKey, windowStart } from "./transcript-window";
@@ -96,9 +98,10 @@ const TAIL_SELECTOR = "[data-entry-key], [data-optimistic], [data-running-row]";
  */
 function scrollToBottom(
   content: HTMLElement | null,
-  bar: HTMLElement | null
+  bar: HTMLElement | null,
+  now = false
 ): void {
-  setTimeout(() => {
+  const run = () => {
     const rows = content?.querySelectorAll<HTMLElement>(TAIL_SELECTOR);
     const last = rows && rows.length > 0 ? rows[rows.length - 1]! : null;
     if (!last) {
@@ -109,7 +112,11 @@ function scrollToBottom(
     const bottom = last.getBoundingClientRect().bottom + window.scrollY;
     const landing = window.innerHeight - barHeight - BOTTOM_BAR_GAP;
     window.scrollTo({ top: Math.max(0, bottom - landing) });
-  }, 300);
+  };
+  // The 300ms delay covers entries that render late; a landing right after a
+  // commit (follow) has its rows already and must not lag a frame behind.
+  if (now) run();
+  else setTimeout(run, 300);
 }
 
 // Client-side view for one session, Next.js style: page.tsx imports this
@@ -131,6 +138,9 @@ interface Entry {
 interface BootProps {
   name: string;
   initial?: SessionData | null;
+  /** The active layout, from the server for the layout renderer. */
+  layout?: LayoutDocument;
+  layoutError?: string;
 }
 
 export function label(e: Entry, hero?: string | null): string {
@@ -256,15 +266,52 @@ const Entry = memo(function Entry({
  * React state. Guarded set — the post-paint effect runs every render.
  */
 
+/** The subset of an element's scroll metrics the follow rules need. */
+export interface ScrollMetrics {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+/** Slack (px) under which the transcript counts as "at the bottom". */
+export const PIN_SLACK = 80;
+
+/**
+ * Whether new entries should scroll the transcript down to them.
+ *
+ * Only the user's own scrolling changes the answer: they stay pinned while at
+ * (or near) the bottom, and reading history releases it until they scroll back
+ * down or ask for the bottom explicitly. A programmatic scroll never reaches
+ * here - SessionView only calls this for input-caused scrolls - so content
+ * growing above the reader can't be mistaken for scrolling up.
+ */
+export function followScroll(m: ScrollMetrics): boolean {
+  const slack = m.scrollHeight - m.scrollTop - m.clientHeight;
+  return slack < PIN_SLACK;
+}
+
 export function updateBar(
   root: HTMLElement | null,
   entries: Entry[],
   last: BarState
 ): BarState {
   if (!root) return null;
+  // The scrollable thing: the transcript block scrolls and the page never
+  // moves, so everything below keys on its scrollTop and compares rows against
+  // its top (offsetTop is measured from an offset parent the scroll never
+  // moves). Null when there is no block to find (a bare render in tests).
+  const block =
+    typeof root.closest === "function"
+      ? root.closest<HTMLElement>("#message-window")
+      : null;
+  const blockTop = block?.getBoundingClientRect().top ?? 0;
   // Throttle guard: skip DOM reads entirely when scroll position is unchanged
   // since the last pass (common during momentum/programmatic no-ops).
-  const scrollY = typeof window !== "undefined" ? window.scrollY : 0;
+  const scrollY = block
+    ? block.scrollTop
+    : typeof window !== "undefined"
+      ? window.scrollY
+      : 0;
   const cache =
     (root as any).__barCache ||
     ((root as any).__barCache = {
@@ -280,9 +327,9 @@ export function updateBar(
   )
     return last;
   cache.scrollY = scrollY;
-  // The page (viewport) is the scroll container, so an entry is "fully
-  // scrolled past" once its bottom is at/above the viewport top.
-  const edge = 0;
+  // An entry is "fully scrolled past" once its bottom is at/above the top of
+  // what scrolls: the transcript block, or the viewport when there is none.
+  const edge = block ? blockTop : 0;
   if (!cache.els || cache.entries !== entries || cache.len !== entries.length) {
     // Transcript rows only. The RunningIndicator and optimistic rows reuse the
     // .entry class for its CSS wrap rules; counting them shifted the index
@@ -297,8 +344,21 @@ export function updateBar(
     const el = els.item(i);
     if (!el) continue;
     if ((entries[i]?.role || el.dataset.role) !== "user") continue;
-    // offsetTop/offsetHeight avoid forced layout (getBoundingClientRect).
-    if (el.offsetTop + el.offsetHeight <= scrollY + edge) candidate = i;
+    // offsetTop/offsetHeight avoid forced layout (getBoundingClientRect), but
+    // offsetTop is measured from an offset parent the block's scroll never
+    // moves - so against the block, the row's own rect is the only measure.
+    if (!block) {
+      if (el.offsetTop + el.offsetHeight <= scrollY + edge) candidate = i;
+      continue;
+    }
+    // The row's own bottom: from its rect when that carries one, else its top
+    // plus the offset height.
+    const rect = el.getBoundingClientRect();
+    const bottom =
+      typeof rect.bottom === "number"
+        ? rect.bottom
+        : rect.top + (el.offsetHeight || 0);
+    if (bottom <= blockTop) candidate = i;
   }
   const picked: Entry | undefined =
     candidate >= 0 ? entries[candidate] : undefined;
@@ -582,6 +642,9 @@ export default function SessionView(props: BootProps) {
   // While "Auto-scroll to bottom" is unchecked the page freezes: no state
   // updates, no status churn — DOM stays put while the user reads history.
   const liveRef = useRef(autoScrollOn);
+  // Preserved through the compaction of the long context: every switcher strip
+  // on the page is fed by this one listing from the page's stream, never by a
+  // second fetch.
   // Same-project peers multiplexed on this page's session stream (switcher).
   // An in-app switch within the project starts from the chips the previous
   // page had (client-only cache); a fresh load starts from the SSR list, so
@@ -862,6 +925,73 @@ export default function SessionView(props: BootProps) {
   useEffect(() => {
     if (!liveRef.current) return;
     setBar((b) => updateBar(contentRef.current, shown, b));
+  }, [shown]);
+
+  // One set of follow rules (see followScroll above, the pure decision
+  // function): the transcript block is the scroller, so the decisions are
+  // applied to its scrollTop.
+  const pinnedRef = useRef(true);
+  const blockScrollerOf = (content: HTMLElement | null): HTMLElement | null => {
+    if (!content) return null;
+    const win = content.closest<HTMLElement>("#message-window");
+    if (!win || win === content) return null;
+    // Only a real scroll container counts: with the nested scroller gone the
+    // page scrolls, and following the block's (never-moving) scrollTop would
+    // silently do nothing.
+    if (typeof getComputedStyle === "function") {
+      const overflow = getComputedStyle(win).overflowY;
+      if (overflow !== "auto" && overflow !== "scroll") return null;
+    }
+    return win;
+  };
+  // Where the block's content ends (its scrollHeight is kept current by the
+  // browser after the commit). Landing the bottom is also a re-pin: asking for
+  // the bottom is the user's decision that the next entries should follow.
+  const landBottom = () => {
+    const scroller = blockScrollerOf(contentRef.current);
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    else scrollToBottom(contentRef.current, bottomBarRef.current, true);
+    pinnedRef.current = true;
+  };
+  // Post-commit: follow new entries while pinned, else leave the reader alone.
+  useIsoLayoutEffect(() => {
+    if (pinnedRef.current && autoscrollRef.current?.checked !== false) landBottom();
+  }, [entries]);
+  useEffect(() => {
+    // The scroller that actually moves: the block when it is a scroll
+    // container, else the page (a bare render with no block).
+    const block = blockScrollerOf(contentRef.current);
+    const scroller: HTMLElement = block ?? (document.scrollingElement as HTMLElement) ?? document.documentElement;
+    const metrics = (): { scrollTop: number; scrollHeight: number; clientHeight: number } =>
+      block
+        ? { scrollTop: block.scrollTop, scrollHeight: block.scrollHeight, clientHeight: block.clientHeight }
+        : { scrollTop: window.scrollY, scrollHeight: document.documentElement.scrollHeight, clientHeight: window.innerHeight };
+    const onScroll = () => {
+      // Only the user's own scrolling changes the pin: a page of earlier
+      // entries inserted above moves scrollTop too, and must not read as
+      // "scrolled up" (nothing would follow the stream again).
+      if (userScrolledRef.current) {
+        userScrolledRef.current = false;
+        pinnedRef.current = followScroll(metrics());
+      }
+    };
+    // Real input marks the scroll it causes, so onScroll can tell it from
+    // programmatic changes (content growing above, a landing).
+    const markUser = () => {
+      userScrolledRef.current = true;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", markUser, { passive: true });
+    scroller.addEventListener("touchstart", markUser, { passive: true });
+    scroller.addEventListener("keydown", markUser);
+    scroller.addEventListener("pointerdown", markUser);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("wheel", markUser);
+      scroller.removeEventListener("touchstart", markUser);
+      scroller.removeEventListener("keydown", markUser);
+      scroller.removeEventListener("pointerdown", markUser);
+    };
   }, [shown]);
 
   // Scroll maintenance on transcript growth (entries only — bar changes must
@@ -1159,8 +1289,231 @@ export default function SessionView(props: BootProps) {
   const title =
     (initial?.data?.name as string | undefined) || name || "Session";
 
-  return (
-    <div ref={contentRef} className="p-3" id="message-window">
+  // The layout renderer is the only interface (the legacy tree is gone).
+  // LayoutScreen is only the shell here: the transcript, the running row and
+  // the controls are this component's (they are interactive and stream their
+  // own data), so this tree is drawn inside the layout's slots.
+  // The transcript content only: the header region, the scrollable message
+  // window, and the running row. The bottom bar and the switcher are the
+  // page's controls, so they stay outside the slot the layout owns; the
+  // layout provides that slot (session-transcript) here.
+  // The chat window's tail: the running indicator with Interrupt after it, the
+  // stopped/frozen/error notes. It used to sit inside the transcript - the spot
+  // #chat-running had in the old tree - which buried the interrupt control
+  // thousands of pixels up the scroll. It is now a value the layout places:
+  // it goes in the bottom region (statusbar slot), so it is
+  // reachable without scrolling and still renders exactly once.
+  // The scroll controls (auto-scroll, top, bottom, the state line): page
+  // behaviour (refs, catch-up, live status), so the page owns them. Legacy
+  // draws them in the fixed bar; layout mode hands them to the statusbar slot.
+  const scrollControls = (
+      <div
+        className="flex items-center gap-1"
+        role="toolbar"
+        aria-label="Session scroll controls"
+      >
+        <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
+          <input
+            id="autoscroll"
+            ref={autoscrollRef}
+            type="checkbox"
+            checked={autoScroll}
+            onChange={() => {
+              const sc = autoscrollRef.current;
+              const on = !sc || sc.checked;
+              autoScrollOn = on;
+              setAutoScroll(on);
+              liveRef.current = on;
+              if (on) {
+                // Re-enabling means "follow the stream again": catch up
+                // and land the bottom (both trees), not just refresh in
+                // place.
+                catchUp();
+                scrollToBottom(contentRef.current, bottomBarRef.current);
+                landBottom();
+              }
+            }}
+          />
+          Auto-scroll
+        </label>
+        <button
+          type="button"
+          id="scroll-top"
+          aria-label="Scroll to top"
+          className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
+          onClick={goTop}
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          id="scroll-bottom"
+          aria-label="Scroll to bottom"
+          className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
+          onClick={() => {
+            // The block's own scroller (the page never moves).
+            scrollToBottom(contentRef.current, bottomBarRef.current);
+            landBottom();
+          }}
+        >
+          ↓
+        </button>
+        <span
+          id="session-state"
+          role="status"
+          aria-live="polite"
+          // The header has one line; hover keeps Claude Code's own words.
+          title={waiting ? waitingFull(waiting) : undefined}
+          data-waiting-kind={waiting ? waiting.kind : undefined}
+          className="text-text-muted ml-auto text-xs whitespace-nowrap"
+        >
+          {stateText}
+        </span>
+      </div>
+  );
+
+  const runningRowContent = (
+    <>
+{(meta.status === "busy" ||
+    meta.status === "waiting" ||
+    frozen ||
+    interrupting ||
+    turnStopped ||
+    interruptError ||
+    chatStatusParsed.isError) && (
+    <div
+      className="mb-2 flex min-w-0 flex-wrap items-center gap-2"
+      data-running-row=""
+    >
+      <RunningIndicator
+        key="chat-running"
+        // A stopped turn is not a running one. Rule: after a confirmed stop
+        // the row says "turn stopped" with no dots, no "Running" and no
+        // ticking time, even if the last status snapshot still says busy -
+        // the stop is the freshest fact and the header (#session-state)
+        // keeps showing the server's status, so a lag is not hidden. A
+        // waiting status is kept: it carries an actionable reason (a
+        // permission prompt) and never claims "Running". A frozen process
+        // keeps the busy presentation: its turn really is mid-flight.
+        phase={
+          turnStopped && !frozen && meta.status !== "waiting"
+            ? "stopped"
+            : meta.status === "waiting"
+              ? "waiting"
+              : "busy"
+        }
+        reason={meta.waitingFor}
+        updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
+        error={chatStatusParsed.isError ? chatStatusParsed.message : null}
+        className="entry min-w-0 flex-1 text-xs"
+      />
+      {/* Waiting is included on purpose: a session parked on a permission
+          prompt has a live turn, and the row that explains the wait used to
+          carry no control at all while the button's own "Interrupt anyway"
+          branches below were written for exactly this state. */}
+      {(meta.status === "busy" ||
+        meta.status === "waiting" ||
+        interrupting) && (
+        <button
+          id="chat-interrupt"
+          type="button"
+          className="border-border bg-surface text-text-primary hover:bg-border/30 focus-visible:ring-accent-collaboration focus-visible:ring-offset-surface min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
+          onClick={interrupt}
+          // Stays enabled after a stop so a stop that did not take can be
+          // retried. What keeps a repeat press from sending a lone Escape to
+          // an idle session (which can exit the TUI) is server-side: stopTurn
+          // re-reads the live status first and sends nothing when idle.
+          disabled={sending || interrupting}
+          aria-label={
+            stopRetryable
+              ? "Interrupt again - press if the turn did not stop; otherwise send a message to start a new turn"
+              : turnStopped
+                ? "The turn was stopped - send a message to start a new turn"
+                : meta.status === "waiting"
+                  ? "Interrupt anyway - the session is waiting for you and interrupting is not the way to answer it"
+                  : "Interrupt: stop the running turn (the session keeps running)"
+          }
+          title={meta.status === "waiting" ? "Interrupt anyway" : undefined}
+        >
+          {meta.status === "waiting" && !turnStopped
+            ? "⏹️ Interrupt anyway"
+            : "⏹️ Interrupt"}
+        </button>
+      )}
+      {/* A stopped turn is not a dead session: say so, and say what the next
+          action is, since the turn may still finish on its own. Never over a
+          frozen process: its turn was not stopped but suspended mid-flight,
+          so "send a message to start a new turn" would contradict
+          #turn-frozen below, which says that same message brings the frozen
+          turn back with it. */}
+      {turnStopped &&
+        !frozen &&
+        (stopUnconfirmed ? (
+          // The abort was sent over a message, not a signal, and the session
+          // did not go idle in time. Saying "stopped" here would be a claim
+          // the server never made - say what was actually done instead.
+          <span id="turn-stopped" className="text-orange shrink-0 text-xs">
+            ⏹ stop sent · not confirmed — the session may still be working ·
+            check the transcript
+          </span>
+        ) : (
+          // The interrupt left nothing behind, which is the whole point:
+          // nothing held, nothing to resume, the queue thrown away. The
+          // discarded count is named because those were the user's own
+          // typed-ahead messages.
+          <span
+            id="turn-stopped"
+            className="text-text-muted shrink-0 text-xs"
+          >
+            ⏹ turn stopped
+            {discarded > 0
+              ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
+              : ""}{" "}
+            · send a message to start a new turn
+          </span>
+        ))}
+      {/* The ladder's last resort. Nothing in the UI thaws a frozen process
+          because nothing in this codebase resumes anything any more: the
+          next message does it, since delivery SIGCONTs a stopped session.
+          The frozen turn comes back with it, which is the part the user has
+          to know before they send. */}
+      {frozen && (
+        <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
+          ❄ process frozen
+          {discarded > 0
+            ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
+            : ""}{" "}
+          · your next message wakes it, and the frozen turn continues
+          alongside it
+        </span>
+      )}
+      {/* The real outcome when the turn could not be stopped. */}
+      {interruptError && (
+        <span
+          id="interrupt-error"
+          role="status"
+          className="text-orange min-w-0 basis-full text-xs"
+        >
+          ⚠ Could not stop the turn: {interruptError}
+        </span>
+      )}
+    </div>
+  )}
+    </>
+  );
+  // Legacy: the row stays at the end of the transcript (its old spot, after the
+  // entries and optimistic rows). Layout: the transcript block draws it below
+  // its scroll area (tail), so the interrupt control is reachable without
+  // scrolling - never both, so #chat-interrupt renders once.
+  const runningRow = (
+    <div className="min-h-0" data-running-tail="">
+      {runningRowContent}
+    </div>
+  );
+  const transcriptTail = runningRow;
+
+  const body = (
+    <div ref={contentRef} className="p-3">
       <div className="mb-1 flex items-center gap-2 sm:gap-3">
         <a
           href="/my/sessions"
@@ -1182,28 +1535,6 @@ export default function SessionView(props: BootProps) {
           <span className="sr-only sm:not-sr-only">{title}</span>
         </h1>
       </div>
-      <ProjectLine
-        hero={hero}
-        branch={currentLive?.branch}
-        cwd={identity.cwd}
-      />
-      <ContextBar
-        bar={bar}
-        open={barOpen === bar?.index}
-        onToggle={() =>
-          setBarOpen((i) =>
-            bar && i === bar.index ? null : (bar?.index ?? null)
-          )
-        }
-      >
-        {barEntry && (
-          <EntryBody
-            e={barEntry}
-            sessionName={name}
-            entryId={barEntry?.id ?? bar?.index}
-          />
-        )}
-      </ContextBar>
       {entries.length === 0 && optimistic.length === 0 ? (
         <p className="text-text-muted">
           {snapshotSeen ? "No messages yet." : "Loading session transcript..."}
@@ -1251,137 +1582,11 @@ export default function SessionView(props: BootProps) {
           ))}
         </>
       )}
-      {/* The chat window's tail: the running indicator (with Interrupt after it)
-          in a wrapping row. After the entries and optimistic rows - the spot
-          #chat-running always had - and before the bottom bar, so it scrolls
-          with the conversation. Outside the transcript branch so it also
-          shows while empty, and with a stable key so optimistic
-          reconciliation never remounts it. */}
-      {(meta.status === "busy" ||
-        meta.status === "waiting" ||
-        frozen ||
-        interrupting ||
-        turnStopped ||
-        interruptError ||
-        chatStatusParsed.isError) && (
-        <div
-          className="mb-2 flex min-w-0 flex-wrap items-center gap-2"
-          data-running-row=""
-        >
-          <RunningIndicator
-            key="chat-running"
-            // A stopped turn is not a running one. Rule: after a confirmed stop
-            // the row says "turn stopped" with no dots, no "Running" and no
-            // ticking time, even if the last status snapshot still says busy -
-            // the stop is the freshest fact and the header (#session-state)
-            // keeps showing the server's status, so a lag is not hidden. A
-            // waiting status is kept: it carries an actionable reason (a
-            // permission prompt) and never claims "Running". A frozen process
-            // keeps the busy presentation: its turn really is mid-flight.
-            phase={
-              turnStopped && !frozen && meta.status !== "waiting"
-                ? "stopped"
-                : meta.status === "waiting"
-                  ? "waiting"
-                  : "busy"
-            }
-            reason={meta.waitingFor}
-            updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
-            error={chatStatusParsed.isError ? chatStatusParsed.message : null}
-            className="entry min-w-0 flex-1 text-xs"
-          />
-          {/* Waiting is included on purpose: a session parked on a permission
-              prompt has a live turn, and the row that explains the wait used to
-              carry no control at all while the button's own "Interrupt anyway"
-              branches below were written for exactly this state. */}
-          {(meta.status === "busy" ||
-            meta.status === "waiting" ||
-            interrupting) && (
-            <button
-              id="chat-interrupt"
-              type="button"
-              className="border-border bg-surface text-text-primary hover:bg-border/30 focus-visible:ring-accent-collaboration focus-visible:ring-offset-surface min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
-              onClick={interrupt}
-              // Stays enabled after a stop so a stop that did not take can be
-              // retried. What keeps a repeat press from sending a lone Escape to
-              // an idle session (which can exit the TUI) is server-side: stopTurn
-              // re-reads the live status first and sends nothing when idle.
-              disabled={sending || interrupting}
-              aria-label={
-                stopRetryable
-                  ? "Interrupt again - press if the turn did not stop; otherwise send a message to start a new turn"
-                  : turnStopped
-                    ? "The turn was stopped - send a message to start a new turn"
-                    : meta.status === "waiting"
-                      ? "Interrupt anyway - the session is waiting for you and interrupting is not the way to answer it"
-                      : "Interrupt: stop the running turn (the session keeps running)"
-              }
-              title={meta.status === "waiting" ? "Interrupt anyway" : undefined}
-            >
-              {meta.status === "waiting" && !turnStopped
-                ? "⏹️ Interrupt anyway"
-                : "⏹️ Interrupt"}
-            </button>
-          )}
-          {/* A stopped turn is not a dead session: say so, and say what the next
-              action is, since the turn may still finish on its own. Never over a
-              frozen process: its turn was not stopped but suspended mid-flight,
-              so "send a message to start a new turn" would contradict
-              #turn-frozen below, which says that same message brings the frozen
-              turn back with it. */}
-          {turnStopped &&
-            !frozen &&
-            (stopUnconfirmed ? (
-              // The abort was sent over a message, not a signal, and the session
-              // did not go idle in time. Saying "stopped" here would be a claim
-              // the server never made - say what was actually done instead.
-              <span id="turn-stopped" className="text-orange shrink-0 text-xs">
-                ⏹ stop sent · not confirmed — the session may still be working ·
-                check the transcript
-              </span>
-            ) : (
-              // The interrupt left nothing behind, which is the whole point:
-              // nothing held, nothing to resume, the queue thrown away. The
-              // discarded count is named because those were the user's own
-              // typed-ahead messages.
-              <span
-                id="turn-stopped"
-                className="text-text-muted shrink-0 text-xs"
-              >
-                ⏹ turn stopped
-                {discarded > 0
-                  ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
-                  : ""}{" "}
-                · send a message to start a new turn
-              </span>
-            ))}
-          {/* The ladder's last resort. Nothing in the UI thaws a frozen process
-              because nothing in this codebase resumes anything any more: the
-              next message does it, since delivery SIGCONTs a stopped session.
-              The frozen turn comes back with it, which is the part the user has
-              to know before they send. */}
-          {frozen && (
-            <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
-              ❄ process frozen
-              {discarded > 0
-                ? ` · discarded ${discarded} queued message${discarded === 1 ? "" : "s"}`
-                : ""}{" "}
-              · your next message wakes it, and the frozen turn continues
-              alongside it
-            </span>
-          )}
-          {/* The real outcome when the turn could not be stopped. */}
-          {interruptError && (
-            <span
-              id="interrupt-error"
-              role="status"
-              className="text-orange min-w-0 basis-full text-xs"
-            >
-              ⚠ Could not stop the turn: {interruptError}
-            </span>
-          )}
-        </div>
-      )}
+      {/* The composer's bar, fixed (the layout's composer block draws nothing
+          when pinned): one element, one geometry (bottomBarRef, the measured
+          gutter, safe-area padding). The strip and dialog inside it are the
+          page's: the layout's switcher block draws this same slot. */}
+      <div data-session-controls="">
       <div
         ref={bottomBarRef}
         className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-28"
@@ -1404,70 +1609,7 @@ export default function SessionView(props: BootProps) {
               : undefined
           }
         >
-          <SwitcherStrip
-            list={project.list}
-            projectSize={initial?.data?.projectSize}
-            settled={peersSettled}
-            cur={cur}
-            state={project.state}
-            now={now}
-            expanded={switcherOpen}
-            onOpen={openSwitcher}
-          />
-          <div
-            className="flex items-center gap-1"
-            role="toolbar"
-            aria-label="Session scroll controls"
-          >
-            <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
-              <input
-                id="autoscroll"
-                ref={autoscrollRef}
-                type="checkbox"
-                checked={autoScroll}
-                onChange={() => {
-                  const sc = autoscrollRef.current;
-                  const on = !sc || sc.checked;
-                  autoScrollOn = on;
-                  setAutoScroll(on);
-                  liveRef.current = on;
-                  if (on) catchUp();
-                }}
-              />
-              Auto-scroll
-            </label>
-            <button
-              type="button"
-              id="scroll-top"
-              aria-label="Scroll to top"
-              className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-              onClick={goTop}
-            >
-              ↑
-            </button>
-            <button
-              type="button"
-              id="scroll-bottom"
-              aria-label="Scroll to bottom"
-              className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-              onClick={() =>
-                scrollToBottom(contentRef.current, bottomBarRef.current)
-              }
-            >
-              ↓
-            </button>
-            <span
-              id="session-state"
-              role="status"
-              aria-live="polite"
-              // The header has one line; hover keeps Claude Code's own words.
-              title={waiting ? waitingFull(waiting) : undefined}
-              data-waiting-kind={waiting ? waiting.kind : undefined}
-              className="text-text-muted ml-auto text-xs whitespace-nowrap"
-            >
-              {stateText}
-            </span>
-          </div>
+          {scrollControls}
           <ChatInput
             chatOpen={chatOpen}
             chatRef={chatRef}
@@ -1479,17 +1621,99 @@ export default function SessionView(props: BootProps) {
           />
         </div>
       </div>
-      <SessionSwitcher
-        open={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
-        openerRef={switcherOpenerRef}
-        list={project.list}
-        cur={cur}
-        state={project.state}
-        now={now}
-        cwd={identity.cwd}
-      />
+      </div>
     </div>
+  );
+
+  return (
+    <LayoutScreen
+      screen="session"
+      layout={props.layout}
+      layoutError={props.layoutError}
+      // The switcher block is part of the layout, but its data is live: it
+      // gets the same peers this page streams, not the layout's snapshot.
+      switcher={{
+        // The whole ProjectSession row: the strip reads hero, launchedBy,
+        // waitingFor and updatedAt from it, so trimming it here silently
+        // drops the PO tag, the pty badge and the waiting reason.
+        chips: project.list as unknown as Record<string, unknown>[],
+        current: name,
+        currentSessionId: identity.sessionId,
+        projectSize: typeof initial?.data?.projectSize === "number" ? initial.data.projectSize : project.list.length,
+        settled: peers !== null,
+        now,
+      }}
+      // The interrupt control belongs to the bottom region, not the scrolling
+      // transcript: the transcript block draws it below its scroll area, and
+      // the scroll controls go to the statusbar slot.
+      tail={transcriptTail}
+      // Behaviour stays the page's, placement stays the layout's: the blocks
+      // that would be inert fallbacks in a layout draw the page's own live
+      // elements here (context bar with its toggle, switcher trigger with the
+      // dialog, composer with the real send and textarea ref).
+      slots={{
+        "session-state": scrollControls,
+        "context-bar": (
+          <ContextBar
+            bar={bar}
+            open={barOpen === bar?.index}
+            onToggle={() =>
+              setBarOpen((i) =>
+                bar && i === bar.index ? null : (bar?.index ?? null)
+              )
+            }
+          >
+            {barEntry && (
+              <EntryBody
+                e={barEntry}
+                sessionName={name}
+                entryId={barEntry?.id ?? bar?.index}
+              />
+            )}
+          </ContextBar>
+        ),
+        // The strip and the dialog it opens: the layout's switcher block draws
+        // this slot, so there is one strip, and the dialog is the page's
+        // control, not a region.
+        "session-switcher": (
+          <>
+            <SwitcherStrip
+              list={project.list}
+              projectSize={initial?.data?.projectSize}
+              settled={peersSettled}
+              cur={cur}
+              state={project.state}
+              now={now}
+              expanded={switcherOpen}
+              onOpen={openSwitcher}
+            />
+            <SessionSwitcher
+              open={switcherOpen}
+              onClose={() => setSwitcherOpen(false)}
+              openerRef={switcherOpenerRef}
+              list={project.list}
+              cur={cur}
+              state={project.state}
+              now={now}
+              cwd={identity.cwd}
+            />
+          </>
+        ),
+        composer: (
+          <ChatInput
+            chatOpen={chatOpen}
+            chatRef={chatRef}
+            sending={sending}
+            uploadedImage={uploadedImage}
+            onImageChange={setUploadedImage}
+            onSend={send}
+            resetSignal={sendCount}
+          />
+        ),
+      }}
+    >
+      {body}
+    </LayoutScreen>
   );
 }
 

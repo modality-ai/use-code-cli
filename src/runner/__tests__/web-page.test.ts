@@ -4,12 +4,20 @@ import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createApp } from "../server";
 import * as sessions from "../../lib/sessions";
 import * as scripts from "../../scripts/index";
+import { clearSessionsCache } from "../../lib/live";
 import { issueSession, SESSION_COOKIE } from "../../lib/web/auth";
 import { renderDocument } from "../../web/layout";
 
-const readSessionsSpy = spyOn(sessions, "readSessions").mockResolvedValue([{ name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any]);
+const LIVE_SESSION = { name: "live-session", pid: 4242, online: true, sessionId: "live-sid", status: "busy", hero: "Tester", cwd: "/tmp/live-project", updatedAt: Date.now() } as any;
+const readSessionsSpy = spyOn(sessions, "readSessions").mockResolvedValue([
+  { name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any,
+  LIVE_SESSION,
+]);
 const executeSpy = spyOn(scripts.aiTool, "execute").mockImplementation(async (props: any) => {
   if (props?.command === "projects") return { success: true, data: [{ dir: "demo", cwd: "/tmp/demo", sessions: 1, active: 1 }] } as any;
+  // The listings: one distinct live session, so a page can be checked for it.
+  if (props?.command === "sessions") return { success: true, data: [LIVE_SESSION] } as any;
+  if (props?.command === "session") return { success: true, data: { name: LIVE_SESSION.name, transcriptPath: null, online: true, status: "busy", hero: "Tester", sessionId: LIVE_SESSION.sessionId, cwd: LIVE_SESSION.cwd } } as any;
   return { success: true, data: { name: "use-code-cli-51", transcriptPath: null, online: true, status: "active" } } as any;
 });
 
@@ -42,6 +50,16 @@ const bootPropsOf = (html: string): Record<string, any> => {
   return JSON.parse(match![1]!);
 };
 
+/** A block of the serialized layout by id (walks the whole tree). */
+const layoutBlock = (node: any, id: string): any => {
+  if (node?.type === "block") return node.id === id ? node : undefined;
+  for (const child of node?.children ?? []) {
+    const found = layoutBlock(child, id);
+    if (found) return found;
+  }
+  return undefined;
+};
+
 describe("web page SSR + client bundle injection", () => {
   it("renders the RootLayout shell without React 18 UMD globals", async () => {
     const html = await getHtml("/help");
@@ -71,6 +89,17 @@ describe("web page SSR + client bundle injection", () => {
     expect(withProps.indexOf("__CLIENT_PROPS__")).toBeLessThan(withProps.indexOf("</head>"));
 
     expect(await renderDocument({ title: "test", children: null })).not.toContain("__CLIENT_PROPS__");
+  });
+
+  it("states the layout screen's box once, in the shell, so the composer ends inside the viewport", async () => {
+    // The screen's height is the viewport minus what sits above it (#root's top
+    // padding, the small-screen nav margin), and the root drops its bottom
+    // padding/margin while a screen is mounted. Restating these numbers in
+    // LayoutScreen is what put the composer 40px below a 390px-wide viewport.
+    const html = await renderDocument({ title: "test", children: null });
+    expect(html).toContain("--screen-height: calc(100dvh - var(--layout-top))");
+    expect(html).toContain("--layout-top: calc(1rem + 3rem)");
+    expect(html).toContain("#root:has([data-layout-screen]) { padding-bottom: 0; margin-bottom: 0; }");
   });
 
   it("resolves lazy Suspense boundaries during SSR instead of deferring them to the client", async () => {
@@ -181,9 +210,63 @@ describe("web page SSR + client bundle injection", () => {
 
   it("emits the consolidated sessionView slice on the session route", async () => {
     const html = await getHtml("/my/session/use-code-cli-51");
+    // The default render is the layout, which needs no session snapshot.
     expect(bootPropsOf(html).name).toBe("use-code-cli-51");
-    expect(bootPropsOf(html).initial).toHaveProperty("data");
+    expect(bootPropsOf(html).layout).toBeTruthy();
     expect(html).not.toContain("<div><script>window.__SESSION_VIEW__");
+
+    // ?legacy=1 keeps the old tree, which does boot from the snapshot.
+    const legacy = await getHtml("/my/session/use-code-cli-51?legacy=1");
+    expect(bootPropsOf(legacy).initial).toHaveProperty("data");
+  });
+
+  it("feeds the layout the real session list, not the default layout's demo data", async () => {
+    // The listings are cached for 1s across callers: another test file in this
+    // worker may have left one, so start from a clean cache.
+    clearSessionsCache();
+    const html = await getHtml("/my/sessions");
+    // The layout's sessions-list block is serialized with the live list.
+    const sessionsList = layoutBlock(bootPropsOf(html).layout.root, "sessions-list");
+    expect(sessionsList.content.props.sessions[0].name).toBe("live-session");
+    expect(JSON.stringify(sessionsList.content.props)).not.toContain("other-session");
+    // ?layout=default is the static preview: no real data, the mods' own defaults.
+    const preview = bootPropsOf(await getHtml("/my/sessions?layout=default"));
+    expect(preview.layoutPreview).toBe(true);
+    expect(preview.layout).toBeUndefined();
+    // The whole page (not just the list block) has no demo session names left.
+    expect(html).not.toContain("other-session");
+    // ?legacy=1 still renders the same live list through the old tree.
+    const legacy = await getHtml("/my/sessions?legacy=1");
+    expect(bootPropsOf(legacy).initial[0].name).toBe("live-session");
+    expect(JSON.stringify(bootPropsOf(legacy).initial)).not.toContain("other-session");
+  });
+
+  it("reads the session listing once per request", async () => {
+    // Both the sessions-list props and (on a session page) the peers come from
+    // ONE listing: counting the aiTool calls proves there is no second fetch.
+    const count = async (path: string) => {
+      clearSessionsCache();
+      executeSpy.mockClear();
+      await getHtml(path);
+      return executeSpy.mock.calls.filter(([props]) => (props as any)?.command === "sessions").length;
+    };
+    expect(await count("/my/sessions")).toBe(1);
+    expect(await count("/my/session/live-session")).toBe(1);
+  });
+
+  it("feeds the session layout the requested session's name and hero, not \"Peter\"", async () => {
+    const html = await getHtml("/my/session/live-session");
+    const layout = bootPropsOf(html).layout.root;
+    expect(layoutBlock(layout, "session-header").content.props).toMatchObject({ hero: "Tester", cwd: "/tmp/live-project" });
+    expect(layoutBlock(layout, "session-avatar").content.props.hero).toBe("Tester");
+    expect(layoutBlock(layout, "statusbar").content.props.state).toContain("busy");
+    // The default layout's demo values are gone from the serialized page.
+    expect(JSON.stringify(layout)).not.toContain("The pinned message that scrolled past");
+    // The preview renders no real data at all.
+    const preview = bootPropsOf(await getHtml("/my/session/live-session?layout=default"));
+    expect(preview.layout).toBeUndefined();
+    expect(preview.initial).toBeUndefined();
+    expect(html).not.toContain("other-session");
   });
 
   it("server-renders initial client component markup + hydration payload for projects", async () => {

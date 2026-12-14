@@ -1,28 +1,45 @@
 import SessionView from "./SessionView.client";
 import { fetchSessionData, SessionData, SSR_TAIL_ENTRIES } from "./session-data";
-import { LayoutPreview, wantsLayoutPreview } from "../../../../lib/web/layout-preview";
+import { wantsLayoutPreview } from "../../../../lib/web/layout-preview";
+import { loadScreenLayout } from "../../../../lib/web/layout-screen";
+import { sessionBlockProps } from "./session-block-props";
+import { fetchSessions } from "../../../../lib/live";
+import type { LayoutDocument } from "../../../../lib/layout/types";
 
 export interface SessionPageProps {
   name?: string;
   initial?: SessionData | null;
-  /** ?layout=default: render the default layout instead of the hardcoded tree. */
+  /** ?layout=default (kept for old links): render the layout. */
   layoutPreview?: boolean;
+  layout?: LayoutDocument;
+  layoutError?: string;
 }
 
-// Next.js style: the page renders only the hydrated component; the server
-// snapshot arrives as props from the generated wrapper.
+/**
+ * One client root for the route: SessionView renders the layout tree, so
+ * server and browser render the same component and hydration matches.
+ */
 export default function SessionPage(props: SessionPageProps) {
-  const name = props?.name || "";
-  const initial = props?.initial ?? null;
-  if (props?.layoutPreview) return <LayoutPreview />;
-  return <SessionView name={name} initial={initial} />;
+  return (
+    <SessionView
+      name={props?.name || ""}
+      initial={props?.initial ?? null}
+      layout={props?.layout}
+      layoutError={props?.layoutError}
+    />
+  );
 }
 
 export async function loadData(props?: { params?: Record<string, string>; name?: string; request?: Request }): Promise<SessionPageProps> {
   const name = props?.name || props?.params?.name || "";
-  // The preview does not need the session snapshot: it renders the layout.
-  if (wantsLayoutPreview(props?.request?.url ? new URL(props.request.url).search : "")) return { name, layoutPreview: true };
-  const initial = name ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true, peers: true }) : { success: false, error: "missing name" };
-  return { name, initial };
+  const search = props?.request?.url ? new URL(props.request.url).search : "";
+  // One snapshot; peers come from one listing, read fresh (the shared cache
+  // could be up to a second old) and shared with the rest.
+  const listing = await fetchSessions({ fresh: true });
+  const initial = name
+    ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true, peers: true, peersListing: listing })
+    : { success: false, error: "missing name" };
+  if (wantsLayoutPreview(search)) return { name };
+  const { layout, error } = loadScreenLayout("session", sessionBlockProps(name, initial, initial?.data?.peers));
+  return { name, initial, layout, layoutError: error };
 }
-

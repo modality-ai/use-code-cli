@@ -21,7 +21,15 @@ const tmp = mkdtempSync(join(tmpdir(), "ucc-hydration-"));
 type Fixture = Bun.Subprocess<"pipe", "pipe", "pipe">;
 
 function spawnFixture(args: string[]): Fixture {
-  return Bun.spawn([process.execPath, ...args], { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  // HYDRATION_WAIT_ALL: the SSR fixture renders every Suspense boundary to
+  // completion, so the HTML it hands the hydrator is the finished document
+  // rather than a shell with pending boundaries (a streaming timing artifact).
+  return Bun.spawn([process.execPath, ...args], {
+    env: { ...process.env, HYDRATION_WAIT_ALL: "1" },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
 }
 
 async function output(p: Fixture): Promise<string> {
@@ -64,6 +72,8 @@ const SESSION_PAGE = join(WEB, "my/session/[name]/page.tsx");
 const SESSION_CLIENT = join(WEB, "my/session/[name]/SessionView.client.tsx");
 const SESSION_PROPS = {
   name: "alpha",
+  // The layout tree: its lazy boundaries (ChatInput, the switcher strip) are
+  // what the auto-lazy transform rewrites, so this is what must hydrate.
   initial: {
     success: true,
     data: {
@@ -98,8 +108,11 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   }, 30_000);
 
   it("/my/session/<id>: server HTML hydrates with no mismatch", () => {
-    // The lazy ChatInput boundary is present in the server HTML too.
-    expect(session.html).toContain("<!--$-->");
+    // The lazy ChatInput boundary is present in the server HTML too. It may
+    // still be pending when the stream ends (<!--$?--> plus the hidden
+    // recovery div) or already resolved (<!--$-->), depending on whether the
+    // chunk resolved during the render - both are a boundary in the HTML.
+    expect(session.html).toMatch(/<!--\$\??-->/);
     // The strip placeholder is in the first HTML and hydrates cleanly too.
     expect(session.html).toContain("data-switcher-placeholder");
     expect([session.errors, session.settled]).toEqual([[], true]);
@@ -114,7 +127,10 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   });
 
   it("dev bundle (untransformed) still hydrates: SSR stays untransformed", () => {
-    expect(dev.html).not.toContain("<!--$-->");
+    // The layout renderer has Suspense boundaries of its own (they resolve),
+    // so assert on the auto-lazy signature: no *pending* boundary, which is
+    // what a lazy() chunk that the server did not preload leaves behind.
+    expect(dev.html).not.toMatch(/<!--\$\?-->/);
     expect([dev.errors, dev.settled]).toEqual([[], true]);
   });
 
@@ -123,22 +139,30 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   });
 });
 
-describe("clientBundleIsAutoLazy", () => {
+describe("clientBundleIsAutoLazy (the served bundle's marker is the only source)", () => {
   const dir = () => mkdtempSync(join(tmp, "dist-"));
-  it("reads the build marker", () => {
+  it("marker true: the served bundle is transformed, so SSR transforms", () => {
     const prod = dir();
     writeFileSync(join(prod, "client-build.json"), JSON.stringify({ autoLazy: true }));
     expect(clientBundleIsAutoLazy(prod)).toBe(true);
+  });
+  it("marker false: no transform, even with a stale production preloads file", () => {
     const dev = dir();
     writeFileSync(join(dev, "client-build.json"), JSON.stringify({ autoLazy: false }));
-    // Even a stale preloads file must not override an explicit dev marker.
+    // A prod build's preloads left behind must not override the dev marker:
+    // the marker describes the bundle actually being served.
     writeFileSync(join(dev, "client-preloads.json"), "{}");
     expect(clientBundleIsAutoLazy(dev)).toBe(false);
   });
-  it("falls back to client-preloads.json (older production builds) when no marker", () => {
+  it("no marker (mid-build, or a bundle from before the marker): no transform", () => {
     const old = dir();
     writeFileSync(join(old, "client-preloads.json"), "{}");
-    expect(clientBundleIsAutoLazy(old)).toBe(true);
+    expect(clientBundleIsAutoLazy(old)).toBe(false);
     expect(clientBundleIsAutoLazy(dir())).toBe(false);
+  });
+  it("a corrupt marker is no marker", () => {
+    const bad = dir();
+    writeFileSync(join(bad, "client-build.json"), "{not json");
+    expect(clientBundleIsAutoLazy(bad)).toBe(false);
   });
 });

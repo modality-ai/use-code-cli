@@ -5,6 +5,7 @@ import type { CLICommand } from "modality-cli-kit";
 import { approveCommand } from "./commands/approve";
 import { compactCommand } from "./commands/compact";
 import { debugCommand } from "./commands/debug";
+import { keysCommand } from "./commands/keys";
 import { layoutCommand } from "./commands/layout";
 import { logCommand } from "./commands/log";
 import { memoryCommand } from "./commands/memory";
@@ -36,4 +37,4 @@ import { terminalCommand } from "./commands/terminal";
 import { themeCommand } from "./commands/theme";
 import { uiCommand } from "./commands/ui";
 
-export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, layoutCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand, terminalCommand, themeCommand, uiCommand];
+export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, keysCommand, layoutCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand, terminalCommand, themeCommand, uiCommand];

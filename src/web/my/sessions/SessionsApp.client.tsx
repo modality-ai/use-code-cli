@@ -6,6 +6,8 @@ import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
 import { classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";
+import LayoutScreen from "../../../lib/web/layout-screen";
+import { useStopSession } from "./use-stop-session";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
@@ -37,14 +39,31 @@ function cleanPrompt(text: string): string {
     .trim();
 }
 
-export default function SessionsApp({ initial }: { initial?: Session[] }) {
+export default function SessionsApp({
+  initial,
+  layout,
+  layoutError,
+}: {
+  initial?: Session[];
+  /** The active layout, from the server for the layout renderer. */
+  layout?: never;
+  layoutError?: string;
+}) {
   const [sessions, setSessions] = useState<Session[]>(() =>
     Array.isArray(initial) ? initial : [],
   );
   const [error, setError] = useState<string | null>(null);
   // 0 until the first live tick: keeps markup deterministic across SSR and hydration.
   const [lastUpdated, setLastUpdated] = useState(0);
-  const [stopping, setStopping] = useState<string | null>(null);
+  // Shared with the layout's card mod (see use-stop-session): per-card
+  // pending/error, the same endpoint, the same optimistic removal.
+  const { stop: stopSession, stateOf } = useStopSession((key) =>
+    setSessions((prev) =>
+      (Array.isArray(prev) ? prev : []).filter(
+        (x) => String(x?.sessionId || x?.name || "").trim() !== key,
+      ),
+    ),
+  );
 
   useEffect(() => {
     return connectSseStream("/my/api/sessions/events", {
@@ -58,131 +77,25 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
     });
   }, []);
 
-  const stopSession = async (s: Session) => {
-    const name = String(s.sessionId || s.name || "").trim();
-    if (!name || stopping) return;
-    setStopping(name);
-    try {
-      const r = await fetch("/my/api/session/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (r.ok && d?.success !== false) {
-        // Optimistically drop the session from the list; the SSE stream
-        // will reconcile (and re-add it) if the stop did not actually land.
-        setSessions((prev) =>
-          (Array.isArray(prev) ? prev : []).filter(
-            (x) => String(x?.sessionId || x?.name || "").trim() !== name,
-          ),
-        );
-      }
-    } catch {
-      // ignore; SSE refresh will reflect state
-    } finally {
-      setStopping(null);
-    }
-  };
-
   const rows = Array.isArray(sessions) ? sessions : [];
-  const breadcrumb = (
-    <Breadcrumb
-      className="flex items-center gap-2 mb-4"
-      currentClassName="text-2xl font-semibold font-display"
-      items={[
-        { label: "Home", href: "/" },
-        { label: "Sessions" },
-      ]}
-    >
-      {!error && lastUpdated > 0 && (
-        <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
-          Live · updated {new Date(lastUpdated).toLocaleTimeString()}
-        </span>
-      )}
-    </Breadcrumb>
-  );
-  if (error) {
-    return (
-      <div>
-        {breadcrumb}
-        <p className="text-text-primary">Error: {error}</p>
-      </div>
-    );
-  }
-  if (rows.length === 0) {
-    return (
-      <div>
-        {breadcrumb}
-        <p className="text-text-muted">No active sessions.</p>
-      </div>
-    );
-  }
+  // The layout renderer is the interface. The server already injected every
+  // block's props into the layout, so this must not re-inject the boot list on
+  // top of it (the boot list is the same data, but the layout may only use
+  // part of it).
   return (
-    <div>
-      {breadcrumb}
-      <div role="list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
-        {rows.map((s, i) => {
-          const prompt = cleanPrompt(s.lastPrompt || "");
-          const name = s.name || s.sessionId || "";
-          return (
-            <div
-              role="listitem"
-              key={s.sessionId || s.name || i}
-              className="flex h-48 flex-col gap-2 overflow-hidden rounded-sm border border-border bg-surface p-3"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <a
-                  href={"/my/session/" + encodeURIComponent(s.sessionId || s.name || "")}
-                  className="min-w-0 flex-1 truncate rounded-sm font-semibold text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-                  title={name}
-                >
-                  {name}
-                </a>
-                {s.launchedBy === "pty" && (
-                  // Same dashed cue as the session page's chat input, so the
-                  // list and the detail view mark the same thing one way.
-                  <span
-                    data-launched-by="pty"
-                    title="Launched from terminal"
-                    aria-label="Launched from terminal"
-                    className="shrink-0 self-center rounded-full border border-dashed border-text-muted/60 bg-border/20 px-2 py-0.5 text-xs text-text-muted"
-                  >
-                    ⌨ PTY
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="shrink-0 cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-text-primary hover:bg-border/30 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-                  onClick={() => stopSession(s)}
-                  disabled={stopping === (s.sessionId || s.name)}
-                  aria-label={"Stop session " + name}
-                  aria-busy={stopping === (s.sessionId || s.name)}
-                >
-                  {stopping === (s.sessionId || s.name) ? "Stopping…" : "Stop"}
-                </button>
-              </div>
-              <div className="truncate font-code text-sm text-text-muted">
-                {(s.hero || "-") + " · "}
-                {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
-                {s.status === "waiting"
-                  ? (() => {
-                      // `lastUpdated` is 0 until the first client refresh, so SSR
-                      // markup never carries the stale marker.
-                      const waiting = classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: lastUpdated || null });
-                      return <span data-waiting-reason="" title={waitingFull(waiting)}>{waitingSummary(waiting)}</span>;
-                    })()
-                  : s.status || "-"}
-              </div>
-              <PathTail path={s.cwd || ""} className="font-code text-xs text-text-muted" />
-              <div className="mt-auto line-clamp-3 break-words text-sm text-text-primary" title={prompt}>
-                {prompt}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
+      <LayoutScreen
+        screen="sessions"
+        layout={layout}
+        layoutError={layoutError}
+        // The cards are layout blocks, but their controls are this page's:
+        // the same rows, Stop handler and cwd affordance as the legacy tree.
+        sessions={{
+          sessions: rows as unknown as Record<string, unknown>[],
+          stop: (s) => stopSession(s as Session),
+          stopState: (s) => stateOf(s as Session),
+          lastUpdated,
+        }}
+      />
   );
 }
 

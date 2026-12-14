@@ -47,29 +47,27 @@ const MODS: Record<string, ModComponent> = {
   statusbar: lazyMod(() => import("../../mods/statusbar.mod")),
   "session-card": lazyMod(() => import("../../mods/session-card.mod")),
   "sessions-list": lazyMod(() => import("../../mods/sessions-list.mod")),
+  "session-transcript": lazyMod(() => import("../../mods/session-transcript.mod")),
 };
 
 /**
  * A mod from a dynamic import, loaded on first render and cached after.
- * The build splits .client imports into on-demand chunks the same way; here
- * the import is static in the MODS table, so bundlers can still see it.
+ *
+ * React.lazy (not an effect) so the server can render it too: during SSR the
+ * import settles and the mod's markup is in the HTML, and the browser hydrates
+ * it instead of emptying the cell until an effect runs.
  */
 function lazyMod(load: () => Promise<{ default: React.ComponentType<{ props: Record<string, unknown> }> }>): ModComponent {
-  let Cached: React.ComponentType<{ props: Record<string, unknown> }> | undefined;
+  const Lazy = React.lazy(async () => {
+    const m = await load();
+    return { default: (modProps: { props: Record<string, unknown> }) => <m.default {...modProps} /> };
+  });
   return function LazyMod({ props }) {
-    const [Loaded, setLoaded] = React.useState<React.ComponentType<{ props: Record<string, unknown> }> | undefined>(() => Cached);
-    React.useEffect(() => {
-      if (Cached) return;
-      let live = true;
-      load().then((m) => {
-        Cached = m.default;
-        if (live) setLoaded(() => m.default);
-      });
-      return () => {
-        live = false;
-      };
-    }, []);
-    return Loaded ? <Loaded props={props} /> : null;
+    return (
+      <React.Suspense fallback={null}>
+        <Lazy props={props} />
+      </React.Suspense>
+    );
   };
 }
 

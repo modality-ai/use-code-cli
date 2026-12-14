@@ -334,11 +334,27 @@ export function buildPreloadManifest(
 export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
 
 /**
- * Build-mode marker read by the src/ server (src/runner/server-auto-lazy.ts):
- * `{"autoLazy": true}` means this bundle's tree was auto-lazy transformed, so
- * SSR must apply the same transform or hydration diverges (React #418).
+ * Build-mode marker (public/dist/client-build.json). It is the ONE source of
+ * truth for "is the served client bundle auto-lazy transformed?": the browser
+ * build writes it, and the src/ server (src/runner/server-auto-lazy.ts) reads
+ * it back on every page-module load. Writing it is the last step of a build
+ * and it is deleted before the next one starts, so a server that loads pages
+ * mid-build never trusts a previous build's mode.
  */
-const CLIENT_BUILD_MARKER = "client-build.json";
+export const CLIENT_BUILD_MARKER = "client-build.json";
+export type ClientBuildMarker = { autoLazy: boolean };
+export const clientBuildMarkerPath = (outDir = OUT_DIR) => join(outDir, CLIENT_BUILD_MARKER);
+export function writeClientBuildMarker(isDev: boolean, outDir = OUT_DIR): void {
+  writeFileSync(clientBuildMarkerPath(outDir), JSON.stringify({ autoLazy: !isDev } satisfies ClientBuildMarker) + "\n");
+}
+export function readClientBuildMarker(outDir = OUT_DIR): ClientBuildMarker | null {
+  try {
+    const marker = JSON.parse(readFileSync(clientBuildMarkerPath(outDir), "utf8"));
+    return typeof marker?.autoLazy === "boolean" ? { autoLazy: marker.autoLazy } : null;
+  } catch {
+    return null;
+  }
+}
 
 export const HYDRATE_CLIENT_SOURCE = `import React from "react";
 import { hydrateRoot } from "react-dom/client";
@@ -524,7 +540,7 @@ if (import.meta.main) {
   });
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(versioned, null, 2) + "\n");
   // The dev bundle is untransformed (plugins: []), the production one is not.
-  await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");
+  writeClientBuildMarker(isDev);
   if (!isDev && result.metafile) {
     const preloads = buildPreloadManifest(result.metafile, manifest);
     await Bun.write(join(OUT_DIR, "client-preloads.json"), JSON.stringify(preloads, null, 2) + "\n");

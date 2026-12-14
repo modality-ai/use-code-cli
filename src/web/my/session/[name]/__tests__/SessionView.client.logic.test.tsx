@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { label, decodeHtmlText, teaserOf, updateBar } from "../SessionView.client";
+import { label, decodeHtmlText, teaserOf, updateBar, followScroll, PIN_SLACK } from "../SessionView.client";
 
 beforeEach(() => {
   // @ts-ignore
@@ -163,5 +163,81 @@ describe("updateBar", () => {
     const res = updateBar(rootPast, entries, null);
     expect(res).not.toBeNull();
     expect(res!.index).toBe(0);
+  });
+});
+
+describe("updateBar on the layout's own scroller", () => {
+  // In layout mode the transcript block scrolls, not the page: window.scrollY
+  // never changes, so the bar must key on the block's scrollTop and compare
+  // rows against the block's top (offsetTop is measured from an offset parent
+  // the scroll never moves).
+  function makeRoot(scroller: any, bottoms: number[], roles: string[] = []) {
+    const els = bottoms.map((b, i) => ({
+      offsetTop: b,
+      offsetHeight: 0,
+      dataset: { role: roles[i] ?? "user" } as any,
+      getBoundingClientRect: () => ({ bottom: b }) as any,
+    }));
+    const root: any = {
+      querySelectorAll: () => ({ length: els.length, item: (i: number) => els[i] ?? null }) as any,
+      closest: () => scroller,
+    };
+    return root;
+  }
+
+  it("picks a user entry scrolled past the block's top", () => {
+    const scroller = { scrollTop: 500, getBoundingClientRect: () => ({ top: 100 }) };
+    const root = makeRoot(scroller, [50, 90, 500], ["user", "user", "assistant"]);
+    expect(updateBar(root, [{ role: "user", text: "a" }, { role: "user", text: "b" }, { role: "assistant", text: "c" }] as any, null)).toEqual({ index: 1, teaser: "b" });
+  });
+
+  it("re-evaluates when the block scrolls, since the window does not move", () => {
+    const scroller = { scrollTop: 0, getBoundingClientRect: () => ({ top: 100 }) };
+    // One row, 500px tall, starting at the block's top: its bottom is past the
+    // block's top only after the user has scrolled past it.
+    const rowTop = 100;
+    const row = { dataset: { role: "user" }, getBoundingClientRect: () => ({ bottom: rowTop + 500 - scroller.scrollTop }) };
+    const root: any = { querySelectorAll: () => ({ length: 1, item: () => row }), closest: () => scroller };
+    const entries = [{ role: "user", text: "a" }] as any;
+    expect(updateBar(root, entries, null)).toBeNull();
+    scroller.scrollTop = 700;
+    expect(updateBar(root, entries, null)).toEqual({ index: 0, teaser: "a" });
+  });
+});
+
+describe("followScroll", () => {
+  // (a) initial pin: a scroller at its end is pinned
+  it("is pinned when the transcript is at the bottom", () => {
+    expect(followScroll({ scrollTop: 500, scrollHeight: 900, clientHeight: 400 })).toBe(true);
+  });
+
+  // (b) follow while pinned: a few pixels of drift (a streamed row landing)
+  // still counts as the bottom
+  it("stays pinned within the slack of the bottom", () => {
+    expect(followScroll({ scrollTop: 500 - PIN_SLACK + 1, scrollHeight: 900, clientHeight: 400 })).toBe(true);
+  });
+
+  // (c) no follow after scrolling up
+  it("releases once the user is far from the bottom", () => {
+    expect(followScroll({ scrollTop: 100, scrollHeight: 900, clientHeight: 400 })).toBe(false);
+    expect(followScroll({ scrollTop: 0, scrollHeight: 12000, clientHeight: 500 })).toBe(false);
+  });
+
+  // (d) toggle off/on: re-pinning is "scroll to the bottom", which the
+  // scroll position then reports
+  it("is pinned again once the scroller is back at the bottom", () => {
+    const up = { scrollTop: 100, scrollHeight: 900, clientHeight: 400 };
+    const down = { scrollTop: 500, scrollHeight: 900, clientHeight: 400 };
+    expect(followScroll(up)).toBe(false);
+    expect(followScroll(down)).toBe(true);
+  });
+
+  // (e) switching sessions re-pins: a fresh scroller (or a landed bottom) is
+  // pinned regardless of where the previous session was left
+  it("treats a landed bottom as pinned even right after a release", () => {
+    const released = { scrollTop: 0, scrollHeight: 900, clientHeight: 400 };
+    const landed = { scrollTop: 900, scrollHeight: 900, clientHeight: 400 };
+    expect(followScroll(released)).toBe(false);
+    expect(followScroll(landed)).toBe(true);
   });
 });

@@ -54,7 +54,7 @@ export const defaultLayout: LayoutDocument = {
                       {
                         id: "session-avatar",
                         type: "block",
-                        content: { mod: "session-avatar", props: { hero: "Peter", status: "busy" } },
+                        content: { mod: "session-avatar", props: {} },
                       },
                       {
                         id: "session-header",
@@ -62,7 +62,7 @@ export const defaultLayout: LayoutDocument = {
                         size: { weight: 1 },
                         content: {
                           mod: "session-header",
-                          props: { hero: "Peter", branch: "main", cwd: "/Volumes/GoldenSnake/git/use-code-cli" },
+                          props: {},
                         },
                       },
                     ],
@@ -70,13 +70,13 @@ export const defaultLayout: LayoutDocument = {
                   {
                     id: "context-bar",
                     type: "block",
-                    content: { mod: "context-bar", props: { teaser: "The pinned message that scrolled past", index: 0, open: false } },
+                    content: { mod: "context-bar", props: {} },
                   },
                   {
                     id: "session-transcript",
                     type: "block",
                     size: { weight: 1 },
-                    content: { mod: "placeholder", props: { text: "Session transcript" } },
+                    content: { mod: "session-transcript", props: {} },
                     divider: true,
                   },
                   {
@@ -89,12 +89,7 @@ export const defaultLayout: LayoutDocument = {
                         type: "block",
                         content: {
                           mod: "session-switcher",
-                          props: {
-                            chips: [
-                              { name: "use-code-cli", status: "busy" },
-                              { name: "other-session", status: "idle" },
-                            ],
-                          },
+                          props: {},
                         },
                       },
                       {
@@ -105,7 +100,7 @@ export const defaultLayout: LayoutDocument = {
                             id: "statusbar",
                             type: "block",
                             size: { weight: 1 },
-                            content: { mod: "statusbar", props: { state: "online · busy", waiting: "Waiting for you to approve a tool" } },
+                            content: { mod: "statusbar", props: {} },
                           },
                         ],
                       },
@@ -129,18 +124,7 @@ export const defaultLayout: LayoutDocument = {
                     size: { weight: 1 },
                     content: {
                       mod: "sessions-list",
-                      props: {
-                        heading: "Sessions",
-                        sessions: [
-                          {
-                            name: "use-code-cli",
-                            status: "busy",
-                            cwd: "/Volumes/GoldenSnake/git/use-code-cli",
-                            lastPrompt: "Task: mod-ui phase 4, part 1",
-                          },
-                          { name: "other-session", status: "idle", cwd: "/tmp/example" },
-                        ],
-                      },
+                      props: {},
                     },
                   },
                 ],

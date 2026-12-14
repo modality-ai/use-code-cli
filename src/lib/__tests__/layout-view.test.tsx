@@ -3,6 +3,10 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LayoutNodeView } from "../web/layout-view";
 import { ModErrorBoundary, ModHost, modNames } from "../web/mods";
+import { PageSlotsContext } from "../web/layout-screen";
+import SessionTranscript from "../../mods/session-transcript.mod";
+import StatusBar from "../../mods/statusbar.mod";
+import ContextBarMod from "../../mods/context-bar.mod";
 import { defaultLayout } from "../layout/default-layout";
 import type { LayoutNode } from "../layout/types";
 
@@ -98,5 +102,48 @@ describe("ModHost", () => {
     expect(() => renderToStaticMarkup(<ModErrorBoundary mod="boom" blockId="b" props={{}}><Boom /></ModErrorBoundary>)).toThrow("kaboom");
     const state = ModErrorBoundary.getDerivedStateFromError(new Error("kaboom"));
     expect(state).toEqual({ error: "kaboom" });
+  });
+});
+
+describe("layout blocks that carry page structure", () => {
+  // Mods are lazy in the registry (they settle during SSR), so these render the
+  // mod components directly instead of going through ModHost.
+  it("the transcript block is a log region that does not scroll on its own", () => {
+    // The page is the only scroller (V12): a nested overflow-y-auto here is
+    // what let the transcript scroll while the composer stayed behind.
+    const html = renderToStaticMarkup(<SessionTranscript props={{}} />);
+    expect(html).toContain('id="message-window"');
+    expect(html).toContain('role="log"');
+    expect(html).toContain('aria-label="Session transcript"');
+    expect(html).not.toContain("overflow-y-auto");
+    // No tab stop either: PageDown scrolls the page this region lives in, and
+    // a non-scrolling div has nothing to focus for.
+    expect(html).not.toContain("tabindex");
+  });
+
+  it("the statusbar block is the page's slot: it draws what the page hands it", () => {
+    const html = renderToStaticMarkup(
+      <PageSlotsContext.Provider value={{ "session-state": <span id="session-state">live</span> }}>
+        <StatusBar props={{ slot: true }} />
+      </PageSlotsContext.Provider>
+    );
+    expect(html).toContain('id="session-state"');
+    expect(text(html)).toBe("live");
+  });
+
+  it("the statusbar block is a placeholder when the page provides nothing", () => {
+    const html = renderToStaticMarkup(<StatusBar props={{ slot: true }} />);
+    expect(html).toContain("data-session-state-slot");
+    expect(html).not.toContain("live");
+  });
+
+  it("the context-bar block draws the page's live bar when there is one", () => {
+    const html = renderToStaticMarkup(
+      <PageSlotsContext.Provider value={{ "context-bar": <div id="context-bar">pinned</div> }}>
+        <ContextBarMod props={{ teaser: "stale" }} />
+      </PageSlotsContext.Provider>
+    );
+    expect(text(html)).toBe("pinned");
+    expect(text(html)).not.toContain("stale");
   });
 });

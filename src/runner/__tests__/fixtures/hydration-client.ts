@@ -52,9 +52,15 @@ const Component = (await import(clientPath!)).default;
 await Promise.all([...lazyChunks].map((p) => import(p)));
 
 const html = await Bun.stdin.text();
-const root = /<div id="root"[^>]*>([\s\S]*)<\/div><\/body>/.exec(html);
+// Parse the document and take #root's children: React's streaming tail (the
+// hidden recovery divs, the $RC/$RS inline scripts) sits after the root, and
+// assigning it into #root via innerHTML would EXECUTE those scripts and
+// rewrite the DOM before hydration - a self-inflicted mismatch. The parser
+// runs them nowhere; only #root's subtree is copied out.
+const root = /<div id="root"[^>]*>([\s\S]*?)(?:<script>\$RC\(|<\/body>)/.exec(html);
 if (!root) throw new Error("no #root in server HTML");
 document.body.innerHTML = `<div id="root">${root[1]}</div>`;
+if (process.env.DUMP_HTML) (await import("node:fs")).writeFileSync(process.env.DUMP_HTML, root[1]!);
 const propsMatch = /id="__CLIENT_PROPS__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
 const props = propsMatch ? JSON.parse(propsMatch[1]!) : {};
 
@@ -62,10 +68,10 @@ const errors: string[] = [];
 const origError = console.error;
 console.error = (...args: unknown[]) => {
   const text = args.map(String).join(" ");
-  if (/hydrat|did not match|didn't match/i.test(text)) errors.push(`console.error: ${text.slice(0, 300)}`);
+  if (/hydrat|did not match|didn't match/i.test(text)) errors.push(`console.error: ${text.slice(0, 4000)}`);
 };
 hydrateRoot(document.getElementById("root")!, React.createElement(Component, props), {
-  onRecoverableError: (e: unknown) => errors.push(`recoverable: ${String((e as Error)?.message ?? e).slice(0, 300)}`),
+  onRecoverableError: (e: unknown) => errors.push(`recoverable: ${String((e as Error)?.message ?? e).slice(0, 4000)}`),
   onUncaughtError: (e: unknown) => errors.push(`uncaught: ${String((e as Error)?.message ?? e).slice(0, 300)}`),
 });
 // Hydration is done when the count of fiber-attached elements stops changing
@@ -89,5 +95,6 @@ while (Date.now() < deadline) {
   }
 }
 console.error = origError;
+if (process.env.DUMP_AFTER) (await import("node:fs")).writeFileSync(process.env.DUMP_AFTER, rootEl.innerHTML);
 process.stdout.write(JSON.stringify({ errors, settled, lazyChunks: lazyChunks.size }));
 process.exit(0);

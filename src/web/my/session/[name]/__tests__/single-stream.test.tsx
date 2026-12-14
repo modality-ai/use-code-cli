@@ -17,6 +17,24 @@ const resetSse = await bunMockModule(
 );
 
 const { default: SessionView } = await import("../SessionView.client");
+const { defaultLayout } = await import("../../../../../lib/layout/default-layout");
+const { injectBlockProps } = await import("../../../../../lib/layout/data");
+const { sessionBlockProps } = await import("../session-block-props");
+
+const pageData = (initial: any) => ({
+  success: true,
+  data: { name: "alpha", sessionId: "s1", cwd: "/repo/x", ...initial },
+});
+// The page as the server serves it: layout with its real props injected, so
+// the layout's blocks draw markers instead of inert fallback copies.
+const servedLayout = (initial: any) =>
+  injectBlockProps(defaultLayout, {
+    ...sessionBlockProps("alpha", pageData(initial), initial?.peers),
+    composer: { pinned: true },
+  });
+// The layout's blocks are lazy mods: warm the ones these tests look for.
+await import("../../../../../mods/session-switcher.mod");
+await import("../../../../../mods/composer.mod");
 
 afterAll(() => {
   cleanup();
@@ -52,11 +70,15 @@ describe("switcher chips before the stream answers", () => {
       <SessionView
         name="alpha"
         initial={{ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", cwd: "/repo/x", sessionId: "s1", projectSize: 2, peers: PEERS } } as any}
+        layout={servedLayout({ entries: [], online: true, status: "idle", projectSize: 2, peers: PEERS })}
       />,
     );
     await act();
     // The stream is inert here: anything on screen came from the SSR props.
-    const chips = container.querySelectorAll("nav ul li");
+    // Scope to the session strip: the page also draws the global nav, whose
+    // items are not session chips.
+    const strip = [...container.querySelectorAll("nav")].find((n) => n.textContent?.includes("alpha")) as HTMLElement;
+    const chips = strip.querySelectorAll("ul li");
     expect(chips.length).toBe(2);
     expect(container.textContent).toContain("beta");
   });

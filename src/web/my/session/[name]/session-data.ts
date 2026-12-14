@@ -7,6 +7,7 @@ import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/pty-launch";
 import { projectPeers } from "./project-peers";
+import type { fetchSessions } from "../../../../lib/live";
 import type { PeerSummary } from "./project-sessions";
 
 /** A canonical 8-4-4-4-12 hex id: session ids have this shape, pids and names never do. */
@@ -261,9 +262,23 @@ export async function fetchSessionData(
      *  same-project chips) — one shared session listing, cached for the
      *  stream connect that follows. */
     peers?: boolean;
+    /** The session listing to take peers from (one fetch per request; without
+     *  it, the shared cached listing is used). */
+    peersListing?: Awaited<ReturnType<typeof fetchSessions>>;
   },
 ): Promise<SessionData> {
   const includeEntries = options?.includeEntries !== false;
+  // The switcher's chips, from one listing per request (the caller's fresh one
+  // when given). An empty list means the listing failed or the project is
+  // empty: omit the field and let the placeholders stand until the stream
+  // answers. Both paths below report it - the stream (full entries) is the one
+  // that runs in a real browser, so leaving it out here left the strip on its
+  // placeholder forever.
+  const peersOf = async (self: { cwd?: string | null }) => {
+    if (!options?.peers || !self.cwd) return {};
+    const peers = await projectPeers(self.cwd, options?.peersListing);
+    return peers.length ? { peers } : {};
+  };
   const tail = options?.tailEntries;
   if (!name) return { success: false, error: "missing name" };
 
@@ -286,11 +301,6 @@ export async function fetchSessionData(
     // (shared cache), so the SSR markup and the first push agree. An empty
     // list means the listing failed: omit the field and let the placeholders
     // stand until the stream answers.
-    const peersOf = async (self: { cwd?: string | null }) => {
-      if (!options?.peers || !self.cwd) return {};
-      const peers = await projectPeers(self.cwd);
-      return peers.length ? { peers } : {};
-    };
     let matches = libs.findSessionsFuzzy(all, name);
     if (matches.length === 0) {
       const tp = await libs.findOfflineTranscriptPath(name);
@@ -377,6 +387,7 @@ export async function fetchSessionData(
         sessionId: result.data?.sessionId ?? null,
         cwd: result.data?.cwd ?? null,
         launchedBy: await launchedByForPid(result.data?.pid),
+        ...(await peersOf({ cwd: result.data?.cwd })),
       },
     };
   }
@@ -399,6 +410,7 @@ export async function fetchSessionData(
         sessionId: result.data?.sessionId ?? null,
         cwd: result.data?.cwd ?? null,
         launchedBy: await launchedByForPid(result.data?.pid),
+        ...(await peersOf({ cwd: result.data?.cwd })),
       },
     };
   } catch {

@@ -52,6 +52,31 @@ describe("fetchSessions shared cache", () => {
     }
   });
 
+  it("fresh: true bypasses the cached listing and refreshes it", async () => {
+    const { clearSessionsCache, fetchSessions } = await import("../live");
+    const scripts = await import("../../scripts/index");
+    const { spyOn } = await import("bun:test");
+    clearSessionsCache();
+    let calls = 0;
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async () => {
+      calls++;
+      return { success: true, data: [] } as any;
+    });
+    try {
+      await fetchSessions();
+      expect(calls).toBe(1);
+      // A request-time read must not see the cached list...
+      await fetchSessions({ fresh: true });
+      expect(calls).toBe(2);
+      // ...and its result replaces the cache for the consumers that follow.
+      await fetchSessions();
+      expect(calls).toBe(2);
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
+  });
+
   it("refetches after the TTL expires", async () => {
     const { clearSessionsCache, fetchSessions } = await import("../live");
     const scripts = await import("../../scripts/index");

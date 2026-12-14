@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 
 /**
@@ -24,16 +23,21 @@ const REPO_ROOT = join(RUNNER_DIR, "..", "..");
 const WEB_DIR = join(REPO_ROOT, "src", "web");
 const DIST_DIR = join(REPO_ROOT, "public", "dist");
 
-/** True when the built client bundle is auto-lazy transformed. */
+/**
+ * True when the client bundle the server is serving is auto-lazy transformed.
+ *
+ * The served bundle is public/dist (the manifest the server reads script URLs
+ * from), so its marker is the answer: `{"autoLazy": false}` for every dev
+ * build, `true` for a production one, and no marker at all while a build runs
+ * (build-client deletes it first) - absent means "not transformed", the safe
+ * side for hydration, since an untransformed SSR tree hydrates fine against
+ * either bundle while a Suspense-less source tree against a lazy client does
+ * not (React #418).
+ */
 export function clientBundleIsAutoLazy(distDir = DIST_DIR): boolean {
-  try {
-    const marker = JSON.parse(readFileSync(join(distDir, "client-build.json"), "utf8"));
-    if (typeof marker?.autoLazy === "boolean") return marker.autoLazy;
-  } catch {
-    // No marker (bundle built before the marker existed, or mid-build).
-  }
-  // Fallback for older production builds: only they write client-preloads.json.
-  return existsSync(join(distDir, "client-preloads.json"));
+  // Loaded from tools/ (computed path): not part of the server build.
+  const { readClientBuildMarker } = require(join(REPO_ROOT, "tools", "build-client.ts"));
+  return readClientBuildMarker(distDir)?.autoLazy === true;
 }
 
 type Transform = (code: string, absPath: string) => string | undefined;

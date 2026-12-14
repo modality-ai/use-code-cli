@@ -12,11 +12,14 @@ import type { PeerSummary } from "./project-sessions";
  * Summaries only: no transcripts, no entries. Membership is exact cwd
  * equality, matching sameProject() on the client.
  */
-export async function projectPeers(cwd: string | null | undefined): Promise<PeerSummary[]> {
+export async function projectPeers(
+  cwd: string | null | undefined,
+  listing?: Awaited<ReturnType<typeof fetchSessions>>,
+): Promise<PeerSummary[]> {
   if (!cwd) return [];
   let list: Awaited<ReturnType<typeof fetchSessions>>;
   try {
-    list = await fetchSessions();
+    list = listing ?? (await fetchSessions());
   } catch {
     // The strip degrades to empty rather than failing the stream.
     return [];

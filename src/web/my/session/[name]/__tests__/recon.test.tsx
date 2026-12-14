@@ -4,6 +4,9 @@ import React from "react";
 import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
+import { defaultLayout } from "../../../../../lib/layout/default-layout";
+import { injectBlockProps } from "../../../../../lib/layout/data";
+import { sessionBlockProps } from "../session-block-props";
 
 const bootInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 const entry = (id: number, text: string) => ({ id, role: "user", text });
@@ -12,6 +15,13 @@ const entryTexts = (container: HTMLElement) =>
     (el) => el.textContent || ""
   );
 const sse = createSseTestSession();
+const pageData = (initial: any) => ({
+  success: true,
+  data: { name: "alpha", sessionId: "s1", cwd: "/repo/x", ...initial },
+});
+/** The layout the page serves: the default one with this page's block props. */
+const servedLayout = (initial: any): any =>
+  injectBlockProps(defaultLayout, sessionBlockProps("alpha", pageData(initial), initial?.peers));
 let originalFetch: typeof fetch;
 let originalGetComputedStyle: unknown;
 const setup = (entries: any[]) => {
@@ -28,6 +38,12 @@ const push = (payload: unknown) =>
   act(() => { sse.current().push(payload); }, 10);
 
 beforeEach(() => {
+  // The layout's blocks are lazy mods (React.lazy, cached after the first
+  // resolve): warm them so the lazy boundary settles within act()'s wait.
+  void import("../../../../../mods/composer.mod");
+  void import("../../../../../mods/session-switcher.mod");
+  void import("../../../../../mods/session-header.mod");
+  void import("../../../../../mods/context-bar.mod");
   originalFetch = globalThis.fetch;
   originalGetComputedStyle = (globalThis as any).getComputedStyle;
   if (!(globalThis as any).window) (globalThis as any).window = {} as any;
@@ -53,7 +69,7 @@ afterEach(() => {
 
 describe("recon", () => {
   it("shows optimistic after submit", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={bootInitial} />);
+    const { container } = render(<SessionView name="Debug --init" initial={bootInitial} layout={servedLayout({ entries: [], online: true, status: "idle" })} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";

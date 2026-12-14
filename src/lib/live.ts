@@ -39,10 +39,15 @@ export function clearSessionsCache(): void {
 
 /** Fetch the current sessions list (cleaned). Concurrent callers within the
  *  TTL share one in-flight listing instead of spawning one each. Errors are
- *  not cached. */
-export async function fetchSessions(): Promise<LiveSession[]> {
+ *  not cached.
+ *
+ *  `fresh: true` skips the cached listing for request-time reads (a server
+ *  render must not show a list up to a second old) and refreshes the shared
+ *  cache with its own result, so the SSE/stream consumers that connect right
+ *  after still share this one listing. */
+export async function fetchSessions(options?: { fresh?: boolean }): Promise<LiveSession[]> {
   const now = Date.now();
-  if (sessionsCache && now - sessionsCache.at < FETCH_SESSIONS_TTL_MS) {
+  if (!options?.fresh && sessionsCache && now - sessionsCache.at < FETCH_SESSIONS_TTL_MS) {
     return sessionsCache.promise;
   }
   const promise = (async () => {

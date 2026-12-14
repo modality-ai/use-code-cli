@@ -11,9 +11,16 @@ import type { LayoutDocument, LayoutNode, LayoutSize } from "../layout/types";
  * that appear literally in source (a JSON on disk is not scanned).
  */
 
-/** The viewport breakpoint index, updated on resize (cheap: a matchMedia-free resize listener). */
+/**
+ * The viewport breakpoint index, updated on resize (cheap: a matchMedia-free resize listener).
+ *
+ * Starts at -1 everywhere, including the browser: the server cannot know the
+ * viewport, so its markup is always the -1 tree. The first client render must
+ * match that markup or hydration fails; the effect then measures the real
+ * width and re-renders once.
+ */
 export function useBreakpointIndex(): number {
-  const [index, setIndex] = React.useState(() => (typeof window === "undefined" ? -1 : breakpointIndexFor(window.innerWidth)));
+  const [index, setIndex] = React.useState(-1);
   React.useEffect(() => {
     const onResize = () => setIndex(breakpointIndexFor(window.innerWidth));
     onResize();

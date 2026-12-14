@@ -5,6 +5,9 @@ import { render, screen, act } from "reshow-unit";
 import SessionView from "../SessionView.client";
 import { forgetPeers } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
+import { defaultLayout } from "../../../../../lib/layout/default-layout";
+import { injectBlockProps } from "../../../../../lib/layout/data";
+import { sessionBlockProps } from "../session-block-props";
 
 const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 let bootInitial: any = defaultInitial;
@@ -14,6 +17,12 @@ let originalGetComputedStyle: unknown;
 
 beforeEach(() => {
   forgetPeers();
+  // The layout's blocks are lazy mods (React.lazy, cached after the first
+  // resolve): warm them so the lazy boundary settles within act()'s wait.
+  void import("../../../../../mods/composer.mod");
+  void import("../../../../../mods/session-switcher.mod");
+  void import("../../../../../mods/session-header.mod");
+  void import("../../../../../mods/context-bar.mod");
   bootInitial = defaultInitial;
   originalFetch = globalThis.fetch;
   originalGetComputedStyle = (globalThis as any).getComputedStyle;
@@ -43,9 +52,24 @@ afterEach(() => {
   else (globalThis as any).getComputedStyle = originalGetComputedStyle;
 });
 
+const debugInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } };
+const busyInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "busy" } };
+const pageData = (initial: any) => ({
+  success: true,
+  data: { name: "alpha", sessionId: "s1", cwd: "/work/alpha", entries: [], online: true, status: "idle", ...initial },
+});
+/** The layout the page serves: the default one with this page's block props. */
+const servedLayout = (initial: any): any =>
+  injectBlockProps(defaultLayout, {
+    ...sessionBlockProps("alpha", pageData(initial), initial?.peers),
+    // As the page serves it: the composer lives in the fixed bar, so the
+    // layout's block is a marker and must not draw a second input.
+    composer: { pinned: true },
+  });
+
 describe("SessionView client", () => {
   it("renders the chat input and send button", async () => {
-    render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     expect(screen().getByPlaceholderText(/Send a message/i)).toBeTruthy();
     const btn = (document as any).querySelector("#chat-send");
@@ -53,7 +77,7 @@ describe("SessionView client", () => {
   });
 
   it("shows sent status after clicking send", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -67,7 +91,7 @@ describe("SessionView client", () => {
   const headerFor = async (data: Record<string, unknown>) => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, ...data } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     return container.querySelector("#session-state")?.textContent ?? "";
   };
@@ -95,7 +119,7 @@ describe("SessionView client", () => {
   it("still says offline clearly in the header", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: false, status: "offline" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const text = container.querySelector("#session-state")?.textContent ?? "";
     expect(text).toContain("offline");
@@ -105,7 +129,7 @@ describe("SessionView client", () => {
   it("keeps the frozen caution for a stopped session on load, with no resume control", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-send")).toBeTruthy();
     expect(container.querySelector("#chat-resume")).toBeNull();
@@ -125,7 +149,7 @@ describe("SessionView entry body order", () => {
       },
     };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
 
     const thinking = Array.from(container.querySelectorAll("summary")).find((s) =>
@@ -153,7 +177,7 @@ describe("SessionView entry body order", () => {
       },
     };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
 
     const marker = container.querySelector('[data-truncated="true"]') as HTMLElement | null;
@@ -172,7 +196,7 @@ describe("SessionView entry body order", () => {
       },
     };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
 
     expect(container.querySelector('[data-truncated="true"]')).toBeNull();
@@ -181,7 +205,7 @@ describe("SessionView entry body order", () => {
 
 describe("SessionView optimistic updates", () => {
   it("submit shows optimistic entry immediately and clears input", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -200,7 +224,7 @@ describe("SessionView optimistic updates", () => {
       }
       return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
     });
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -224,7 +248,7 @@ describe("SessionView optimistic updates", () => {
 
   it("clears reconnecting on a meta refresh when SSE never reconnects", async () => {
     (globalThis as any).fetch = sse.fetchMock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const state = () => container.querySelector("#session-state")?.textContent ?? "";
     await act(() => { sse.current().fail(); }, 10);
@@ -239,7 +263,7 @@ describe("SessionView optimistic updates", () => {
   });
 
   it("POST success keeps optimistic until server batch contains the content", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -263,7 +287,7 @@ describe("SessionView optimistic updates", () => {
       }
       return { json: async () => ({}) } as any;
     });
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -291,7 +315,7 @@ describe("SessionView optimistic updates", () => {
 
     const initial = { success: true, data: { name: "alpha", entries: [existing], online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -321,7 +345,7 @@ describe("SessionView optimistic updates", () => {
       }
       return { json: async () => ({}) } as any;
     });
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hello";
@@ -348,7 +372,7 @@ describe("SessionView optimistic updates", () => {
       }
       return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
     });
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} layout={servedLayout(debugInitial)} />);
     await act();
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     const file = new File(["x"], "a.png", { type: "image/png" });
@@ -373,7 +397,7 @@ describe("SessionView optimistic updates", () => {
   });
 
   it("busy send does not regress", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "busy" } } as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={busyInitial as any} layout={servedLayout(busyInitial)} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
     input.value = "hi";
@@ -384,11 +408,126 @@ describe("SessionView optimistic updates", () => {
   });
 });
 
+describe("switcher strip in layout mode (V3)", () => {
+  const peers = [
+    { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", online: true, updatedAt: 1 },
+    { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy", online: true, updatedAt: 2 },
+  ];
+  const page = (initial: any) => ({
+    success: true,
+    data: { name: "alpha", sessionId: "s1", cwd: "/work/alpha", entries: [], online: true, status: "idle", ...initial },
+  });
+  it("renders the real chips, not the placeholder, when peers exist", async () => {
+    const { container } = render(<SessionView name="alpha" initial={page({ peers, projectSize: 2 })} layout={servedLayout({ peers, projectSize: 2 })} />);
+    await act();
+    expect(container.querySelector("[data-switcher-placeholder]")).toBeNull();
+    const strip = container.querySelector("[data-switcher-strip]");
+    expect(strip).toBeTruthy();
+    expect(strip!.textContent ?? "").toContain("beta");
+  });
+
+  it("keeps the placeholder while there is genuinely no listing", async () => {
+    // The page stream sends no peers at all (an older server).
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      if (String(url).includes("/my/api/session")) {
+        return { json: async () => ({ success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } }) } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const { container } = render(<SessionView name="alpha" initial={page({ projectSize: 2 })} layout={servedLayout({ projectSize: 2 })} />);
+    await act();
+    expect(container.querySelector("[data-switcher-placeholder]")).toBeTruthy();
+    expect(container.querySelector("[data-switcher-strip]")).toBeNull();
+  });
+
+  it("the placeholder resolves as soon as the listing arrives", async () => {
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      if (String(url).includes("/my/api/session")) {
+        return { json: async () => ({ success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } }) } as any;
+      }
+      return { json: async () => ({}) } as any;
+    });
+    const { container } = render(<SessionView name="alpha" initial={page({ projectSize: 2 })} layout={servedLayout({ projectSize: 2 })} />);
+    await act();
+    expect(container.querySelector("[data-switcher-placeholder]")).toBeTruthy();
+    // The stream's peers push (the one listing) lands: no reload, no refetch.
+    await act(() => {
+      sse.current().push({ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", peers } });
+    }, 10);
+    expect(container.querySelector("[data-switcher-placeholder]")).toBeNull();
+    expect(container.querySelector("[data-switcher-strip]")).toBeTruthy();
+  });
+
+  it("mode renders the same chips", async () => {
+    const { container } = render(<SessionView name="alpha" initial={page({ peers, projectSize: 2 })} layout={servedLayout(page({ peers, projectSize: 2 }))} />);
+    await act();
+    expect(container.querySelector("[data-switcher-placeholder]")).toBeNull();
+    expect(container.querySelector("[data-switcher-strip]")).toBeTruthy();
+  });
+});
+
+describe("interrupt control placement (V2)", () => {
+  const busy = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "busy" } } as any;
+
+  it("layout mode keeps #chat-interrupt out of the scrolling transcript", async () => {
+    const { container } = render(<SessionView name="Debug --init" initial={busy} layout={servedLayout(busy)} />);
+    await act();
+    const btn = container.querySelector("#chat-interrupt");
+    expect(btn).toBeTruthy();
+    // The transcript blocks scroll in layout mode; the control must not be
+    // inside any of them.
+    for (const scroller of Array.from(container.querySelectorAll(".overflow-y-auto, #message-window"))) {
+      expect(scroller.contains(btn as Node)).toBe(false);
+    }
+  });
+
+  it("renders exactly one #chat-interrupt in layout mode and one in mode", async () => {
+    const layout = render(<SessionView name="Debug --init" initial={busy} layout={servedLayout(busy)} />);
+    await act();
+    expect(layout.container.querySelectorAll("#chat-interrupt")).toHaveLength(1);
+    cleanup();
+    const legacy = render(<SessionView name="Debug --init" initial={busy} layout={servedLayout({busy})} />);
+    await act();
+    expect(legacy.container.querySelectorAll("#chat-interrupt")).toHaveLength(1);
+    cleanup();
+  });
+
+  it("keeps the interrupt handler and the waiting label", async () => {
+    let asked = "";
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      asked += String(url) + " ";
+      if (String(url).includes("/my/api/session/interrupt")) {
+        return { json: async () => ({ success: true, data: { success: true, idle: true, confirmed: true } }) } as any;
+      }
+      if (String(url).includes("/my/api/talk")) {
+        return { json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
+      }
+      return { json: async () => busy } as any;
+    }) as any;
+    const { container } = render(
+      <SessionView
+        name="Debug --init"
+        initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "waiting", waitingFor: "permission" } } as any}
+      />
+    );
+    await act();
+    const btn = container.querySelector("#chat-interrupt") as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent ?? "").toContain("Interrupt anyway");
+    expect(btn.getAttribute("aria-label") ?? "").toContain("Interrupt anyway");
+    await act(() => { btn.click(); }, 50);
+    expect(asked).toContain("interrupt");
+  });
+});
+
 describe("SessionView SSE transport", () => {
   it("reconnects after a stream failure", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    const { container } = render(<SessionView name="Debug --init" initial={defaultInitial} layout={servedLayout({defaultInitial})} />);
     await act();
-    expect(sse.streams).toHaveLength(1);
+    // Every page also opens the layout stream now, so count the session's.
+    const sessionStreams = () =>
+      sse.fetchCalls.filter((c: any) => String(c.url).includes("/my/api/session/events"));
+    expect(sessionStreams()).toHaveLength(1);
     sse.current().fail();
     await act(() => {}, 1400);
     expect(sse.streams.length).toBeGreaterThan(1);
@@ -398,13 +537,15 @@ describe("SessionView SSE transport", () => {
   it("stops without reconnecting on HTTP 204", async () => {
     let eventCalls = 0;
     globalThis.fetch = mock(async (url: string) => {
-      if (String(url).includes("/events")) {
+      // Only the session stream: the layout stream (which every page opens
+      // now) is not what this test is about.
+      if (String(url).includes("/my/api/session/events")) {
         eventCalls++;
         return new Response(null, { status: 204 });
       }
       return { json: async () => defaultInitial } as any;
     }) as unknown as typeof fetch;
-    render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    render(<SessionView name="Debug --init" initial={defaultInitial} layout={servedLayout({defaultInitial})} />);
     await act();
     expect(eventCalls).toBe(1);
     await act(() => {}, 1200);
@@ -412,7 +553,7 @@ describe("SessionView SSE transport", () => {
   });
 
   it("aborts the in-flight request on unmount", async () => {
-    render(<SessionView name="Debug --init" initial={defaultInitial} />);
+    render(<SessionView name="Debug --init" initial={defaultInitial} layout={servedLayout({defaultInitial})} />);
     await act();
     const signal = sse.fetchCalls.find((call) => call.url.includes("/events"))?.init?.signal as AbortSignal | undefined;
     expect(signal?.aborted).toBe(false);
@@ -441,7 +582,7 @@ describe("SessionView tool fold refetch", () => {
     });
     const initial = { success: true, data: { name: "Debug --init", entries: [{ role: "assistant", text: "hi", tools: [{ id: "t1", name: "bash" }] }], online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="Debug --init" initial={initial as any} />);
+    const { container } = render(<SessionView name="Debug --init" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     // open the tool fold (thinking fold may precede it)
     const summary = Array.from(container.querySelectorAll("summary")).find((s) => /bash/i.test(s.textContent || "")) as HTMLElement;
@@ -470,7 +611,7 @@ describe("SessionView tool fold refetch", () => {
     });
     const initial = { success: true, data: { name: "x", entries: [{ role: "assistant", text: "hi", tools: [{ name: "bash" }] }], online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="x" initial={initial as any} />);
+    const { container } = render(<SessionView name="x" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const summary = container.querySelector("summary") as HTMLElement;
     await act(() => { summary.click(); }, 50);
@@ -519,7 +660,7 @@ describe("SessionView tool fold refetch", () => {
   it("shows the running indicator in the transcript while busy", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const running = container.querySelector("#chat-running");
     expect(running).not.toBeNull();
@@ -531,7 +672,7 @@ describe("SessionView tool fold refetch", () => {
   it("puts Interrupt in the same row, after the running indicator, in the chat window", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const row = container.querySelector("[data-running-row]") as HTMLElement;
     expect(row).not.toBeNull();
@@ -543,10 +684,16 @@ describe("SessionView tool fold refetch", () => {
     expect(running.compareDocumentPosition(interruptBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(interruptBtn.getAttribute("aria-label")).toBe("Interrupt: stop the running turn (the session keeps running)");
     // The chat window, not the bottom controls: the row follows the last
-    // entry and precedes the bottom bar.
+    // entry and sits in the message window (the bar is a fixed overlay,
+    // so its DOM position says nothing about where the row is drawn).
     const bar = container.querySelector('[role="region"][aria-label="Session controls"]') as HTMLElement;
     expect(bar.contains(row)).toBe(false);
-    expect(row.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The row is the transcript block's tail: same column as the message
+    // window, drawn right after it (the bar is a fixed overlay, so its DOM
+    // position says nothing about where the row is drawn).
+    const win = container.querySelector("#message-window") as HTMLElement;
+    expect(win.parentElement!.contains(row)).toBe(true);
+    expect(win.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const lastEntry = container.querySelector(".entry[data-entry-key]") as HTMLElement;
     expect(lastEntry.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Transcript styling, not the bottom-bar button row.
@@ -563,7 +710,7 @@ describe("SessionView tool fold refetch", () => {
     // the button just never rendered in the one state those words describe.
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-running")).not.toBeNull();
     const interruptBtn = container.querySelector("#chat-interrupt") as HTMLButtonElement;
@@ -576,7 +723,7 @@ describe("SessionView tool fold refetch", () => {
   it("offers no Interrupt when idle", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-interrupt")).toBeNull();
     expect(container.querySelector("[data-running-row]")).toBeNull();
@@ -585,7 +732,7 @@ describe("SessionView tool fold refetch", () => {
   it("hides the running indicator when idle", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-running")).toBeNull();
   });
@@ -593,7 +740,7 @@ describe("SessionView tool fold refetch", () => {
   it("shows the running indicator while waiting with the reason", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "waiting", waitingFor: "permission prompt" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const running = container.querySelector("#chat-running");
     // A permission prompt is answered in the terminal, not in this UI.
@@ -604,7 +751,7 @@ describe("SessionView tool fold refetch", () => {
   it("shows the indicator even when the transcript is empty", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.textContent).toContain("Loading session transcript...");
     expect(container.querySelector("#chat-running")).not.toBeNull();
@@ -613,7 +760,7 @@ describe("SessionView tool fold refetch", () => {
   it("keeps the running indicator mounted when an optimistic entry reconciles", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-running")).not.toBeNull();
     await act(() => {
@@ -625,7 +772,7 @@ describe("SessionView tool fold refetch", () => {
   it("drops the running indicator when a busy session becomes idle", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     expect(container.querySelector("#chat-running")).not.toBeNull();
     await act(() => {
@@ -643,7 +790,7 @@ describe("SessionView tool fold refetch", () => {
   it("SIGSTOP-style push (status idle) shows the idle badge and never a Resume", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     // An idle session has no turn to stop, so no control is offered - and there
     // is no Resume anywhere in this UI any more.
@@ -658,7 +805,7 @@ describe("SessionView tool fold refetch", () => {
   it("a busy push offers Interrupt, never Resume", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     await act(() => {
       sse.current().push({ success: true, data: { entries: [], online: true, status: "busy" } });
@@ -694,7 +841,7 @@ describe("SessionView tool fold refetch", () => {
     mockInterrupt({ success: true, turnStopped: true, idle: false, via: "terminal" }, "idle");
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     // The post-interrupt status refresh says idle, so the row must not claim a run.
@@ -719,7 +866,7 @@ describe("SessionView tool fold refetch", () => {
     );
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     const marker = container.querySelector("#turn-stopped") as HTMLElement;
@@ -739,7 +886,7 @@ describe("SessionView tool fold refetch", () => {
     );
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     // The session is idle with nothing gated, so there is no control here at
@@ -766,7 +913,7 @@ describe("SessionView tool fold refetch", () => {
     );
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     const marker = container.querySelector("#turn-stopped") as HTMLElement;
@@ -781,7 +928,7 @@ describe("SessionView tool fold refetch", () => {
     mockInterrupt({ success: true, turnStopped: true, idle: false, via: "terminal" }, "idle");
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     expect(container.querySelector("#chat-running")?.textContent).toContain("turn stopped");
@@ -798,7 +945,7 @@ describe("SessionView tool fold refetch", () => {
     const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     // One mode only: the route interrupts. There is no `turn` flag to pick a
@@ -829,7 +976,7 @@ describe("SessionView tool fold refetch", () => {
     const calls = mockInterrupt({ success: true, turnStopped: true, idle: false, via: "now", confirmed: false });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     const interruptBtn = () => container.querySelector("#chat-interrupt") as HTMLButtonElement;
     await act(() => { interruptBtn().click(); }, 50);
@@ -844,7 +991,7 @@ describe("SessionView tool fold refetch", () => {
     const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
@@ -863,7 +1010,7 @@ describe("SessionView tool fold refetch", () => {
     mockInterrupt({ success: true, frozen: true, turnStopped: true, via: "sigstop", discarded: 0 });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     const frozen = container.querySelector("#turn-frozen");
@@ -888,7 +1035,7 @@ describe("SessionView tool fold refetch", () => {
     });
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+    const { container } = render(<SessionView name="alpha" initial={busy as any} layout={servedLayout(busy)} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     // No fake success: no "turn stopped" marker, no frozen state, Interrupt stays offered.
@@ -921,7 +1068,7 @@ describe("SessionView with the text-stripped server payload", () => {
 
     const initial = { success: true, data: { name: "alpha", entries: serverEntries(), online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const bodies = [...container.querySelectorAll(".entry-body")].map((el: any) => el.innerHTML);
     expect(bodies).toEqual(["<p><strong>bold</strong> reply</p>", "plain text only"]);
@@ -954,7 +1101,7 @@ describe("SessionView SSR transcript tail", () => {
   const mountTail = async () => {
     const initial = { success: true, data: { name: "alpha", entries: tail, online: true, status: "idle" } };
     bootInitial = initial;
-    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    const r = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     return r.container as HTMLElement;
   };
@@ -1038,7 +1185,7 @@ describe("SessionView windowed rendering", () => {
   const mount921 = async () => {
     const initial = { success: true, data: { name: "alpha", entries: tail, online: true, status: "idle" } };
     bootInitial = initial;
-    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    const r = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act(async () => {});
     await act(async () => { snapshot(full); await advance(10); });
     return r.container as HTMLElement;
@@ -1185,7 +1332,7 @@ describe("SessionView row keys across snapshot + live appends", () => {
   it("every mounted transcript row has a unique data-entry-key after appends", async () => {
     const initial = { success: true, data: { name: "alpha", entries: snap.slice(-10), online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const c = container as HTMLElement;
     await act(() => { push({ success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } }); }, 10);
@@ -1210,7 +1357,7 @@ describe("SessionView row keys across snapshot + live appends", () => {
   it("an id-less appended entry still gets a stable fallback key", async () => {
     const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     await act(() => {
       push({ success: true, append: true, appended: [{ role: "assistant", text: "no-id" }], data: { name: "alpha", online: true, status: "idle" } });
@@ -1223,7 +1370,7 @@ describe("SessionView row keys across snapshot + live appends", () => {
   it("the context bar ignores optimistic and indicator rows (they share .entry)", async () => {
     const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     const c = container as HTMLElement;
     const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
@@ -1265,7 +1412,7 @@ describe("SessionView go-to-top with a windowed transcript", () => {
   const mount921 = async () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(-50), online: true, status: "idle" } };
     bootInitial = initial;
-    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    const r = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     await act(() => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); }, 10);
     return r.container as HTMLElement;
@@ -1318,7 +1465,7 @@ describe("SessionView go-to-top with a windowed transcript", () => {
   it("with everything already mounted, ↑ Top is a plain scroll to 0", async () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+    const { container } = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act();
     spyScroll();
     await act(() => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 10);
@@ -1401,7 +1548,7 @@ describe("scroll to bottom is bar-aware", () => {
   const mount = async () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(-40), online: true, status: "idle" } };
     bootInitial = initial;
-    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    const r = render(<SessionView name="alpha" initial={initial as any} layout={servedLayout(initial)} />);
     await act(async () => {});
     return r.container as HTMLElement;
   };
@@ -1446,5 +1593,111 @@ describe("scroll to bottom is bar-aware", () => {
     layout(BAR_HEIGHT);
     await act(async () => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); await advance(350); });
     expect(scrolls.at(-1)).toBe(LANDING);
+  });
+});
+
+describe("identity cues in layout chips (V11)", () => {
+  const peers = [
+    { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", online: true, hero: "PETER", launchedBy: "pty", updatedAt: 1 },
+    { name: "owner", sessionId: "s2", cwd: "/work/alpha", status: "idle", online: true, hero: "SARAH", updatedAt: 2 },
+    { name: "plain", sessionId: "s3", cwd: "/work/alpha", status: "idle", online: true, hero: "JAMES", updatedAt: 3 },
+  ];
+  const page = (initial: any) => ({
+    success: true,
+    data: { name: "alpha", sessionId: "s1", cwd: "/work/alpha", entries: [], online: true, status: "idle", ...initial },
+  });
+  const chip = (container: HTMLElement, name: string) =>
+    [...container.querySelectorAll("[data-session-chip]")].find((c) => c.textContent?.includes(name)) as HTMLElement;
+
+  it("shows the pty badge exactly on the terminal-launched chip", async () => {
+    const { container } = render(<SessionView name="alpha" initial={page({ peers, projectSize: 3 })} layout={servedLayout({ peers, projectSize: 3 })} />);
+    await act();
+    expect(chip(container, "alpha").querySelector('[data-launched-by="pty"]')).not.toBeNull();
+    expect(chip(container, "owner").querySelector('[data-launched-by="pty"]')).toBeNull();
+    expect(chip(container, "plain").querySelector('[data-launched-by="pty"]')).toBeNull();
+  });
+
+  it("gives the PO chip its own style, tag and avatar", async () => {
+    const { container } = render(<SessionView name="alpha" initial={page({ peers, projectSize: 3 })} layout={servedLayout({ peers, projectSize: 3 })} />);
+    await act();
+    const po = chip(container, "owner");
+    expect(po.querySelector("[data-po-tag]")?.textContent).toBe("PO");
+    expect(po.className).toContain("bg-po-soft");
+    expect(po.className).toContain("border-accent-po/40");
+    // The violet avatar (accent-po fill), not the neutral one.
+    expect(po.querySelector(".bg-accent-po")).not.toBeNull();
+    // A non-PO chip carries none of it.
+    expect(chip(container, "plain").querySelector("[data-po-tag]")).toBeNull();
+  });
+
+  it("renders the hero avatar (identity), not the no-hero fallback", async () => {
+    const { container } = render(<SessionView name="alpha" initial={page({ peers, projectSize: 3 })} layout={servedLayout({ peers, projectSize: 3 })} />);
+    await act();
+    // The avatar is server-rendered: each chip's hero initial is in the HTML.
+    const cases: [string, string][] = [["alpha", "P"], ["owner", "S"], ["plain", "J"]];
+    for (const [name, initial] of cases) {
+      const av = chip(container, name).querySelector("[aria-hidden='true']") as HTMLElement;
+      expect(av.textContent).toContain(initial);
+      expect(av.textContent).not.toContain(">_");
+    }
+  });
+});
+
+describe("layout mode keeps the page's behaviour (V13)", () => {
+  const page = (initial: any = {}) => ({
+    success: true,
+    data: { name: "alpha", sessionId: "s1", cwd: "/work/alpha", entries: [], online: true, status: "idle", ...initial },
+  });
+
+  it("layout mode draws one switcher strip and one fixed controls bar (V13)", async () => {
+    const peers = [
+      { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", online: true, updatedAt: 1 },
+      { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy", online: true, updatedAt: 2 },
+    ];
+    const initial = page({ peers, projectSize: 2 });
+    await import("../../../../../mods/session-switcher.mod");
+    const { container } = render(<SessionView name="alpha" initial={initial} layout={servedLayout(initial)} />);
+    await act();
+    // One strip (the layout block's, fed by the page's live slot), not the
+    // bar's too - and the bar stays for the composer, pinned to the viewport.
+    expect(container.querySelectorAll("[data-switcher-strip]").length).toBe(1);
+    const bars = container.querySelectorAll('[aria-label="Session controls"]');
+    expect(bars.length).toBe(1);
+    expect((bars[0] as HTMLElement).className).toContain("fixed");
+  });
+
+  it("the switcher trigger opens the dialog", async () => {
+    const peers = [
+      { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", online: true, updatedAt: 1 },
+      { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy", online: true, updatedAt: 2 },
+    ];
+    const initial = page({ peers, projectSize: 2 });
+    await import("../../../../../mods/session-switcher.mod");
+    const { container } = render(<SessionView name="alpha" initial={initial} layout={servedLayout(initial)} />);
+    await act();
+    const trigger = container.querySelector("[data-switcher-open]") as HTMLElement;
+    expect(trigger).toBeTruthy();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await act(() => { trigger.click(); }, 50);
+    expect(container.querySelector('[role="dialog"]')).toBeTruthy();
+  });
+
+  it("send in the layout composer sends the typed text through the page's textarea ref", async () => {
+    const initial = page();
+    // The layout's blocks are lazy mods: warm the composer's chunk first.
+    await import("../../../../../mods/composer.mod");
+    const { container } = render(<SessionView name="alpha" initial={initial} layout={servedLayout(initial)} />);
+    await act(() => new Promise((r) => setTimeout(r, 100)), 100);
+    // Exactly one composer: the slot must replace the block, not add a copy.
+    expect(container.querySelectorAll("#chat-input").length).toBe(1);
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    expect(input).toBeTruthy();
+    // The real ref, not the mod's own: send reads this element's value.
+    input.value = "hello from layout";
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    await act(() => { btn.click(); }, 50);
+    expect(input.value).toBe("");
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
   });
 });

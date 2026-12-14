@@ -574,7 +574,13 @@ describe("peers (switcher chips in the SSR markup)", () => {
   /** The listing projectPeers reads, isolated from the machine's sessions. */
   const withListing = async (rows: any[], run: () => Promise<void>) => {
     const { clearSessionsCache } = await import("../../../../../lib/live");
-    const spy = spyOn(scripts.aiTool, "execute").mockResolvedValue({ success: true, data: rows } as any);
+    // Only the listing answers with these rows; the `session` command (the
+    // other reader of aiTool) still resolves this session from the mocked
+    // registry, so both code paths run.
+    const real = scripts.aiTool.execute.bind(scripts.aiTool);
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async (args: any) =>
+      args?.command === "sessions" ? ({ success: true, data: rows } as any) : real(args),
+    );
     clearSessionsCache();
     try {
       await run();
@@ -599,6 +605,62 @@ describe("peers (switcher chips in the SSR markup)", () => {
         expect(plain.data && "peers" in plain.data).toBe(false);
       },
     );
+  });
+
+  it("ships them on the full-entries path too (the one a real browser takes)", async () => {
+    // The stream re-reads the session with entries: without peers here the
+    // switcher strip sat on its placeholder forever in layout mode.
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    // A real (empty) transcript: the full path reads it, unlike the tail path.
+    const transcript = join(tmpDir, "peers-full.jsonl");
+    writeFileSync(transcript, "");
+    listedTranscript = transcript;
+    await withListing(
+      [
+        { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle", hero: "SARAH" },
+        { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy", hero: "JAMES" },
+        { name: "gamma", sessionId: "s3", cwd: "/work/other", status: "idle", hero: "PETER" },
+      ],
+      async () => {
+        const r = await fetchSessionData("alpha", { peers: true });
+        expect(r.success).toBe(true);
+        expect(r.data?.peers?.map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
+        const plain = await fetchSessionData("alpha", {});
+        expect(plain.data && "peers" in plain.data).toBe(false);
+      },
+    );
+  });
+
+  it("one listing per request: the caller's fresh listing is reused", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    const { fetchSessions, clearSessionsCache } = await import("../../../../../lib/live");
+    const real = scripts.aiTool.execute.bind(scripts.aiTool);
+    const spy = spyOn(scripts.aiTool, "execute").mockImplementation(async (args: any) =>
+      args?.command === "sessions"
+        ? ({
+            success: true,
+            data: [
+              { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "idle" },
+              { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "busy" },
+            ],
+          } as any)
+        : real(args),
+    );
+    clearSessionsCache();
+    try {
+      const listing = await fetchSessions({ fresh: true });
+      const listCalls = () => spy.mock.calls.filter((c: any[]) => (c[0] as any)?.command === "sessions").length;
+      expect(listCalls()).toBe(1);
+      const fast = await fetchSessionData("alpha", { includeEntries: false, peers: true, peersListing: listing });
+      const full = await fetchSessionData("alpha", { peers: true, peersListing: listing });
+      expect(fast.data?.peers?.map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
+      expect(full.data?.peers?.map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
+      // Both reads came from the shared listing: still one listing call.
+      expect(listCalls()).toBe(1);
+    } finally {
+      spy.mockRestore();
+      clearSessionsCache();
+    }
   });
 
   it("omits the field when the listing comes back empty, so placeholders stand", async () => {

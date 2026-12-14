@@ -19,6 +19,7 @@ const props = JSON.parse(propsJson || "{}");
 const { renderDocument } = await import("../../../web/layout");
 const Page = (await import(pagePath!)).default;
 const html = await renderDocument({
+  waitForAll: process.env.HYDRATION_WAIT_ALL === "1",
   title: "t",
   children: React.createElement(Page, props),
   bootProps: props,
