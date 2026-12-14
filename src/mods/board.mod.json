@@ -1,0 +1,13 @@
+{
+  "name": "board",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "main"
+  ],
+  "reads": [
+    "board"
+  ],
+  "commands": [],
+  "permissions": []
+}

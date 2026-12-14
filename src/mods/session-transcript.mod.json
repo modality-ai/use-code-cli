@@ -1,0 +1,17 @@
+{
+  "name": "session-transcript",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "main"
+  ],
+  "reads": [
+    "transcript",
+    "peers",
+    "session"
+  ],
+  "commands": [],
+  "permissions": [
+    "network:same-origin"
+  ]
+}

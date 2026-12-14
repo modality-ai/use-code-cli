@@ -1,0 +1,17 @@
+{
+  "name": "composer",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "footer"
+  ],
+  "reads": [
+    "chat"
+  ],
+  "commands": [
+    "send"
+  ],
+  "permissions": [
+    "network:same-origin"
+  ]
+}

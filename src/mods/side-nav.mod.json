@@ -1,0 +1,13 @@
+{
+  "name": "side-nav",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "nav"
+  ],
+  "reads": [
+    "route"
+  ],
+  "commands": [],
+  "permissions": []
+}

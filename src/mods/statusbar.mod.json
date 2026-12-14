@@ -1,0 +1,14 @@
+{
+  "name": "statusbar",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "footer"
+  ],
+  "reads": [
+    "status",
+    "mod-errors"
+  ],
+  "commands": [],
+  "permissions": []
+}

@@ -1,0 +1,13 @@
+{
+  "name": "machines",
+  "version": "0.1.0",
+  "source": "builtin",
+  "slots": [
+    "main"
+  ],
+  "reads": [
+    "machines"
+  ],
+  "commands": [],
+  "permissions": []
+}
