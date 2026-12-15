@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { pageTitle, routeSegment, relDirFromFilePath } from "../server";
+import { layoutFilesFor, pageTitle, routeSegment, relDirFromFilePath } from "../server";
 
 describe("routeSegment", () => {
   it("converts bracketed dir names to colon params", () => {
@@ -65,5 +65,38 @@ describe("relDirFromFilePath", () => {
 
   it("returns an empty dir for a file directly under web", () => {
     expect(relDirFromFilePath("/repo/dist/web/page.js")).toBe("");
+  });
+});
+
+describe("layoutFilesFor", () => {
+  const layouts = new Map<string, string>([
+    ["", "/web/layout.tsx"],
+    ["my", "/web/my/layout.tsx"],
+    ["my/addon", "/web/my/addon/layout.tsx"],
+    ["my/session/[name]", "/web/my/session/[name]/layout.tsx"],
+  ]);
+
+  it("returns every layout from the root down to the page's dir, outermost first", () => {
+    expect(layoutFilesFor("my/addon", layouts)).toEqual([
+      "/web/layout.tsx",
+      "/web/my/layout.tsx",
+      "/web/my/addon/layout.tsx",
+    ]);
+  });
+
+  it("skips dirs that have no layout", () => {
+    expect(layoutFilesFor("my/empty/deep", layouts)).toEqual(["/web/layout.tsx", "/web/my/layout.tsx"]);
+  });
+
+  it("keeps the root layout alone for a root page", () => {
+    expect(layoutFilesFor("", layouts)).toEqual(["/web/layout.tsx"]);
+  });
+
+  it("finds a layout under a dynamic [param] dir", () => {
+    expect(layoutFilesFor("my/session/[name]", layouts)).toEqual([
+      "/web/layout.tsx",
+      "/web/my/layout.tsx",
+      "/web/my/session/[name]/layout.tsx",
+    ]);
   });
 });

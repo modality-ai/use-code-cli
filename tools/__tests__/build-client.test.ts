@@ -165,6 +165,7 @@ describe("buildClientGraph", () => {
     expect(routes).toContainEqual(["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"]);
     expect(routes).toContainEqual(["my/schedule/[id]", "src/web/my/schedule/[id]/ScheduleDetail.client.tsx"]);
     expect(routes).toContainEqual(["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"]);
+    expect(routes).toContainEqual(["my/addon", "src/web/my/addon/AddonResizer.client.tsx"]);
     expect(routes).toContainEqual(["passkey", "src/web/passkey/PasskeyApp.client.tsx"]);
     expect(new Set(graph.routes.map((route) => route.routeDir)).size).toBe(graph.routes.length);
     expect(graph.serverOnlyPages).toEqual(["src/web/design/page.tsx", "src/web/help/page.tsx"]);

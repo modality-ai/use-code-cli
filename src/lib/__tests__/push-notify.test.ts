@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
-import { cleanIt, hideConsoleError } from "reshow-unit";
+import { cleanIt, hideConsoleError } from "reshow-unit-dom";
 import { isUploaded, uploadsDir } from "../uploads";
 import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
 import { readStore } from "../push-inbox";
@@ -119,7 +119,7 @@ describe("push-notify inbox wiring", () => {
     try {
       await notifyAll("still sends", "body");
     } finally {
-      cleanIt();
+      cleanIt({});
       rmSync(storePath, { recursive: true, force: true });
     }
 

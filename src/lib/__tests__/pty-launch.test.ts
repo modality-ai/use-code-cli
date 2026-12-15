@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { isPtyLaunched, matchPtyJob } from "../pty-launch";
+import { findPtyJob, findPtyLaunch, isPtyLaunched, matchPtyJob } from "../pty-launch";
 
 // The pty job runs `bash -lic <command>`, so the recorded pid is the shell and
 // the Claude process is a descendant, not the job pid itself.
@@ -51,6 +51,26 @@ describe("matchPtyJob", () => {
   });
 });
 
+describe("findPtyJob", () => {
+  it("reports the matched job's pid and job id", () => {
+    expect(
+      findPtyJob(CLAUDE, [{ pid: SHELL, jobId: "pty-1-1000" }], { parentPid: parentOf, isAlive: alive }),
+    ).toEqual({ pid: SHELL, jobId: "pty-1-1000" });
+  });
+
+  it("omits the job id when the record has none", () => {
+    expect(findPtyJob(SHELL, [{ pid: SHELL }], { parentPid: parentOf, isAlive: alive })).toEqual({
+      pid: SHELL,
+    });
+  });
+
+  it("returns undefined for an unrelated or stale process", () => {
+    const jobs = [{ pid: SHELL, jobId: "pty-1-1000" }];
+    expect(findPtyJob(5000, jobs, { parentPid: parentOf, isAlive: alive })).toBeUndefined();
+    expect(findPtyJob(CLAUDE, jobs, { parentPid: parentOf, isAlive: () => false })).toBeUndefined();
+  });
+});
+
 describe("isPtyLaunched", () => {
   const deps = {
     parentPid: parentOf,
@@ -79,5 +99,6 @@ describe("isPtyLaunched", () => {
       throw new Error("pty state unreadable");
     };
     expect(await isPtyLaunched(CLAUDE, { ...deps, listJobs })).toBe(false);
+    expect(await findPtyLaunch(CLAUDE, { ...deps, listJobs })).toBeUndefined();
   });
 });

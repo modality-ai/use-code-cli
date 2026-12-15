@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../../lib/cli-core";
+import { sessionCommand } from "../session";
 
 const cleanups: (() => void)[] = [];
 
@@ -87,7 +88,19 @@ function setup() {
     return { sessionId, path };
   }
 
-  return { addSession, addOffline, run };
+  return { home, addSession, addOffline, run };
+}
+
+/** Run `fn` with HOME pointed at a throwaway tree, restoring it afterwards. */
+async function withHome<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    return await fn();
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
 }
 
 describe("session command", () => {
@@ -137,6 +150,36 @@ describe("session command", () => {
     expect(res.code).toBe(0);
     expect(res.out).toContain("busy · active");
     expect(res.out).not.toContain("permission prompt");
+  });
+
+  it("shows the pty job id next to the pid when the session runs under one", async () => {
+    const h = setup();
+    const live = h.addSession("alpha", "idle");
+
+    const res = await withHome(h.home, () =>
+      sessionCommand.create!({
+        findPtyLaunch: async (pid) =>
+          pid === live.pid ? { pid: live.pid, jobId: "pty-1-999" } : undefined,
+      })({ target: "alpha" } as any),
+    );
+
+    expect(res.message).toContain(`pid         ${live.pid} (pty job pty-1-999)`);
+    expect(res.data.pty).toEqual({ pid: live.pid, jobId: "pty-1-999" });
+  });
+
+  it("keeps the plain pid when the session runs outside a pty job", async () => {
+    const h = setup();
+    const live = h.addSession("alpha", "idle");
+
+    const res = await withHome(h.home, () =>
+      sessionCommand.create!({ findPtyLaunch: async () => undefined })({
+        target: "alpha",
+      } as any),
+    );
+
+    expect(res.message).toContain(`pid         ${live.pid}\n`);
+    expect(res.message).not.toContain("pty job");
+    expect(res.data.pty).toBeNull();
   });
 
   it("lists sessionIds, not pids, when a name prefix is ambiguous", async () => {

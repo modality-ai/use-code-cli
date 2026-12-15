@@ -70,6 +70,26 @@ details {
 
 @source "../**/*.{ts,tsx,html}";
 
+/* The /my/addon rails' default widths. The resizer (AddonResizer.client.tsx)
+   overrides them inline while dragging; keeping the defaults here instead of
+   in a style attribute means the server and client markup agree. */
+:root {
+  --addon-nav-w: 112px;
+  --addon-aside-w: 288px;
+}
+
+/* At lg the nav is a fixed rail, so the document reserves its width: these
+   read the variables the /my/addon resizer writes (112/288 = the previous
+   w-28/w-72). Below lg the nav is a top bar and keeps its own layout. */
+@media (min-width: 64rem) {
+  #side-nav {
+    width: var(--addon-nav-w);
+  }
+  body {
+    padding-left: var(--addon-nav-w);
+  }
+}
+
 /* Long unbreakable tokens (paths, hashes, URLs) must never stretch the
    column: anywhere-breaking wraps them inside the entry box, so pinned one-
    line bands, open bodies, and opened tool-fold pre bodies all stay within

@@ -64,6 +64,7 @@
     "build:client:dev": "bun tools/build-client.ts --dev",
     "build": "bun run build:commands && bun run build:css && bun run build:client && bun run clean && bun run build:types && bun run build:server && bun run build:cli",
     "test": "bun run build:commands && npm run build && bun test",
+    "test:fast": "bun test --parallel",
     "start": "bun src/runner/server.ts",
     "dev": "bun tools/dev.ts",
     "watch:css": "bun tools/watch-css.ts",

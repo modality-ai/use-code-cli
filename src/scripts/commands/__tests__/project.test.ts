@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 
-const home = join(tmpdir(), "use-code-cli-perf-commands");
+// Unique per run: the sibling projects.test.ts uses this same home name, so a
+// fixed path races when Bun runs test files in parallel workers.
+const home = mkdtempSync(join(tmpdir(), "use-code-cli-perf-project-"));
 mkdirSync(home, { recursive: true });
 
 const actualOs = await import("node:os");

@@ -4,6 +4,15 @@ import { listJobs } from "./pty";
 /** The subset of a pty job record the matching needs. */
 interface PtyJobLike {
   pid?: number;
+  jobId?: string;
+}
+
+/** The pty job a session's process tree belongs to. */
+export interface PtyLaunchMatch {
+  /** The job's recorded pid (the shell the command runs under). */
+  pid: number;
+  /** The job id `use-code-cli ps` lists, when the record carries one. */
+  jobId?: string;
 }
 
 interface PtyLaunchDeps {
@@ -39,24 +48,49 @@ export function matchPtyJob(
   jobs: PtyJobLike[],
   deps: { parentPid?: (pid: number) => number | undefined; isAlive?: (pid: number) => boolean } = {},
 ): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  return findPtyJob(pid, jobs, deps) !== undefined;
+}
+
+/**
+ * The pty job whose pid is `pid` or one of its ancestors, or undefined. Same
+ * ancestor walk as matchPtyJob, but keeps the record so callers can report the
+ * job id instead of a bare "was launched from a terminal" flag.
+ */
+export function findPtyJob(
+  pid: number,
+  jobs: PtyJobLike[],
+  deps: { parentPid?: (pid: number) => number | undefined; isAlive?: (pid: number) => boolean } = {},
+): PtyLaunchMatch | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
   const parent = deps.parentPid ?? parentPid;
   const isAlive = deps.isAlive ?? defaultIsAlive;
-  const liveJobPids = new Set(
-    jobs
-      .filter((j) => typeof j.pid === "number" && j.pid > 0 && isAlive(j.pid))
-      .map((j) => j.pid as number),
-  );
-  if (liveJobPids.size === 0) return false;
+  const liveJobByPid = new Map<number, PtyJobLike>();
+  for (const job of jobs) {
+    if (
+      typeof job.pid === "number" &&
+      job.pid > 0 &&
+      isAlive(job.pid) &&
+      !liveJobByPid.has(job.pid)
+    ) {
+      liveJobByPid.set(job.pid, job);
+    }
+  }
+  if (liveJobByPid.size === 0) return undefined;
 
   let current = pid;
   for (let depth = 0; depth <= MAX_ANCESTOR_DEPTH && current > 0; depth++) {
-    if (liveJobPids.has(current)) return true;
+    const job = liveJobByPid.get(current);
+    if (job) {
+      return {
+        pid: job.pid as number,
+        ...(typeof job.jobId === "string" && job.jobId ? { jobId: job.jobId } : {}),
+      };
+    }
     const next = parent(current);
-    if (!next || next === current) return false;
+    if (!next || next === current) return undefined;
     current = next;
   }
-  return false;
+  return undefined;
 }
 
 /** Reads the pty job list and matches the session pid against it. */
@@ -64,13 +98,24 @@ export async function isPtyLaunched(
   pid: number | null | undefined,
   deps: Partial<PtyLaunchDeps> = {},
 ): Promise<boolean> {
-  if (!pid) return false;
+  return (await findPtyLaunch(pid, deps)) !== undefined;
+}
+
+/**
+ * Like isPtyLaunched, but reports which pty job the session belongs to (pid +
+ * job id) so a caller can show the process id instead of only a badge.
+ */
+export async function findPtyLaunch(
+  pid: number | null | undefined,
+  deps: Partial<PtyLaunchDeps> = {},
+): Promise<PtyLaunchMatch | undefined> {
+  if (!pid) return undefined;
   const readJobs = deps.listJobs ?? listJobs;
   try {
     const jobs = await readJobs();
-    return matchPtyJob(pid, jobs, deps);
+    return findPtyJob(pid, jobs, deps);
   } catch {
     // The pty state is best-effort: never break the session payload over it.
-    return false;
+    return undefined;
   }
 }

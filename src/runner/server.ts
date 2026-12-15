@@ -42,6 +42,22 @@ export function pageLocation(href: string): string {
   return url.pathname + url.search;
 }
 
+/**
+ * Nested layouts (Next.js convention): a `layout.tsx` in a route dir wraps
+ * that dir's page and every page below it; outer layouts wrap inner ones.
+ * `relDir` is the web-relative route dir ("my/session/[name]"); the returned
+ * paths are ordered outermost first ("" is the root dir, src/web/layout.tsx).
+ */
+export function layoutFilesFor(
+  relDir: string,
+  layouts: Map<string, string>,
+): string[] {
+  const segments = relDir === "" ? [] : relDir.split("/");
+  const dirs = [""];
+  for (let i = 1; i <= segments.length; i++) dirs.push(segments.slice(0, i).join("/"));
+  return dirs.map((dir) => layouts.get(dir)).filter((file): file is string => file !== undefined);
+}
+
 export function pageTitle(route: string, params: Record<string, string> = {}): string {
   if (route === "/") return APP_NAME;
   return route.slice(1).replace(/:([A-Za-z0-9_]+)/g, (_, key: string) => params[key] ?? `:${key}`);
@@ -118,6 +134,23 @@ function discoverFiles(dir: string, base = "", pattern: RegExp): Map<string, str
 
 const pageRoutes = discoverFiles(webDir, "", /^page\.(tsx|ts|jsx|js)$/);
 const apiRoutes = discoverFiles(webDir, "", /^route\.(tsx|ts|jsx|js)$/);
+// Nested layouts, keyed by web-relative dir ("" is the root document layout).
+// Key by the filesystem dir, not discoverFiles' route: routes turn [name] into
+// :name, while layoutFilesFor is fed relDirFromFilePath, which keeps [name].
+const layoutRoutes = new Map(
+  [...discoverFiles(webDir, "", /^layout\.(tsx|ts|jsx|js)$/)].map(([, file]) => [relDirFromFilePath(file), file]),
+);
+
+/** One warning per route when layouts exist but the route is client-bundled. */
+const warnedLayouts = new Set<string>();
+function warnLayoutSkipped(route: string, layouts: string[]): void {
+  if (warnedLayouts.has(route)) return;
+  warnedLayouts.add(route);
+  console.warn(
+    `nested layouts skipped for ${route}: it has a client bundle, and a layout is a server component ` +
+      `(${layouts.join(", ")}). Move shared chrome into the client boundary or make the page server-only.`,
+  );
+}
 
 export interface StartOptions {
   port?: number;
@@ -273,11 +306,27 @@ export function createApp(): Hono {
           currentLocation: location,
         }, { headers: { Vary: "Accept", "Cache-Control": "no-store" } });
       }
-      // Pages with a client bundle render inside AppShell, exactly the tree
-      // the browser hydrates (see HYDRATE_CLIENT_SOURCE in tools/build-client).
-      const pageEl = scripts.length
-        ? React.createElement(AppShell, { themePath: relDir, Component: Page, props: data || {}, location })
-        : React.createElement(Page, data || {});
+      let pageEl: React.ReactElement;
+      if (scripts.length) {
+        // Client route: #root's first content must stay AjaxPage's Suspense
+        // marker so the browser hydrates the shell tree the server streamed
+        // (see AppShell). A route layout is not in the client bundle, so
+        // wrapping the shell would hydrate against a tree the client does not
+        // have. Layouts are server components: they apply to server-only pages.
+        pageEl = React.createElement(AppShell, { themePath: relDir, Component: Page, props: data || {}, location });
+        const skipped = layoutFilesFor(relDir, layoutRoutes).filter((file) => file !== join(webDir, "layout.tsx"));
+        if (skipped.length > 0) warnLayoutSkipped(route, skipped);
+      } else {
+        // Server-only page: compose every layout from the root dir down to the
+        // page's dir, outermost first (layoutFilesFor), page innermost.
+        pageEl = React.createElement(Page, data || {});
+        for (const layoutFile of layoutFilesFor(relDir, layoutRoutes).reverse()) {
+          const Layout: any = (await import(layoutFile)).default;
+          // The root layout is the <html> document shell, applied by renderDocument.
+          if (Layout === RootLayout) continue;
+          pageEl = React.createElement(Layout, null, pageEl);
+        }
+      }
       // Only routes with a graph entry need serialized boot props.
       let html = await renderDocument({ title, children: pageEl, bootProps: scripts.length ? data : undefined });
       // HTML and JSON share the URL: keep caches from mixing them up.

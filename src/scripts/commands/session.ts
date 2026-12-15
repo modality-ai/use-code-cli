@@ -23,6 +23,7 @@ import {
   type SessionInfo,
 } from "../../lib/sessions";
 import { deliver, liveSessions } from "../../lib/peer";
+import { findPtyLaunch, type PtyLaunchMatch } from "../../lib/pty-launch";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -95,6 +96,7 @@ export interface SessionDeps {
   readSessions?: (all: boolean) => Promise<SessionInfo[]>;
   killSession?: (pid: number, signal: NodeJS.Signals | 0) => void;
   forkSession?: (s: SessionInfo) => Promise<ForkResult>;
+  findPtyLaunch?: typeof findPtyLaunch;
 }
 
 function ago(ms?: number): string {
@@ -289,6 +291,11 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
   if ("error" in resolved) return { success: false, message: resolved.error };
   const s = resolved.session;
+  // When the session runs inside one of our PTY jobs, report that job's
+  // process id too, so a session can be traced to `use-code-cli ps`.
+  const ptyLaunch: PtyLaunchMatch | undefined = s.online
+    ? await (deps?.findPtyLaunch ?? findPtyLaunch)(s.pid)
+    : undefined;
   // Keep the original single-session output, then surface any other session
   // sharing this exact name (e.g. a stale offline transcript) so a duplicate
   // is not silently hidden behind the live match.
@@ -438,7 +445,9 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const lines = [
     name,
     row("state", state),
-    ...(s.online ? [row("pid", String(s.pid))] : []),
+    ...(s.online
+      ? [row("pid", `${s.pid}${ptyLaunch ? ` (pty job ${ptyLaunch.jobId ?? ptyLaunch.pid})` : ""}`)]
+      : []),
     row("name", name),
     ...(s.nameSource === "user" ? [row("name source", "user (--rename)")] : []),
     row("sessionId", s.sessionId),
@@ -474,6 +483,11 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       waitingStale: waiting?.stale ?? false,
       stopped: s.stopped ?? false,
       pid: s.pid,
+      // The PTY job hosting this session, when there is one: its pid is the
+      // shell `use-code-cli ps` lists (the session pid is a descendant).
+      pty: ptyLaunch
+        ? { pid: ptyLaunch.pid, jobId: ptyLaunch.jobId ?? null }
+        : null,
       sessionId: s.sessionId,
       transcriptPath: rawFile ?? null,
       cwd: s.cwd,
