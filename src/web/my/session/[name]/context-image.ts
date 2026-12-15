@@ -3,7 +3,7 @@
  * from the picker's capture onto a canvas, encode JPEG q85 and upload it
  * through /my/api/upload. Leaf module: no React, no .client imports.
  */
-import { placeTag, type ContextPlan } from "./selector-picker-model";
+import { placeTag, type ContextPlan } from "./SelectorPickerModel";
 
 /**
  * Light-theme token values, fixed on purpose: the image shows the user's page,

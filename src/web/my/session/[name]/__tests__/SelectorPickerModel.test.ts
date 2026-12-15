@@ -1,11 +1,13 @@
 import { describe, expect, it, spyOn } from "bun:test";
 // The namespace form is what makes the resolverAvailable() flip stubbable
 // (a local import binding cannot be spied on).
-import * as model from "../selector-picker-model";
+import * as model from "../SelectorPickerModel";
 import type { PickNode } from "../../../../../lib/see-pick";
 import { NODE_FLAG_STABLE_ID, NODE_FLAG_TESTID } from "../../../../../lib/see-pick";
 import {
   buildList,
+  matchesQuery,
+  queryTerms,
   inViewAtCapture,
   isInteresting,
   listAnnouncement,
@@ -31,7 +33,7 @@ import {
   capMoreText,
   ADVISORY_BOX_CAP,
   type CaptureMeta as ContextCap,
-} from "../selector-picker-model";
+} from "../SelectorPickerModel";
 import {
   AIM_OFFSET,
   HOLD_MS,
@@ -85,7 +87,7 @@ import {
   pageCutOff,
   type CaptureMeta,
   type PreviewView,
-} from "../selector-picker-model";
+} from "../SelectorPickerModel";
 import { cases, nodes, sel } from "./selector-picker-fixture";
 
 const cap = (mode: "page" | "full", dpr: number, sx: number, sy: number): CaptureMeta => ({
@@ -594,6 +596,58 @@ describe("Element list (§3c)", () => {
     expect(optionName(f.find((o) => o.i === 7)!)).toBe("button, Send, in view");
     expect(optionName(f.find((o) => o.i === 4)!)).toBe("heading 2, Chat, in view, group");
     expect(optionName(f.find((o) => o.i === 9)!)).toBe("link, Privacy, below the visible part");
+  });
+  it("§3j matchesQuery: normalised, multi-term AND in any order, substring not prefix, tag, group row, empty", () => {
+    const terms = (q: string) => queryTerms(q);
+    // Case and whitespace are normalised on both sides.
+    expect(matchesQuery(L[7]!, terms("  SENd   "))).toBe(true);
+    expect(queryTerms("  Send   BTN ")).toEqual(["send", "btn"]);
+    expect(queryTerms("   ")).toEqual([]);
+    // Multi-term AND in any order, each a substring anywhere.
+    const btn = [100, 0, 0, 10, 10, -1, "button", "button", "Send message", 0, 0] as PickNode;
+    expect(matchesQuery(btn, terms("message send"))).toBe(true);
+    expect(matchesQuery(btn, terms("send zzz"))).toBe(false);
+    // Substring, not prefix: "end" matches inside "Send".
+    expect(matchesQuery(btn, terms("end"))).toBe(true);
+    // Tag matches.
+    expect(matchesQuery(btn, terms("button"))).toBe(true);
+    expect(matchesQuery(btn, terms("a"))).toBe(true);
+    // A group row matches on its own name (heading 2, Chat).
+    expect(matchesQuery(L[4]!, terms("heading"))).toBe(true);
+    expect(matchesQuery(L[4]!, terms("chat"))).toBe(true);
+    // The selector and the id are not searched: node[6] is the tag, nothing else.
+    expect(matchesQuery([100, 0, 0, 10, 10, -1, "div", "div", "", 0, 0] as PickNode, terms("#app"))).toBe(false);
+    // Empty query matches everything.
+    expect(matchesQuery(btn, [])).toBe(true);
+  });
+  it("§3j buildList: filter after interesting, before the split; total post-filter; cap after; headers only with survivors", () => {
+    // "Send" survives in view; "Privacy" is in rest. Both are interesting.
+    const m = buildList(L, full, false, 2000, "send");
+    expect(m.options.map((o) => o.i)).toEqual([7]);
+    expect(m.total).toBe(1);
+    expect(m.items.filter((it) => it.kind === "section").map((it) => (it as { section: string }).section)).toEqual(["view"]);
+    // A rest match still lands in Rest of the page.
+    const r = buildList(L, full, false, 2000, "privacy");
+    expect(r.items.map((it) => (it.kind === "section" ? it.section : it.i))).toEqual(["rest", 9]);
+    expect(r.total).toBe(1);
+    // The empty query is the current behaviour, byte-identical.
+    expect(buildList(L, full, false, 7, "")).toEqual(buildList(L, full, false, 7));
+    // Cap counts after the filter.
+    const capped = buildList(L, cap, true, 1, "div");
+    expect([capped.total, capped.options.length, capped.capped]).toEqual([2, 1, true]);
+    // The interesting filter runs first: with showAll=false, the plain "div" (5) is not searched.
+    expect(buildList(L, cap, false, 2000, "plain").options).toEqual([]);
+  });
+  it("§3j buildList: a group row survives alone; a header with no surviving options is dropped", () => {
+    const g = [3, 0, 1060, 1280, 640, 0, "main", "main", "", 0, 0] as PickNode;
+    const withGroup: PickNode[] = [g, [10, 0, 1070, 10, 10, 3, "a", "link", "Orphan", 0, 0] as PickNode];
+    const m = buildList(withGroup, full, false, 2000, "main");
+    expect(m.options.map((o) => o.i)).toEqual([3]);
+    expect(m.options[0]!.group).toBe(true);
+    expect(m.items.filter((it) => it.kind === "section")).toHaveLength(1);
+    // No survivor in a section: no header for it.
+    const none = buildList(L, full, false, 2000, "privacy");
+    expect(none.items.filter((it) => it.kind === "section").map((it) => (it as { section: string }).section)).toEqual(["rest"]);
   });
   it("type-ahead: prefix match from the active row, wraps, repeated key cycles, skips (no name)", () => {
     const names = [{ name: "Send" }, { name: "(no name)" }, { name: "Sessions" }, { name: "Chat" }, { name: "Settings" }];

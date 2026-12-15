@@ -693,8 +693,11 @@ const fmt = (n: number) => n.toLocaleString("en-US");
  * page capture shows in-view rows only, the full capture splits into
  * In view / Rest. The 2,000 cap counts after the filter and fills In view first.
  */
-export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll: boolean, limit = LIST_CAP): ListModel {
-  const kept = showAll ? nodes : nodes.filter(isInteresting);
+export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll: boolean, limit = LIST_CAP, query?: string): ListModel {
+  const terms = queryTerms(query);
+  const kept0 = showAll ? nodes : nodes.filter(isInteresting);
+  // §3j.2: filter after the interesting filter and before the viewport split.
+  const kept = terms.length ? kept0.filter((n) => matchesQuery(n, terms)) : kept0;
   const view: PickNode[] = [];
   const rest: PickNode[] = [];
   for (const n of kept) (inViewAtCapture(n, cap) ? view : rest).push(n);
@@ -704,9 +707,15 @@ export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll:
   const takeRest = full ? rest.slice(0, Math.max(0, limit - takeView.length)) : [];
   const items: ListItem[] = [];
   const run = (rows: PickNode[], section: ListSection | null) => {
-    if (section && rows.length) items.push({ kind: "section", section, label: SECTION_LABEL[section] });
+    // §3j.3: a header is emitted only once one of its rows survives - group rows
+    // are rows too, so a header can survive on its own match with no children.
+    let headerPushed = false;
     let underGroup = false;
     for (const node of rows) {
+      if (section && !headerPushed) {
+        items.push({ kind: "section", section, label: SECTION_LABEL[section] });
+        headerPushed = true;
+      }
       const group = isGroupRole(node[7]);
       if (group) underGroup = true;
       items.push({ kind: "option", i: node[0], node, group, indent: !group && underGroup, section, name: node[8] || NO_NAME });
@@ -739,6 +748,22 @@ export function listAnnouncement(model: Pick<ListModel, "total" | "options" | "c
   if (model.capped) return listCapNotice(model, showAll);
   const n = model.options.length;
   return `${fmt(n)} element${n === 1 ? "" : "s"} listed.`;
+}
+
+/** §3j.2: the query normalised to terms - trim, collapse whitespace, lowercase, drop empties. */
+export function queryTerms(query: string | undefined): string[] {
+  return (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * §3j.2: searchable text for a node - the option's accessible-name parts
+ * (role label, name, section suffix, group) plus the tag. Never the selector
+ * or the element id. Multi-term is AND, each term a substring anywhere.
+ */
+export function matchesQuery(n: PickNode, terms: readonly string[]): boolean {
+  if (!terms.length) return true;
+  const text = `${roleLabel(n)}, ${n[8] || NO_NAME} ${n[6]}`.toLowerCase();
+  return terms.every((t) => text.includes(t));
 }
 
 /** Option name: `<role>, <name>` [+ `, in view` | `, below the visible part` in full mode] [+ `, group`]. */

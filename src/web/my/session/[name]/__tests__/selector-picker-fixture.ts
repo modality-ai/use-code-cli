@@ -4,7 +4,7 @@
  * shape (parent = DOM parent's row, -1 for html; tag "div", no role/name/flags).
  */
 import type { PickNode } from "../../../../../lib/see-pick";
-import type { CaptureMeta } from "../selector-picker-model";
+import type { CaptureMeta } from "../SelectorPickerModel";
 
 export const nodes: PickNode[] = [];
 export const selectors: string[] = [];

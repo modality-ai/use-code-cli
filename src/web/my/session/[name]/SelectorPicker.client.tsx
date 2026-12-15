@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect, TabPin, TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import { useDebounce } from "reshow-hooks";
@@ -53,6 +53,7 @@ import {
   type CaptureMeta,
   buildList,
   listAnnouncement,
+  queryTerms,
   listCapNotice,
   listEmptyText,
   listPickCaption,
@@ -87,7 +88,7 @@ import {
   TAB_SWITCH_FAILED_TEXT,
   TAB_SWITCH_SIDE_EFFECT,
   TABS_LOADING_TEXT,
-} from "./selector-picker-model";
+} from "./SelectorPickerModel";
 import { contextImageApi, isAbortError, newContextId } from "./context-image";
 
 /**
@@ -504,6 +505,9 @@ function ElementList({
   onNeedSelectors,
   onPreviewChange,
   resetKey,
+  desktop,
+  onExitToFilter,
+  filteredEmpty,
 }: {
   model: ListModel;
   listRef: React.RefObject<HTMLDivElement | null>;
@@ -517,6 +521,12 @@ function ElementList({
   onPreviewChange: (i: number | null) => void;
   /** §3e Clear: each change moves the active row to the first row, scrolls to the top and drops the preview. */
   resetKey: number;
+  /** §3i.2.1: the sheet gives the listbox a 176px floor; desktop stays min-h-0. */
+  desktop: boolean;
+  /** §3j.4: ArrowUp from the first row returns focus to the filter input. */
+  onExitToFilter?: () => void;
+  /** §3j.3: the filter is active and nothing matches - the copy and its buttons render inside the listbox. */
+  filteredEmpty?: { query: string; onClear: () => void; onShowAll: () => void };
 }) {
   const { items, options } = model;
   const tops = useMemo(() => {
@@ -540,6 +550,8 @@ function ElementList({
   const [active, setActive] = useState(() => (pickedI !== null && optionIndexOf.has(pickedI) ? optionIndexOf.get(pickedI)! : 0));
   const [win, setWin] = useState({ top: 0, height: 0 });
   const typed = useRef({ text: "", at: 0 });
+  /** §3j.3: the active row's element index, so a filter change keeps it by identity. */
+  const wantedI = useRef<number | null>(null);
   const [engaged, setEngaged] = useState(false);
   const [hoverI, setHoverI] = useState<number | null>(null);
   // Clear focuses the listbox right after resetting it; that focus must not bring the preview back.
@@ -582,6 +594,7 @@ function ElementList({
   const moveTo = (optIndex: number) => {
     if (!options.length) return;
     const k = Math.max(0, Math.min(options.length - 1, optIndex));
+    wantedI.current = options[k]!.i;
     setActive(k);
     reveal(k);
   };
@@ -599,6 +612,24 @@ function ElementList({
   useEffect(() => {
     if (active >= options.length) setActive(Math.max(0, options.length - 1));
   }, [options.length]);
+
+  // §3j.3: the filter rebuilds the rows. Keep the active row if it survives (by
+  // identity, not index), else fall to the first surviving row; a locked pick that
+  // comes back (filter cleared) becomes active again. The pick itself is never cleared.
+  useEffect(() => {
+    if (!options.length) return;
+    const wanted = wantedI.current;
+    const at = wanted === null ? undefined : optionIndexOf.get(wanted);
+    if (at !== undefined) {
+      if (at !== active) {
+        setActive(at);
+        reveal(at);
+      }
+      return;
+    }
+    const pick = pickedI === null ? undefined : optionIndexOf.get(pickedI);
+    moveTo(pick ?? 0);
+  }, [options]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -651,7 +682,10 @@ function ElementList({
     const page = Math.max(1, Math.floor((listRef.current?.clientHeight || FALLBACK_LIST_H) / ROW_H) - 1);
     const keys: Record<string, () => void> = {
       ArrowDown: () => moveTo(active + 1),
-      ArrowUp: () => moveTo(active - 1),
+      ArrowUp: () => {
+        if (active <= 0) onExitToFilter?.();
+        else moveTo(active - 1);
+      },
       Home: () => moveTo(0),
       End: () => moveTo(options.length - 1),
       PageDown: () => moveTo(active + page),
@@ -679,6 +713,7 @@ function ElementList({
     <div
       ref={listRef}
       role="listbox"
+      id="selector-picker-listbox"
       tabIndex={0}
       aria-label="Elements on the page"
       aria-activedescendant={activeOpt ? optionId(activeOpt.i) : undefined}
@@ -695,10 +730,24 @@ function ElementList({
       onMouseLeave={() => setHoverI(null)}
       onScroll={(e) => setWin({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })}
       className={
-        "group/list relative min-h-0 flex-auto overflow-auto overscroll-contain rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+        "group/list relative overflow-auto overscroll-contain rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+        // §3i.2 rule 10: the list wins the flex split - flex 1 1 auto against the
+        // preview's 0 1 120px, so the preview shrinks first. Desktop keeps flex-auto/min-h-0.
+        (desktop ? "flex-auto min-h-0 " : "min-h-[176px] grow shrink basis-auto ") +
         (disabled ? "opacity-60" : "")
       }
     >
+      {filteredEmpty && (
+        <div data-list-empty="" className="flex flex-wrap items-center gap-2 p-3 text-sm text-text-muted">
+          <span>No elements match "{filteredEmpty.query}".</span>
+          <button type="button" className={BTN + " min-h-9"} onClick={filteredEmpty.onClear}>
+            Clear filter
+          </button>
+          <button type="button" className={BTN + " min-h-9"} onClick={filteredEmpty.onShowAll}>
+            Show all elements
+          </button>
+        </div>
+      )}
       <div className="relative" style={{ height: tops[items.length] }}>
         {segments.map((seg) => (
           <div
@@ -777,7 +826,22 @@ function ElementList({
  * aria-hidden, never focusable, no live region: the option name stays the semantics.
  */
 function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMeta; url: string; node: PickNode | null; sheet: boolean; dimmed: boolean }) {
-  const pane = sheet ? PREVIEW_BOX.sheet : PREVIEW_BOX.dialog;
+  // §3i.2.2: the sheet strip shrinks to 72px, so the pane fits inside the strip it
+  // is actually in (scaled, never cut). Desktop keeps its fixed box.
+  const box = sheet ? PREVIEW_BOX.sheet : PREVIEW_BOX.dialog;
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const [stripH, setStripH] = useState(0);
+  useLayoutEffect(() => {
+    const el = stripRef.current;
+    if (!sheet || !el) return;
+    const measure = () => setStripH(el.clientHeight);
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [sheet]);
+  const fit = sheet && stripH > 0 ? Math.min(1, (stripH - 8) / box.h) : 1; // 8 = the strip's p-1, twice
+  const pane = { w: Math.round(box.w * fit), h: Math.round(box.h * fit) };
   const [loaded, setLoaded] = useState<{ url: string; ok: boolean } | null>(null);
   const image = captureImageSize(capture);
   const crop = node ? previewCrop({ x: node[1], y: node[2], w: node[3], h: node[4] }, capture, image, pane) : null;
@@ -787,12 +851,13 @@ function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMe
   const text = state === "none" ? PREVIEW_TEXT.none : state === "nosize" ? PREVIEW_TEXT.nosize : state === "outside" ? PREVIEW_TEXT.outside : null;
   return (
     <div
+      ref={stripRef}
       aria-hidden="true"
       data-list-preview=""
       data-preview-state={state}
       className={
-        "relative shrink-0 overflow-hidden rounded-lg border border-border bg-shell " +
-        (sheet ? "sticky top-0 z-[1] flex h-[120px] w-full items-center justify-center p-1" : "sticky top-0 flex h-[176px] w-[264px] items-center justify-center self-start px-1 py-2") +
+        "relative overflow-hidden rounded-lg border border-border bg-shell " +
+        (sheet ? "sticky top-0 z-[1] flex h-[120px] min-h-[72px] w-full shrink basis-[120px] items-center justify-center p-1 [@media(min-width:768px)_and_(max-height:907px)]:basis-[72px]" : "sticky top-0 flex h-[176px] w-[264px] shrink-0 items-center justify-center self-start px-1 py-2") +
         (dimmed ? " opacity-60" : "")
       }
     >
@@ -896,6 +961,14 @@ export default function SelectorPicker({
   // Element list (§3c).
   const [tab, setTab] = useState<"page" | "list">("page");
   const [showAll, setShowAll] = useState(false);
+  // §3j: the element-list filter. `filterText` is what the input shows; `filterQuery`
+  // is the debounced value, deferred so typing never waits on the list rebuild.
+  const [filterText, setFilterText] = useState("");
+  const [filterQuery, setFilterQuery] = useState("");
+  const deferredQuery = useDeferredValue(filterQuery);
+  const filterTerms = useMemo(() => queryTerms(deferredQuery), [deferredQuery]);
+  const filterActive = filterTerms.length > 0;
+  const filterRef = useRef<HTMLInputElement>(null);
   const [selectors, setSelectors] = useState<ReadonlyMap<number, string>>(() => new Map());
   const rankPending = useRef(new Set<number>());
   const listAnnounced = useRef("");
@@ -991,7 +1064,16 @@ export default function SelectorPicker({
   const nodes = ready?.nodes ?? [];
   const capture = ready?.capture ?? null;
   const nodeByI = useMemo(() => new Map(nodes.map((n) => [n[0], n])), [nodes]);
-  const listModel = useMemo(() => (ready ? buildList(ready.nodes, ready.capture, showAll) : null), [ready, showAll]);
+  const listModel = useMemo(() => (ready ? buildList(ready.nodes, ready.capture, showAll, undefined, deferredQuery) : null), [ready, showAll, deferredQuery]);
+  // M before the filter, for "N of M elements match.".
+  const unfilteredTotal = useMemo(() => (ready && filterActive ? buildList(ready.nodes, ready.capture, showAll).total : 0), [ready, showAll, filterActive]);
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  // §3j.2: 200ms debounce (the selector field's 400ms is for a request; this is in-memory).
+  useEffect(() => {
+    if (filterText === filterQuery) return;
+    const t = setTimeout(() => setFilterQuery(filterText), 200);
+    return () => clearTimeout(t);
+  }, [filterText, filterQuery]);
 
   // ---- live regions (flow §5) ------------------------------------------------
   const announce = (text: string) => {
@@ -1153,6 +1235,16 @@ export default function SelectorPicker({
     listAnnounced.current = key;
     announce(listModel.options.length ? listAnnouncement(listModel, showAll) : listEmptyText(capture.mode));
   }, [tab, listModel]);
+  // §3j.4: one announcement per settled query (deferred, so not per keystroke).
+  const filterAnnounced = useRef("");
+  useEffect(() => {
+    if (tab !== "list" || !listModel || !filterActive) return;
+    const key = deferredQuery.trim();
+    if (filterAnnounced.current === key) return;
+    filterAnnounced.current = key;
+    const n = listModel.total;
+    announce(n === 0 ? "No elements match." : n === 1 ? "1 element matches." : `${n.toLocaleString("en-US")} elements match.`);
+  }, [tab, listModel, filterActive, deferredQuery]);
   // Switching to the tab moves focus to the listbox (§3c).
   useEffect(() => {
     if (tab !== "list" || !focusListNext.current) return;
@@ -2168,6 +2260,144 @@ export default function SelectorPicker({
     ? "fixed top-[5dvh] left-1/2 z-50 flex max-h-[90dvh] w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md"
     : "fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-[20px] border-t border-border bg-surface text-text-primary shadow-md";
 
+  // §3i.2 rule 9: one bar, rendered in two places - inside the body scroller on
+  // desktop (sticky), and as the scroller's sibling on the sheet (static, no z-index).
+  const actionBar = (
+    <div ref={stickyRef} data-picker-sticky="" className={desktop ? "sticky bottom-0 z-10 -mx-4 mt-auto flex flex-col gap-2.5 border-t border-border bg-surface px-4 py-3" : "flex shrink-0 flex-col gap-2.5 border-t border-border bg-surface px-4 py-3"}>
+    {/* Refine row: Parent/Child act on the locked pick (F1), never on the tag.
+        §5: below 1024px this row is gone - the hint moves to Row B and
+        Parent/Child move into the rail. */}
+    {desktop && (
+      <div className="flex flex-wrap items-center gap-2">
+        <span id="selector-picker-hint" className="min-w-0 flex-1 text-xs text-text-muted">
+          {hint}
+        </span>
+        <CtlBtn c={ctl("parent")} />
+        <CtlBtn c={ctl("child")} />
+      </div>
+    )}
+
+    {pickMiss && (
+      <div data-state="V5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
+        <b className="text-orange">{PICK_MISS_TITLE}</b>
+        {pickMiss.slice(PICK_MISS_TITLE.length)}
+      </div>
+    )}
+    {pickError && <ErrorBox view={pickError} />}
+
+    {picked && (
+      <div data-state={picked.result.adjusted ? "V3a" : "V3"} className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-text-muted">Selected</span>
+          {/* A shadow pick shows its cross-root path; the measured CSS stays in the field. */}
+          <code className="break-all font-code text-sm font-semibold">{picked.result.shadowSelector ?? picked.result.selector}</code>
+          <KindBadge selector={picked.result.shadowSelector ?? picked.result.selector} />
+          <span className="text-xs text-text-muted">{matchesText(picked.result.matchCount)}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+          {picked.result.kind === "structural" ? (
+            <span>Works, but may break when layout changes.</span>
+          ) : picked.result.kind === "ambiguous" ? null : picked.result.shadowSelector ? (
+            <span>
+              Recommended: {picked.result.shadowSelector}: a cross-root {">>>"} path, so it stays measurable
+              and keeps working when the inner markup moves.
+            </span>
+          ) : (
+            <span>
+              Recommended: {picked.result.selector}: stable and measurable.
+            </span>
+          )}
+        </div>
+        {(picked.listCaption ?? (pickUnverified(picked.result, picked.point, capture) ? NOT_VERIFIED_OUTSIDE : null)) && (
+          <div data-unverified="" className="text-xs text-text-muted">
+            {picked.listCaption ?? NOT_VERIFIED_OUTSIDE}
+          </div>
+        )}
+        {picked.result.adjusted && (
+          <div data-adjusted="" className="text-xs text-text-primary">
+            ⓘ Adjusted to the element actually on top.
+          </div>
+        )}
+        {shadowHostCaption(picked.result) && (
+          <div data-shadow-host="" className="text-xs text-text-muted">
+            ⓘ {shadowHostCaption(picked.result)}
+          </div>
+        )}
+      </div>
+    )}
+    {desktop ? (
+      <div className="flex flex-wrap justify-end gap-2">
+        {ctls("clear", "copy", "recapture", "addCommand", "capturePage", "captureFull", "captureElement", "addAnyway").map((c) => (
+          <CtlBtn key={c.id} c={c} />
+        ))}
+        {/* §1b opt-out, left of the append action: off = the selector line alone. */}
+        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
+          <input
+            type="checkbox"
+            checked={attachContext}
+            onChange={(e) => toggleAttach(e.target.checked)}
+            data-picker-attach=""
+            className="h-4 w-4 cursor-pointer accent-accent-collaboration"
+          />
+          Attach a screenshot for context
+        </label>
+        <CtlBtn c={ctl("add")} />
+      </div>
+    ) : (
+    <>
+      {/* Row A (§4a): one horizontal scroller plus the pinned primary. The
+          rail bleeds to the sheet's left edge so content slides out of the
+          screen edge, and stops 8px short of Add on the right, so the
+          primary never sits on top of a clipped button. */}
+      <div className="flex items-center gap-2">
+        <div className="relative -ml-4 min-w-0 flex-1" data-picker-rail="" data-overflow={railFades}>
+          <div
+            ref={railRef}
+            role="group"
+            aria-label="Picker actions"
+            // py/-my: overflow-x clips overflow-y, so without vertical
+            // padding a focused button's ring would be cut; the negative
+            // margin keeps the row height unchanged.
+            className="-my-1.5 flex items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain py-1.5 pl-4 pr-1 snap-x snap-proximity [scroll-padding-inline-start:1rem] [scrollbar-width:none] [touch-action:pan-x] [&::-webkit-scrollbar]:hidden"
+          >
+            {railGroups.map((g, i) => (
+              <React.Fragment key={g.id}>
+                {i > 0 && <span aria-hidden="true" className="h-6 w-px shrink-0 bg-border" />}
+                <RailGroup g={g} />
+              </React.Fragment>
+            ))}
+          </div>
+          {(railFades === "start" || railFades === "both") && (
+            <span aria-hidden="true" data-rail-fade="start" className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface" />
+          )}
+          {(railFades === "end" || railFades === "both") && (
+            <span aria-hidden="true" data-rail-fade="end" className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface" />
+          )}
+        </div>
+        <CtlBtn c={ctl("add")} mobile />
+      </div>
+      {/* Row B (§2c): the hint on one truncated line + the picker's only
+          checkbox. §1b opt-out, unchanged behaviour, shorter label. */}
+      <div className="flex items-center gap-2">
+        <span id="selector-picker-hint" className="min-w-0 flex-1 truncate text-xs text-text-muted">
+          {hint}
+        </span>
+        <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-text-primary">
+          <input
+            type="checkbox"
+            checked={attachContext}
+            onChange={(e) => toggleAttach(e.target.checked)}
+            data-picker-attach=""
+            className="h-4 w-4 cursor-pointer accent-accent-collaboration"
+          />
+          Attach screenshot
+        </label>
+      </div>
+      </>
+    )}
+    </div>
+  );
+
   return (
     <>
       <div aria-hidden="true" data-picker-backdrop="" className="fixed inset-0 z-40 bg-black/40" onMouseDown={onClose} />
@@ -2188,7 +2418,9 @@ export default function SelectorPicker({
           </h2>
         </div>
 
-        <div ref={bodyRef} className="flex min-h-0 flex-auto flex-col gap-2.5 overflow-y-auto px-4 pt-3.5" data-picker-body="">
+        {/* §3i.2.7: on short sheets the body must scroll, not clip - min-h-0 lets it
+            shrink below its content. Desktop keeps the exact class. */}
+        <div ref={bodyRef} className={"flex flex-auto flex-col gap-2.5 px-4 pt-3.5 " + (desktop ? "min-h-0 overflow-y-auto" : "min-h-[400px] overflow-y-auto")} data-picker-body="">
           {/* Selector field (A4): typed, pasted, picked or Recent. */}
           <label htmlFor="selector-picker-field" className="text-xs font-semibold text-text-muted">
             Selector
@@ -2526,10 +2758,64 @@ export default function SelectorPicker({
               id="selector-picker-panel-list"
               role="tabpanel"
               aria-labelledby="selector-picker-tab-list"
-              className="flex min-h-40 flex-auto flex-col gap-2"
+              className={"flex flex-auto flex-col gap-2 " + (desktop ? "min-h-40" : "min-h-0")}
               data-picker-list-panel=""
             >
               <div className="flex flex-wrap items-center gap-2">
+                {/* §3j.1: only when the list has rows - never above the empty state or the capture box. */}
+                {listModel && listModel.options.length > 0 && (
+                  <div className={"flex items-center gap-1 " + (desktop ? "min-w-0 flex-1" : "w-full")}>
+                    {desktop && (
+                      <label htmlFor="selector-picker-filter" className="shrink-0 text-xs font-semibold text-text-muted">
+                        Filter elements
+                      </label>
+                    )}
+                    {!desktop && <label htmlFor="selector-picker-filter" className="sr-only">Filter elements</label>}
+                    <input
+                      ref={filterRef}
+                      id="selector-picker-filter"
+                      type="search"
+                      value={filterText}
+                      placeholder={desktop ? undefined : "Filter elements"}
+                      onInput={(e) => setFilterText((e.target as HTMLInputElement).value)}
+                      aria-controls="selector-picker-listbox"
+                      aria-describedby="selector-picker-hint"
+                      onKeyDown={(e) => {
+                        // §3j.4: Escape clears the text and must not reach the dialog's close
+                        // handler; with empty text it closes as today, so it propagates.
+                        if (e.key === "Escape") {
+                          if (!filterText) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFilterText("");
+                          setFilterQuery("");
+                          return;
+                        }
+                        if (e.key === "ArrowDown" || e.key === "Enter") {
+                          e.preventDefault();
+                          listRef.current?.focus();
+                        }
+                        if (e.key === "ArrowUp") e.preventDefault();
+                      }}
+                      className="min-h-10 min-w-0 flex-1 rounded-lg border border-border bg-surface px-3 text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+                      data-picker-filter=""
+                    />
+                    {filterText && (
+                      <button
+                        type="button"
+                        aria-label="Clear filter"
+                        onClick={() => {
+                          setFilterText("");
+                          setFilterQuery("");
+                          filterRef.current?.focus();
+                        }}
+                        className={BTN + " h-11 w-11 shrink-0 justify-center p-0"}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   aria-pressed={showAll}
@@ -2544,7 +2830,7 @@ export default function SelectorPicker({
                 <div data-state="V1" aria-busy="true" className="flex min-h-40 items-center justify-center rounded-lg border border-border text-sm text-text-muted motion-safe:animate-pulse">
                   Capturing the page…
                 </div>
-              ) : listModel.options.length === 0 ? (
+              ) : listModel.options.length === 0 && !filterActive ? (
                 <div data-list-empty="" className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm text-text-muted">
                   <span>{listEmptyText(capture.mode)}</span>
                   {!showAll && (
@@ -2560,17 +2846,22 @@ export default function SelectorPicker({
                 </div>
               ) : (
                 <>
-                  {(listModel.capped || capture.mode === "page") && (
+                  {(listModel.capped || capture.mode === "page" || (filterActive && listModel.options.length > 0)) && (
                     <div data-list-note="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                      <span>{listModel.capped ? listCapNotice(listModel, showAll) : LIST_VISIBLE_NOTE}</span>
-                      {capture.mode === "page" && (
+                      {/* §3i.2.5: fold to one line on short sheets - the button stays on that line, never hidden. */}
+                      <span className="[@media(max-height:900px)]:line-clamp-1">
+                        {filterActive
+                          ? `${fmt(listModel.total)} of ${fmt(unfilteredTotal)} elements match.`
+                          : listModel.capped ? listCapNotice(listModel, showAll) : LIST_VISIBLE_NOTE}
+                      </span>
+                      {capture.mode === "page" && !filterActive && (
                         <button type="button" className={BTN + " min-h-9"} onClick={() => void rescan("full")} disabled={scan.status === "scanning"} aria-label="Scan full page to pick below the fold">
                           Scan full page
                         </button>
                       )}
                     </div>
                   )}
-                  <div className={"flex min-h-0 flex-auto gap-3 " + (desktop ? "flex-row" : "flex-col")}>
+                  <div className={"flex flex-auto gap-3 " + (desktop ? "min-h-0 flex-row" : "min-h-[248px] flex-col")}>
                   {!desktop && (
                     <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet dimmed={stale} />
                   )}
@@ -2584,6 +2875,13 @@ export default function SelectorPicker({
                     onNeedSelectors={(is) => void requestSelectors(is)}
                     onPreviewChange={queuePreview}
                     resetKey={clearSeq}
+                    desktop={desktop}
+                    onExitToFilter={() => filterRef.current?.focus()}
+                    filteredEmpty={
+                      filterActive && listModel.options.length === 0
+                        ? { query: deferredQuery.trim(), onClear: () => { setFilterText(""); setFilterQuery(""); filterRef.current?.focus(); }, onShowAll: () => setShowAll(true) }
+                        : undefined
+                    }
                   />
                   {desktop && (
                     <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet={false} dimmed={stale} />
@@ -2663,140 +2961,10 @@ export default function SelectorPicker({
           )}
           {/* L1 (v3.3): refine row + selected card + actions stay visible in one
               sticky block while the screenshot scrolls under them. */}
-          <div ref={stickyRef} data-picker-sticky="" className="sticky bottom-0 z-10 -mx-4 mt-auto flex flex-col gap-2.5 border-t border-border bg-surface px-4 py-3">
-            {/* Refine row: Parent/Child act on the locked pick (F1), never on the tag.
-                §5: below 1024px this row is gone - the hint moves to Row B and
-                Parent/Child move into the rail. */}
-            {desktop && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span id="selector-picker-hint" className="min-w-0 flex-1 text-xs text-text-muted">
-                  {hint}
-                </span>
-                <CtlBtn c={ctl("parent")} />
-                <CtlBtn c={ctl("child")} />
-              </div>
-            )}
-
-            {pickMiss && (
-              <div data-state="V5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
-                <b className="text-orange">{PICK_MISS_TITLE}</b>
-                {pickMiss.slice(PICK_MISS_TITLE.length)}
-              </div>
-            )}
-            {pickError && <ErrorBox view={pickError} />}
-
-            {picked && (
-              <div data-state={picked.result.adjusted ? "V3a" : "V3"} className="flex flex-col gap-1.5 rounded-lg border border-border px-3 py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-text-muted">Selected</span>
-                  {/* A shadow pick shows its cross-root path; the measured CSS stays in the field. */}
-                  <code className="break-all font-code text-sm font-semibold">{picked.result.shadowSelector ?? picked.result.selector}</code>
-                  <KindBadge selector={picked.result.shadowSelector ?? picked.result.selector} />
-                  <span className="text-xs text-text-muted">{matchesText(picked.result.matchCount)}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-                  {picked.result.kind === "structural" ? (
-                    <span>Works, but may break when layout changes.</span>
-                  ) : picked.result.kind === "ambiguous" ? null : picked.result.shadowSelector ? (
-                    <span>
-                      Recommended: {picked.result.shadowSelector}: a cross-root {">>>"} path, so it stays measurable
-                      and keeps working when the inner markup moves.
-                    </span>
-                  ) : (
-                    <span>
-                      Recommended: {picked.result.selector}: stable and measurable.
-                    </span>
-                  )}
-                </div>
-                {(picked.listCaption ?? (pickUnverified(picked.result, picked.point, capture) ? NOT_VERIFIED_OUTSIDE : null)) && (
-                  <div data-unverified="" className="text-xs text-text-muted">
-                    {picked.listCaption ?? NOT_VERIFIED_OUTSIDE}
-                  </div>
-                )}
-              {picked.result.adjusted && (
-                  <div data-adjusted="" className="text-xs text-text-primary">
-                    ⓘ Adjusted to the element actually on top.
-                  </div>
-                )}
-              {shadowHostCaption(picked.result) && (
-                  <div data-shadow-host="" className="text-xs text-text-muted">
-                    ⓘ {shadowHostCaption(picked.result)}
-                  </div>
-                )}
-              </div>
-            )}
-          {desktop ? (
-            <div className="flex flex-wrap justify-end gap-2">
-              {ctls("clear", "copy", "recapture", "addCommand", "capturePage", "captureFull", "captureElement", "addAnyway").map((c) => (
-                <CtlBtn key={c.id} c={c} />
-              ))}
-              {/* §1b opt-out, left of the append action: off = the selector line alone. */}
-              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
-                <input
-                  type="checkbox"
-                  checked={attachContext}
-                  onChange={(e) => toggleAttach(e.target.checked)}
-                  data-picker-attach=""
-                  className="h-4 w-4 cursor-pointer accent-accent-collaboration"
-                />
-                Attach a screenshot for context
-              </label>
-              <CtlBtn c={ctl("add")} />
-            </div>
-          ) : (
-            <>
-              {/* Row A (§4a): one horizontal scroller plus the pinned primary. The
-                  rail bleeds to the sheet's left edge so content slides out of the
-                  screen edge, and stops 8px short of Add on the right, so the
-                  primary never sits on top of a clipped button. */}
-              <div className="flex items-center gap-2">
-                <div className="relative -ml-4 min-w-0 flex-1" data-picker-rail="" data-overflow={railFades}>
-                  <div
-                    ref={railRef}
-                    role="group"
-                    aria-label="Picker actions"
-                    // py/-my: overflow-x clips overflow-y, so without vertical
-                    // padding a focused button's ring would be cut; the negative
-                    // margin keeps the row height unchanged.
-                    className="-my-1.5 flex items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain py-1.5 pl-4 pr-1 snap-x snap-proximity [scroll-padding-inline-start:1rem] [scrollbar-width:none] [touch-action:pan-x] [&::-webkit-scrollbar]:hidden"
-                  >
-                    {railGroups.map((g, i) => (
-                      <React.Fragment key={g.id}>
-                        {i > 0 && <span aria-hidden="true" className="h-6 w-px shrink-0 bg-border" />}
-                        <RailGroup g={g} />
-                      </React.Fragment>
-                    ))}
-                  </div>
-                  {(railFades === "start" || railFades === "both") && (
-                    <span aria-hidden="true" data-rail-fade="start" className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface" />
-                  )}
-                  {(railFades === "end" || railFades === "both") && (
-                    <span aria-hidden="true" data-rail-fade="end" className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface" />
-                  )}
-                </div>
-                <CtlBtn c={ctl("add")} mobile />
-              </div>
-              {/* Row B (§2c): the hint on one truncated line + the picker's only
-                  checkbox. §1b opt-out, unchanged behaviour, shorter label. */}
-              <div className="flex items-center gap-2">
-                <span id="selector-picker-hint" className="min-w-0 flex-1 truncate text-xs text-text-muted">
-                  {hint}
-                </span>
-                <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-text-primary">
-                  <input
-                    type="checkbox"
-                    checked={attachContext}
-                    onChange={(e) => toggleAttach(e.target.checked)}
-                    data-picker-attach=""
-                    className="h-4 w-4 cursor-pointer accent-accent-collaboration"
-                  />
-                  Attach screenshot
-                </label>
-              </div>
-            </>
-          )}
-          </div>
+          {desktop && actionBar}
         </div>
+
+        {!desktop && actionBar}
 
         {/* Last in DOM so Tab reaches it last (flow §4); shown top-right. */}
         <button

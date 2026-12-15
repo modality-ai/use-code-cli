@@ -3,7 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { act, render } from "reshow-unit";
 import SelectorPicker from "../SelectorPicker.client";
-import { ADVISORY_BOX_CAP } from "../selector-picker-model";
+import { ADVISORY_BOX_CAP } from "../SelectorPickerModel";
 import ChatInput from "../ChatInput.client";
 import { nodes, selectors } from "./selector-picker-fixture";
 import { contextImageApi } from "../context-image";
@@ -2205,6 +2205,200 @@ describe("context image on Add to message (§1b)", () => {
 // real browser against the spec's 375px mockup; these tests hold the structure,
 // the copy and the accessible names, which a layout-less DOM can check.
 // ---------------------------------------------------------------------------
+describe("§3i element list floors in the sheet", () => {
+  // The default beforeEach capture has no listable rows; this one does.
+  const ROWS: any[] = [
+    [0, 0, 0, 1280, 3000, -1, "body", "body", "", 0],
+    [1, 0, 0, 1280, 56, 0, "header", "banner", "", 0],
+    [2, 20, 10, 80, 20, 1, "a", "link", "Sessions", 1],
+    [3, 0, 60, 1280, 600, 0, "main", "main", "", 0],
+    [4, 20, 70, 640, 32, 3, "h1", "heading", "Chat", 0],
+    [5, 340, 120, 320, 44, 3, "button", "button", "Send", 1],
+    [6, 20, 120, 300, 44, 3, "div", "div", "plain", 0],
+  ];
+  const asSheet = async () => {
+    win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+    routes["/my/api/see/pick-capture"] = (b) => {
+      const base = pickCapture() as any;
+      return { success: true, data: { ...base.data, capture: { ...base.data.capture, mode: b.mode ?? "page", scroll: { x: 0, y: 0 }, doc: { w: 1280, h: 3000 } }, nodes: ROWS } };
+    };
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    routes["/my/api/see/tabs"] = () => ({ success: true, data: { tabs: [{ index: 2, titleFragment: "my/session/abc", focused: true }], focused: 2, focusedUrl: "http://localhost:3000/my/session/abc" } });
+    const p = await open();
+    await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    return p;
+  };
+
+  describe("§3j filter input", () => {
+    const input = (p: Awaited<ReturnType<typeof asSheet>>) => p.$<HTMLInputElement>("[data-picker-filter]")!;
+    const typeIn = async (el: HTMLInputElement, value: string) => {
+      const w = el.ownerDocument.defaultView as any;
+      await act(() => {
+        const setter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value")!.set!;
+        setter.call(el, value);
+        el.dispatchEvent(new w.Event("input", { bubbles: true }));
+      });
+    };
+    /** The 200ms debounce plus the deferred render. */
+    const settleFilter = () => act(async () => { await new Promise((r) => setTimeout(r, 260)); });
+
+    it("is a plain searchbox: type=search, aria-controls on the listbox's new id, described by the hint", async () => {
+      const p = await asSheet();
+      const el = input(p);
+      expect(el.type).toBe("search");
+      expect(el.getAttribute("aria-controls")).toBe("selector-picker-listbox");
+      expect(p.$("[data-picker-list]")!.id).toBe("selector-picker-listbox");
+      expect(el.getAttribute("aria-describedby")).toBe("selector-picker-hint");
+      expect(el.getAttribute("role")).toBe(null); // not a combobox
+      // Sheet: sr-only label + placeholder; desktop: visible label, no placeholder.
+      expect(p.$('label[for="selector-picker-filter"]')!.className).toContain("sr-only");
+      expect(el.placeholder).toBe("Filter elements");
+      // The toggle keeps its place and its aria-pressed.
+      const toggle = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent?.trim() === "Show all elements")!;
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      // Focus order: the input comes before the toggle and the listbox in the DOM.
+      const pos = (n: Element) => Array.from(document.querySelectorAll("#selector-picker input, #selector-picker button, [role=listbox]")).indexOf(n);
+      expect(pos(el)).toBeLessThan(pos(toggle));
+      expect(pos(toggle)).toBeLessThan(pos(p.$("[data-picker-list]")!));
+    });
+
+    it("typing filters the rows, shows the match note, and the live region announces once", async () => {
+      const p = await asSheet();
+      await typeIn(input(p), "send");
+      await settleFilter();
+      const rows = Array.from(document.querySelectorAll("[data-picker-list] [role=option]"));
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => /send/i.test(r.getAttribute("aria-label") ?? ""))).toBe(true);
+      expect(p.$("[data-list-note]")!.textContent).toContain("of");
+      expect(p.$("[data-list-note]")!.textContent).toContain("elements match.");
+      // The count is announced once per settled query, through the dialog live region.
+      await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+      expect(p.$("[data-picker-live]")!.textContent).toBe("1 element matches.");
+    });
+
+    it("no match: the new copy, Clear filter, and the listbox floor still holds", async () => {
+      const p = await asSheet();
+      await typeIn(input(p), "zzzz");
+      await settleFilter();
+      expect(p.$("[data-list-empty]")!.textContent).toContain('No elements match "zzzz".');
+      expect(p.$("[data-picker-list]")!.className).toContain("min-h-[176px]");
+      // §3j.1: the input renders only when the list has rows, so the empty state carries the
+      // Clear filter button (and Show all elements); clicking it restores the list.
+      const clear = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-list-empty] button")).find((b) => b.textContent?.trim() === "Clear filter")!;
+      expect(clear).not.toBe(undefined);
+      expect(Array.from(document.querySelectorAll("[data-list-empty] button")).some((b) => b.textContent?.trim() === "Show all elements")).toBe(true);
+      await act(() => clear.click());
+      await settleFilter();
+      expect(p.$("[data-picker-filter]")).not.toBe(null);
+      expect(document.querySelectorAll("[data-picker-list] [role=option]").length).toBeGreaterThan(0);
+      await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+      expect(p.$("[data-picker-live]")!.textContent).toBe("No elements match.");
+    });
+
+    it("Escape in the input clears it and does not close the dialog", async () => {
+      const p = await asSheet();
+      const el = input(p);
+      await typeIn(el, "send");
+      await settleFilter();
+      expect(el.value).toBe("send");
+      await act(() => { el.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+      await settleFilter();
+      expect(input(p).value).toBe("");
+      expect(document.querySelector("#selector-picker")).not.toBe(null);
+      expect(p.$('[aria-label="Clear filter"]')).toBe(null);
+      // With empty text Escape closes as today: the same handler, propagated.
+      await act(() => { input(p).dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+      await settle();
+      expect(p.onClose).toHaveBeenCalled();
+    });
+
+    it("the toggle still switches the base set with a filter active", async () => {
+      const p = await asSheet();
+      await typeIn(input(p), "plain");
+      await settleFilter();
+      // "plain" is a non-interesting div: nothing with the interesting filter, a row with Show all.
+      expect(document.querySelectorAll("[data-picker-list] [role=option]").length).toBe(0);
+      // The toggle stays in the row (and enabled) even when the filter empties the list.
+      expect(document.querySelector('[aria-pressed]')).not.toBe(null);
+      const toggle = Array.from(document.querySelectorAll<HTMLButtonElement>("#selector-picker button")).find((b) => b.textContent?.trim() === "Show all elements")!;
+      await act(() => toggle.click());
+      await settle();
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelectorAll("[data-picker-list] [role=option]").length).toBeGreaterThan(0);
+    });
+
+    it("desktop keeps the visible label and no placeholder", async () => {
+      routes["/my/api/see/pick-capture"] = () => {
+        const base = pickCapture() as any;
+        return { success: true, data: { ...base.data, capture: { ...base.data.capture, scroll: { x: 0, y: 0 }, doc: { w: 1280, h: 3000 } }, nodes: ROWS } };
+      };
+      const p = await open();
+      await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+      await settle();
+      const el = p.$<HTMLInputElement>("[data-picker-filter]")!;
+      expect(el.placeholder).toBe("");
+      expect(p.$('label[for="selector-picker-filter"]')!.className).not.toContain("sr-only");
+    });
+  });
+
+  it("the sheet gives the listbox a 176px floor and moves the panel floor off", async () => {
+    const p = await asSheet();
+    const list = p.$("[data-picker-list]")!;
+    expect(list.className).toContain("min-h-[176px]");
+    expect(list.className).not.toContain("min-h-0");
+    // §3i.2 rule 10: the list wins the split - flex 1 1 auto, not flex-auto.
+    for (const cls of ["grow", "shrink", "basis-auto"]) expect(list.className).toContain(cls);
+    expect(list.className).toContain("overflow-auto");
+    const panel = p.$("[data-picker-list-panel]")!;
+    expect(panel.className).toContain("min-h-0");
+    expect(panel.className).not.toContain("min-h-40");
+  });
+
+  it("the preview yields space in the sheet (never hidden)", async () => {
+    const p = await asSheet();
+    const preview = p.$("[data-list-preview]")!;
+    for (const cls of ["h-[120px]", "min-h-[72px]", "shrink", "basis-[120px]"]) expect(preview.className).toContain(cls);
+    expect(preview.className).not.toContain("shrink-0");
+    // §3i.2 rule 10: the forced 72px basis when the listbox would fall under 272.
+    expect(preview.className).toContain("[@media(min-width:768px)_and_(max-height:907px)]:basis-[72px]");
+    // "hidden" as a display utility, not overflow-hidden: the strip is never hidden.
+    expect(preview.className.split(/\s+/)).not.toContain("hidden");
+  });
+
+  it("the note folds to one line on short sheets without hiding its button", async () => {
+    const p = await asSheet();
+    const note = p.$("[data-list-note]");
+    if (note) {
+      expect(note.firstElementChild!.className).toContain("[@media(max-height:900px)]:line-clamp-1");
+      expect(note.querySelector("[aria-label=\"Scan full page to pick below the fold\"]")).toBeTruthy();
+    }
+  });
+
+  it("desktop keeps its exact classes", async () => {
+    routes["/my/api/see/pick-capture"] = () => {
+      const base = pickCapture() as any;
+      return { success: true, data: { ...base.data, capture: { ...base.data.capture, mode: "page", scroll: { x: 0, y: 0 }, doc: { w: 1280, h: 3000 } }, nodes: ROWS } };
+    };
+    const p = await open();
+    await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    const list = p.$("[data-picker-list]")!;
+    expect(list.className).toContain("min-h-0");
+    expect(list.className).toContain("flex-auto");
+    expect(list.className).not.toContain("min-h-[176px]");
+    expect(list.className).not.toContain("basis-auto");
+    const panel = p.$("[data-picker-list-panel]")!;
+    expect(panel.className).toContain("min-h-40");
+    const preview = p.$("[data-list-preview]")!;
+    expect(preview.className).toContain("h-[176px]");
+    expect(preview.className).toContain("w-[264px]");
+    expect(preview.className).not.toContain("basis-[120px]");
+    expect(preview.className).not.toContain("basis-[72px]");
+    expect(preview.className).toContain("shrink-0");
+  });
+});
+
 describe("SelectorPicker mobile toolbar (<1024px)", () => {
   /** A sheet on a phone: no desktop media query, coarse pointer. */
   const sheet = async (opts: { coarse?: boolean } = {}) => {
@@ -2249,6 +2443,32 @@ describe("SelectorPicker mobile toolbar (<1024px)", () => {
     expect(sticky.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
     // The dividers are decoration only.
     expect(rail().querySelectorAll('[aria-hidden="true"]')).toHaveLength(3);
+  });
+
+  it("§3i.2 rule 9: the sheet's action bar is the body scroller's sibling, static, no z-index", async () => {
+    const p = await sheet();
+    const scroller = p.$("[data-picker-body]")!;
+    const bar = p.$("[data-picker-sticky]")!;
+    // Not a descendant of the scroller - that is what stops it painting over the listbox.
+    expect(scroller.contains(bar)).toBe(false);
+    expect(bar.parentElement).toBe(scroller.parentElement);
+    expect(scroller.nextElementSibling).toBe(bar);
+    // Static at the bottom of the sheet's flex column: no sticky, no z-index.
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(["flex", "shrink-0", "border-t", "bg-surface"]));
+    expect(bar.className.split(/\s+/)).not.toEqual(expect.arrayContaining(["sticky", "bottom-0", "z-10", "mt-auto"]));
+    // The bar's content is unchanged (rule 8): still the rail, the hint row and Add.
+    expect(bar.querySelector('[role=group][aria-label="Picker actions"]')).not.toBe(null);
+    expect(bar.querySelector('[aria-label="Add to message"]')).not.toBe(null);
+    expect(bar.querySelectorAll("[data-picker-sticky]")).toHaveLength(0);
+  });
+
+  it("§3i.2 rule 9: desktop keeps the bar sticky inside the dialog scroller", async () => {
+    const p = await open();
+    const scroller = p.$("[data-picker-body]")!;
+    const bar = p.$("[data-picker-sticky]")!;
+    expect(scroller.contains(bar)).toBe(true);
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(["sticky", "bottom-0", "z-10", "mt-auto"]));
+    expect(document.querySelectorAll("[data-picker-sticky]")).toHaveLength(1);
   });
 
   it("short labels keep the full name as the accessible name (WCAG 2.5.3)", async () => {

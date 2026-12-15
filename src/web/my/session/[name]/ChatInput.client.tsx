@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import SelectorPicker from "./SelectorPicker.client";
-import { appendText } from "./selector-picker-model";
+import { appendText } from "./SelectorPickerModel";
 
 const MAX_INPUT_HEIGHT = 160;
 

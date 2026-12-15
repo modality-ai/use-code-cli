@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 // Registers the test DOM; without it this file only passed when another test file had loaded it first.
 import "reshow-unit";
 import { contextImageApi, isAbortError, newContextId } from "../context-image";
-import type { ContextPlan } from "../selector-picker-model";
+import type { ContextPlan } from "../SelectorPickerModel";
 
 const ID = "0b9f1c2e-4a5d-4e6f-8a7b-9c0d1e2f3a4b";
 const plan: ContextPlan = { src: { x: 0, y: 0, w: 20, h: 10 }, out: { w: 10, h: 5 }, box: { left: 2, top: 2, width: 4, height: 2 }, label: "#a" };
