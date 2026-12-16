@@ -7,9 +7,8 @@ import { issueSession, SESSION_COOKIE } from "../../../../lib/web/auth";
  * title comes from the route path (pageTitle metadata), and the shell's three
  * column containers are in the server HTML.
  *
- * The page is server-rendered but not server-only: the rails are resized by a
- * client root (AddonResizer.client.tsx), so the HTML carries its module script
- * and boot props. The shell itself must still be complete without them.
+ * The page is server-rendered but not server-only: page.tsx is its own client
+ * root (clientEntry), so the HTML carries its module script and boot props. The shell itself must still be complete without them.
  */
 const app = createApp();
 const authCookie = `${SESSION_COOKIE}=${await issueSession("owner")}`;
@@ -27,17 +26,27 @@ describe("/my/addon route", () => {
     expect(html).toContain('data-resize="aside"');
   });
 
-  it("loads the resizer as the route's client root", async () => {
+  it("renders page.tsx's loadData and boots the browser with it", async () => {
+    const html = await getHtml("/my/addon");
+    // loadData runs on the server (it is stripped from the browser bundle)...
+    const props = /id="__CLIENT_PROPS__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+    expect(JSON.parse(props![1]!)).toEqual({ mainTitle: "Main", asideTitle: "Right" });
+    // ...and the page renders those props in the server HTML.
+    expect(html).toMatch(/data-column="main"[\s\S]*>Main<\/span>/);
+    expect(html).toMatch(/data-aside-header[\s\S]*>Right<\/span>/);
+  });
+
+  it("loads the page as the route's client root", async () => {
     const html = await getHtml("/my/addon");
     expect(html).toContain('id="__CLIENT_PROPS__"');
-    expect(html).toMatch(/<script type="module" src="\/dist\/my\/addon\/AddonResizer\.client\.js/);
+    expect(html).toMatch(/<script type="module" src="\/dist\/my\/addon\/page\.js/);
   });
 
   it("renders the nav rail in the shell, beside the page", async () => {
     const html = await getHtml("/my/addon");
     const mainAt = html.indexOf('data-column="main"');
     expect(mainAt).toBeGreaterThan(-1);
-    // AppShell renders the rail: client routes do not get nested layouts.
+    // AppShell renders the rail; the route layouts sit inside it.
     expect(html.indexOf('id="side-nav"')).toBeGreaterThan(mainAt);
     // The document shell stays outermost and single.
     expect(html.match(/<!DOCTYPE html>/g)).toHaveLength(1);

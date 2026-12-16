@@ -70,7 +70,7 @@ details {
 
 @source "../**/*.{ts,tsx,html}";
 
-/* The /my/addon rails' default widths. The resizer (AddonResizer.client.tsx)
+/* The /my/addon rails' default widths. The resizer (use-addon-resize.ts)
    overrides them inline while dragging; keeping the defaults here instead of
    in a style attribute means the server and client markup agree. */
 :root {
@@ -87,6 +87,16 @@ details {
   }
   body {
     padding-left: var(--addon-nav-w);
+  }
+  /* /my/addon's right column is reserved the same way as the nav, so the app
+     column centers between the two rails and dragging either one shrinks the
+     margins beside main first (half from each side), then main itself.
+     Collapsed to its rail, it reserves the rail's 2.75rem (44px). */
+  body:has([data-addon-shell]) {
+    padding-right: var(--addon-aside-w);
+  }
+  body:has(#addon-aside-toggle:checked) {
+    padding-right: 2.75rem;
   }
 }
 

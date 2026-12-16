@@ -48,10 +48,14 @@ async function roundTrip(
   props: unknown,
   bundle: "prod" | "dev",
   client: string,
+  layouts: string[] = [],
 ): Promise<{ html: string } & Hydration> {
-  const hydrator = spawnFixture([join(FIXTURES, "hydration-client.ts"), bundle, client]);
+  const layoutArg = layouts.length ? [layouts.join(",")] : [];
+  const hydrator = spawnFixture([join(FIXTURES, "hydration-client.ts"), bundle, client, ...layoutArg]);
   try {
-    const html = await output(spawnFixture([join(FIXTURES, "hydration-ssr.ts"), mode, page, JSON.stringify(props)]));
+    const html = await output(
+      spawnFixture([join(FIXTURES, "hydration-ssr.ts"), mode, page, JSON.stringify(props), ...layoutArg]),
+    );
     hydrator.stdin.write(html);
     await hydrator.stdin.end();
     return { html, ...(JSON.parse(await output(hydrator)) as Hydration) };
@@ -82,18 +86,23 @@ const SESSION_PROPS = {
 const SCHEDULE_PAGE = join(WEB, "my/schedule/add/page.tsx");
 const SCHEDULE_CLIENT = join(WEB, "my/schedule/add/ScheduleAddPage.client.tsx");
 const SCHEDULE_PROPS = { date: "2026-12-09" };
+// A client route wrapped in nested layouts (my/layout.tsx, my/addon/layout.tsx).
+const ADDON_PAGE = join(WEB, "my/addon/page.tsx");
+const ADDON_LAYOUTS = [join(WEB, "my/layout.tsx"), join(WEB, "my/addon/layout.tsx")];
 
 describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   let session: Awaited<ReturnType<typeof roundTrip>>;
   let schedule: Awaited<ReturnType<typeof roundTrip>>;
   let dev: Awaited<ReturnType<typeof roundTrip>>;
   let plain: Awaited<ReturnType<typeof roundTrip>>;
+  let addon: Awaited<ReturnType<typeof roundTrip>>;
   beforeAll(async () => {
-    [session, schedule, dev, plain] = await Promise.all([
+    [session, schedule, dev, plain, addon] = await Promise.all([
       roundTrip("server-prod", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
       roundTrip("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS, "prod", SCHEDULE_CLIENT),
       roundTrip("server-dev", SESSION_PAGE, SESSION_PROPS, "dev", SESSION_CLIENT),
       roundTrip("plain", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
+      roundTrip("server-prod", ADDON_PAGE, {}, "prod", ADDON_PAGE, ADDON_LAYOUTS),
     ]);
   }, 30_000);
 
@@ -111,6 +120,15 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
 
   it("/my/schedule/add: server HTML hydrates with no mismatch", () => {
     expect([schedule.errors, schedule.settled]).toEqual([[], true]);
+  });
+
+  it("/my/addon: a client route wrapped in nested layouts hydrates with no mismatch", () => {
+    // Both layouts are in the server HTML, outermost first, around the page.
+    const my = addon.html.indexOf('data-layout="my"');
+    expect(my).toBeGreaterThan(-1);
+    expect(addon.html.indexOf("data-addon-shell")).toBeGreaterThan(my);
+    expect(addon.html.indexOf('data-column="main"')).toBeGreaterThan(addon.html.indexOf("data-addon-shell"));
+    expect([addon.errors, addon.settled]).toEqual([[], true]);
   });
 
   it("dev bundle (untransformed) still hydrates: SSR stays untransformed", () => {

@@ -15,6 +15,7 @@ import {
   planClientBuild,
   readWebSources,
   resolveHydrateClientSource,
+  routeLayoutFiles,
   type SourceFiles,
 } from "../build-client";
 
@@ -165,7 +166,7 @@ describe("buildClientGraph", () => {
     expect(routes).toContainEqual(["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"]);
     expect(routes).toContainEqual(["my/schedule/[id]", "src/web/my/schedule/[id]/ScheduleDetail.client.tsx"]);
     expect(routes).toContainEqual(["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"]);
-    expect(routes).toContainEqual(["my/addon", "src/web/my/addon/AddonResizer.client.tsx"]);
+    expect(routes).toContainEqual(["my/addon", "src/web/my/addon/page.tsx"]);
     expect(routes).toContainEqual(["passkey", "src/web/passkey/PasskeyApp.client.tsx"]);
     expect(new Set(graph.routes.map((route) => route.routeDir)).size).toBe(graph.routes.length);
     expect(graph.serverOnlyPages).toEqual(["src/web/design/page.tsx", "src/web/help/page.tsx"]);
@@ -291,6 +292,71 @@ describe("live build path", () => {
       `import Boundary1 from ${JSON.stringify(resolve(process.cwd(), boundaryB))};`,
     );
     expect(Object.values(buildManifest(graph.routes))[0]).toHaveLength(1);
+  });
+});
+
+describe("nested layouts on client routes", () => {
+  const layoutSources: SourceFiles = {
+    "src/web/layout.tsx": 'import { readFileSync } from "node:fs";\nexport default function Root({ children }) { return children; }\n',
+    "src/web/shop/layout.tsx": "export default function Shop({ children }) { return <div data-layout=\"shop\">{children}</div>; }\n",
+    "src/web/shop/cart/layout.tsx": "export default function Cart({ children }) { return <section>{children}</section>; }\n",
+    "src/web/shop/cart/page.tsx": 'import Cart from "./Cart.client";\nexport default function Page() { return <Cart />; }\n',
+    "src/web/shop/cart/Cart.client.tsx": '"use client";\nexport default function Cart() { return <p>cart</p>; }\n',
+  };
+
+  test("finds layouts outermost first and never the root document layout", () => {
+    expect(routeLayoutFiles("shop/cart", layoutSources)).toEqual(["src/web/shop/layout.tsx", "src/web/shop/cart/layout.tsx"]);
+    expect(routeLayoutFiles("", layoutSources)).toEqual([]);
+  });
+
+  test("puts the layouts in the route's client closure", () => {
+    const route = buildClientGraph(layoutSources).routes.find((r) => r.routeDir === "shop/cart")!;
+    expect(route.layouts).toEqual(["src/web/shop/layout.tsx", "src/web/shop/cart/layout.tsx"]);
+    expect(route.clientClosure).toContain("src/web/shop/layout.tsx");
+    expect(route.clientClosure).toContain("src/web/shop/cart/layout.tsx");
+  });
+
+  test("the browser entry wraps the root entry in its layouts and exports the composed page", () => {
+    const wrapper = planClientBuild(buildClientGraph(layoutSources), "/tmp/staging")[0]!.wrapperSource;
+    expect(wrapper).toContain(`import __Layout0__ from ${JSON.stringify(resolve(process.cwd(), "src/web/shop/layout.tsx"))};`);
+    expect(wrapper).toContain(`import __Layout1__ from ${JSON.stringify(resolve(process.cwd(), "src/web/shop/cart/layout.tsx"))};`);
+    expect(wrapper).toContain("__h__(__Layout0__, null, __h__(__Layout1__, null, __h__(RootEntry, props)))");
+    expect(wrapper).toContain('hydrateClient(__Page__, __client_props__, "shop/cart")');
+    expect(wrapper).toContain("export default __Page__;");
+    // Every import comes before the first statement.
+    const lines = wrapper.split("\n");
+    const lastImport = lines.findLastIndex((line) => line.startsWith("import "));
+    expect(lines.slice(0, lastImport + 1).every((line) => line.startsWith("import "))).toBe(true);
+  });
+
+  test("strips a client-entry page's loadData and its server imports from the client closure", () => {
+    const sources: SourceFiles = {
+      "src/web/shop/cart/page.tsx":
+        '"use client";\nimport { readFileSync } from "node:fs";\nimport { secret } from "./server-only";\nimport { Row } from "./Row";\n' +
+        'export const clientEntry = "./page";\n' +
+        'export async function loadData() { return { a: readFileSync("/x", "utf8") + secret }; }\n' +
+        "export default function Page(props) { return <Row>{props.a}</Row>; }\n",
+      "src/web/shop/cart/server-only.ts": 'export const secret = "s";\n',
+      "src/web/shop/cart/Row.tsx": "export function Row({ children }) { return <p>{children}</p>; }\n",
+    };
+    const route = buildClientGraph(sources).routes.find((r) => r.routeDir === "shop/cart")!;
+    expect(route.clientClosure).toContain("src/web/shop/cart/Row.tsx");
+    expect(route.clientClosure).not.toContain("src/web/shop/cart/server-only.ts");
+  });
+
+  test("fails the build when a client-entry page uses server-only code outside loadData", () => {
+    const sources: SourceFiles = {
+      "src/web/shop/cart/page.tsx":
+        '"use client";\nimport { readFileSync } from "node:fs";\nexport const clientEntry = "./page";\n' +
+        "export async function loadData() { return {}; }\n" +
+        'export default function Page() { return <p>{readFileSync("/x", "utf8")}</p>; }\n',
+    };
+    expect(() => buildClientGraph(sources)).toThrow(/ships to the browser but imports server-only "node:fs" outside loadData/);
+  });
+
+  test("fails the build when a client-route layout imports server-only code", () => {
+    const bad = { ...layoutSources, "src/web/shop/layout.tsx": 'import { readFileSync } from "node:fs";\nexport default function Shop({ children }) { return children; }\n' };
+    expect(() => buildClientGraph(bad)).toThrow(/layout src\/web\/shop\/layout\.tsx wraps client route shop\/cart but imports server-only "node:fs"/);
   });
 });
 

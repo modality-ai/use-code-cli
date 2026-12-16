@@ -1,7 +1,7 @@
 // Subprocess fixture for hydration.test.ts: hydrate server HTML with the same
 // component tree the browser bundle ships, and report React hydration errors.
 //
-//   bun hydration-client.ts <bundle> <clientAbsPath>   (server HTML on stdin)
+//   bun hydration-client.ts <bundle> <clientAbsPath> [layoutAbsPaths, comma-separated]   (server HTML on stdin)
 //   bundle: "prod" -> tree transformed exactly like the production bundle
 //                     (tools/auto-lazy applyAutoLazy, as the build-client plugin)
 //           "dev"  -> untransformed, like build:client --dev
@@ -11,7 +11,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { dirname, join } from "node:path";
 
-const [bundle, clientPath] = process.argv.slice(2);
+const [bundle, clientPath, layoutList] = process.argv.slice(2);
 const repoRoot = join(import.meta.dir, "..", "..", "..", "..");
 
 GlobalRegistrator.register({ url: "http://localhost/fixture" });
@@ -48,7 +48,17 @@ if (bundle === "prod") {
 
 const React = await import("react");
 const { hydrateRoot } = await import("react-dom/client");
-const Component = (await import(clientPath!)).default;
+const Entry = (await import(clientPath!)).default;
+// Nested layouts wrap the entry outermost first, as the route's browser entry
+// does (tools/build-client.ts planClientBuild).
+const layouts = await Promise.all(
+  (layoutList ? layoutList.split(",") : []).map(async (file) => (await import(file)).default),
+);
+const Component = (props: Record<string, unknown>) =>
+  layouts.reduceRight<React.ReactElement>(
+    (child, Layout) => React.createElement(Layout, null, child),
+    React.createElement(Entry, props),
+  );
 await Promise.all([...lazyChunks].map((p) => import(p)));
 
 const html = await Bun.stdin.text();

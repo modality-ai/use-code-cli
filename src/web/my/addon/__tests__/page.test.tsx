@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup } from "@testing-library/react";
 import { render } from "reshow-unit";
 import React from "react";
+import AddonRoute from "./addon-route";
+import AddonLayout from "../layout";
 import AddonPage from "../page";
+import { MainColumn } from "../MainColumn";
+import { RightColumn } from "../RightColumn";
 
 afterEach(() => cleanup());
+
+/** The app stylesheet: the rails' body reservations live there, not in markup. */
+const STYLES = readFileSync(join(import.meta.dir, "../../../../styles/index.css"), "utf8");
 
 /**
  * /my/addon is a shell: page.tsx returns the client root, which owns the
@@ -15,7 +24,7 @@ const mount = (el: React.ReactElement) => render(el).container as HTMLElement;
 
 describe("AddonPage", () => {
   it("renders the main and right columns", () => {
-    const el = mount(<AddonPage />);
+    const el = mount(<AddonRoute />);
     expect(el.querySelector('main[data-column="main"]')).toBeTruthy();
     expect(el.querySelector('aside[data-column="aside"]')).toBeTruthy();
     // The nav rail is AppShell's job, not the page's.
@@ -24,25 +33,28 @@ describe("AddonPage", () => {
   });
 
   it("keeps the right column hidden below lg (same breakpoint as the rail)", () => {
-    const aside = mount(<AddonPage />).querySelector('[data-column="aside"]');
+    const aside = mount(<AddonRoute />).querySelector('[data-column="aside"]');
     expect(aside?.className).toContain("hidden");
     expect(aside?.className).toContain("lg:block");
   });
 
   it("fixes the right column and lets only it scroll from lg up", () => {
-    const el = mount(<AddonPage />);
+    const el = mount(<AddonRoute />);
     const aside = el.querySelector('[data-column="aside"]');
     expect(aside?.className).toContain("lg:fixed");
     expect(aside?.className).toContain("lg:right-0");
     expect(aside?.className).toContain("lg:top-0");
     expect(aside?.className).toContain("lg:bottom-0");
     expect(aside?.className).toContain("overflow-y-auto");
-    // Fixed at lg means out of flow: the shell reserves the column's width.
-    expect(el.querySelector("[data-addon-shell]")?.className).toContain("lg:pr-[calc(var(--addon-aside-w)+1rem)]");
+    // Fixed at lg means out of flow: body reserves the column's width, the same
+    // way it reserves the nav's, so the app column centers between the rails.
+    // The shell itself reserves nothing (it would double the space).
+    expect(el.querySelector("[data-addon-shell]")?.className).not.toMatch(/\bpr-|:pr-/);
+    expect(STYLES).toMatch(/body:has\(\[data-addon-shell\]\)\s*\{\s*padding-right:\s*var\(--addon-aside-w\);/);
   });
 
   it("collapses the right column to a rail without client JavaScript", () => {
-    const el = mount(<AddonPage />);
+    const el = mount(<AddonRoute />);
     const toggle = el.querySelector('input[type="checkbox"]#addon-aside-toggle');
     const aside = el.querySelector('[data-column="aside"]');
     const labels = [...(aside?.querySelectorAll('label[for="addon-aside-toggle"]') ?? [])];
@@ -56,17 +68,18 @@ describe("AddonPage", () => {
       "Collapse right panel",
       "Expand right panel",
     ]);
-    // Checked narrows the aside to the rail instead of hiding it, and the
-    // shell reserves only the rail's width.
+    // Checked narrows the aside to the rail instead of hiding it, and body
+    // reserves only the rail's width.
     expect(aside?.className).toContain("has-checked:lg:w-11");
     expect(aside?.className).not.toContain("peer-checked:hidden");
     expect(el.querySelector("[data-aside-header]")?.className).toContain("peer-checked:hidden");
     expect(el.querySelector("[data-aside-rail]")?.className).toContain("peer-checked:flex");
-    expect(el.querySelector("[data-addon-shell]")?.className).toContain("has-checked:lg:pr-[calc(2.75rem+1rem)]");
+    // 2.75rem = 44px = the rail (has-checked:lg:w-11).
+    expect(STYLES).toMatch(/body:has\(#addon-aside-toggle:checked\)\s*\{\s*padding-right:\s*2\.75rem;/);
   });
 
   it("carries no session page content", () => {
-    const el = mount(<AddonPage />);
+    const el = mount(<AddonRoute />);
     // No transcript, composer, switcher, statusbar or context bar.
     for (const sel of ["#message-window", "#chat-input", "#chat-send", "#session-switcher", "#session-state", "#context-bar"]) {
       expect(el.querySelector(sel)).toBeNull();
@@ -75,5 +88,43 @@ describe("AddonPage", () => {
     expect(el.querySelector("form")).toBeNull();
     expect(el.textContent).not.toMatch(/Send a message/i);
     expect(el.textContent).not.toMatch(/transcript/i);
+  });
+
+  it("composes standalone column components: children fill main and the right body", () => {
+    const el = mount(
+      <AddonLayout>
+        <MainColumn>
+          <p id="main-slot">body</p>
+        </MainColumn>
+        <RightColumn title="Side">
+          <p id="aside-slot">side</p>
+        </RightColumn>
+      </AddonLayout>,
+    );
+    expect(el.querySelector('[data-addon-shell] > main[data-column="main"] #main-slot')).toBeTruthy();
+    expect(el.querySelector("[data-aside-header]")?.textContent).toContain("Side");
+    const body = el.querySelector('[data-column="aside"] [data-aside-body]');
+    expect(body?.querySelector("#aside-slot")).toBeTruthy();
+    // Collapsed to the rail, the body hides with the header.
+    expect(body?.className).toContain("peer-checked:hidden");
+  });
+
+  it("keeps the layout a bare skeleton: the columns and content come from the page", () => {
+    const bare = mount(<AddonLayout />);
+    expect(bare.querySelector("[data-addon-shell]")).toBeTruthy();
+    expect(bare.querySelector('[data-resize="nav"]')).toBeTruthy();
+    expect(bare.querySelector("main, aside")).toBeNull();
+    expect(bare.textContent).toBe("");
+    cleanup();
+    // The page alone renders the columns but not the shell: the layout is
+    // applied around it by the runner, never by the page.
+    const alone = mount(<AddonPage />);
+    expect(alone.querySelector("[data-addon-shell]")).toBeNull();
+    expect(alone.querySelector('[data-column="main"]')).toBeTruthy();
+    cleanup();
+    const page = mount(<AddonRoute />);
+    expect(page.querySelector('[data-column="main"]')?.textContent).toContain("Main");
+    expect(page.querySelector("[data-aside-header]")?.textContent).toContain("Right");
+    expect(page.querySelector("[data-aside-body]")).toBeNull();
   });
 });

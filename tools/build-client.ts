@@ -10,6 +10,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSyn
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { writeCompressedVariants } from "./compress-static";
 import { applyAutoLazy, directiveEnd, resolveSource } from "./auto-lazy";
+import { stripServerExports } from "./strip-server-exports";
 
 const SRC_ROOT = "src/web";
 const OUT_DIR = "public/dist";
@@ -35,6 +36,8 @@ interface RouteClientNode {
   boundaries: string[];
   rootEntry: string;
   entrySource: EntrySource;
+  /** Nested layout.tsx files wrapping this route, outermost first (root excluded). */
+  layouts: string[];
   clientClosure: string[];
   directiveLeaves: string[];
 }
@@ -214,6 +217,49 @@ function importClosure(starts: string[], sources: SourceFiles): string[] {
   return [...seen].sort();
 }
 
+/**
+ * Nested layouts for a client route, outermost first: every layout.tsx / .ts
+ * from the first segment down to the route's own dir. The root layout
+ * (src/web/layout.tsx) is the server's <html> document shell and is never
+ * part of a client tree. Same order as layoutFilesFor in src/runner/server.ts,
+ * which wraps the server tree identically - that is what keeps hydration
+ * parity.
+ */
+export function routeLayoutFiles(routeDir: string, sources: SourceFiles): string[] {
+  const segments = routeDir === "" || routeDir === "." ? [] : routeDir.split("/");
+  const layouts: string[] = [];
+  for (let i = 1; i <= segments.length; i++) {
+    const dir = posix.join(SRC_ROOT, ...segments.slice(0, i));
+    const file = [`${dir}/layout.tsx`, `${dir}/layout.ts`].find((candidate) => sources[candidate] !== undefined);
+    if (!file) continue;
+    // A layout on a client route ships to the browser: server-only imports
+    // would break the bundle (or leak server code), so fail the build here.
+    const serverOnly = staticImports(sources[file] ?? "").find((entry) =>
+      /^(node:|bun(:|$)|react-dom\/server)/.test(entry.specifier),
+    );
+    if (serverOnly) {
+      throw new Error(`layout ${file} wraps client route ${routeDir} but imports server-only "${serverOnly.specifier}"`);
+    }
+    layouts.push(file);
+  }
+  return layouts;
+}
+
+/**
+ * `sources` with a client-entry page replaced by its browser copy (server
+ * exports stripped). Fails the build when the browser copy still imports
+ * server-only code: that import is used outside loadData.
+ */
+function browserView(pageFile: string, sources: SourceFiles): SourceFiles {
+  const stripped = stripServerExports(sources[pageFile] ?? "");
+  if (stripped === undefined) return sources;
+  const serverOnly = staticImports(stripped).find((entry) => /^(node:|bun(:|$)|react-dom\/server)/.test(entry.specifier));
+  if (serverOnly) {
+    throw new Error(`${pageFile} ships to the browser but imports server-only "${serverOnly.specifier}" outside loadData`);
+  }
+  return { ...sources, [pageFile]: stripped };
+}
+
 function usesHooks(code: string): boolean {
   return /\buse[A-Z]\w*\s*[<(]/.test(code);
 }
@@ -239,13 +285,24 @@ export function buildClientGraph(sources: SourceFiles): ClientGraph {
 
     const routeDir = posix.dirname(posix.relative(SRC_ROOT, pageFile));
     const root = buildRootEntry(routeDir, boundariesInfo.boundaries, boundariesInfo.entrySource);
-    const clientClosure = importClosure(boundariesInfo.boundaries, sources);
+    const layouts = routeLayoutFiles(routeDir, sources);
+    // A page that is its own client entry ships to the browser, but its
+    // loadData (and every import only loadData uses) is stripped first
+    // (strip-server-exports.ts, as the bundler plugin does): the closure is
+    // the browser's view, so it reads the stripped page.
+    const browserSources = boundariesInfo.boundaries.includes(pageFile)
+      ? browserView(pageFile, sources)
+      : sources;
+    // Layouts are in the browser tree, so they (and their imports) belong to
+    // the client closure: the auto-lazy transform must see them on both sides.
+    const clientClosure = importClosure([...boundariesInfo.boundaries, ...layouts], browserSources);
     routes.push({
       routeDir,
       pageFile,
       boundaries: boundariesInfo.boundaries,
       rootEntry: root.rootEntry,
       entrySource: root.entrySource,
+      layouts,
       clientClosure,
       directiveLeaves: clientClosure.filter(
         (file) => !boundariesInfo.boundaries.includes(file) && hasUseClient(sources[file] ?? ""),
@@ -399,9 +456,27 @@ export function planClientBuild(
           (file) => resolve(root, file),
         ).generatedSource!
       : undefined;
+    // Nested layouts wrap the root entry, outermost first, exactly as the
+    // server wraps the page (src/runner/server.ts). The composed component is
+    // also the module's default export, so client-side navigation (AppShell
+    // importing this entry) gets the same tree.
+    // Routes without layouts keep the plain RootEntry wrapper.
+    const layouts = route.layouts ?? [];
+    const page = layouts.length === 0 ? "RootEntry" : "__Page__";
+    const layoutImports = layouts.length === 0
+      ? ""
+      : `import { createElement as __h__ } from ${JSON.stringify(Bun.resolveSync("react", root + "/"))};\n` +
+        layouts.map((file, index) => `import __Layout${index}__ from ${JSON.stringify(resolve(root, file))};\n`).join("");
+    const composed = layouts.length === 0
+      ? ""
+      : `const __Page__ = RootEntry && ((props: Record<string, unknown>) => ` +
+        layouts.map((_, index) => `__h__(__Layout${index}__, null, `).join("") +
+        `__h__(RootEntry, props)` + ")".repeat(layouts.length) + `);\n`;
     const wrapperSource = `import * as __client_mod__ from ${JSON.stringify(moduleAbs)};\n` +
       `import RootEntry from ${JSON.stringify(moduleAbs)};\n` +
+      layoutImports +
       `import { hydrateClient } from ${JSON.stringify(hydrateAbs)};\n` +
+      composed +
       `let __client_props__: Record<string, unknown> = {};\n` +
       `const __client_props_el__ = document.getElementById("__CLIENT_PROPS__");\n` +
       `if (__client_props_el__) {\n` +
@@ -412,10 +487,10 @@ export function planClientBuild(
       `    __client_props__ = {};\n` +
       `  }\n` +
       `}\n` +
-      `if (__client_mod__.autoHydrate !== false && RootEntry) {\n` +
-      `  hydrateClient(RootEntry, __client_props__, ${JSON.stringify(route.routeDir)});\n` +
+      `if (__client_mod__.autoHydrate !== false && ${page}) {\n` +
+      `  hydrateClient(${page}, __client_props__, ${JSON.stringify(route.routeDir)});\n` +
       `}\n` +
-      `export default RootEntry;\n`;
+      `export default ${page};\n`;
     return {
       routeDir: route.routeDir,
       wrapperRel,
@@ -476,16 +551,24 @@ if (import.meta.main) {
     try { rmSync(join(OUT_DIR, rel), { force: true }); } catch {}
   }
 
-  const autoLazyPlugin: Bun.BunPlugin = {
-    name: "auto-lazy-heavy-components",
+  // Client-entry pages: their server exports (loadData) never ship.
+  const entryPages = new Set(
+    graph.routes.filter((route) => route.boundaries.includes(route.pageFile)).map((route) => route.pageFile),
+  );
+  const webSourcePlugin: Bun.BunPlugin = {
+    name: "web-sources",
     setup(build) {
       build.onLoad({ filter: /\.tsx$/ }, async (args) => {
         if (!String(args.path).includes("/src/web/")) return undefined;
         let code: string;
         try { code = await Bun.file(args.path).text(); } catch { return undefined; }
         const importerRel = relative(process.cwd(), args.path).split(sep).join(posix.sep);
-        const out = applyAutoLazy(code, importerRel, sources);
-        return out === undefined ? undefined : { contents: out, loader: "tsx" };
+        const stripped = entryPages.has(importerRel) ? stripServerExports(code) : undefined;
+        const source = stripped ?? code;
+        // Production only: the dev bundle stays untransformed (see the marker).
+        const out = isDev ? undefined : applyAutoLazy(source, importerRel, sources);
+        const contents = out ?? stripped;
+        return contents === undefined ? undefined : { contents, loader: "tsx" };
       });
     },
   };
@@ -505,7 +588,7 @@ if (import.meta.main) {
     },
     naming: "[dir]/[name].[ext]",
     // Dev serves untransformed src, so keep the dev bundle untransformed too.
-    plugins: isDev ? [] : [autoLazyPlugin],
+    plugins: [webSourcePlugin],
   });
 
   if (!result.success) {

@@ -141,15 +141,18 @@ const layoutRoutes = new Map(
   [...discoverFiles(webDir, "", /^layout\.(tsx|ts|jsx|js)$/)].map(([, file]) => [relDirFromFilePath(file), file]),
 );
 
-/** One warning per route when layouts exist but the route is client-bundled. */
-const warnedLayouts = new Set<string>();
-function warnLayoutSkipped(route: string, layouts: string[]): void {
-  if (warnedLayouts.has(route)) return;
-  warnedLayouts.add(route);
-  console.warn(
-    `nested layouts skipped for ${route}: it has a client bundle, and a layout is a server component ` +
-      `(${layouts.join(", ")}). Move shared chrome into the client boundary or make the page server-only.`,
-  );
+/**
+ * Wrap a client route's page in its nested layouts (outermost first), the same
+ * composition tools/build-client.ts writes into the route's browser entry, so
+ * the tree the server renders inside AppShell is the tree that hydrates.
+ */
+function withLayouts(Page: React.ComponentType<any>, layouts: React.ComponentType<any>[]): React.ComponentType<any> {
+  if (layouts.length === 0) return Page;
+  return (props: Record<string, unknown>) =>
+    layouts.reduceRight<React.ReactElement>(
+      (child, Layout) => React.createElement(Layout, null, child),
+      React.createElement(Page, props),
+    );
 }
 
 export interface StartOptions {
@@ -286,6 +289,8 @@ export function createApp(): Hono {
     app.get(route, async (c) => {
       const mod: any = await import(filePath);
       const Page = mod.default;
+      // A client-entry page's loadData runs here; the browser bundle never has
+      // it (tools/strip-server-exports.ts).
       const loadData = typeof mod.loadData === "function" ? mod.loadData : async () => ({});
       const params = c.req.param() as Record<string, string>;
       const data = await loadData({ params, name: params.name, request: c.req.raw });
@@ -310,12 +315,21 @@ export function createApp(): Hono {
       if (scripts.length) {
         // Client route: #root's first content must stay AjaxPage's Suspense
         // marker so the browser hydrates the shell tree the server streamed
-        // (see AppShell). A route layout is not in the client bundle, so
-        // wrapping the shell would hydrate against a tree the client does not
-        // have. Layouts are server components: they apply to server-only pages.
-        pageEl = React.createElement(AppShell, { themePath: relDir, Component: Page, props: data || {}, location });
-        const skipped = layoutFilesFor(relDir, layoutRoutes).filter((file) => file !== join(webDir, "layout.tsx"));
-        if (skipped.length > 0) warnLayoutSkipped(route, skipped);
+        // (see AppShell). Nested layouts therefore go INSIDE AppShell, around
+        // the page - the same composition the route's browser entry does
+        // (tools/build-client.ts), so both trees match. The root layout is the
+        // <html> document shell, applied by renderDocument.
+        const layouts: React.ComponentType<any>[] = [];
+        for (const layoutFile of layoutFilesFor(relDir, layoutRoutes)) {
+          const Layout: any = (await import(layoutFile)).default;
+          if (Layout && Layout !== RootLayout) layouts.push(Layout);
+        }
+        pageEl = React.createElement(AppShell, {
+          themePath: relDir,
+          Component: withLayouts(Page, layouts),
+          props: data || {},
+          location,
+        });
       } else {
         // Server-only page: compose every layout from the root dir down to the
         // page's dir, outermost first (layoutFilesFor), page innermost.
