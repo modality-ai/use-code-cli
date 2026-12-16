@@ -41,10 +41,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
  * persisted: it is a pure checkbox, and widths stay the only saved state.
  * Below lg the aside is hidden anyway, so the controls only show from lg up.
  *
- * The maximize button in the aside header expands it to nearly the full page
- * (stopping short of the nav rail and leaving main its minimum) and the
- * restore button returns to the width it had before - the same resize,
- * without dragging.
+ * The maximize button in the aside header expands it to the widest the shell
+ * can reserve while leaving main its minimum, and the restore button returns
+ * to the width it had before - the same resize, without dragging.
  *
  * Every column is deliberately EMPTY: borders, backgrounds and scroll regions
  * only, with a short label to identify each one. No session data, transcript,
@@ -52,18 +51,17 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
  */
 
 const NAV = { var: "--addon-nav-w", min: 80, max: 360, def: 112 };
-// The aside may grow to most of the page: its real max is the viewport minus
-// the nav and main's minimum (see clamp), which is only known in the browser,
-// so this is a sanity bound and the divider's aria-valuemax is set after mount.
+// The aside may grow to most of the shell: its real max is the shell's width
+// minus main's minimum and the gap (see clamp), which is only known in the
+// browser, so this is a sanity bound and the divider's aria-valuemax is set
+// after mount.
 const ASIDE = { var: "--addon-aside-w", min: 200, max: 4096, def: 288 };
 const KEY = "addon-column-widths";
 const MAIN_MIN = 320;
 /**
- * Expanded, the aside fills the page from just right of the nav rail to the
- * right edge: the rail stays visible and usable, and the aside's own header
- * controls stay on screen (pinned to the right edge, they would otherwise be
- * pushed out of view). Main sits underneath - the aside is fixed and out of
- * flow - so no width is reserved for it.
+ * The shell's lg gap between its columns, in px. It is also the space that must
+ * stay free between main and the aside, so the resize budget and the expanded
+ * width both use it.
  */
 const EXPANDED_GAP = 16;
 const KEYBOARD_STEP = 8;
@@ -192,35 +190,38 @@ export default function AddonResizer() {
   }, []);
 
   /**
-   * Clamp a proposed width to the rail's own range, then to the viewport so a
-   * rail can never be wider than the page and main keeps its minimum. Both
-   * rails are bounded by the same budget: main must stay usable no matter
-   * which divider is dragged (the shell reserves the aside's width, so a wide
-   * aside squeezes main too, even though the aside itself is out of flow).
+   * The most a rail may take without covering main. The shell reserves the
+   * aside's width with padding-right, so main's share is
+   * `shell - aside - gap`: the budget is what the shell can reserve, minus
+   * main's minimum and the gap, minus the other rail. Both dividers share the
+   * one expression, because main must stay usable whichever one is dragged.
    */
-  const clamp = useCallback((rail: Rail, proposed: number): number => {
-    const { min, max } = spec(rail);
+  const budget = useCallback((rail: Rail): number => {
     const shell = document.querySelector<HTMLElement>("[data-addon-shell]");
     // clientWidth, not innerWidth: the vertical scrollbar is not usable space.
-    const vw = document.documentElement.clientWidth;
-    const other = rail === "nav" ? widths.current.aside : widths.current.nav;
-    if (shell && vw >= 1024) {
-      const budget = vw - other - MAIN_MIN;
-      return Math.max(min, Math.min(max, proposed, budget));
-    }
-    return Math.max(min, Math.min(max, proposed));
+    if (!shell || document.documentElement.clientWidth < 1024) return Infinity;
+    const other = rail === "nav" ? widths.current.aside : 0;
+    return shell.clientWidth - MAIN_MIN - EXPANDED_GAP - other;
   }, []);
 
   /**
-   * The width the aside takes when expanded: everything right of the nav
-   * rail, minus a gap. Never below the rail's own min.
+   * Clamp a proposed width to the rail's own range, then to the shell's
+   * budget so main keeps its minimum. Below lg the rails stack and the aside
+   * is hidden, so only the rail's own range applies.
+   */
+  const clamp = useCallback((rail: Rail, proposed: number): number => {
+    const { min, max } = spec(rail);
+    return Math.max(min, Math.min(max, proposed, budget(rail)));
+  }, [budget]);
+
+  /**
+   * The width the aside takes when expanded: the most the shell can reserve
+   * while leaving main its minimum. Never below the rail's own min.
    */
   const expandedWidth = useCallback((): number => {
-    const vw = document.documentElement.clientWidth;
-    if (vw < 1024) return spec("aside").max;
-    const budget = vw - widths.current.nav - EXPANDED_GAP;
-    return Math.max(ASIDE.min, Math.min(ASIDE.max, budget));
-  }, []);
+    if (document.documentElement.clientWidth < 1024) return spec("aside").max;
+    return Math.max(ASIDE.min, Math.min(ASIDE.max, budget("aside")));
+  }, [budget]);
 
   /**
    * Fill the page with the aside, or go back to the width before that. The

@@ -16,15 +16,41 @@ import { isolateDom } from "../../../../lib/testing/isolate-dom";
  * localStorage is only exposed on window there (not as a global) - in a
  * browser they are the same object.
  */
-const dom = isolateDom({ url: "http://localhost/my/addon" });
+isolateDom({ url: "http://localhost/my/addon" });
+
+/**
+ * The shell's width in the measured browser at 1280 (the 60rem column): the
+ * resize budget is the shell's width minus main's minimum and the gap, so
+ * 1006 gives the aside a 670px maximum. jsdom has no layout - clientWidth is
+ * 0 - so the shell is stubbed for every case. It is done on the prototype
+ * because the mount effect applies saved widths before a test could stub the
+ * element it renders.
+ */
+const SHELL_W = 1006;
+let proto: Record<string, unknown> | undefined;
+let clientWidthDesc: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   Object.defineProperty(window, "innerWidth", { value: 1400, configurable: true, writable: true });
+  // Captured here: the DOM globals only exist once the test DOM is set up.
+  proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  clientWidthDesc = Object.getOwnPropertyDescriptor(proto, "clientWidth");
+  Object.defineProperty(proto, "clientWidth", {
+    configurable: true,
+    get(this: Element): number {
+      if (this.matches("[data-addon-shell]")) return SHELL_W;
+      return (clientWidthDesc?.get as (() => number) | undefined)?.call(this) ?? 0;
+    },
+  });
 });
 
 afterEach(() => {
   cleanup();
   window.localStorage?.clear();
+  if (!proto) return;
+  if (clientWidthDesc) Object.defineProperty(proto, "clientWidth", clientWidthDesc);
+  else delete proto.clientWidth;
+  proto = undefined;
 });
 
 const mount = () => render(<AddonPage />).container as HTMLElement;
@@ -61,13 +87,12 @@ describe("AddonResizer", () => {
   });
 
   it("stops the aside at the main column's minimum", () => {
-    // The test DOM has no layout, so document.documentElement.clientWidth is 0:
-    // stub it to the viewport this suite emulates.
     Object.defineProperty(document.documentElement, "clientWidth", { value: 1400, configurable: true });
     const el = mount();
-    // A huge drag stops where main reaches its minimum: 1400 - nav 112 - main 320.
+    // A huge drag stops where the shell can no longer reserve room for main:
+    // shell 1006 - main 320 - gap 16 = 670.
     drag(el, "aside", 1100, -5000);
-    expect(widthOf(el, "aside")).toBe("968px");
+    expect(widthOf(el, "aside")).toBe("670px");
   });
 
   it("keeps main usable when the nav is already wide", () => {
@@ -75,9 +100,10 @@ describe("AddonResizer", () => {
     const el = mount();
     drag(el, "nav", 112, 5000);
     expect(widthOf(el, "nav")).toBe("360px");
-    // 1400 - nav 360 - main 320: the aside budget shrinks with the nav.
+    // The aside's budget is the shell's, not the viewport's: the nav does not
+    // shrink it (the shell's padding-right is what the aside reserves).
     drag(el, "aside", 1100, -5000);
-    expect(widthOf(el, "aside")).toBe("720px");
+    expect(widthOf(el, "aside")).toBe("670px");
   });
 
   it("enforces the minimum on main itself", () => {
@@ -120,9 +146,9 @@ describe("AddonResizer", () => {
     const button = el.querySelector<HTMLButtonElement>("[data-expand-aside]")!;
     expect(button.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(button);
-    // Fills the page but stops short of the nav rail and a gap:
-    // 1400 - 112 - 16 = 1272.
-    expect(widthOf(el, "aside")).toBe("1272px");
+    // As wide as the shell can reserve while main keeps its minimum:
+    // shell 1006 - 320 - 16 = 670.
+    expect(widthOf(el, "aside")).toBe("670px");
     expect(button.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(button);
     expect(widthOf(el, "aside")).toBe("288px");
