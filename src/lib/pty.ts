@@ -10,10 +10,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import {
   createConnection,
@@ -23,6 +21,7 @@ import {
 } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomicSync } from "./atomic-write";
 import { withLock } from "./file-lock";
 import { removeFinalScreenSidecar } from "./pty-final-frame";
 
@@ -798,23 +797,14 @@ export function readJournalRecords(): PtyJobRecord[] {
 
 export function compactJournal(records: PtyJobRecord[]): void {
   ensureStateDir();
-  const path = journalFile();
-  const temp = `${path}.tmp`;
   const event: PtyJournalEvent = {
     v: 1,
     at: Date.now(),
     op: "snapshot",
     records,
   };
-  try {
-    writeFileSync(temp, `${JSON.stringify(event)}\n`);
-    renameSync(temp, path);
-  } catch (error) {
-    try {
-      unlinkSync(temp);
-    } catch {}
-    throw error;
-  }
+  // The snapshot replaces every record, so a torn write would lose all jobs.
+  writeFileAtomicSync(journalFile(), `${JSON.stringify(event)}\n`);
 }
 
 // Sorted entries make property order irrelevant; nested objects remain order-sensitive.
@@ -939,7 +929,7 @@ async function updatePersistedJobs(
             compactJournal(after);
             journalCompactCooldown = 1;
             try {
-              writeFileSync(jobsFile(), JSON.stringify(after));
+              writeFileAtomicSync(jobsFile(), JSON.stringify(after));
             } catch {}
           }
           return after;

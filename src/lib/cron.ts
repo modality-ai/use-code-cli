@@ -70,6 +70,18 @@ export function cronTime(rule: string): string {
 }
 
 /**
+ * The rule's earliest time of day as HH:MM ("0 9,18 * * *" -> "09:00"), or
+ * NO_NEXT_RUN for an invalid rule. Unlike nextCronTime it ignores the clock,
+ * so it is a stable sort key: cronTime's semantics extended to lists, ranges
+ * and steps.
+ */
+export function cronFirstTime(rule: string): string {
+  if (!isCronValid(rule)) return NO_NEXT_RUN;
+  const { hours, minutes } = allFields(rule);
+  return `${pad(Math.min(...hours))}:${pad(Math.min(...minutes))}`;
+}
+
+/**
  * Display fallback when a rule has no next run: invalid, or nothing inside
  * nextCronRuns' two-year search window (e.g. 29 February on a non-leap window).
  */

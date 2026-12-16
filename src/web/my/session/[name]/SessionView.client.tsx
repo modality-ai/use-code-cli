@@ -14,6 +14,7 @@ import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import { errorStatus, parseStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
+import { writeDraft } from "./chat-draft";
 import RunningIndicator from "./RunningIndicator.client";
 import OptimisticEntryRow, {
   type OptimisticEntry,
@@ -954,6 +955,9 @@ export default function SessionView(props: BootProps) {
     }
     const input = chatRef.current;
     if (input) input.value = "";
+    // The text now lives in the optimistic entry (with its retry), so the
+    // stored draft must not restore it a second time after a remount.
+    writeDraft(name, "");
     setSendCount((n) => n + 1);
     try {
       scrollToBottom(contentRef.current, bottomBarRef.current);
@@ -1469,6 +1473,7 @@ export default function SessionView(props: BootProps) {
             </span>
           </div>
           <ChatInput
+            sessionId={name}
             chatOpen={chatOpen}
             chatRef={chatRef}
             sending={sending}

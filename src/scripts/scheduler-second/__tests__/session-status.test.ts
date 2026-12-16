@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
@@ -167,5 +167,47 @@ describe("session-status tracked log", () => {
 
     const line = logged.find((l) => l.includes("session(s) tracked"));
     expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[session-status\] 1 session\(s\) tracked/);
+  });
+});
+
+describe("session-status atomic persist", () => {
+  const stateDir = () => join(tmpHome, ".use-code-cli");
+  const statusPath = () => join(stateDir(), "last-statuses.json");
+  const depsWith = (status: string): SessionStatusDeps => ({
+    aiTool: { execute: async () => ({ data: [{ sessionId: "s1", status, name: "agent", cwd: "/x/proj" }] }) },
+    liveSessions: async () => [],
+    deliver: async () => "ok",
+    findRepliesForTarget: async () => [],
+    removeReply: async () => 0,
+  });
+
+  it("writes valid JSON that the next run reads back as its baseline", async () => {
+    await run(depsWith("busy"));
+    expect(JSON.parse(readFileSync(statusPath(), "utf8"))).toEqual({ s1: "busy" });
+
+    const logged: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { logged.push(args.join(" ")); };
+    try {
+      await run(depsWith("idle"));
+    } finally {
+      console.log = originalLog;
+    }
+    expect(logged.some((l) => l.includes("s1 busy -> idle"))).toBe(true);
+    expect(logged.some((l) => l.includes("(baseline)"))).toBe(false);
+  });
+
+  it("leaves no temp file behind when the write fails", async () => {
+    // A non-empty directory at the status path makes the rename fail.
+    mkdirSync(join(statusPath(), "blocker"), { recursive: true });
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await run(depsWith("busy"));
+      expect(readdirSync(stateDir()).filter((n) => n.includes(".tmp."))).toEqual([]);
+    } finally {
+      console.error = originalError;
+      rmSync(statusPath(), { recursive: true, force: true });
+    }
   });
 });

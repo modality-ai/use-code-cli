@@ -1,10 +1,13 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import SelectorPicker from "./SelectorPicker.client";
 import { appendText } from "./SelectorPickerModel";
+import { useChatDraft } from "./chat-draft";
 
 const MAX_INPUT_HEIGHT = 160;
 
 interface ChatInputProps {
+  /** The session the draft belongs to: one sessionStorage key per session. */
+  sessionId: string;
   chatOpen: boolean;
   chatRef: React.RefObject<HTMLTextAreaElement | null>;
   sending: boolean;
@@ -15,7 +18,7 @@ interface ChatInputProps {
   resetSignal?: number;
 }
 
-function ChatInputImpl({ chatOpen, chatRef, sending, uploadedImage, onImageChange, onSend, resetSignal = 0 }: ChatInputProps) {
+function ChatInputImpl({ sessionId, chatOpen, chatRef, sending, uploadedImage, onImageChange, onSend, resetSignal = 0 }: ChatInputProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   // 🎯 selector picker (phrase-14 §1a): mounted only while open, so each
@@ -30,9 +33,15 @@ function ChatInputImpl({ chatOpen, chatRef, sending, uploadedImage, onImageChang
     el.style.height = Math.min(el.scrollHeight, MAX_INPUT_HEIGHT) + "px";
   };
 
+  const draft = useChatDraft({ sessionId, chatRef, onRestore: () => autoGrow() });
+
   // Programmatic value clears (after a successful send) do not fire input
   // events, so sync the height whenever the parent signals a reset.
-  useLayoutEffect(() => { autoGrow(); }, [resetSignal]);
+  useLayoutEffect(() => {
+    autoGrow();
+    // A send cleared the box directly: keep the draft ref in step with it.
+    draft.sync();
+  }, [resetSignal]);
 
   const openPicker = () => {
     setPickLive("");
@@ -150,7 +159,11 @@ function ChatInputImpl({ chatOpen, chatRef, sending, uploadedImage, onImageChang
               spellCheck={false}
               inputMode="text"
               rows={1}
-              onInput={autoGrow}
+              onInput={(e) => {
+                draft.onInput(e);
+                autoGrow();
+              }}
+              onBlur={draft.onBlur}
               onKeyDown={(e) => {
                 // Never hijack Enter while an IME is composing (Japanese,
                 // Chinese, Korean input) — that would commit a half-made word.

@@ -123,9 +123,9 @@ export async function listPendingByTarget(): Promise<{ targetPid: number; items:
     const items = await listPending(pid);
     // A held target is reported even with an empty queue: the gate is state
     // the user has to be able to see (and clear) without a message to hang it on.
-    // Only while its process is alive, though - removeIfEmpty clears the rest.
+    // Only while its process is alive, though - pruneTargetDir clears the rest.
     if (items.length || ((await readTargetHold(pid)) && isTargetAlive(pid))) out.push({ targetPid: pid, items });
-    else await removeIfEmpty(pid);
+    else await pruneTargetDir(pid);
   }
   return out.sort((a, b) => a.targetPid - b.targetPid);
 }
@@ -164,7 +164,7 @@ export async function holdTargetQueue(
   try {
     await write();
   } catch (err) {
-    // removeIfEmpty can rmdir this target's directory between the mkdir and the
+    // pruneTargetDir can rmdir this target's directory between the mkdir and the
     // write. Losing the gate is not an option (the caller has already stopped,
     // or is about to stop, a turn), so re-create it and write again.
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
@@ -219,8 +219,14 @@ export async function releaseTargetQueue(targetPid: number): Promise<boolean> {
 /**
  * Drop a target's hold directory once nothing is queued or claimed. It only
  * removes empty directories, so a message enqueued concurrently is never lost.
+ *
+ * Call it outside the target's lock: it takes that lock itself to remove
+ * claimed/ (so it cannot race claimNext writing into it), then removes the
+ * directory after releasing it - the lock file lives there, so the rmdir can
+ * only succeed outside the lock. A sender racing that last rmdir recovers in
+ * withTargetLock. Best effort: a failed prune just leaves the directory.
  */
-async function removeIfEmpty(pid: number): Promise<void> {
+export async function pruneTargetDir(pid: number): Promise<void> {
   const dir = targetDir(pid);
   // A failed item still sits in claimed/ and stays reportable until it is cleared.
   if ((await listFailed(pid)).length > 0) return;
@@ -234,8 +240,70 @@ async function removeIfEmpty(pid: number): Promise<void> {
     await releaseTargetQueue(pid);
   }
   // Nothing is queued, claimed or gated, so this directory is dead.
-  try { await rmdir(join(dir, "claimed")); } catch {}
+  try {
+    await withTargetLock(pid, async () => {
+      try { await rmdir(join(dir, "claimed")); } catch {}
+    });
+  } catch {
+    return;
+  }
   try { await rmdir(dir); } catch {}
+}
+
+/**
+ * Prune the directories of targets whose process has exited. Live targets are
+ * left alone even when empty: their own drain or interrupt prunes them.
+ * Returns the pids whose directory is gone afterwards.
+ */
+export async function pruneDeadTargets(): Promise<number[]> {
+  let names: string[];
+  try {
+    names = await readdir(rootDir());
+  } catch {
+    return [];
+  }
+  const pruned: number[] = [];
+  for (const name of names) {
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid <= 0 || isTargetAlive(pid)) continue;
+    await pruneTargetDir(pid);
+    try {
+      await readdir(targetDir(pid));
+    } catch {
+      pruned.push(pid);
+    }
+  }
+  return pruned;
+}
+
+/**
+ * Errors from creating the lock file in a directory that a pruneTargetDir
+ * removed under it: ENOENT, or EINVAL on macOS when the rmdir lands mid-open.
+ */
+const DIR_VANISHED = new Set(["ENOENT", "EINVAL"]);
+const LOCK_DIR_RETRIES = 5;
+
+/**
+ * Run `fn` under the target's lock. withLock creates the directory and then the
+ * lock file; a pruneTargetDir in between makes that open fail. Only that case
+ * is retried (withLock re-creates the directory), a bounded number of times
+ * since another prune can land in the same window again: an error thrown by
+ * `fn` itself is real and must not run `fn` twice.
+ */
+async function withTargetLock<T>(pid: number, fn: () => Promise<T>): Promise<T> {
+  let entered = false;
+  const run = (): Promise<T> => {
+    entered = true;
+    return fn();
+  };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await withLock(lockFile(pid), run);
+    } catch (err) {
+      const vanished = DIR_VANISHED.has((err as NodeJS.ErrnoException)?.code ?? "");
+      if (entered || !vanished || attempt >= LOCK_DIR_RETRIES) throw err;
+    }
+  }
 }
 
 /**
@@ -254,12 +322,10 @@ async function removeIfEmpty(pid: number): Promise<void> {
  */
 export async function discardPending(targetPid: number): Promise<HoldItem[]> {
   const dir = targetDir(targetPid);
-  // The sweep runs inside the lock: outside it, a racing enqueueHold can mkdir
-  // the target directory and then lose it to removeIfEmpty's rmdir before its
-  // lock file can be created - the send dies with ENOENT instead of waiting.
-  // The rmdir itself is a no-op here (the lock file this call holds lives in
-  // that directory); a later listPendingByTarget sweep clears the empty shell.
-  return withLock(lockFile(targetPid), async () => {
+  // The sweep runs inside the lock so it cannot interleave with an enqueue.
+  // It does not prune: pruning takes this same lock, and the gate is still up.
+  // interruptTarget prunes the empty shell after releasing the gate.
+  return withTargetLock(targetPid, async () => {
     const items = await listPending(targetPid);
     for (const item of items) {
       try {
@@ -268,7 +334,6 @@ export async function discardPending(targetPid: number): Promise<HoldItem[]> {
         // Already gone (a drainer claimed it mid-discard): nothing to drop.
       }
     }
-    await removeIfEmpty(targetPid);
     return items;
   });
 }
@@ -300,8 +365,7 @@ export async function listFailed(targetPid: number): Promise<HoldItem[]> {
  */
 export async function enqueueHold(input: EnqueueHoldInput): Promise<HoldItem> {
   const dir = targetDir(input.targetPid);
-  await mkdir(dir, { recursive: true });
-  return withLock(lockFile(input.targetPid), async () => {
+  return withTargetLock(input.targetPid, async () => {
     const existing = await listPending(input.targetPid);
     const seq = (existing.at(-1)?.seq ?? 0) + 1;
     const item: HoldItem = {
@@ -334,8 +398,7 @@ export type FinishOutcome = { delivered: true } | { delivered: false; error: str
  */
 export async function claimNext(targetPid: number, maxAttempts = 5): Promise<ClaimResult> {
   const dir = targetDir(targetPid);
-  await mkdir(dir, { recursive: true });
-  return withLock(lockFile(targetPid), async (): Promise<ClaimResult> => {
+  return withTargetLock(targetPid, async (): Promise<ClaimResult> => {
     const files = await listFiles(dir);
     if (files.length === 0) return { claimed: false, reason: "empty" };
     const file = files[0]!;
@@ -347,9 +410,10 @@ export async function claimNext(targetPid: number, maxAttempts = 5): Promise<Cla
       return { claimed: false, reason: "corrupt item removed" };
     }
     const claimedDir = join(dir, "claimed");
-    await mkdir(claimedDir, { recursive: true });
     const claimedPath = join(claimedDir, file);
     const claimed: HoldItem = { ...item, status: "delivering", attempts: item.attempts + 1 };
+    // pruneTargetDir removes claimed/ only under this lock, so it stays put here.
+    await mkdir(claimedDir, { recursive: true });
     await writeItem(claimedDir, claimed);
     await unlink(source);
 

@@ -10,6 +10,7 @@ afterEach(() => cleanup());
 const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
   const { container } = render(
     <ChatInput
+      sessionId="s1"
       chatOpen
       chatRef={React.createRef<HTMLTextAreaElement>()}
       sending={false}
@@ -90,7 +91,7 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const onSend = mock(() => {});
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} {...props} />,
+      <ChatInput sessionId="s1" chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} {...props} />,
     );
     const pick = () => container.querySelector("#chat-pick") as HTMLButtonElement | null;
     const picker = () => document.querySelector("#selector-picker");
@@ -146,5 +147,117 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     await settle();
     expect(chatRef.current!.value).not.toBe("");
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+// ---- Draft persistence: sessionStorage, per session, one write per event ----
+describe("ChatInput draft persistence", () => {
+  const KEY = "draft:s1";
+  const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) =>
+    render(
+      <ChatInput
+        sessionId="s1"
+        chatOpen
+        chatRef={React.createRef<HTMLTextAreaElement>()}
+        sending={false}
+        uploadedImage={null}
+        onImageChange={() => {}}
+        onSend={() => {}}
+        {...props}
+      />,
+    );
+  const textarea = () => document.querySelector("#chat-input") as HTMLTextAreaElement;
+  const type = async (value: string) => {
+    const el = textarea();
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new (el.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    });
+  };
+  // A real focus/blur: React delegates onBlur through focusout, so a
+  // synthetic "blur" event would never reach the handler.
+  const blur = async () => {
+    const el = textarea();
+    el.focus();
+    await act(() => { el.blur(); });
+  };
+
+  beforeEach(() => { window.sessionStorage.clear(); });
+  afterEach(() => { window.sessionStorage.clear(); });
+
+  it("writes only on blur, never per keystroke", async () => {
+    renderChat();
+    await act();
+    await type("hello");
+    expect(window.sessionStorage.getItem(KEY)).toBeNull();
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBe("hello");
+    // It is sessionStorage, not localStorage.
+    expect(window.localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("keeps one key per session id", async () => {
+    renderChat();
+    await act();
+    await type("for s1");
+    await blur();
+    cleanup();
+    renderChat({ sessionId: "s2" });
+    await act();
+    expect(textarea().value).toBe("");
+    await type("for s2");
+    await blur();
+    expect(window.sessionStorage.getItem("draft:s1")).toBe("for s1");
+    expect(window.sessionStorage.getItem("draft:s2")).toBe("for s2");
+  });
+
+  it("restores on mount into an empty box without stealing focus", async () => {
+    window.sessionStorage.setItem(KEY, "saved draft");
+    renderChat();
+    await act();
+    expect(textarea().value).toBe("saved draft");
+    expect(document.activeElement).not.toBe(textarea());
+  });
+
+  it("never restores over text the user already typed", async () => {
+    window.sessionStorage.setItem(KEY, "saved draft");
+    renderChat();
+    await act();
+    await type("typed first");
+    // A remount of the same session keeps what is in the box.
+    expect(textarea().value).toBe("typed first");
+  });
+
+  it("discards the draft when the box is blurred empty", async () => {
+    renderChat();
+    await act();
+    await type("temporary");
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBe("temporary");
+    await type("");
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBeNull();
+    // And it stays discarded after a remount.
+    cleanup();
+    renderChat();
+    await act();
+    expect(textarea().value).toBe("");
+  });
+
+  it("flushes on unmount, so navigating away mid-typing keeps the draft", async () => {
+    renderChat();
+    await act();
+    await type("typed then switched");
+    // No blur: a session switch navigates away.
+    cleanup();
+    expect(window.sessionStorage.getItem(KEY)).toBe("typed then switched");
+  });
+
+  it("flushes on pagehide", async () => {
+    renderChat();
+    await act();
+    await type("closing the tab");
+    await act(() => { window.dispatchEvent(new (window as any).Event("pagehide")); });
+    expect(window.sessionStorage.getItem(KEY)).toBe("closing the tab");
   });
 });

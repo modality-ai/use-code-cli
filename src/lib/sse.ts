@@ -3,7 +3,7 @@ import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../config/constants";
 import { requestAcceptsGzip, streamSink } from "./web/gzip";
 
 /** MIME/headers for every SSE response produced here. */
-const SSE_HEADERS: Record<string, string> = {
+export const SSE_HEADERS: Record<string, string> = {
   "Content-Type": "text/event-stream",
   "Cache-Control": "no-cache",
   "Connection": "keep-alive",

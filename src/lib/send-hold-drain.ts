@@ -2,7 +2,7 @@ import { statSync, writeFileSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { deliver, liveSessions, type LiveSession } from "./peer";
-import { claimNext, listPending, readTargetHold, type HoldItem } from "./send-hold";
+import { claimNext, listPending, pruneTargetDir, readTargetHold, type HoldItem } from "./send-hold";
 import { useCodeCliDir } from "./state-paths";
 
 /**
@@ -217,6 +217,9 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
     }
   } finally {
     await releaseDrainer(targetPid);
+    // Outside the lock, after drainer.json is gone: a fully drained target
+    // would otherwise keep an empty <pid>/claimed/ forever.
+    await pruneTargetDir(targetPid);
   }
   return { targetPid, delivered, remaining: (await listPending(targetPid)).length, outcome };
 }

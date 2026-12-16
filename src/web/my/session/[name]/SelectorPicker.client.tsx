@@ -90,6 +90,17 @@ import {
   TABS_LOADING_TEXT,
 } from "./SelectorPickerModel";
 import { contextImageApi, isAbortError, newContextId } from "./context-image";
+import { connectSseStream } from "../../sse-stream";
+import {
+  DESKTOP_PRIVACY,
+  DESKTOP_UNSUPPORTED,
+  desktopErrorView,
+  desktopGeometryText,
+  desktopReducer,
+  desktopStatusText,
+  initialDesktopState,
+  parseDesktopEvent,
+} from "./desktop-preview";
 
 /**
  * Selector picker overlay (phrase-14 spec v3.2, flow §1–§5): pick an element
@@ -959,7 +970,7 @@ export default function SelectorPicker({
   const touches = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ dist: number; zoom: number; mid: { x: number; y: number }; scroll: { x: number; y: number } } | null>(null);
   // Element list (§3c).
-  const [tab, setTab] = useState<"page" | "list">("page");
+  const [tab, setTab] = useState<"page" | "list" | "desktop">("page");
   const [showAll, setShowAll] = useState(false);
   // §3j: the element-list filter. `filterText` is what the input shows; `filterQuery`
   // is the debounced value, deferred so typing never waits on the list rebuild.
@@ -1059,6 +1070,72 @@ export default function SelectorPicker({
   const touch = useRef<{ id: number; sx: number; sy: number; x: number; y: number; holding: boolean; moved: boolean; panning: boolean; sl: number; st: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  // ---- Desktop source (Phase B, read-only) ----------------------------------
+  // The stream opens only while the Desktop tab is shown AND mounted, so the
+  // privacy warning (rendered above the preview) is always on screen before the
+  // first capture. Stop is a user intent: it closes the stream and does not reconnect.
+  const [desk, setDesk] = useState(initialDesktopState);
+  const deskClose = useRef<(() => void) | null>(null);
+  const deskStop = () => {
+    deskClose.current?.();
+    deskClose.current = null;
+    setDesk((s) => desktopReducer(s, { type: "stop" }));
+  };
+  const deskStart = () => {
+    deskClose.current?.();
+    setDesk((s) => desktopReducer(s, { type: "start" }));
+    deskClose.current = connectSseStream(
+      "/my/api/see/desktop/stream",
+      {
+        onOpen: () => setDesk((s) => desktopReducer(s, { type: "open" })),
+        onMessage: (data) => {
+          const event = parseDesktopEvent(data);
+          if (!event) return;
+          if (event.type === "error") {
+            // The server ends the stream after an error; connectSseStream would
+            // read that as a drop and reconnect, restarting capture every second.
+            deskClose.current?.();
+            deskClose.current = null;
+            shout(event.message);
+          }
+          setDesk((s) => desktopReducer(s, event));
+        },
+        onHttpError: (error) => {
+          const status = Number(/HTTP (\d+)/.exec(error.message)?.[1] ?? 0);
+          setDesk((s) => desktopReducer(s, { type: "httpError", status }));
+        },
+        onDisconnect: () => setDesk((s) => desktopReducer(s, { type: "disconnect" })),
+      },
+    );
+  };
+  useEffect(() => {
+    if (tab !== "desktop") {
+      deskClose.current?.();
+      deskClose.current = null;
+      return;
+    }
+    deskStart();
+    return () => {
+      deskClose.current?.();
+      deskClose.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+  /** One desktop capture through the route, appended as an image marker; the stream keeps its tab open. */
+  const appendDesktop = async () => {
+    setAttaching(true);
+    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/capture", {});
+    setAttaching(false);
+    if (!mounted.current) return;
+    if (!r.success) {
+      const view = desktopErrorView({ ...desk, status: r.code === "unsupported" ? "unsupported" : "error", error: r.error });
+      setDesk((s) => desktopReducer(s, { type: "error", message: r.error }));
+      if (view) shout(view.title);
+      return;
+    }
+    onAppend(r.data.marker, "image");
+  };
 
   const ready = scan.status === "ready" ? scan.data : null;
   const nodes = ready?.nodes ?? [];
@@ -1484,7 +1561,7 @@ export default function SelectorPicker({
     });
   };
 
-  const switchTab = (next: "page" | "list", focusList = false) => {
+  const switchTab = (next: "page" | "list" | "desktop", focusList = false) => {
     setTab(next);
     if (next === "list" && focusList) focusListNext.current = true;
     if (next === "page") revealPick.current = !!picked;
@@ -2527,7 +2604,7 @@ export default function SelectorPicker({
 
           <div className="flex flex-wrap items-center gap-2">
             <div role="tablist" aria-label="How to pick" className="inline-flex rounded-lg border border-border p-0.5" data-picker-tabs="">
-              {(["page", "list"] as const).map((t) => (
+              {(["page", "list", "desktop"] as const).map((t, ti, all) => (
                 <button
                   key={t}
                   type="button"
@@ -2535,15 +2612,15 @@ export default function SelectorPicker({
                   id={`selector-picker-tab-${t}`}
                   aria-selected={tab === t}
                   aria-controls={`selector-picker-panel-${t}`}
-                  // §2a: below 1024px the labels shorten to Page / List so the view
-                  // bar fits one row; the full name stays the accessible name (2.5.3).
-                  aria-label={desktop ? undefined : t === "page" ? "Pick on page" : "Element list"}
+                  // §2a: below 1024px the labels shorten to Page / List / Screen so
+                  // the view bar fits one row; the full name stays the accessible name (2.5.3).
+                  aria-label={desktop ? undefined : t === "page" ? "Pick on page" : t === "list" ? "Element list" : "Desktop screen"}
                   tabIndex={tab === t ? 0 : -1}
                   onClick={() => switchTab(t, true)}
                   onKeyDown={(e) => {
                     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                     e.preventDefault();
-                    const other = t === "page" ? "list" : "page";
+                    const other = all[(ti + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]!;
                     switchTab(other);
                     document.getElementById(`selector-picker-tab-${other}`)?.focus();
                   }}
@@ -2554,7 +2631,7 @@ export default function SelectorPicker({
                     (tab === t ? "bg-teal-soft font-semibold text-text-primary" : "text-text-muted hover:bg-border/30")
                   }
                 >
-                  {desktop ? (t === "page" ? "Pick on page" : "Element list") : t === "page" ? "Page" : "List"}
+                  {t === "page" ? (desktop ? "Pick on page" : "Page") : t === "list" ? (desktop ? "Element list" : "List") : desktop ? "Desktop screen" : "Screen"}
                 </button>
               ))}
             </div>
@@ -2923,6 +3000,82 @@ export default function SelectorPicker({
               </div>
             </div>
           )}
+
+          {tab === "desktop" && (
+            <div
+              id="selector-picker-panel-desktop"
+              role="tabpanel"
+              aria-labelledby="selector-picker-tab-desktop"
+              className={"flex flex-auto flex-col gap-2 " + (desktop ? "min-h-40" : "min-h-0")}
+              data-picker-desktop-panel=""
+            >
+              {/* The warning renders before the stream can start: the effect that
+                  opens it runs after mount, so this is always on screen first. */}
+              <div role="note" data-desktop-privacy="" className="flex items-start gap-2 rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
+                <b aria-hidden="true" className="text-orange">⚠</b>
+                <span>{DESKTOP_PRIVACY}</span>
+              </div>
+
+              <div className="relative flex min-h-40 flex-auto items-center justify-center overflow-hidden rounded-lg border border-border bg-shell">
+                {desk.frame ? (
+                  // Heartbeats never replace this image; only a new frame does.
+                  <img
+                    src={desk.frame.dataUrl}
+                    alt={`Desktop frame ${desk.frame.seq}`}
+                    data-desktop-frame=""
+                    className="max-h-[min(60vh,480px)] w-full object-contain"
+                  />
+                ) : desk.status === "starting" || desk.status === "live" ? (
+                  // Only a stream that can still deliver a frame pulses: unsupported
+                  // (non-macOS) and error states never spin.
+                  <div data-state="V1" className="aspect-[16/10] w-full motion-safe:animate-pulse" />
+                ) : (
+                  <div aria-hidden="true" className="aspect-[16/10] w-full" />
+                )}
+                {desk.status === "stopped" && (
+                  <span data-desktop-stopped="" className="absolute inset-x-0 top-0 bg-surface/70 px-3 py-1.5 text-center text-xs font-semibold text-text-primary">
+                    Stopped
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-code text-xs text-text-muted" data-desktop-status="">
+                  {desktopStatusText(desk)}
+                </span>
+                <span className="font-code text-xs text-text-muted" data-desktop-geometry="">
+                  {desktopGeometryText(desk.geometry)}
+                </span>
+                <button
+                  type="button"
+                  className={(desk.status === "live" || desk.status === "starting" ? BTN : BTN_PRIMARY) + (desktop ? " ml-auto min-h-10" : " ml-auto min-h-11")}
+                  onClick={() => (desk.status === "live" || desk.status === "starting" ? deskStop() : deskStart())}
+                  disabled={desk.status === "unsupported"}
+                  data-desktop-toggle=""
+                >
+                  {desk.status === "live" || desk.status === "starting" ? "Stop" : "Start"}
+                </button>
+              </div>
+
+              {(() => {
+                const view = desktopErrorView(desk);
+                return view ? <ErrorBox view={view} /> : null;
+              })()}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11") + " ml-auto"}
+                  onClick={() => void appendDesktop()}
+                  disabled={attaching || !desk.frame}
+                  data-desktop-add=""
+                >
+                  {attaching ? "Adding…" : "Add to message"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {result && verdict && (
             <div data-state={verdict.kind === "match" ? "S7" : verdict.kind === "mismatch" ? "S7m" : "S7c"} className="grid grid-cols-[120px_1fr] gap-3 rounded-lg border border-border p-2.5">
               <img src={result.data.url} alt="Capture result" className="max-h-24 w-full rounded-md border border-border object-contain" />

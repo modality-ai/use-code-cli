@@ -1,5 +1,5 @@
 import { stopTurn, type LiveSession } from "./peer";
-import { discardPending, holdTargetQueue, listPending, releaseTargetQueue } from "./send-hold";
+import { discardPending, holdTargetQueue, listPending, pruneTargetDir, releaseTargetQueue } from "./send-hold";
 import { startHoldDrainer } from "./send-hold-spawn";
 import { sessionLabel as label, type SessionInfo } from "./sessions";
 
@@ -48,6 +48,8 @@ export interface InterruptDeps {
   /** Throws the queue away; what makes an interrupt leave the session idle. */
   discardQueue?: typeof discardPending;
   listPending?: typeof listPending;
+  /** Drops the target's hold directory when the interrupt left it empty. */
+  pruneQueueDir?: typeof pruneTargetDir;
   startDrainer?: typeof startHoldDrainer;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
 }
@@ -190,6 +192,9 @@ export async function interruptTarget(s: SessionInfo, deps?: InterruptDeps): Pro
   } finally {
     await (deps?.releaseQueue ?? releaseTargetQueue)(s.pid);
   }
+  // The discard ran under the lock with the gate up, so it could not remove
+  // the directory; with both gone, an empty one is dropped here.
+  await (deps?.pruneQueueDir ?? pruneTargetDir)(s.pid);
   // A send that landed between the discard and the release was queued with no
   // drainer (reply-send starts none for a held target), and nothing else would
   // ever start one: without this it sits on disk until some later send.

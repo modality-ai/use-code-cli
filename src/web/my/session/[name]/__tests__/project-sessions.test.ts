@@ -129,7 +129,8 @@ describe("needs-you + status vocabulary", () => {
   });
 
   it("maps every status to a word", () => {
-    expect(statusWord(s("a", { status: "busy" }))).toBe("Running");
+    // Same wording as the sessions list: hourglass plus the raw state.
+    expect(statusWord(s("a", { status: "busy" }))).toBe("⏳ busy");
     expect(statusWord(s("a", { status: "waiting" }))).toBe("Needs you");
     expect(statusWord(s("a", { status: "idle" }))).toBe("Idle");
     expect(statusWord(s("a", { status: "shell" }))).toBe("Shell");
@@ -268,7 +269,7 @@ describe("isPo / PO label", () => {
 
   it("sessionLabel says 'Product Owner' after the hero for PO sessions only", () => {
     const po = s("my-po", { hero: "SARAH", status: "busy" });
-    expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), Running, current session");
+    expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), ⏳ busy, current session");
     expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("Product Owner");
   });
 

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -356,6 +356,33 @@ describe("pty journal scaffolding", () => {
     expect(lines.length).toBe(1);
     expect(JSON.parse(lines[0]!)).toEqual({ v: 1, at: expect.any(Number), op: "snapshot", records });
     expect(readJournalRecords().map((job) => job.jobId)).toEqual(["new-a", "new-b"]);
+  });
+
+  it("compaction leaves no temp file and replays to the same records", () => {
+    appendJournalEvents([
+      { v: 1, at: 1, op: "upsert", record: record("job-a", 1) },
+      { v: 1, at: 2, op: "upsert", record: record("job-b", 2) },
+    ]);
+    const before = readJournalRecords();
+    compactJournal(before);
+    expect(readJournalRecords()).toEqual(before);
+    const stateDir = join(testHome, ".use-code-cli");
+    expect(readdirSync(stateDir).filter((name) => name.includes(".tmp"))).toEqual([]);
+  });
+
+  it("a failed compaction leaves the previous journal intact", () => {
+    appendJournalEvents([{ v: 1, at: 1, op: "upsert", record: record("job-a", 1) }]);
+    const previous = readFileSync(journalPath, "utf8");
+    const stateDir = join(testHome, ".use-code-cli");
+    // A read-only state dir makes creating the temp file fail.
+    chmodSync(stateDir, 0o500);
+    try {
+      expect(() => compactJournal([record("job-b", 2)])).toThrow();
+    } finally {
+      chmodSync(stateDir, 0o700);
+    }
+    expect(readFileSync(journalPath, "utf8")).toBe(previous);
+    expect(readdirSync(stateDir).filter((name) => name.includes(".tmp"))).toEqual([]);
   });
 
   it("writes compact single-line JSON events", () => {

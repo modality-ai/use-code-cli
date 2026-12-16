@@ -1335,7 +1335,7 @@ describe("PO card style", () => {
 
   it("aria-label announces 'Product Owner' once (chip hidden from AT)", async () => {
     const c = await renderCard(po({ status: "busy" }), { current: true });
-    expect(cardOf(c).getAttribute("aria-label")).toBe("my-po — SARAH (Product Owner), Running, current session");
+    expect(cardOf(c).getAttribute("aria-label")).toBe("my-po — SARAH (Product Owner), ⏳ busy, current session");
   });
 
   it("keyboard-selected PO card carries the ring AND the stripe", async () => {
@@ -1687,7 +1687,7 @@ describe("strip placeholder: no layout jump while peers load", () => {
     }, 20);
 
     expect(chip().querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("busy");
-    expect(chip().getAttribute("aria-label")).toContain("Running");
+    expect(chip().getAttribute("aria-label")).toContain("⏳ busy");
   });
 
   it("switch path: remembered busy, new page boots idle -> the current chip renders idle", async () => {
@@ -1712,7 +1712,7 @@ describe("strip placeholder: no layout jump while peers load", () => {
     const { container } = render(<SessionView name="peter" initial={busy as any} />);
     const chip = strip(container)!.querySelector('[aria-current="page"]') as HTMLElement;
     expect(chip.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe("busy");
-    expect(chip.getAttribute("aria-label")).toContain("Running");
+    expect(chip.getAttribute("aria-label")).toContain("⏳ busy");
   });
 
   it("in-app switch to another project does not reuse the old chips", async () => {

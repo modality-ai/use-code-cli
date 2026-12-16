@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cronMatchesMinute, cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, nextCronTime, NO_NEXT_RUN, normalizeCron, onceCron, scheduleCron, scheduleLocalParts, splitCron, timeCron } from "../cron";
+import { cronFirstTime, cronMatchesMinute, cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, nextCronTime, NO_NEXT_RUN, normalizeCron, onceCron, scheduleCron, scheduleLocalParts, splitCron, timeCron } from "../cron";
 
 const now = new Date(2026, 10, 22, 12, 0);
 
@@ -188,5 +188,23 @@ describe("nextCronTime", () => {
     // 30 February never exists: valid fields, no run inside the two-year window.
     expect(nextCronRuns("0 0 30 2 *", now, 1)).toEqual([]);
     expect(nextCronTime("0 0 30 2 *", now)).toBe(NO_NEXT_RUN);
+  });
+});
+
+describe("cronFirstTime", () => {
+  it("is the earliest time of day, whatever the clock says", () => {
+    expect(cronFirstTime("0 9,18 * * *")).toBe("09:00");
+    expect(cronFirstTime("30 18,9 * * *")).toBe("09:30");
+    expect(cronFirstTime("0 17 * * 5")).toBe("17:00");
+    expect(cronFirstTime("15,45 8-10 * * *")).toBe("08:15");
+    expect(cronFirstTime("*/20 */6 * * *")).toBe("00:00");
+  });
+
+  it("matches cronTime for a single fixed time", () => {
+    expect(cronFirstTime("5 7 * * 1")).toBe(cronTime("5 7 * * 1"));
+  });
+
+  it("falls back to NO_NEXT_RUN for an invalid rule", () => {
+    expect(cronFirstTime("not a cron")).toBe(NO_NEXT_RUN);
   });
 });

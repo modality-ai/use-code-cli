@@ -71,7 +71,7 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe(
-      "Delete every session matching the target except the most recently updated one, online or offline (implies --delete-all)",
+      "Delete every session matching the target except one: the most recently updated match, or the named session itself when the target is a single sessionId or name (its same-name, same-workspace runs are deleted). Online or offline; implies --delete-all",
     ),
   "stop-all-monitor": z
     .boolean()
@@ -221,19 +221,29 @@ function latestSession(sessions: SessionInfo[]): SessionInfo | undefined {
 }
 
 /**
- * Delete every matching session (--delete-all); refuses online ones unless
- * forced. With onlyLatest, the newest match is chosen first, across online and
- * offline sessions alike, and is never deleted.
+ * Every session that duplicates `s`: the same name in the same workspace.
+ * Claude Code keeps one transcript per run under a shared name, so a full
+ * sessionId target would otherwise match only itself and clean nothing.
  */
-async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, onlyLatest: boolean) {
+function duplicateGroup(s: SessionInfo, all: SessionInfo[]): SessionInfo[] {
+  if (s.name === undefined) return [s];
+  return all.filter((o) => o.name === s.name && o.cwd === s.cwd);
+}
+
+/**
+ * Delete every matching session (--delete-all); refuses online ones unless
+ * forced. `kept` is the session --only-latest preserves: chosen before the
+ * loop, across online and offline sessions alike, and never deleted.
+ */
+async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, kept?: SessionInfo) {
   const deleted: string[] = [];
   const skipped: { name: string; reason: string }[] = [];
   const lines: string[] = [];
-  const kept = onlyLatest ? latestSession(matches) : undefined;
 
   if (kept) {
     const updated = kept.updatedAt ? formatTime(kept.updatedAt) : "unknown";
-    lines.push(`Kept latest: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
+    const newest = kept === latestSession(matches);
+    lines.push(`Kept${newest ? " latest" : ""}: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
   }
 
   for (const s of matches) {
@@ -278,14 +288,23 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   // so an offline match is not missed (or wrongly kept) because a live one matched.
   // Checked before the ambiguity guard because matching many is the point.
   if (deleteAll) {
-    const matches = findSessions(await readSessionsFn(true), args.target);
+    const all = await readSessionsFn(true);
+    const matches = findSessions(all, args.target);
     if (matches.length === 0) {
       return {
         success: false,
         message: `No session matches "${args.target}". Try: use-code-cli sessions --all`,
       };
     }
-    return deleteMatchingSessions(matches, args.force, onlyLatest);
+    if (!onlyLatest) return deleteMatchingSessions(matches, args.force);
+    // A target naming one session (a full sessionId, or an exact name shared by
+    // duplicates) keeps that session and cleans its other runs; a broad target
+    // keeps the newest match instead.
+    if (matches.length === 1 && matches[0]) {
+      const kept = matches[0];
+      return deleteMatchingSessions(duplicateGroup(kept, all), args.force, kept);
+    }
+    return deleteMatchingSessions(matches, args.force, latestSession(matches));
   }
 
   const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
@@ -297,13 +316,14 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     ? await (deps?.findPtyLaunch ?? findPtyLaunch)(s.pid)
     : undefined;
   // Keep the original single-session output, then surface any other session
-  // sharing this exact name (e.g. a stale offline transcript) so a duplicate
-  // is not silently hidden behind the live match.
+  // sharing this exact name in the same workspace (e.g. a stale offline
+  // transcript) so a duplicate is not silently hidden behind the live match.
+  // Same name in another project is a different conversation, not a duplicate.
   const duplicateIds =
     s.name === undefined
       ? []
       : (await readSessionsFn(true))
-          .filter((o) => o.sessionId !== s.sessionId && o.name === s.name)
+          .filter((o) => o.sessionId !== s.sessionId && o.name === s.name && o.cwd === s.cwd)
           .map((o) => o.sessionId);
 
   if (args["stop-all-monitor"]) {
@@ -523,7 +543,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except the most recently updated one. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except one (the most recently updated, or the named session itself when the target is a single sessionId or name). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),

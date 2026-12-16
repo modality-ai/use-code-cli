@@ -2,8 +2,10 @@ import { z } from "zod";
 import { isJsonMode, type CLICommand } from "modality-cli-kit";
 import { randomBytes } from "node:crypto";
 import { constants, copyFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
+import { captureDesktop, desktopCaptureSupported, parseRegion, shrinkImage, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
 import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
 import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
@@ -13,6 +15,10 @@ const SeeArgsSchema = z.object({
   full: z.boolean().optional().default(false).describe("Capture the full page instead of the viewport"),
   selector: z.string().optional().describe("CSS selector (or @ref) of one element to capture"),
   file: z.string().optional().describe("Attach an existing image instead of taking a screenshot"),
+  desktop: z.boolean().optional().default(false).describe(
+    "Capture the macOS desktop (screencapture) instead of the browser. PRIVACY: everything on screen is saved to uploads, every window and notification included. Needs Screen Recording permission for this terminal (System Settings > Privacy & Security > Screen Recording); macOS only",
+  ),
+  region: z.string().optional().describe("Capture only the screen rectangle x,y,w,h in points, e.g. 0,0,800,600 (implies --desktop)"),
   quiet: z.boolean().optional().default(false).describe("Print only the [image: <path>] marker, without the verification prompt"),
   // `--no-prompt` sets this false (the CLI kit maps --no-<key> to key=false).
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
@@ -20,7 +26,7 @@ const SeeArgsSchema = z.object({
 
 // Input type: in-process callers (create/aiTool) can skip the schema defaults.
 type SeeArgs = z.input<typeof SeeArgsSchema>;
-type SeeMode = "page" | "full" | "element" | "file";
+type SeeMode = "page" | "full" | "element" | "file" | "desktop";
 
 /** Capture geometry use-cdp-cli reports for element captures (absent for pages). */
 interface CaptureGeometry {
@@ -51,6 +57,12 @@ export interface SeeDeps {
   isJsonMode?: () => boolean;
   /** §3f.9.4: resolve a `>>>` path before capture (honest errors, never the host). */
   resolveShadow?: (selector: string) => Promise<{ success: true; data: { count: number; tag: string } } | { success: false; error: string; code: string }>;
+  /** Desktop PNG into `path` (whole screen, or `region`). */
+  desktopCapture?: (path: string, region?: Region) => Promise<ScreenshotResult>;
+  /** Re-encode a desktop PNG as JPEG into `dest` (the over-limit fallback). */
+  desktopJpeg?: (src: string, dest: string, quality: number) => Promise<ScreenshotResult>;
+  /** process.platform; desktop capture is macOS only. */
+  platform?: () => string;
 }
 
 /** Same set the upload-list route serves. */
@@ -88,7 +100,8 @@ type SeeErrorCode =
   | "no-image"
   | "unreachable"
   | "too-large"
-  | "file-error";
+  | "file-error"
+  | "unsupported";
 
 async function runCdpScreenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
   const cmd = [CDP_BIN, "screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : [])];
@@ -147,6 +160,9 @@ function reconcileLine(mode: SeeMode, g: CaptureGeometry, selector?: string): st
     const target = selector ? ` (selector: ${JSON.stringify(selector)})` : "";
     return `This is an element capture${target}: rect ${rect.width}x${rect.height} at dpr ${dpr}, so the file must be ${w}x${h} px; it is ${pixels.width}x${pixels.height} -> ${verdict}`;
   }
+  if (mode === "desktop") {
+    return "This is a desktop capture (screencapture, device pixels: 2x the points on a Retina display), so there is no size invariant to reconcile; judge content and layout instead.";
+  }
   if (mode === "page" || mode === "full") {
     return "This is a page capture (no element rect), so there is no size invariant to reconcile; judge content and layout instead.";
   }
@@ -159,7 +175,7 @@ function recaptureLines(selector?: string): string[] {
     ? `\`use-code-cli see ${shellQuote(selector)}\` for this same component`
     : '`use-code-cli see "<css>"` for one component';
   return [
-    `5. RE-CAPTURE, DO NOT COMPROMISE. If the capture is wrong (element not rendered, zero size, size mismatch, clipped), fix the cause and capture again: ${component}, \`use-code-cli see --full\` for the whole page, \`use-code-cli see --file <path>\` to re-attach an existing image.`,
+    `5. RE-CAPTURE, DO NOT COMPROMISE. If the capture is wrong (element not rendered, zero size, size mismatch, clipped), fix the cause and capture again: ${component}, \`use-code-cli see --full\` for the whole page, \`use-code-cli see --desktop --region x,y,w,h\` for part of the screen, \`use-code-cli see --file <path>\` to re-attach an existing image.`,
     `   - Need a selector? Run \`${CDP_BIN} snapshot\` and pick a stable CSS selector: [data-testid=...], #id, or a structural selector. A snapshot @ref (\`use-code-cli see '@e5'\`) is fine for a quick content check, but @ref captures are content-only: no rect/dpr/pixels, so no size invariant. Re-capture with a CSS selector for measurable checks.`,
   ];
 }
@@ -168,11 +184,11 @@ function recaptureLines(selector?: string): string[] {
 function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string, jpegQuality?: number): string {
   const jpegNote = jpegQuality === undefined
     ? []
-    : [`   - This capture is a JPEG (quality ${jpegQuality}) because the PNG was over the ${MAX_MB} MB limit. JPEG blurs 1px lines and shifts subtle colours: for pixel-exact or contrast checks, capture a smaller element.`];
+    : [`   - This capture is a JPEG (quality ${jpegQuality}) because the PNG was over the ${MAX_MB} MB limit. JPEG blurs 1px lines and shifts subtle colours: for pixel-exact or contrast checks, capture a smaller ${mode === "desktop" ? "--region" : "element"}.`];
   return [
     "How to look at this capture (visual-verify)",
     "",
-    "You are looking at a real browser capture. Source code, unit tests, lint and a successful build do NOT settle what a user sees — only this image does.",
+    `You are looking at a real ${mode === "desktop" ? "desktop" : "browser"} capture. Source code, unit tests, lint and a successful build do NOT settle what a user sees — only this image does.`,
     "",
     "1. SEE IT. Open the image with an image-capable reader.",
     "   - SEEN: the picture came back -> visual verdicts are allowed.",
@@ -219,6 +235,8 @@ function tooLargeHint(mode: SeeMode): string {
       return " Use --selector to capture one element, or drop --full to capture the viewport.";
     case "page":
       return " Use --selector to capture one element, or a smaller viewport.";
+    case "desktop":
+      return " Use --region to capture a smaller part of the screen.";
   }
 }
 
@@ -226,16 +244,49 @@ function fail(message: string, code: SeeErrorCode) {
   return { success: false, message, code };
 }
 
+const defaultRemove = (path: string) => rmSync(path, { force: true });
+
+/** One desktop step; a throwing dep becomes a failed result. */
+async function desktopStep(step: () => Promise<ScreenshotResult>): Promise<ScreenshotResult> {
+  try {
+    return await step();
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function see(args: SeeArgs, deps?: SeeDeps) {
+  // Desktop temp files are ours to delete (use-cdp-cli owns its own); the uploads copy stays.
+  const temps: string[] = [];
+  try {
+    return await seeOnce(args, deps, temps);
+  } finally {
+    const remove = deps?.remove ?? defaultRemove;
+    for (const temp of temps) {
+      try { remove(temp); } catch { /* already gone */ }
+    }
+  }
+}
+
+async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]) {
   const fileSize = deps?.fileSize ?? defaultFileSize;
   const copyFile = deps?.copyFile ?? ((from: string, to: string) => copyFileSync(from, to, constants.COPYFILE_EXCL));
-  const remove = deps?.remove ?? ((path: string) => rmSync(path, { force: true }));
+  const remove = deps?.remove ?? defaultRemove;
 
   const full = args.full === true;
   if (args.target !== undefined && args.selector !== undefined) {
     return fail("Use either a positional selector or --selector, not both.", "invalid-args");
   }
   const rawSelector = args.target ?? args.selector;
+  const desktop = args.desktop === true || args.region !== undefined;
+  if (desktop && (args.file !== undefined || full || rawSelector !== undefined)) {
+    return fail("--desktop/--region capture the screen; they cannot be combined with --file, --full or a selector.", "invalid-args");
+  }
+  let region: Region | undefined;
+  if (args.region !== undefined) {
+    region = parseRegion(args.region) ?? undefined;
+    if (!region) return fail(`Invalid --region "${args.region}": use x,y,w,h in whole points with a non-zero size, e.g. 0,0,800,600.`, "invalid-args");
+  }
   if (args.file !== undefined && (full || rawSelector !== undefined)) {
     return fail("--file attaches an existing image; it cannot be combined with --full or a selector.", "invalid-args");
   }
@@ -259,6 +310,16 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
       return fail(`--file must be an image (${[...IMAGE_EXTS].join(", ")}).`, "invalid-args");
     }
     if (fileSize(source) === null) return fail(`--file: no readable file at "${args.file}".`, "file-error");
+  } else if (desktop) {
+    mode = "desktop";
+    const platform = (deps?.platform ?? (() => process.platform))();
+    if (!desktopCaptureSupported(platform)) return fail(`--desktop needs macOS screencapture; it is not available on ${platform}.`, "unsupported");
+    const png = join(tmpdir(), uniqueName(".png"));
+    temps.push(png);
+    const capture = deps?.desktopCapture ?? captureDesktop;
+    const shot = await desktopStep(() => capture(png, region));
+    if (!shot.success) return fail(`Desktop capture failed: ${shot.error}`, "unreachable");
+    source = shot.path;
   } else {
     if (selector) mode = "element";
     else mode = full ? "full" : "page";
@@ -287,9 +348,19 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
   if (bytes === null) return fail("Screenshot file is missing or unreadable.", "file-error");
   let jpegQuality: number | undefined;
   if (mode !== "file") {
+    const original = source;
+    const toJpeg = deps?.desktopJpeg ?? ((src: string, dest: string, quality: number) => shrinkImage(src, dest, { format: "jpeg", quality }));
+    const desktopRetry = (quality: number) => {
+      const dest = join(tmpdir(), uniqueName(".jpeg"));
+      temps.push(dest);
+      return desktopStep(() => toJpeg(original, dest, quality));
+    };
     for (const quality of JPEG_FALLBACK_QUALITIES) {
       if (bytes <= MAX_UPLOAD_BYTES) break;
-      const retry = await takeScreenshot(deps, { full, selector, jpegQuality: quality });
+      // A desktop PNG is re-encoded from the one capture; the browser is re-captured as JPEG.
+      const retry = mode === "desktop"
+        ? await desktopRetry(quality)
+        : await takeScreenshot(deps, { full, selector, jpegQuality: quality });
       // A failed retry (e.g. a page taller than JPEG's 65,535 px) leaves the size verdict standing.
       const retryBytes = retry.success ? fileSize(retry.path) : null;
       if (!retry.success || retryBytes === null) break;
@@ -352,7 +423,7 @@ async function see(args: SeeArgs, deps?: SeeDeps) {
 
 export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
   name: "see",
-  description: "Take a screenshot of the connected browser (via use-cdp-cli) or attach an image file, saved to uploads and printed as an [image: <path>] marker followed by a visual-verify prompt (--quiet for the marker alone)",
+  description: "Take a screenshot of the connected browser (via use-cdp-cli), of the macOS desktop (--desktop / --region; needs Screen Recording permission and captures everything on screen), or attach an image file, saved to uploads and printed as an [image: <path>] marker followed by a visual-verify prompt (--quiet for the marker alone)",
   inputSchema: SeeArgsSchema,
   execute: (args) => see(args as SeeArgs),
   create: (deps) => (args) => see(args as SeeArgs, deps),
@@ -363,6 +434,8 @@ export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
     "use-code-cli see",
     "use-code-cli see --full",
     "use-code-cli see --file ./mockup.png",
+    "use-code-cli see --desktop",
+    "use-code-cli see --region 0,0,800,600 --quiet",
     "use-code-cli see --quiet",
   ],
 };

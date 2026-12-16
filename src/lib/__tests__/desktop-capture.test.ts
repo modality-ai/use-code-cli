@@ -1,0 +1,220 @@
+import { describe, expect, it } from "bun:test";
+import {
+  captureDesktop,
+  changedCells,
+  createChangeGate,
+  desktopCaptureSupported,
+  GATE_DEFAULTS,
+  lumaGrid,
+  parseRegion,
+  shrinkImage,
+  type LumaGrid,
+  type ProcessRunner,
+} from "../desktop-capture";
+
+type Pixel = (x: number, y: number) => [number, number, number];
+
+/** sips' layout: BITMAPV5, 32 bpp BI_BITFIELDS (BGRA masks), top-down (negative height). */
+function bmp32(width: number, height: number, pixel: Pixel): Uint8Array {
+  const dataOffset = 138;
+  const stride = width * 4;
+  const b = Buffer.alloc(dataOffset + stride * height);
+  b.write("BM", 0, "ascii");
+  b.writeUInt32LE(b.length, 2);
+  b.writeUInt32LE(dataOffset, 10);
+  b.writeUInt32LE(124, 14);
+  b.writeInt32LE(width, 18);
+  b.writeInt32LE(-height, 22);
+  b.writeUInt16LE(1, 26);
+  b.writeUInt16LE(32, 28);
+  b.writeUInt32LE(3, 30);
+  b.writeUInt32LE(0x00ff0000, 54);
+  b.writeUInt32LE(0x0000ff00, 58);
+  b.writeUInt32LE(0x000000ff, 62);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, bl] = pixel(x, y);
+      const at = dataOffset + y * stride + x * 4;
+      b[at] = bl;
+      b[at + 1] = g;
+      b[at + 2] = r;
+      b[at + 3] = 255;
+    }
+  }
+  return b;
+}
+
+/** Classic layout: 40-byte header, 24 bpp BI_RGB, bottom-up rows padded to 4 bytes. */
+function bmp24(width: number, height: number, pixel: Pixel): Uint8Array {
+  const dataOffset = 54;
+  const stride = Math.ceil((width * 3) / 4) * 4;
+  const b = Buffer.alloc(dataOffset + stride * height);
+  b.write("BM", 0, "ascii");
+  b.writeUInt32LE(dataOffset, 10);
+  b.writeUInt32LE(40, 14);
+  b.writeInt32LE(width, 18);
+  b.writeInt32LE(height, 22);
+  b.writeUInt16LE(24, 28);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, bl] = pixel(x, y);
+      const at = dataOffset + (height - 1 - y) * stride + x * 3;
+      b[at] = bl;
+      b[at + 1] = g;
+      b[at + 2] = r;
+    }
+  }
+  return b;
+}
+
+const grey = (v: number): Pixel => () => [v, v, v];
+const grid = (values: number[], cols = values.length, rows = 1): LumaGrid => ({ cols, rows, cells: Float32Array.from(values) });
+
+describe("parseRegion", () => {
+  it("accepts x,y,w,h as whole points, spaces allowed", () => {
+    expect(parseRegion("0,0,800,600")).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+    expect(parseRegion(" 10, 20 ,30,40 ")).toEqual({ x: 10, y: 20, width: 30, height: 40 });
+  });
+
+  it("rejects the wrong count, negatives, fractions, junk and a zero size", () => {
+    for (const raw of ["", "1,2,3", "1,2,3,4,5", "-1,0,10,10", "0,0,10.5,10", "0,0,0x10,10", "a,b,c,d", "0,0,0,10", "0,0,10,0", "0,0,1e3,10"]) {
+      expect(parseRegion(raw)).toBeNull();
+    }
+  });
+});
+
+describe("desktopCaptureSupported", () => {
+  it("is macOS only", () => {
+    expect(desktopCaptureSupported("darwin")).toBe(true);
+    expect(desktopCaptureSupported("linux")).toBe(false);
+    expect(desktopCaptureSupported("win32")).toBe(false);
+  });
+});
+
+describe("captureDesktop / shrinkImage commands", () => {
+  function recorder(result = { exitCode: 0, stderr: "" }) {
+    const calls: string[][] = [];
+    const run: ProcessRunner = async (cmd) => {
+      calls.push(cmd);
+      return result;
+    };
+    return { calls, run };
+  }
+
+  it("captures silently as PNG, with -R only for a region", async () => {
+    const { calls, run } = recorder();
+    expect(await captureDesktop("/t/a.png", undefined, run)).toEqual({ success: true, path: "/t/a.png" });
+    await captureDesktop("/t/b.png", { x: 1, y: 2, width: 3, height: 4 }, run);
+    expect(calls).toEqual([
+      ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/a.png"],
+      ["/usr/sbin/screencapture", "-x", "-t", "png", "-R", "1,2,3,4", "/t/b.png"],
+    ]);
+  });
+
+  it("a failed capture names the exit code, stderr and the Screen Recording fix", async () => {
+    const { run } = recorder({ exitCode: 1, stderr: "could not create image from display\n" });
+    const r = await captureDesktop("/t/a.png", undefined, run);
+    expect(r.success).toBe(false);
+    if (r.success) return;
+    expect(r.error).toContain("exit 1");
+    expect(r.error).toContain("could not create image from display");
+    expect(r.error).toContain("Screen Recording");
+  });
+
+  it("a runner that throws is a failed step, not a throw", async () => {
+    const r = await captureDesktop("/t/a.png", undefined, async () => { throw new Error("ENOENT"); });
+    expect(r).toMatchObject({ success: false });
+  });
+
+  it("sips gets -z h w for the gate BMP and -Z / formatOptions for JPEG", async () => {
+    const { calls, run } = recorder();
+    await shrinkImage("/t/a.png", "/t/g.bmp", { format: "bmp", size: { width: 256, height: 160 } }, run);
+    await shrinkImage("/t/a.png", "/t/f.jpeg", { format: "jpeg", quality: 70, maxSide: 1280 }, run);
+    await shrinkImage("/t/a.png", "/t/q.jpeg", { format: "jpeg", quality: 80 }, run);
+    expect(calls).toEqual([
+      ["/usr/bin/sips", "-z", "160", "256", "-s", "format", "bmp", "/t/a.png", "--out", "/t/g.bmp"],
+      ["/usr/bin/sips", "-Z", "1280", "-s", "format", "jpeg", "-s", "formatOptions", "70", "/t/a.png", "--out", "/t/f.jpeg"],
+      ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "/t/a.png", "--out", "/t/q.jpeg"],
+    ]);
+  });
+});
+
+describe("lumaGrid", () => {
+  it("averages each cell of sips' 32-bit top-down BMP", () => {
+    // Left half white, right half black; top row of cells vs bottom row identical.
+    const g = lumaGrid(bmp32(16, 8, (x) => (x < 8 ? [255, 255, 255] : [0, 0, 0])), 4, 2)!;
+    expect(g.cols).toBe(4);
+    expect(Array.from(g.cells).map(Math.round)).toEqual([255, 255, 0, 0, 255, 255, 0, 0]);
+  });
+
+  it("keeps rows in screen order for top-down and bottom-up files alike", () => {
+    const topWhite: Pixel = (_x, y) => (y < 4 ? [255, 255, 255] : [0, 0, 0]);
+    for (const bmp of [bmp32(8, 8, topWhite), bmp24(7, 8, topWhite)]) {
+      expect(Array.from(lumaGrid(bmp, 1, 2)!.cells).map(Math.round)).toEqual([255, 0]);
+    }
+  });
+
+  it("weights channels as Rec. 601 luma", () => {
+    const g = lumaGrid(bmp32(4, 4, () => [255, 0, 0]), 1, 1)!;
+    expect(g.cells[0]).toBeCloseTo(0.299 * 255, 3);
+  });
+
+  it("rejects non-BMP, truncated and palette data", () => {
+    expect(lumaGrid(new Uint8Array(10))).toBeNull();
+    expect(lumaGrid(Buffer.from("PNG not a bitmap at all, but long enough to read a header from it!"))).toBeNull();
+    expect(lumaGrid(bmp32(16, 16, grey(0)).subarray(0, 200))).toBeNull();
+    const palette = Buffer.from(bmp24(4, 4, grey(0)));
+    palette.writeUInt16LE(8, 28);
+    expect(lumaGrid(palette)).toBeNull();
+  });
+});
+
+describe("change gate", () => {
+  const { cellLumaDelta, minChangedCells, heartbeatMs } = GATE_DEFAULTS;
+
+  it("counts cells over the delta; a shape change is every cell", () => {
+    expect(changedCells(grid([0, 0, 0]), grid([cellLumaDelta, cellLumaDelta + 1, 200]))).toBe(2);
+    expect(changedCells(grid([0, 0]), grid([0, 0, 0]))).toBe(3);
+  });
+
+  it("the first sample is a frame", () => {
+    expect(createChangeGate()(grid([0, 0, 0, 0]), 0)).toBe("frame");
+  });
+
+  it("changed: enough cells moved -> frame", () => {
+    const gate = createChangeGate();
+    gate(grid([0, 0, 0, 0]), 0);
+    expect(gate(grid([100, 100, 0, 0]), 100)).toBe("frame");
+  });
+
+  it("unchanged: noise and a single blinking cell are skipped", () => {
+    expect(minChangedCells).toBeGreaterThan(1);
+    const gate = createChangeGate();
+    gate(grid([0, 0, 0, 0]), 0);
+    expect(gate(grid([cellLumaDelta, 3, 0, 0]), 100)).toBe("skip");
+    expect(gate(grid([255, 0, 0, 0]), 200)).toBe("skip");
+  });
+
+  it("heartbeat: no frame for heartbeatMs -> one heartbeat, then the clock restarts", () => {
+    const gate = createChangeGate();
+    const still = grid([0, 0, 0, 0]);
+    gate(still, 0);
+    expect(gate(still, heartbeatMs - 1)).toBe("skip");
+    expect(gate(still, heartbeatMs)).toBe("heartbeat");
+    expect(gate(still, heartbeatMs + 500)).toBe("skip");
+    expect(gate(still, 2 * heartbeatMs)).toBe("heartbeat");
+  });
+
+  it("compares with the last frame sent, so a slow drift still becomes a frame", () => {
+    const gate = createChangeGate({ heartbeatMs: 1e9 });
+    gate(grid([0, 0]), 0);
+    expect(gate(grid([5, 5]), 1)).toBe("skip");
+    expect(gate(grid([10, 10]), 2)).toBe("frame");
+  });
+
+  it("thresholds are configurable", () => {
+    const gate = createChangeGate({ minChangedCells: 1, cellLumaDelta: 0 });
+    gate(grid([0, 0]), 0);
+    expect(gate(grid([1, 0]), 1)).toBe("frame");
+  });
+});

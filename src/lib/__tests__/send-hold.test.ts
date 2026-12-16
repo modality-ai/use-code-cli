@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { withLock } from "../file-lock";
 import {
@@ -9,13 +10,15 @@ import {
   claimNext,
   discardPending,
   holdTargetQueue,
+  pruneDeadTargets,
+  pruneTargetDir,
   readTargetHold,
   releaseTargetQueue,
 } from "../send-hold";
 import { drainHoldQueue } from "../send-hold-drain";
 import { useTempHome } from "./session-fixture";
 
-useTempHome("sh-");
+const home = useTempHome("sh-");
 
 const sleep = async () => {};
 
@@ -314,5 +317,77 @@ describe("the hold gate", () => {
     expect(result.outcome).toBe("held");
     expect(delivered).toEqual(["a"]);
     expect((await listPending(pid)).map((i) => i.body)).toEqual(["b"]);
+  });
+});
+
+describe("send-hold directory cleanup", () => {
+  const targetDir = (pid: number) => join(home(), ".use-code-cli", "hold", String(pid));
+
+  it("a fully drained target leaves no directory behind", async () => {
+    const pid = 501;
+    await enqueueHold({ targetPid: pid, body: "1" });
+    await enqueueHold({ targetPid: pid, body: "2" });
+    const result = await drainHoldQueue(pid, {
+      sleep,
+      pollMs: 0,
+      stableIdlePolls: 1,
+      liveSessions: async () => [{ pid, sessionId: "s", cwd: "/tmp", status: "idle" }],
+      deliver: async () => "ok",
+    });
+    expect(result.delivered.map((i) => i.body)).toEqual(["1", "2"]);
+    expect(existsSync(targetDir(pid))).toBe(false);
+  });
+
+  it("an interrupt (hold, discard, release, prune) leaves no directory behind for a live target", async () => {
+    // process.pid is alive: the case where discard's in-lock prune must bail.
+    const pid = process.pid;
+    await enqueueHold({ targetPid: pid, body: "typed ahead" });
+    await holdTargetQueue(pid);
+    expect((await discardPending(pid)).map((i) => i.body)).toEqual(["typed ahead"]);
+    expect(existsSync(targetDir(pid))).toBe(true);
+    await releaseTargetQueue(pid);
+    await pruneTargetDir(pid);
+    expect(existsSync(targetDir(pid))).toBe(false);
+  });
+
+  it("concurrent enqueues survive a prune racing them (ENOENT self-heal)", async () => {
+    const pid = 502;
+    let pruning = true;
+    const pruner = (async () => {
+      while (pruning) {
+        await pruneTargetDir(pid);
+        await Promise.resolve();
+      }
+    })();
+    const bodies = Array.from({ length: 40 }, (_, i) => `m${i}`);
+    try {
+      for (const body of bodies) {
+        await enqueueHold({ targetPid: pid, body });
+        const claim = await claimNext(pid);
+        expect(claim.claimed).toBe(true);
+        if (claim.claimed) await claim.finish({ delivered: true });
+      }
+    } finally {
+      pruning = false;
+      await pruner;
+    }
+    expect(await listPending(pid)).toEqual([]);
+  });
+
+  it("pruneDeadTargets removes dead targets only, never live ones", async () => {
+    const dead = 99_999_999; // above any pid_max: never a live process
+    const live = process.pid;
+    mkdirSync(join(targetDir(dead), "claimed"), { recursive: true });
+    mkdirSync(join(targetDir(live), "claimed"), { recursive: true });
+    expect(await pruneDeadTargets()).toEqual([dead]);
+    expect(existsSync(targetDir(dead))).toBe(false);
+    expect(existsSync(targetDir(live))).toBe(true);
+  });
+
+  it("pruneDeadTargets keeps a dead target that still has queued messages", async () => {
+    const dead = 99_999_998;
+    await enqueueHold({ targetPid: dead, body: "undelivered" });
+    expect(await pruneDeadTargets()).toEqual([]);
+    expect((await listPending(dead)).map((i) => i.body)).toEqual(["undelivered"]);
   });
 });

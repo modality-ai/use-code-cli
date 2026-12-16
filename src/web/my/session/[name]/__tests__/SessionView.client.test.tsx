@@ -192,6 +192,51 @@ describe("SessionView optimistic updates", () => {
     expect(container.textContent).toContain("hello");
   });
 
+  it("submit clears the stored draft, so a remount does not restore a sent message", async () => {
+    const key = "draft:Debug --init";
+    window.sessionStorage.setItem(key, "hello");
+    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+    await act();
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    // Draft restored on mount, then sent: the text moves to the optimistic row.
+    expect(input.value).toBe("hello");
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    await act(() => { btn.click(); });
+    expect(input.value).toBe("");
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    expect(container.textContent).toContain("hello");
+    // Leaving the session must not write the sent text back: the mouse click
+    // blurs the box before the send clears it.
+    cleanup();
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    window.sessionStorage.clear();
+  });
+
+  it("mouse send (blur first) then leaving does not paste the message back", async () => {
+    const key = "draft:Debug --init";
+    const initial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
+    const first = render(<SessionView name="Debug --init" initial={initial} />);
+    await act();
+    const input = first.container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.focus();
+    input.value = "hello";
+    const Win = input.ownerDocument.defaultView as any;
+    await act(() => { input.dispatchEvent(new Win.Event("input", { bubbles: true })); });
+    // A mouse click blurs the box before the click handler runs: the draft is
+    // saved with the text that is about to be sent.
+    await act(() => { input.blur(); });
+    expect(window.sessionStorage.getItem(key)).toBe("hello");
+    await act(() => { (first.container.querySelector("#chat-send") as HTMLButtonElement).click(); });
+    // Leaving the session right after the send.
+    cleanup();
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    // Coming back: the sent message is not pasted into the box again.
+    const second = render(<SessionView name="Debug --init" initial={initial} />);
+    await act();
+    expect((second.container.querySelector("#chat-input") as HTMLTextAreaElement).value).toBe("");
+    window.sessionStorage.clear();
+  });
+
   it("keeps reconnecting visible when an SSE snapshot arrives mid-send", async () => {
     let resolveTalk: (value: any) => void = () => {};
     globalThis.fetch = sse.fetchMock(async (url: string) => {

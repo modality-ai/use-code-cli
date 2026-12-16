@@ -103,7 +103,7 @@ Deliver **one message to every matching session** in a single command. This is w
 use-code-cli talk-to-all <message> [--filter-name a,b] [--filter-status busy,waiting,idle] [--self]
 ```
 
-One invocation, N recipients. Filter by name or status; add `--self` to include the sender. Ideal for dispatching a task, a nudge, or a status request across a whole team of agents at once.
+One invocation, N recipients. Filter by name or status; add `--self` to include the sender. Ideal for dispatching a task, a nudge, or a status request across a whole team of agents at once. A busy session is not interrupted: its copy queues until the session is idle and then arrives as a turn of its own.
 
 ---
 
@@ -135,7 +135,7 @@ use-code-cli session <target>
 
 `use-code-cli session <target> --delete` removes the session's transcript and its pinned name. An online session is refused unless you pass `--force` (which implies `--delete`) or stop it first with `--stop`.
 
-`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped. `--only-latest` does the same but keeps the most recently updated match (online or offline; ties go to the larger sessionId) — e.g. `use-code-cli session po-mcp-qdrant --only-latest`.
+`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped. `--only-latest` does the same but keeps one session: for a broad target, the most recently updated match (online or offline; ties go to the larger sessionId) — e.g. `use-code-cli session po-mcp-qdrant --only-latest`. When the target names a single session (a full sessionId, or a name shared by duplicates), that session is the one kept, and its other runs with the same name in the same workspace are deleted.
 
 ### Compacting
 

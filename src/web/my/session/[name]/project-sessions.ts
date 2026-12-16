@@ -153,11 +153,15 @@ export function needsYouCount(list: ProjectSession[]): number {
   return list.filter(needsYou).length;
 }
 
-/** One status word per state; colour is never the only signal. */
+/**
+ * One status word per state; colour is never the only signal. The busy word
+ * and its hourglass match the sessions list, so one session reads the same
+ * everywhere.
+ */
 export function statusWord(s: ProjectSession): string {
   switch (s?.status) {
     case "busy":
-      return "Running";
+      return "⏳ busy";
     case "waiting":
       return "Needs you";
     case "idle":

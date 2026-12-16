@@ -68,6 +68,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // ChatInput persists its draft per session; a leftover draft would be
+  // restored into the next test's textarea.
+  window.sessionStorage.clear();
   globalThis.fetch = originalFetch;
   win().matchMedia = originalMatchMedia;
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
@@ -1270,7 +1273,7 @@ describe("ChatInput 🎯 entry point", () => {
   const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} {...props} />,
+      <ChatInput sessionId="s1" chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} {...props} />,
     );
     return { container, chatRef, pick: () => container.querySelector("#chat-pick") as HTMLButtonElement | null };
   };
@@ -1424,7 +1427,7 @@ describe("Element list (§3c)", () => {
   it("renders the segmented control when the dump has roles; the screenshot label names the list", async () => {
     const p = await open();
     const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-selected")]);
-    expect(tabs).toEqual([["Pick on page", "true"], ["Element list", "false"]]);
+    expect(tabs).toEqual([["Pick on page", "true"], ["Element list", "false"], ["Desktop screen", "false"]]);
     expect(p.$("#selector-picker h3")).toBeNull();
     expect(p.region().getAttribute("aria-label")).toBe("Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector.");
     expect(p.$("#selector-picker-panel-page")!.getAttribute("role")).toBe("tabpanel");
@@ -2074,7 +2077,7 @@ describe("context image on Add to message (§1b)", () => {
     const up = abortable();
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
+      <ChatInput sessionId="s1" chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     chatRef.current!.value = "draft";
@@ -2100,7 +2103,7 @@ describe("context image on Add to message (§1b)", () => {
     fakeApi({ fail: "upload" });
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
+      <ChatInput sessionId="s1" chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={() => {}} />,
     );
     await act();
     const openAndAdd = async () => {
@@ -2474,7 +2477,7 @@ describe("SelectorPicker mobile toolbar (<1024px)", () => {
   it("short labels keep the full name as the accessible name (WCAG 2.5.3)", async () => {
     const p = await sheet();
     const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-label")]);
-    expect(tabs).toEqual([["Page", "Pick on page"], ["List", "Element list"]]);
+    expect(tabs).toEqual([["Page", "Pick on page"], ["List", "Element list"], ["Screen", "Desktop screen"]]);
     const capture = groups()[1]!;
     expect(Array.from(capture.querySelectorAll("button")).map((b) => [b.textContent!.trim(), b.getAttribute("aria-label")])).toEqual([
       ["Capture ▶", null],
@@ -2739,5 +2742,159 @@ describe("§3h browser tab selector", () => {
     await act(() => { lb.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Enter", bubbles: true })); });
     await settle();
     expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 3 of 2");
+  });
+});
+
+describe("Desktop source tab (Phase B)", () => {
+  /**
+   * The desktop stream is a long-lived POST SSE: serve it from a controllable
+   * body so a test decides when a frame, a heartbeat or an error arrives.
+   */
+  type DeskStream = { push: (payload: unknown) => void; close: () => void; cancelled: boolean };
+  let desk: DeskStream | null;
+  let deskFetches: number;
+  let originalFetchForDesk: typeof fetch;
+  const encoder = new TextEncoder();
+  const deskStreamResponse = (signal?: AbortSignal | null): Response => {
+    let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const stream: DeskStream = {
+      push: (payload) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)),
+      close: () => { controller?.close(); controller = null; },
+      cancelled: false,
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { controller = c; },
+      cancel() { controller = null; stream.cancelled = true; },
+    });
+    // Like a real fetch: aborting the request ends the body.
+    signal?.addEventListener("abort", () => { stream.cancelled = true; controller = null; });
+    desk = stream;
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const geometry = { region: { x: 0, y: 0, width: 1512, height: 982 }, pixels: { w: 1280, h: 800 } };
+  const frame = (seq = 1) => ({ seq, ts: 400, mime: "image/jpeg", data: "AAAA", ...geometry });
+  const status = () => document.querySelector("[data-desktop-status]")?.textContent ?? "";
+  const toggle = () => document.querySelector("[data-desktop-toggle]") as HTMLButtonElement;
+  const privacy = () => document.querySelector("[data-desktop-privacy]");
+  const openDesktop = async () => {
+    const p = await open();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    return p;
+  };
+
+  beforeEach(() => {
+    desk = null;
+    deskFetches = 0;
+    originalFetchForDesk = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/my/api/see/desktop/stream")) {
+        deskFetches++;
+        return deskStreamResponse(init?.signal);
+      }
+      return originalFetchForDesk(url as any, init);
+    }) as typeof fetch;
+  });
+  afterEach(() => { globalThis.fetch = originalFetchForDesk; });
+
+  it("the privacy warning is on screen before the stream starts", async () => {
+    await openDesktop();
+    expect(privacy()!.textContent).toContain("Everything on screen");
+    // The stream opens only after the tab is mounted, i.e. after the warning rendered.
+    expect(deskFetches).toBe(1);
+    expect(status()).toBe("Starting desktop capture…");
+  });
+
+  it("a frame shows the image; a heartbeat only updates the status text", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const img = document.querySelector("[data-desktop-frame]") as HTMLImageElement;
+    expect(img.src).toBe("data:image/jpeg;base64,AAAA");
+    expect(status()).toBe("live · seq 1");
+    expect(document.querySelector("[data-desktop-geometry]")!.textContent).toBe("1512×982 pt → 1280×800 px");
+    await act(() => { desk!.push({ seq: 1, ts: 1600, ...geometry }); });
+    await settle();
+    expect(status()).toBe("live · seq 1 · no change");
+    // Same <img> element: the picture was not repainted.
+    expect(document.querySelector("[data-desktop-frame]")).toBe(img);
+  });
+
+  it("Stop keeps the last frame, labels it stopped, and does not reconnect", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(2)); });
+    await settle();
+    await act(() => { toggle().click(); });
+    await settle();
+    expect(toggle().textContent).toBe("Start");
+    expect(status()).toBe("Stopped · last frame seq 2");
+    expect(document.querySelector("[data-desktop-frame]")).toBeTruthy();
+    expect(document.querySelector("[data-desktop-stopped]")).toBeTruthy();
+    expect(deskFetches).toBe(1);
+  });
+
+  it("leaving the tab closes the stream; coming back opens a new one", async () => {
+    const p = await openDesktop();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    expect(deskFetches).toBe(2);
+  });
+
+  it("a 501 shows the macOS-only text with no stream and no spinner", async () => {
+    globalThis.fetch = (async (url: string, init?: RequestInit) =>
+      String(url).includes("/my/api/see/desktop/stream")
+        ? new Response("", { status: 501 })
+        : originalFetchForDesk(url as any, init)) as typeof fetch;
+    await openDesktop();
+    expect(status()).toBe("Desktop capture is macOS only.");
+    expect(document.querySelector("[data-error-state]")!.textContent).toContain("Switch to Pick on page");
+    // No pulsing placeholder: the unsupported state draws no spinner.
+    expect(document.querySelector('[data-picker-desktop-panel] [data-state="V1"]')).toBeNull();
+    expect(toggle().disabled).toBe(true);
+  });
+
+  it("an error event shows ErrorBox with the permission hint", async () => {
+    await openDesktop();
+    await act(() => { desk!.push({ error: "screencapture failed (exit 1)" }); });
+    await settle();
+    const box = document.querySelector("[data-error-state]")!;
+    expect(box.textContent).toContain("Desktop capture failed.");
+    expect(box.textContent).toContain("Screen Recording");
+  });
+
+  it("an error event closes the stream so it is not reconnected", async () => {
+    await openDesktop();
+    const first = desk!;
+    await act(() => { first.push({ error: "screencapture failed (exit 1)" }); });
+    await settle();
+    // Closed by the client: otherwise the server's end-of-stream reads as a drop
+    // and connectSseStream restarts the capture loop.
+    expect(first.cancelled).toBe(true);
+    expect(deskFetches).toBe(1);
+    expect(toggle().textContent).toBe("Start");
+  });
+
+  it("Add to message appends the capture's [image: …] marker", async () => {
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png" } });
+    const p = await openDesktop();
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]", "image");
+  });
+
+  it("Add is disabled until a frame exists, and a failed capture is reported, not appended", async () => {
+    routes["/my/api/see/desktop/capture"] = () => ({ success: false, error: "Desktop capture failed: no permission", code: "unreachable" });
+    const p = await openDesktop();
+    expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(true);
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-error-state]")!.textContent).toContain("Desktop capture failed.");
   });
 });

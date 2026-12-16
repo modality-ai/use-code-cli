@@ -547,3 +547,111 @@ describe("see: default deps", () => {
     expect(isUploaded(r.data.path)).toBe(true);
   });
 });
+
+describe("see: --desktop / --region", () => {
+  type DesktopCall = { path: string; region?: { x: number; y: number; width: number; height: number } };
+
+  /** A fake screencapture that writes a real PNG header into the temp path it is given. */
+  function desktop(result?: { success: false; error: string }) {
+    const calls: DesktopCall[] = [];
+    const desktopCapture = async (path: string, region?: DesktopCall["region"]) => {
+      calls.push({ path, ...(region ? { region } : {}) });
+      if (result) return result;
+      writeFileSync(path, pngBytes(1600, 1200));
+      return { success: true as const, path };
+    };
+    return { calls, desktopCapture };
+  }
+  const mac = () => "darwin";
+
+  it("--desktop captures the whole screen once, copies it into uploads and deletes the temp file", async () => {
+    const { calls, desktopCapture } = desktop();
+    const screenshot = async () => { throw new Error("the browser must not be used"); };
+    const r = await run({ desktop: true, quiet: true }, { desktopCapture, platform: mac, screenshot });
+    expect(r.success).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.region).toBeUndefined();
+    expect(r.data).toMatchObject({ mode: "desktop", width: 1600, height: 1200, marker: `[image: ${r.data.path}]` });
+    expect(isUploaded(r.data.path)).toBe(true);
+    expect(existsSync(r.data.path)).toBe(true);
+    expect(existsSync(calls[0]!.path)).toBe(false);
+    expect(r.data.pageUrl).toBeUndefined();
+    expect(logSpy.mock.calls).toEqual([[r.data.marker]]);
+  });
+
+  it("--region implies --desktop and passes the parsed rectangle", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ region: "0,0,800,600" }, { desktopCapture, platform: mac });
+    expect(r.success).toBe(true);
+    expect(calls[0]!.region).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+    expect(printed()).toContain("real desktop capture");
+    expect(printed()).toContain("This is a desktop capture");
+  });
+
+  it("an invalid --region is invalid-args before any capture", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ region: "0,0,800" }, { desktopCapture, platform: mac });
+    expect(r).toMatchObject({ success: false, code: "invalid-args" });
+    expect(r.message).toContain("--region");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("cannot be combined with --file, --full or a selector", async () => {
+    const { calls, desktopCapture } = desktop();
+    for (const args of [{ desktop: true, file: tempShot }, { desktop: true, full: true }, { region: "0,0,1,1", target: "#app" }, { desktop: true, selector: "#app" }]) {
+      const r = await run(args, { desktopCapture, platform: mac });
+      expect(r).toMatchObject({ success: false, code: "invalid-args" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("is unsupported off macOS", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ desktop: true }, { desktopCapture, platform: () => "linux" });
+    expect(r).toMatchObject({ success: false, code: "unsupported" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a failed capture is reported with its reason (e.g. the Screen Recording hint)", async () => {
+    const { desktopCapture } = desktop({ success: false, error: "screencapture failed (exit 1). Grant Screen Recording" });
+    const r = await run({ desktop: true }, { desktopCapture, platform: mac });
+    expect(r).toMatchObject({ success: false, code: "unreachable" });
+    expect(r.message).toContain("Screen Recording");
+  });
+
+  it("an over-limit PNG is re-encoded from the same capture as JPEG, and both temps are deleted", async () => {
+    const { calls, desktopCapture } = desktop();
+    const jpegCalls: { src: string; dest: string; quality: number }[] = [];
+    const desktopJpeg = async (src: string, dest: string, quality: number) => {
+      jpegCalls.push({ src, dest, quality });
+      writeFileSync(dest, Buffer.from("ffd8ffc0000b08000400050301220000", "hex"));
+      return { success: true as const, path: dest };
+    };
+    const fileSize = (path: string) => (path.endsWith(".png") ? MAX_UPLOAD_BYTES + 1 : 2048);
+    const r = await run({ desktop: true, quiet: true }, { desktopCapture, desktopJpeg, fileSize, platform: mac });
+    expect(r.success).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(jpegCalls).toEqual([{ src: calls[0]!.path, dest: jpegCalls[0]!.dest, quality: 80 }]);
+    expect(r.data).toMatchObject({ mode: "desktop", jpegQuality: 80 });
+    expect(r.data.path.endsWith(".jpeg")).toBe(true);
+    expect(existsSync(calls[0]!.path)).toBe(false);
+    expect(existsSync(jpegCalls[0]!.dest)).toBe(false);
+  });
+
+  it("still too large after both JPEG qualities suggests --region", async () => {
+    const { desktopCapture } = desktop();
+    const desktopJpeg = async (_src: string, dest: string) => {
+      writeFileSync(dest, "x");
+      return { success: true as const, path: dest };
+    };
+    const r = await run({ desktop: true }, { desktopCapture, desktopJpeg, fileSize: () => MAX_UPLOAD_BYTES + 1, platform: mac });
+    expect(r).toMatchObject({ success: false, code: "too-large" });
+    expect(r.message).toContain("--region");
+  });
+
+  it("the CLI parses --desktop and --region from argv", () => {
+    const parse = (...argv: string[]) => validateCLICommandArgs(seeCommand as any, argv).data;
+    expect(parse("--desktop")).toMatchObject({ desktop: true });
+    expect(parse("--region", "0,0,800,600")).toMatchObject({ region: "0,0,800,600", desktop: false });
+  });
+});

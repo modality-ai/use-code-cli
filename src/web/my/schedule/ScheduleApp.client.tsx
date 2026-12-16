@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import { cronWeekdays, nextCronTime } from "../../../lib/cron";
+import { sortAllEntries } from "./schedule-order";
 import { cadenceForDays } from "../../../lib/schedule";
 import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
 import {
@@ -196,22 +197,6 @@ function ScheduleCard({
       </div>
     </article>
   );
-}
-
-function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
-  return [...entries].sort((a, b) => {
-    if (a.endsOn && b.endsOn) {
-      const byEnd = a.endsOn.localeCompare(b.endsOn);
-      if (byEnd !== 0) return byEnd;
-    } else if (a.endsOn) {
-      return -1;
-    } else if (b.endsOn) {
-      return 1;
-    }
-    const byTime = nextCronTime(a.timing.cron).localeCompare(nextCronTime(b.timing.cron));
-    if (byTime !== 0) return byTime;
-    return a.whatToDo.localeCompare(b.whatToDo);
-  });
 }
 
 function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {

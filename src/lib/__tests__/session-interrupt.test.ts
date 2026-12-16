@@ -21,12 +21,14 @@ function queueSpy(queued: string[] = [], leftover = 0) {
   const held: { pid: number }[] = [];
   const released: number[] = [];
   const discarded: number[] = [];
+  const pruned: number[] = [];
   /** Gate and discard calls in the order they happened; the ordering matters. */
   const order: string[] = [];
   return {
     held,
     released,
     discarded,
+    pruned,
     order,
     drainersStarted,
     deps: {
@@ -50,6 +52,10 @@ function queueSpy(queued: string[] = [], leftover = 0) {
         released.push(pid);
         order.push("release");
         return true;
+      },
+      pruneQueueDir: async (pid: number) => {
+        pruned.push(pid);
+        order.push("prune");
       },
     },
   };
@@ -92,8 +98,10 @@ describe("interruptTarget", () => {
     // The stop takes seconds and a drainer parked on the idle reading it
     // produces would deliver into that window, so the gate has to outlive it -
     // and the discard has to happen while the gate is still up, or a message
-    // slips in between the two.
-    expect(spy.order).toEqual(["hold", "discard", "release"]);
+    // slips in between the two. The empty directory is pruned last, outside
+    // the lock and with the gate down, or its rmdir could never succeed.
+    expect(spy.order).toEqual(["hold", "discard", "release", "prune"]);
+    expect(spy.pruned).toEqual([4242]);
   });
 
   it("releases a frozen session too, because nothing else ever would", async () => {

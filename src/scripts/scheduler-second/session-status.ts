@@ -4,16 +4,11 @@
 import { aiTool } from "../../scripts/index";
 import { homedir } from "os";
 import { basename, join } from "path";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-} from "fs";
+import { existsSync, mkdirSync, readFileSync } from "fs";
 import { deliver, liveSessions, type LiveSession } from "../../lib/peer";
 import { findRepliesForTarget, removeReply } from "../../lib/reply-ledger";
 import { withLock } from "../../lib/file-lock";
+import { writeFileAtomicSync } from "../../lib/atomic-write";
 import { createTickLogger } from "../../lib/tick-logger";
 
 // Declared as a 6-field (seconds) cron expression for documentation/simulation
@@ -46,9 +41,7 @@ function persist(map: Map<string, string>): void {
     if (!existsSync(stateDir())) mkdirSync(stateDir(), { recursive: true });
     const obj: Record<string, string> = {};
     for (const [k, v] of map) obj[k] = v;
-    const tmp = `${statusFile()}.tmp.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(obj));
-    renameSync(tmp, statusFile());
+    writeFileAtomicSync(statusFile(), JSON.stringify(obj));
   } catch (e) {
     console.error("session-status: persist failed", e);
   }
@@ -78,7 +71,7 @@ let lastStatuses: Map<string, string> | null = null;
 export function resetSessionStatusState(): void {
   lastStatuses = null;
   try {
-    if (existsSync(statusFile())) writeFileSync(statusFile(), "{}");
+    if (existsSync(statusFile())) writeFileAtomicSync(statusFile(), "{}");
   } catch {}
 }
 

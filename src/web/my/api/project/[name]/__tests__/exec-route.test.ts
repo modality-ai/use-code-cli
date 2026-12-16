@@ -121,14 +121,20 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
 
   it("emits an early chunk before the command exits", async () => {
     calls.length = 0;
+    // The test cancels after "START"; the pending "DONE" must be cancelled too,
+    // or it fires on a closed controller during whatever test runs 50 ms later.
+    let done: ReturnType<typeof setTimeout> | undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder();
         controller.enqueue(enc.encode("START\n"));
-        setTimeout(() => {
+        done = setTimeout(() => {
           controller.enqueue(enc.encode("DONE\n[exit code: 0]\n"));
           controller.close();
         }, 50);
+      },
+      cancel() {
+        clearTimeout(done);
       },
     });
     mockResult = { success: true, message: "started", data: { cwd: "/tmp/proj", jobId: "job-3", stream } };

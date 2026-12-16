@@ -25,7 +25,13 @@ function setup() {
   });
 
   /** Register a live session, backed by a `sleep` so it counts as online. */
-  function addSession(name: string, status: string, waitingFor?: string, updatedAt = Date.now()) {
+  function addSession(
+    name: string,
+    status: string,
+    waitingFor?: string,
+    updatedAt = Date.now(),
+    cwd = `/w/${name}`,
+  ) {
     const proc = Bun.spawn(["sleep", "30"]);
     sleeps.push(proc);
     const sessionId = `session-${proc.pid}`;
@@ -35,7 +41,7 @@ function setup() {
         pid: proc.pid,
         sessionId,
         name,
-        cwd: `/w/${name}`,
+        cwd,
         status,
         ...(waitingFor !== undefined ? { waitingFor } : {}),
         startedAt: Date.now() - 60_000,
@@ -78,12 +84,17 @@ function setup() {
     }
   }
 
-  /** An offline session: a named transcript whose mtime is its updatedAt. */
-  function addOffline(name: string, sessionId: string, updatedAt: number) {
-    const dir = join(home, ".claude", "projects", "-w-project");
+  /**
+   * An offline session: a named transcript whose mtime is its updatedAt.
+   * `cwd` records a workspace line, so it can mirror a live session's cwd.
+   */
+  function addOffline(name: string, sessionId: string, updatedAt: number, project = "-w-project", cwd?: string) {
+    const dir = join(home, ".claude", "projects", project);
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${sessionId}.jsonl`);
-    writeFileSync(path, `${JSON.stringify({ type: "custom-title", customTitle: name })}\n`);
+    const lines = [JSON.stringify({ type: "custom-title", customTitle: name })];
+    if (cwd !== undefined) lines.push(JSON.stringify({ type: "user", cwd }));
+    writeFileSync(path, `${lines.join("\n")}\n`);
     utimesSync(path, updatedAt / 1000, updatedAt / 1000);
     return { sessionId, path };
   }
@@ -200,7 +211,7 @@ describe("session command", () => {
   it("keeps the single-session output and appends duplicate matching ids at the bottom", async () => {
     const h = setup();
     const live = h.addSession("po-dup", "idle");
-    const offline = h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000);
+    const offline = h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000, "-w-project", `/w/po-dup`);
 
     const res = await h.run("session", "po-dup");
 
@@ -213,6 +224,20 @@ describe("session command", () => {
     expect(res.out).toContain("Matching session ids:");
     expect(res.out).toContain(offline.sessionId);
     expect(res.out.trimEnd().endsWith(offline.sessionId)).toBe(true);
+  });
+
+  it("lists only same-workspace duplicates, not the same name in another project", async () => {
+    const h = setup();
+    h.addSession("po-dup", "idle");
+    const local = h.addOffline("po-dup", "local-dup-id", Date.now() - 60_000, "-w-project", "/w/po-dup");
+    const elsewhere = h.addOffline("po-dup", "other-project-id", Date.now() - 120_000, "-w-other", "/w/other");
+
+    const res = await h.run("session", "po-dup");
+
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("Matching session ids:");
+    expect(res.out).toContain(local.sessionId);
+    expect(res.out).not.toContain(elsewhere.sessionId);
   });
 
   it("deletes every session matching a prefix with --delete-all --force", async () => {
@@ -339,6 +364,39 @@ describe("session command", () => {
       expect(res.code).toBe(0);
       expect(res.out).toContain(`Kept latest: po-x-2 (${newest.sessionId}`);
       expect([existsSync(old.path), existsSync(newest.path)]).toEqual([false, true]);
+    });
+
+    it("with a full sessionId keeps that session (even if not newest) and deletes its same-name duplicates", async () => {
+      const h = setup();
+      const target = h.addOffline("po-x", "iiii-target", Date.now() - 2 * HOUR);
+      const newer = h.addOffline("po-x", "iiii-newer", Date.now() - HOUR);
+      // Same name in another workspace is a different project: never touched.
+      const elsewhere = h.addOffline("po-x", "iiii-elsewhere", Date.now() - 3 * HOUR, "-w-other");
+
+      const res = await h.run("session", target.sessionId, "--only-latest");
+
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(`Kept: po-x (${target.sessionId}, updated `);
+      expect(res.out).toContain(`Deleted po-x (${newer.sessionId})`);
+      expect(res.out).not.toContain(elsewhere.sessionId);
+      expect([existsSync(target.path), existsSync(newer.path), existsSync(elsewhere.path)]).toEqual([
+        true,
+        false,
+        true,
+      ]);
+    });
+
+    it("with a full sessionId skips online duplicates unless --force is given", async () => {
+      const h = setup();
+      const live = h.addSession("po-y", "idle", undefined, Date.now());
+      const target = h.addOffline("po-y", "jjjj-target", Date.now() - HOUR, "-w-project", `/w/po-y`);
+
+      const res = await h.run("session", target.sessionId, "--only-latest");
+
+      expect(res.code).toBe(1);
+      expect(res.out).toContain(`Kept: po-y (${target.sessionId}`);
+      expect(res.out).toContain(`po-y — still active (pid ${live.pid})`);
+      expect(existsSync(target.path)).toBe(true);
     });
 
     it("puts kept, deleted and skipped in the --json envelope", async () => {

@@ -10,10 +10,20 @@ export function seeAsJson(deps: SeeDeps = {}): SeeRunner {
   return (args) => run(args);
 }
 
+/**
+ * `see --desktop [--region]` in-process in JSON mode: one desktop capture into
+ * uploads, returning the [image: …] marker plus its data (see the CLI path).
+ */
+export function desktopSeeAsJson(deps: SeeDeps = {}) {
+  const run = seeCommand.create!({ ...deps, isJsonMode: () => true });
+  return (region?: string) => run({ desktop: true, ...(region ? { region } : {}), quiet: true });
+}
+
 /** The browser-facing pieces the see routes use; tests swap them so no test reaches a real browser. */
-export const seeApi: { cdp: CdpRunner; see: () => SeeRunner } = {
+export const seeApi: { cdp: CdpRunner; see: () => SeeRunner; desktop: () => ReturnType<typeof desktopSeeAsJson> } = {
   cdp: defaultCdpRunner,
   see: () => seeAsJson(),
+  desktop: () => desktopSeeAsJson(),
 };
 
 /** Request body as an object; anything unparsable becomes {} so validation reports it. */
