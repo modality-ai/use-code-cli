@@ -57,10 +57,34 @@ export function cronWeekdays(rule: string): number[] {
   return parseField(splitCron(rule).weekday, 0, 6, WEEKDAY_NAMES);
 }
 
+/**
+ * The rule's clock time as HH:MM, or "--:--" when it has more than one time
+ * (a list, a range or a step in hour/minute). Display only: prefer
+ * nextCronTime for anything the user reads, this one is for sorting and for
+ * code that wants the literal time of a simple rule.
+ */
 export function cronTime(rule: string): string {
   const fields = splitCron(rule);
   if (!/^\d+$/.test(fields.hour) || !/^\d+$/.test(fields.minute)) return "--:--";
   return `${pad(Number(fields.hour))}:${pad(Number(fields.minute))}`;
+}
+
+/**
+ * Display fallback when a rule has no next run: invalid, or nothing inside
+ * nextCronRuns' two-year search window (e.g. 29 February on a non-leap window).
+ */
+export const NO_NEXT_RUN = "--:--";
+
+/**
+ * The next occurrence's clock time as HH:MM - the time to show for any rule,
+ * including ones with several times ("0 9,18 * * *" -> "18:00" after 9am),
+ * where cronTime can only say "--:--". Falls back to NO_NEXT_RUN when there is
+ * no next run; callers should show the rule itself alongside it (title or
+ * cadence line) so the fallback stays understandable.
+ */
+export function nextCronTime(rule: string, now: Date = new Date()): string {
+  const next = nextCronRuns(rule, now, 1)[0];
+  return next ? `${pad(next.getHours())}:${pad(next.getMinutes())}` : NO_NEXT_RUN;
 }
 
 function resolveToken(token: string, names?: Record<string, number>): number | undefined {

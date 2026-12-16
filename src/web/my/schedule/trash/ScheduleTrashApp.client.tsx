@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { cronTime, cronWeekdays } from "../../../../lib/cron";
+import { cronWeekdays, nextCronTime } from "../../../../lib/cron";
 import { WEEKDAYS } from "../../../../lib/schedule-date";
 import type { ScheduleEntry } from "../../../../lib/schedule-store";
 import ConfirmDialog from "../ConfirmDialog";
@@ -48,9 +48,9 @@ function whenFor(entry: ScheduleEntry): string {
   if (entry.timing.kind === "routine") {
     const days = cronWeekdays(entry.timing.cron);
     const weekdays = days.map((day) => WEEKDAYS[day]?.slice(0, 3)).filter(Boolean).join(", ");
-    return `${cronTime(entry.timing.cron)}${weekdays ? ` · ${weekdays}` : ""}`;
+    return `${nextCronTime(entry.timing.cron)}${weekdays ? ` · ${weekdays}` : ""}`;
   }
-  return entry.endsOn ? `${entry.endsOn} ${cronTime(entry.timing.cron)}` : "-";
+  return entry.endsOn ? `${entry.endsOn} ${nextCronTime(entry.timing.cron)}` : "-";
 }
 
 function recoveryMessage(recovery: ScheduleRecovery | null): string | null {
@@ -338,7 +338,7 @@ export default function ScheduleTrashApp({
                         </time>
                       </dd>
                       <dt className="font-medium">When</dt>
-                      <dd className="min-w-0 break-words">{whenFor(entry)}</dd>
+                      <dd className="min-w-0 break-words" title={entry.timing.cron}>{whenFor(entry)}</dd>
                     </dl>
                   </div>
                   <div className="flex shrink-0 gap-2">

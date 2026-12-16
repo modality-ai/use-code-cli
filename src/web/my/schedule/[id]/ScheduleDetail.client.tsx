@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns } from "../../../../lib/cron";
+import { cronSummary, cronWeekdays, isCronValid, nextCronRuns, nextCronTime } from "../../../../lib/cron";
 import { cadenceForDays } from "../../../../lib/schedule";
 import AutoGrowTextarea from "../AutoGrowTextarea";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
@@ -42,7 +42,7 @@ function entryRows(entry: ScheduleEntry, cronCell?: React.ReactNode): Array<[str
   const routine = timing.kind === "routine";
   const cron = timing.cron;
   const days = routine ? cronWeekdays(cron) : [];
-  const time = cronTime(cron);
+  const time = nextCronTime(cron);
   const weekdays = days.length > 0 && days.length < 7
     ? days.map((day) => WEEKDAYS[day] ?? "").join(", ")
     : "-";

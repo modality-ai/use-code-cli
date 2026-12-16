@@ -1,4 +1,4 @@
-import { cronMatchesDate, cronTime, cronWeekdays } from "./cron";
+import { cronMatchesDate, cronWeekdays, nextCronTime } from "./cron";
 import type { ScheduleEntry } from "./schedule-store";
 import { dateKey, weekdayLong } from "./schedule-date";
 
@@ -15,6 +15,8 @@ export interface ScheduleItem {
   sessionIdOrName: string;
   whatToDo: string;
   time: string;
+  /** The rule the time was derived from, for the card's title. */
+  cron?: string;
   kind: ScheduleKind;
   cadence: string;
   days: number[];
@@ -30,6 +32,8 @@ export interface ScheduleRoutine {
   sessionIdOrName: string;
   whatToDo: string;
   time: string;
+  /** The rule the time was derived from, for the card's title. */
+  cron?: string;
   cadence: string;
   days: number[];
   href: string;
@@ -60,11 +64,12 @@ function sessionRefFor(entry: ScheduleEntry): string {
   return entry.sessionIdOrName || entry.project;
 }
 
-function routineFields(entry: ScheduleEntry): { time: string; days: number[]; cadence: string } {
-  if (entry.timing.kind !== "routine") return { time: "00:00", days: [], cadence: "Today only" };
+function routineFields(entry: ScheduleEntry): { time: string; cron: string; days: number[]; cadence: string } {
+  if (entry.timing.kind !== "routine") return { time: "00:00", cron: "", days: [], cadence: "Today only" };
   const days = cronWeekdays(entry.timing.cron);
   return {
-    time: cronTime(entry.timing.cron),
+    time: nextCronTime(entry.timing.cron),
+    cron: entry.timing.cron,
     days,
     cadence: cadenceForDays(days, true),
   };
@@ -88,6 +93,7 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
         sessionIdOrName: ref,
         whatToDo: entry.whatToDo,
         time: fields.time,
+        cron: fields.cron,
         cadence: fields.cadence,
         days: fields.days,
         href: entry.href,
@@ -102,6 +108,7 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
         sessionIdOrName: ref,
         whatToDo: entry.whatToDo,
         time: fields.time,
+        cron: fields.cron,
         kind: "routine",
         cadence: fields.cadence,
         days: fields.days,
@@ -121,7 +128,8 @@ export function buildScheduleData(entries: ScheduleEntry[], date: Date): Schedul
       id: entry.id,
       sessionIdOrName: ref,
       whatToDo: entry.whatToDo,
-      time: cronTime(entry.timing.cron),
+      time: nextCronTime(entry.timing.cron),
+      cron: entry.timing.cron,
       kind: "once",
       cadence: "Today only",
       days: [date.getDay()],

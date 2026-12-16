@@ -147,6 +147,15 @@ const tokenSchedule = {
 
 const allEntries = [
   {
+    id: "multi-1",
+    whatToDo: "Multi-time backup",
+    href: "/my/session/alpha",
+    enabled: true,
+    endsOn: null,
+    timing: { kind: "routine" as const, cron: "0 9,18 * * *", timeZone: "UTC" },
+    updatedAt: "v1",
+  },
+  {
     id: "once-2",
     whatToDo: "Renew passport",
     href: "/my/session/alpha",
@@ -210,8 +219,7 @@ describe("ScheduleApp", () => {
     expect(text).toContain("Today");
     expect(text).toContain("Morning stretch");
     expect(text).toContain("Call the landlord");
-    expect(text).toContain("Your routines");
-    expect(text).toContain("Manage");
+    expect(text).not.toContain("Your routines");
     expect(container.querySelector('[role="tablist"]')).not.toBeNull();
   });
 
@@ -321,8 +329,21 @@ describe("ScheduleApp", () => {
     expect(links).toEqual([
       "/my/schedule/once-1",
       "/my/schedule/once-2",
+      "/my/schedule/multi-1",
       "/my/schedule/routine-2",
     ]);
+
+    // A cron with several times still shows a real HH:MM - the next run -
+    // never the "--:--" cronTime gives when hour/minute are not single numbers.
+    const multiCard = container.querySelector('[data-schedule-id="multi-1"]') as HTMLElement;
+    const multiTime = multiCard.querySelector("time") as HTMLTimeElement;
+    expect(multiTime.textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(multiTime.textContent).not.toBe("--:--");
+    // The full rule stays available on the card (the time's title).
+    expect(multiTime.getAttribute("title")).toBe("0 9,18 * * *");
+    // The column never shrinks and never wraps: the title truncates instead.
+    expect(multiTime.className).toContain("whitespace-nowrap");
+    expect(multiTime.className).toContain("shrink-0");
 
     expect(container.querySelector('[aria-label^="Mark complete"]')).toBeNull();
     expect(container.querySelector('[aria-label^="Mark incomplete"]')).toBeNull();
@@ -541,9 +562,9 @@ describe("ScheduleApp", () => {
     const { container } = await mount(empty);
     expect(container.textContent).toContain("0 scheduled");
     expect(container.textContent).toContain("Disabled once");
-    expect(container.textContent).toContain("Disabled routine");
+    // The day view lists today's items only; the routine feed is in Routines/All.
     const articles = [...container.querySelectorAll("article")];
-    expect(articles).toHaveLength(2);
+    expect(articles).toHaveLength(1);
     for (const article of articles) {
       expect(article.textContent).toContain("Disabled");
       expect(article.className).toContain("opacity-50");
@@ -552,8 +573,6 @@ describe("ScheduleApp", () => {
       ...container.querySelectorAll('button[aria-label^="Mark complete"], button[aria-label^="Mark incomplete"]'),
     ];
     expect(completionButtons).toHaveLength(0);
-    const activeDots = [...container.querySelectorAll('[aria-label*="active routine day"]')];
-    expect(activeDots).toHaveLength(0);
   });
 });
 
@@ -578,8 +597,9 @@ describe("Revision 2 domain separation", () => {
     const scheduleSection = query(container, 'section[aria-labelledby="schedule-your-heading"]')!;
     expect(scheduleSection.textContent).not.toContain("Loop job");
     expect(scheduleSection.textContent).not.toContain("Watch build");
+    // Two today items, both domain 1: no projection row is merged in.
     expect([...scheduleSection.querySelectorAll("article")].map((article) => article.getAttribute("data-source")))
-      .toEqual(["schedule", "schedule", "schedule"]);
+      .toEqual(["schedule", "schedule"]);
   });
 
   it("links domain-1 item and routine titles to detail pages but not projections", async () => {
@@ -790,56 +810,6 @@ describe("Revision 2 domain separation", () => {
   });
 });
 
-describe("ScheduleApp routines section per tab", () => {
-  // The Day view carries the routines section; All renders its own flat list.
-  it("hides Your routines on the Once tab and restores it on Routines", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    const tabNamed = (label: string) =>
-      [...container.querySelectorAll('[role="tab"]')]
-        .find((node) => node.textContent === label) as HTMLButtonElement;
-
-    expect(container.textContent).toContain("Your routines");
-
-    await act(() => { tabNamed("Once").click(); });
-    expect(container.textContent).not.toContain("Your routines");
-    expect(container.querySelector("#schedule-routines-heading")).toBeNull();
-
-    await act(() => { tabNamed("Routines").click(); });
-    expect(container.textContent).toContain("Your routines");
-    expect(container.querySelector("#schedule-routines-heading")).not.toBeNull();
-  });
-
-  it("restores Your routines when returning from Once to All", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    const tabNamed = (label: string) =>
-      [...container.querySelectorAll('[role="tab"]')]
-        .find((node) => node.textContent === label) as HTMLButtonElement;
-
-    await act(() => { tabNamed("Once").click(); });
-    expect(container.textContent).not.toContain("Your routines");
-
-    await act(() => { tabNamed("All").click(); });
-    expect(container.textContent).toContain("Your routines");
-    // The gate is the only thing that changed: the day entries still follow the tab.
-    expect(query(container, '[data-testid="schedule-date-picker"]')).not.toBeNull();
-  });
-});
 
 describe("ScheduleApp tab filtering in the Today list", () => {
   // A user reported the Today list empty with a tab selected while the header

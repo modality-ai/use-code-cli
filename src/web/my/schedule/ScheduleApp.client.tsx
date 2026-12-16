@@ -2,11 +2,10 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
-import { cronTime, cronWeekdays } from "../../../lib/cron";
+import { cronWeekdays, nextCronTime } from "../../../lib/cron";
 import { cadenceForDays } from "../../../lib/schedule";
 import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
 import {
-  DAY_LETTERS,
   dateKey,
   headerDate,
   longDate,
@@ -174,7 +173,7 @@ function ScheduleCard({
       <div className="flex items-start gap-1.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-3">
-            <time className="font-code text-xs font-medium tabular-nums text-text-muted">{item.time}</time>
+            <time title={item.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{item.time}</time>
             {title}
           </div>
           <p className="mt-2 flex items-center gap-2 text-xs font-medium leading-4">
@@ -209,7 +208,7 @@ function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
     } else if (b.endsOn) {
       return 1;
     }
-    const byTime = cronTime(a.timing.cron).localeCompare(cronTime(b.timing.cron));
+    const byTime = nextCronTime(a.timing.cron).localeCompare(nextCronTime(b.timing.cron));
     if (byTime !== 0) return byTime;
     return a.whatToDo.localeCompare(b.whatToDo);
   });
@@ -218,7 +217,7 @@ function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
 function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
   const isRoutine = entry.timing.kind === "routine";
   const disabled = entry.enabled === false;
-  const time = cronTime(entry.timing.cron);
+  const time = nextCronTime(entry.timing.cron);
   const cadence = isRoutine ? cadenceForDays(cronWeekdays(entry.timing.cron), true) : "One-time";
   const detailHref = `/my/schedule/${encodeURIComponent(entry.id)}`;
 
@@ -231,7 +230,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
       className={`schedule-card ${disabled ? "opacity-50" : ""}`}
     >
       <div className="flex items-baseline gap-3">
-        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{time}</time>
+        <time title={entry.timing.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{time}</time>
         <a
           href={detailHref}
           className="truncate text-[15px] font-semibold leading-5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -265,20 +264,6 @@ function SkeletonCards() {
         </div>
       ))}
     </div>
-  );
-}
-
-function DayPill({ label, active, today }: { label: string; active: boolean; today: boolean }) {
-  return (
-    <span
-      aria-label={`${label}${active ? ", active routine day" : ""}${today ? ", today" : ""}`}
-      className={`relative flex h-11 w-11 flex-col items-center justify-center rounded-[14px] text-center ${
-        active ? "border border-teal-line bg-teal-soft text-accent-collaboration" : "text-text-muted"
-      }`}
-    >
-      <span className="text-[10px] font-medium uppercase leading-[14px] tracking-[0.12em]">{label}</span>
-      {today && <span className="absolute bottom-1 h-1 w-1 rounded-full bg-orange" aria-hidden="true" />}
-    </span>
   );
 }
 
@@ -493,7 +478,6 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     [selectedDate],
   );
   const today = todayKey();
-  const todayWeekday = parseDate(today).getDay();
 
   const handleTabKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -809,55 +793,6 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               )}
             </section>
 
-            {/* The Once tab is about one-off entries, so recurring routines are
-                noise there; they stay on All and Routines. */}
-            {tab !== "once" && (
-            <section className="mt-7" aria-labelledby="schedule-routines-heading">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <h3 id="schedule-routines-heading" className={eyebrow}>Your routines</h3>
-                <a href="/my/sessions" className="text-xs font-medium text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-                  Manage
-                </a>
-              </div>
-
-              {schedule.routines.length === 0 ? (
-                <p className="text-sm text-text-muted">
-                  {recovery?.state === "corrupt"
-                    ? "Routines are unavailable while storage recovery is unresolved."
-                    : "No recurring jobs yet."}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {schedule.routines.map((routine) => {
-                    const disabled = routine.enabled === false;
-                    const titleClass = `text-[15px] font-semibold leading-5${disabled ? " text-text-muted" : ""}`;
-                    const detail = routine.endsOn ? `${routine.cadence} · Ends ${shortDate(routine.endsOn)}` : routine.cadence;
-                    const detailHref = `/my/schedule/${encodeURIComponent(routine.id)}`;
-                    return (
-                      <article key={routine.id} data-schedule-id={routine.id} data-source="schedule" className={`schedule-card ${disabled ? "opacity-50" : ""}`}>
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="min-w-0">
-                            <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-                              {routine.whatToDo}
-                            </a>
-                            <p className="mt-2 text-xs leading-4 text-text-muted">
-                              <span className="font-code tabular-nums">{routine.time}</span> • {detail}
-                              {disabled && <span> • Disabled</span>}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 gap-1.5" aria-label={`Runs on ${routine.days.map((day) => WEEKDAYS[day]).join(", ")}`}>
-                            {DAY_LETTERS.map((letter, index) => (
-                              <DayPill key={`${routine.id}-${index}`} label={letter ?? ""} active={!disabled && routine.days.includes(index)} today={index === todayWeekday} />
-                            ))}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-            )}
               </>
             )}
           </div>
@@ -878,7 +813,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                   {loops.map((loop) => (
                     <article key={loop.id} data-schedule-id={loop.id} data-source={loop.source} data-readonly="true" className="schedule-card">
                       <div className="flex items-baseline gap-3">
-                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{loop.time}</time>
+                        <time title={loop.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{loop.time}</time>
                         <span className="truncate text-[15px] font-semibold leading-5">{loop.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">
@@ -909,7 +844,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                   {monitors.map((monitor) => (
                     <article key={monitor.id} data-schedule-id={monitor.id} data-source={monitor.source} data-readonly="true" className="schedule-card">
                       <div className="flex items-baseline gap-3">
-                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{monitor.time}</time>
+                        <time className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{monitor.time}</time>
                         <span className="truncate text-[15px] font-semibold leading-5">{monitor.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">

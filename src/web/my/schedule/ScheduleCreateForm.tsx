@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   cronSummary,
-  cronTime,
   cronWeekdays,
   isCronValid,
   nextCronRuns,
+  nextCronTime,
   scheduleCron,
   splitCron,
 } from "../../../lib/cron";
@@ -318,7 +318,7 @@ export default function ScheduleCreateForm({
         : repeats === "weekly"
           ? days.map((day) => WEEKDAYS[day]?.slice(0, 3)).join(", ")
           : cronSummary(expression);
-    const effectiveTime = repeats === "cron" ? cronTime(expression) : time;
+    const effectiveTime = repeats === "cron" ? nextCronTime(expression) : time;
     const endsOn = ends === "On a date" ? endDate : undefined;
     const routine: ScheduleRoutine = {
       id,

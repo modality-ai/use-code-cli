@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { cronMatchesMinute, cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, normalizeCron, onceCron, scheduleCron, scheduleLocalParts, splitCron, timeCron } from "../cron";
+import { cronMatchesMinute, cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns, nextCronTime, NO_NEXT_RUN, normalizeCron, onceCron, scheduleCron, scheduleLocalParts, splitCron, timeCron } from "../cron";
 
 const now = new Date(2026, 10, 22, 12, 0);
 
@@ -161,5 +161,32 @@ describe("scheduleCron", () => {
   it("normalizes a missing or empty cron rule to every minute", () => {
     expect(scheduleCron({ mode: "cron", time: "08:00" })).toBe("* * * * *");
     expect(scheduleCron({ mode: "cron", time: "08:00", cronRule: "" })).toBe("* * * * *");
+  });
+});
+
+describe("nextCronTime", () => {
+  it("shows the next run for a single-time rule", () => {
+    expect(nextCronTime("0 8 * * *", now)).toBe("08:00");
+  });
+
+  it("shows the next run when the rule has several times", () => {
+    // 12:00 now: the 09:00 run is past, so the next one is 18:00.
+    expect(nextCronTime("0 9,18 * * *", now)).toBe("18:00");
+    expect(nextCronTime("0 9,18 * * *", new Date(2026, 10, 22, 8, 0))).toBe("09:00");
+  });
+
+  it("shows the next run for a step rule", () => {
+    expect(nextCronTime("*/15 * * * *", now)).toBe("12:15");
+  });
+
+  it("falls back to --:-- for an invalid rule", () => {
+    expect(nextCronTime("not a cron", now)).toBe(NO_NEXT_RUN);
+    expect(nextCronTime("0 8 * *", now)).toBe(NO_NEXT_RUN);
+  });
+
+  it("falls back to --:-- when there is no run inside the search window", () => {
+    // 30 February never exists: valid fields, no run inside the two-year window.
+    expect(nextCronRuns("0 0 30 2 *", now, 1)).toEqual([]);
+    expect(nextCronTime("0 0 30 2 *", now)).toBe(NO_NEXT_RUN);
   });
 });
