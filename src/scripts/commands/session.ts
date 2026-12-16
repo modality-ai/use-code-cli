@@ -54,24 +54,17 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Delete the session's transcript and pinned name (offline sessions only unless --force)"),
-  all: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "With --delete: delete every session matching the target (implies --delete). Without it, an ambiguous target is refused",
-    ),
   "delete-all": z
     .boolean()
     .optional()
     .default(false)
-    .describe("Alias for --all: delete every session matching the target (implies --delete)"),
+    .describe("Delete every session matching the target (implies --delete). Without it, an ambiguous target is refused"),
   "only-latest": z
     .boolean()
     .optional()
     .default(false)
     .describe(
-      "Delete every session matching the target except one: the most recently updated match, or the named session itself when the target is a single sessionId or name (its same-name, same-workspace runs are deleted). Online or offline; implies --delete-all",
+      "Delete every session matching the target except the most recently updated match in each project (workspace); sessions in different projects never affect each other. With a full sessionId target, that session is kept and its same-name runs in the same project are deleted. Online or offline; implies --delete-all",
     ),
   "stop-all-monitor": z
     .boolean()
@@ -230,32 +223,53 @@ function duplicateGroup(s: SessionInfo, all: SessionInfo[]): SessionInfo[] {
   return all.filter((o) => o.name === s.name && o.cwd === s.cwd);
 }
 
+/** One project's share of an --only-latest run: `kept` survives, the rest are deleted. */
+interface KeepGroup {
+  sessions: SessionInfo[];
+  kept: SessionInfo;
+}
+
+/**
+ * --only-latest's groups: one per project (cwd), each keeping its newest
+ * session. A same-name session in another project is a different
+ * conversation, so a keep rule never reaches across projects.
+ */
+function latestPerProject(matches: SessionInfo[]): KeepGroup[] {
+  const byCwd = new Map<string, SessionInfo[]>();
+  for (const s of matches) byCwd.set(s.cwd, [...(byCwd.get(s.cwd) ?? []), s]);
+  return [...byCwd.values()].map((sessions) => ({ sessions, kept: latestSession(sessions)! }));
+}
+
 /**
  * Delete every matching session (--delete-all); refuses online ones unless
- * forced. `kept` is the session --only-latest preserves: chosen before the
- * loop, across online and offline sessions alike, and never deleted.
+ * forced. With `groups` (--only-latest), each group's `kept` session is chosen
+ * before the loop, across online and offline sessions alike, and never deleted.
+ * When several projects are involved every line names its project.
  */
-async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, kept?: SessionInfo) {
+async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, groups?: KeepGroup[]) {
   const deleted: string[] = [];
   const skipped: { name: string; reason: string }[] = [];
   const lines: string[] = [];
+  const keptSet = new Set(groups?.map((g) => g.kept));
+  const multiProject = (groups?.length ?? 0) > 1;
+  const where = (s: SessionInfo) => (multiProject ? ` in ${s.cwd}` : "");
 
-  if (kept) {
+  for (const { sessions, kept } of groups ?? []) {
     const updated = kept.updatedAt ? formatTime(kept.updatedAt) : "unknown";
-    const newest = kept === latestSession(matches);
-    lines.push(`Kept${newest ? " latest" : ""}: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
+    const newest = kept === latestSession(sessions);
+    lines.push(`Kept${newest ? " latest" : ""}${where(kept)}: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
   }
 
   for (const s of matches) {
-    if (s === kept) continue;
+    if (keptSet.has(s)) continue;
     if (s.online && !force) {
-      skipped.push({ name: label(s), reason: `still active (pid ${s.pid})` });
+      skipped.push({ name: `${label(s)}${where(s)}`, reason: `still active (pid ${s.pid})` });
       continue;
     }
     const { transcriptRemoved } = await deleteSession(s);
     deleted.push(s.sessionId);
     lines.push(
-      `Deleted ${label(s)} (${s.sessionId})${transcriptRemoved ? "" : " — no transcript found"}.`,
+      `Deleted ${label(s)} (${s.sessionId})${where(s)}${transcriptRemoved ? "" : " — no transcript found"}.`,
     );
   }
 
@@ -268,13 +282,14 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, ke
   if (deleted.length > 0) {
     lines.push("Pinned names cleared from the registry (if present).");
   } else if (skipped.length === 0) {
-    lines.push(kept ? "No other session matches; nothing deleted." : "Nothing to delete.");
+    lines.push(groups ? "No other session matches; nothing deleted." : "Nothing to delete.");
   }
 
+  const keptData = groups?.map(({ kept }) => ({ sessionId: kept.sessionId, name: label(kept), cwd: kept.cwd })) ?? null;
   return {
     success: deleted.length > 0 || skipped.length === 0,
     message: lines.join("\n"),
-    data: { deleted, skipped, kept: kept ? { sessionId: kept.sessionId, name: label(kept) } : null },
+    data: { deleted, skipped, kept: keptData },
   };
 }
 
@@ -282,7 +297,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
   const onlyLatest = args["only-latest"];
-  const deleteAll = args.all || args["delete-all"] || onlyLatest;
+  const deleteAll = args["delete-all"] || onlyLatest;
 
   // Delete-everything mode: match against online and offline sessions together,
   // so an offline match is not missed (or wrongly kept) because a live one matched.
@@ -297,14 +312,15 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       };
     }
     if (!onlyLatest) return deleteMatchingSessions(matches, args.force);
-    // A target naming one session (a full sessionId, or an exact name shared by
-    // duplicates) keeps that session and cleans its other runs; a broad target
-    // keeps the newest match instead.
+    // A target naming one session (a full sessionId) keeps that session and
+    // cleans its same-project runs; any other target keeps the newest match
+    // in each project.
     if (matches.length === 1 && matches[0]) {
       const kept = matches[0];
-      return deleteMatchingSessions(duplicateGroup(kept, all), args.force, kept);
+      const sessions = duplicateGroup(kept, all);
+      return deleteMatchingSessions(sessions, args.force, [{ sessions, kept }]);
     }
-    return deleteMatchingSessions(matches, args.force, latestSession(matches));
+    return deleteMatchingSessions(matches, args.force, latestPerProject(matches));
   }
 
   const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
@@ -543,7 +559,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except one (the most recently updated, or the named session itself when the target is a single sessionId or name). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),

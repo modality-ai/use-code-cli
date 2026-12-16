@@ -254,14 +254,17 @@ describe("session command", () => {
     expect(res.out).not.toContain("other");
   });
 
-  it("treats --all as an alias for --delete-all", async () => {
+  it("no longer accepts --all as a --delete-all alias (it means 'include offline' on sessions)", async () => {
     const h = setup();
-    const a = h.addSession("po-alpha", "idle");
+    const a = h.addOffline("po-alpha", "llll-1", Date.now() - 60_000);
+    const b = h.addOffline("po-beta", "llll-2", Date.now() - 60_000);
 
     const res = await h.run("session", "po-", "--delete", "--all", "--force");
 
-    expect(res.code).toBe(0);
-    expect(res.out).toContain(`Deleted po-alpha (${a.sessionId})`);
+    expect(res.code).not.toBe(0);
+    expect(res.out + res.err).toContain("Unknown flag --all");
+    expect(res.out + res.err).not.toContain("Deleted");
+    expect([existsSync(a.path), existsSync(b.path)]).toEqual([true, true]);
   });
 
   it("skips online sessions under --delete-all unless --force is given", async () => {
@@ -302,8 +305,8 @@ describe("session command", () => {
 
     it("keeps an online newest session and deletes older offline ones without --force", async () => {
       const h = setup();
-      const old = h.addOffline("po-x-old", "bbbb-1", Date.now() - 2 * HOUR);
-      const live = h.addSession("po-x-live", "idle");
+      const old = h.addOffline("po-x-old", "bbbb-1", Date.now() - 2 * HOUR, "-w-po-x", "/w/po-x");
+      const live = h.addSession("po-x-live", "idle", undefined, Date.now(), "/w/po-x");
 
       const res = await h.run("session", "po-x", "--only-latest");
 
@@ -316,8 +319,8 @@ describe("session command", () => {
 
     it("still skips an older online session without --force and reports it", async () => {
       const h = setup();
-      const live = h.addSession("po-x-live", "idle", undefined, Date.now() - 2 * HOUR);
-      const newest = h.addOffline("po-x-new", "cccc-1", Date.now() - HOUR);
+      const live = h.addSession("po-x-live", "idle", undefined, Date.now() - 2 * HOUR, "/w/po-x");
+      const newest = h.addOffline("po-x-new", "cccc-1", Date.now() - HOUR, "-w-po-x", "/w/po-x");
 
       const res = await h.run("session", "po-x", "--only-latest");
 
@@ -337,7 +340,7 @@ describe("session command", () => {
       const res = await h.run("session", "po-x", "--only-latest", "--json");
 
       const data = JSON.parse(res.out).data;
-      expect(data.kept).toEqual({ sessionId: b.sessionId, name: "po-x-b" });
+      expect(data.kept).toEqual([{ sessionId: b.sessionId, name: "po-x-b", cwd: "-w-project" }]);
       expect(data.deleted).toEqual([a.sessionId]);
       expect([existsSync(a.path), existsSync(b.path)]).toEqual([false, true]);
     });
@@ -354,12 +357,12 @@ describe("session command", () => {
       expect(existsSync(only.path)).toBe(true);
     });
 
-    it("is redundant but fine combined with --delete-all or --all", async () => {
+    it("is redundant but fine combined with --delete-all", async () => {
       const h = setup();
       const old = h.addOffline("po-x-1", "ffff-1", Date.now() - 2 * HOUR);
       const newest = h.addOffline("po-x-2", "ffff-2", Date.now() - HOUR);
 
-      const res = await h.run("session", "po-x", "--delete-all", "--only-latest", "--all");
+      const res = await h.run("session", "po-x", "--delete-all", "--only-latest");
 
       expect(res.code).toBe(0);
       expect(res.out).toContain(`Kept latest: po-x-2 (${newest.sessionId}`);
@@ -399,6 +402,36 @@ describe("session command", () => {
       expect(existsSync(target.path)).toBe(true);
     });
 
+    it("keeps the newest per project and never deletes across projects", async () => {
+      const h = setup();
+      const aOld = h.addOffline("po-x", "kkkk-a-old", Date.now() - 4 * HOUR, "-w-a", "/w/a");
+      const aNew = h.addOffline("po-x", "kkkk-a-new", Date.now() - 3 * HOUR, "-w-a", "/w/a");
+      const bOld = h.addOffline("po-x", "kkkk-b-old", Date.now() - 2 * HOUR, "-w-b", "/w/b");
+      const bNew = h.addOffline("po-x", "kkkk-b-new", Date.now() - HOUR, "-w-b", "/w/b");
+
+      const res = await h.run("session", "po-x", "--only-latest", "--json");
+
+      expect(res.code).toBe(0);
+      const env = JSON.parse(res.out);
+      expect([...env.data.deleted].sort()).toEqual([aOld.sessionId, bOld.sessionId].sort());
+      expect(env.data.kept).toEqual(
+        expect.arrayContaining([
+          { sessionId: aNew.sessionId, name: "po-x", cwd: "/w/a" },
+          { sessionId: bNew.sessionId, name: "po-x", cwd: "/w/b" },
+        ]),
+      );
+      // Project /w/a's newest is older than everything in /w/b, and still survives.
+      expect([existsSync(aOld.path), existsSync(aNew.path), existsSync(bOld.path), existsSync(bNew.path)]).toEqual([
+        false,
+        true,
+        false,
+        true,
+      ]);
+      // Every line names its project once several are involved.
+      expect(env.message).toContain(`Kept latest in /w/a: po-x (${aNew.sessionId}`);
+      expect(env.message).toContain(`Deleted po-x (${bOld.sessionId}) in /w/b.`);
+    });
+
     it("puts kept, deleted and skipped in the --json envelope", async () => {
       const h = setup();
       const old = h.addOffline("po-x-1", "gggg-1", Date.now() - 2 * HOUR);
@@ -412,7 +445,7 @@ describe("session command", () => {
       expect(env.data).toEqual({
         deleted: [old.sessionId],
         skipped: [],
-        kept: { sessionId: newest.sessionId, name: "po-x-2" },
+        kept: [{ sessionId: newest.sessionId, name: "po-x-2", cwd: "-w-project" }],
       });
     });
 
