@@ -166,7 +166,7 @@ describe("buildClientGraph", () => {
     expect(routes).toContainEqual(["claude-login", "src/web/claude-login/ClaudeLoginApp.client.tsx"]);
     expect(routes).toContainEqual(["my/schedule/[id]", "src/web/my/schedule/[id]/ScheduleDetail.client.tsx"]);
     expect(routes).toContainEqual(["my/session/[name]", "src/web/my/session/[name]/SessionView.client.tsx"]);
-    expect(routes).toContainEqual(["my/addon", "src/web/my/addon/page.tsx"]);
+    expect(routes).toContainEqual(["my/addon", "src/web/my/addon/__ClientRoot.tsx"]);
     expect(routes).toContainEqual(["passkey", "src/web/passkey/PasskeyApp.client.tsx"]);
     expect(new Set(graph.routes.map((route) => route.routeDir)).size).toBe(graph.routes.length);
     expect(graph.serverOnlyPages).toEqual(["src/web/design/page.tsx", "src/web/help/page.tsx"]);
@@ -284,7 +284,9 @@ describe("live build path", () => {
     const plan = planClientBuild(graph, "/tmp/staging");
     expect(plan).toHaveLength(1);
     expect(plan[0]!.wrapperRel).toBe("my/two/__ClientRoot.tsx");
-    expect(plan[0]!.generated!.rel).toBe("my/two/__ClientRoot.tsx");
+    // Staged beside the wrapper, never at its path (the wrapper would import itself).
+    expect(plan[0]!.generated!.rel).toBe("my/two/__ClientRoot.module.tsx");
+    expect(plan[0]!.wrapperSource).toContain(`import RootEntry from ${JSON.stringify(resolve("/tmp/staging", "my/two/__ClientRoot.module.tsx"))};`);
     expect(plan[0]!.generated!.source).toContain(
       `import Boundary0 from ${JSON.stringify(resolve(process.cwd(), boundaryA))};`,
     );

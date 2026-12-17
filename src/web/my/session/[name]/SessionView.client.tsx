@@ -94,12 +94,20 @@ const TAIL_SELECTOR = "[data-entry-key], [data-optimistic], [data-running-row]";
  * The target is the column's last flow row, not the last entry: optimistic
  * sends and the running indicator follow the transcript, so aiming at the last
  * entry would push them under the bar instead.
+ *
+ * The landing is deferred, so its timer lives in the caller's `timer` ref: a
+ * new landing replaces the pending one, and the view clears it on unmount and
+ * on an explicit go-to-top, so a stale landing never yanks the user back down.
  */
+type LandingTimer = { current: ReturnType<typeof setTimeout> | null };
 function scrollToBottom(
   content: HTMLElement | null,
-  bar: HTMLElement | null
+  bar: HTMLElement | null,
+  timer: LandingTimer
 ): void {
-  setTimeout(() => {
+  cancelLanding(timer);
+  timer.current = setTimeout(() => {
+    timer.current = null;
     const rows = content?.querySelectorAll<HTMLElement>(TAIL_SELECTOR);
     const last = rows && rows.length > 0 ? rows[rows.length - 1]! : null;
     if (!last) {
@@ -111,6 +119,11 @@ function scrollToBottom(
     const landing = window.innerHeight - barHeight - BOTTOM_BAR_GAP;
     window.scrollTo({ top: Math.max(0, bottom - landing) });
   }, 300);
+}
+
+function cancelLanding(timer: LandingTimer): void {
+  if (timer.current !== null) clearTimeout(timer.current);
+  timer.current = null;
 }
 
 // Client-side view for one session, Next.js style: page.tsx imports this
@@ -426,6 +439,11 @@ export default function SessionView(props: BootProps) {
 
   const contentRef = useRef<HTMLDivElement>(null);
   const bottomBarRef = useRef<HTMLDivElement>(null);
+  // Every landing goes through landBottom so the timer rules in scrollToBottom hold.
+  const landingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const landBottom = () =>
+    scrollToBottom(contentRef.current, bottomBarRef.current, landingRef);
+  useEffect(() => () => cancelLanding(landingRef), []);
   const chatRef = useRef<HTMLTextAreaElement>(null);
   const autoscrollRef = useRef<HTMLInputElement>(null);
   const [bar, setBar] = useState<BarState>(null);
@@ -486,6 +504,8 @@ export default function SessionView(props: BootProps) {
   // prepend anchoring would hold the view off the top (one batch per press).
   const topRequestRef = useRef(false);
   const goTop = () => {
+    // A pending bottom landing would otherwise pull the view back down.
+    cancelLanding(landingRef);
     if (start > 0 && entries[0]) {
       topRequestRef.current = true;
       anchorRef.current = null;
@@ -876,7 +896,7 @@ export default function SessionView(props: BootProps) {
     const sc = autoscrollRef.current;
     if (!root) return;
     if (sc?.checked) {
-      scrollToBottom(root, bottomBarRef.current);
+      landBottom();
       return;
     }
   }, [entries]);
@@ -890,7 +910,7 @@ export default function SessionView(props: BootProps) {
   const route = initial?.data?.name ?? name;
   useIsoLayoutEffect(() => {
     const sc = autoscrollRef.current;
-    if (sc?.checked) scrollToBottom(contentRef.current, bottomBarRef.current);
+    if (sc?.checked) landBottom();
   }, [route]);
 
   // The header always names the status: RunningIndicator only mounts for
@@ -960,7 +980,7 @@ export default function SessionView(props: BootProps) {
     writeDraft(name, "");
     setSendCount((n) => n + 1);
     try {
-      scrollToBottom(contentRef.current, bottomBarRef.current);
+      landBottom();
     } catch {}
     setSending(true);
     // The stop markers have done their job once a new message is on its way -
@@ -1454,9 +1474,7 @@ export default function SessionView(props: BootProps) {
               id="scroll-bottom"
               aria-label="Scroll to bottom"
               className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-              onClick={() =>
-                scrollToBottom(contentRef.current, bottomBarRef.current)
-              }
+              onClick={landBottom}
             >
               ↓
             </button>

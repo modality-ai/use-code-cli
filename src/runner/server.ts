@@ -13,6 +13,8 @@ import { registerServerAutoLazy } from "./server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
 import AppShell from "../lib/web/app-shell";
+import { readServerTreeManifest, renderServerTreeProps, resolveWebModule, serverTreeRoute } from "./server-tree-page";
+import { SERVER_TREE_MANIFEST, SERVER_TREE_ROUTES, searchParamsOf } from "../lib/web/server-tree";
 
 export function routeSegment(name: string): string {
   return /^\[(.*)\]$/.test(name) ? `:${name.slice(1, -1)}` : name;
@@ -70,6 +72,7 @@ const webDir = new URL("../web", import.meta.url).pathname;
 // Reload on mtime change so client rebuilds take effect without a server restart.
 const manifestPath = join(import.meta.dir, "..", "..", "public", "dist", "client-manifest.json");
 const preloadsPath = join(import.meta.dir, "..", "..", "public", "dist", "client-preloads.json");
+const defaultServerTreeManifestPath = join(import.meta.dir, "..", "..", "public", "dist", SERVER_TREE_MANIFEST);
 let cachedManifest: Record<string, string[]> = {};
 let cachedPreloads: Record<string, string[]> = {};
 let cachedMtime = -1;
@@ -250,7 +253,13 @@ export function listeningLines(options: Pick<ServeOptions, "hostname" | "http3">
   return lines;
 }
 
-export function createApp(): Hono {
+interface CreateAppOptions {
+  /** Where server-tree.json is read from; tests point it at a temp dist. */
+  serverTreeManifestPath?: string;
+}
+
+export function createApp(options: CreateAppOptions = {}): Hono {
+  const serverTreeManifestPath = options.serverTreeManifestPath ?? defaultServerTreeManifestPath;
   const app = new Hono();
   app.use("*", staticHandler);
 
@@ -289,13 +298,39 @@ export function createApp(): Hono {
     app.get(route, async (c) => {
       const mod: any = await import(filePath);
       const Page = mod.default;
-      // A client-entry page's loadData runs here; the browser bundle never has
-      // it (tools/strip-server-exports.ts).
-      const loadData = typeof mod.loadData === "function" ? mod.loadData : async () => ({});
       const params = c.req.param() as Record<string, string>;
-      const data = await loadData({ params, name: params.name, request: c.req.raw });
       const title = pageTitle(route, params);
       const relDir = relDirFromFilePath(filePath);
+      // Server-tree route (SERVER_TREE_ROUTES): page.tsx is a server
+      // component. It runs here, and what it rendered travels as the page's
+      // props ({ __tree }); AppShell renders the decoded tree. Only the listed
+      // routes consult server-tree.json: a stale build listing a route that
+      // went back to "use client" must not run that page as a server component.
+      const isServerTree = SERVER_TREE_ROUTES.has(relDir);
+      const treeRoute = isServerTree
+        ? serverTreeRoute(relDir, readServerTreeManifest(serverTreeManifestPath), (file) =>
+            resolveWebModule(webDir, file),
+          )
+        : undefined;
+      if (!treeRoute && isServerTree) {
+        throw new Error(
+          `server tree: ${relDir} is a server-tree route but ${SERVER_TREE_MANIFEST} does not list it ` +
+            `(missing or stale client build; rebuild the client: bun run build:client)`,
+        );
+      }
+      let data: any;
+      let PageView: React.ComponentType<any> = Page;
+      if (treeRoute) {
+        const tree = await treeRoute;
+        const searchParams = searchParamsOf(new URL(c.req.url));
+        data = await renderServerTreeProps(Page, { params, searchParams }, tree);
+        PageView = tree.View;
+      } else {
+        // A client-entry page's loadData runs here; the browser bundle never
+        // has it (tools/strip-server-exports.ts).
+        const loadData = typeof mod.loadData === "function" ? mod.loadData : async () => ({});
+        data = await loadData({ params, name: params.name, request: c.req.raw });
+      }
       const { scripts, preloads } = await clientAssetsFor(relDir);
       const location = pageLocation(c.req.url);
       // Client-side navigation (AppShell): the same props as JSON, no HTML.
@@ -326,14 +361,14 @@ export function createApp(): Hono {
         }
         pageEl = React.createElement(AppShell, {
           themePath: relDir,
-          Component: withLayouts(Page, layouts),
+          Component: withLayouts(PageView, layouts),
           props: data || {},
           location,
         });
       } else {
         // Server-only page: compose every layout from the root dir down to the
         // page's dir, outermost first (layoutFilesFor), page innermost.
-        pageEl = React.createElement(Page, data || {});
+        pageEl = React.createElement(PageView, data || {});
         for (const layoutFile of layoutFilesFor(relDir, layoutRoutes).reverse()) {
           const Layout: any = (await import(layoutFile)).default;
           // The root layout is the <html> document shell, applied by renderDocument.

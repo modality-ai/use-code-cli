@@ -1,37 +1,32 @@
-"use client";
 import { MainColumn } from "./MainColumn";
 import { RightColumn } from "./RightColumn";
+import type { SearchParams } from "../../../lib/web/server-tree";
 
 /**
- * /my/addon route: the columns and their content, nothing else. layout.tsx
- * wraps it automatically and owns the drag / maximize state; MainColumn and
- * RightColumn read that state from context, so the page passes none.
+ * /my/addon route: a server component (Next.js App Router style). It runs on
+ * the server only and never ships to the browser: it can be async and read
+ * server data directly. What it renders travels to the browser as a payload
+ * (src/lib/web/server-tree.ts), where the route's generated root rebuilds the
+ * same tree with the "use client" components it references - here MainColumn
+ * and RightColumn (SERVER_TREE_ROUTES in src/lib/web/server-tree.ts).
  *
- * Server data arrives as props: loadData below runs on the server only, and
- * its result reaches the browser as boot props, so both trees render alike.
- * The page ships to the browser, but loadData and every import only it uses
- * are stripped from the bundle first (tools/strip-server-exports.ts, like
- * Next.js's getServerSideProps), so server-only code may live in loadData.
- *
- * The page is its own client root (clientEntry below): the server renders this
- * component and the browser hydrates the very same one, so content written
- * here reaches both trees. Everything in this file except loadData ships to
- * the browser: keep server-only code inside loadData. The nav rail is rendered
- * by AppShell around it.
+ * layout.tsx wraps it automatically and owns the drag / maximize state;
+ * MainColumn and RightColumn read that state from context, so the page passes
+ * none. Props given to them must be serializable (no functions). The nav rail
+ * is rendered by AppShell around it.
  */
-export const clientEntry = "./page";
-
-/** What loadData returns. JSON only: it is serialized to the browser. */
-export interface AddonData {
-  mainTitle?: string;
-  asideTitle?: string;
+interface AddonPageProps {
+  params: Record<string, string>;
+  searchParams: SearchParams;
 }
 
-export async function loadData(): Promise<AddonData> {
+/** The column titles: server data, computed here on every request. */
+async function addonTitles(): Promise<{ mainTitle: string; asideTitle: string }> {
   return { mainTitle: "Main", asideTitle: "Right" };
 }
 
-export default function AddonPage({ mainTitle, asideTitle }: AddonData) {
+export default async function AddonPage(_props: AddonPageProps) {
+  const { mainTitle, asideTitle } = await addonTitles();
   return (
     <>
       <MainColumn>

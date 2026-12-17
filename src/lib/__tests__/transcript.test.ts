@@ -147,6 +147,56 @@ describe("parseTranscript", () => {
     expect(out[0]!.hasThinking).toBe(true);
   });
 
+  it("keeps a native thinking block as reasoning, not chat text", () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "thinking", thinking: "One risk: …", signature: "sig" }, { type: "tool_use", id: "t1", name: "bash", input: {} }] },
+      }),
+    ];
+    const out = parseTranscript(lines);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.thinking).toBe("One risk: …");
+    expect(out[0]!.hasThinking).toBe(true);
+    expect(out[0]!.text).toBe("");
+    expect(out[0]!.tools![0]!.name).toBe("bash");
+  });
+
+  it("skips empty and redacted native thinking blocks", () => {
+    const lines = [
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "thinking", thinking: "", signature: "sig" },
+            { type: "redacted_thinking", data: "xx" },
+            { type: "thinking", thinking: "real", signature: "sig2" },
+          ],
+        },
+      }),
+    ];
+    const out = parseTranscript(lines);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.thinking).toBe("real");
+  });
+
+  it("does not treat native thinking content as text", () => {
+    const lines = [
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "thinking", thinking: OPEN + "not a tag" }, { type: "text", text: "answer" }] } }),
+    ];
+    const out = parseTranscript(lines);
+    expect(out[0]!.text).toBe("answer");
+    expect(out[0]!.thinking).toBe(OPEN + "not a tag");
+  });
+
+  it("joins tagged and native reasoning in order", () => {
+    const lines = [
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: OPEN + "tagged" + CLOSE }, { type: "thinking", thinking: "native" }] } }),
+    ];
+    const out = parseTranscript(lines);
+    expect(out[0]!.thinking).toBe("tagged\nnative");
+  });
+
   it("assigns id as the physical line index", () => {
     const lines = [
       JSON.stringify({ type: "user", message: { content: "first" } }),
@@ -302,6 +352,19 @@ describe("parseTranscript message-id coalescing", () => {
     expect(entries[0]!.id).toBe(0);
     expect(entries[0]!.thinking).toBe("first half\nsecond half");
     expect(entries[0]!.text).toBe("beforeafter");
+  });
+
+  it("joins a native thinking block split across lines sharing message.id", () => {
+    const entries = parseTranscript([
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "thinking", thinking: "", signature: "s" }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "thinking", thinking: "first half", signature: "s" }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "thinking", thinking: "second half", signature: "s" }] } }),
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "bash", input: {} }] } }),
+    ]);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]!.id).toBe(0);
+    expect(entries[0]!.thinking).toBe("first half\nsecond half");
+    expect(entries[1]!.tools![0]!.name).toBe("bash");
   });
 
   it("does not merge across a tool_use line and leaks no partial fragment", () => {

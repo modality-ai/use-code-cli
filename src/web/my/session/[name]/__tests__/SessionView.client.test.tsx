@@ -1361,13 +1361,127 @@ describe("SessionView go-to-top with a windowed transcript", () => {
   });
 
   it("with everything already mounted, ↑ Top is a plain scroll to 0", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
+    // Mounting schedules the deferred (300ms) bottom landing, and the test DOM
+    // has no layout, so that landing is also a scrollTo(0): on real timers it
+    // races the click under load and leaves a stray "to:0" in an exact match.
+    // Fake timers drain this mount's landings before the spy goes in, and the
+    // async act() below only flushes microtasks, so no real timer can
+    // interleave between the click and the assertion.
+    jest["useFakeTimers"]();
+    try {
+      const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act(async () => {});
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      spyScroll();
+      await act(async () => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); });
+      expect(calls).toEqual(["to:0"]);
+      // Plain means plain: nothing deferred follows the click.
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(calls).toEqual(["to:0"]);
+    } finally {
+      jest["useRealTimers"]();
+    }
+  });
+});
+
+describe("the pending bottom landing never outlives what the user asked for", () => {
+  // Each mount, send, append and ↓ schedules a deferred (300ms) bottom
+  // landing. The test DOM has no layout, so a landing would read as
+  // scrollTo(0) and look just like ↑ Top: every row reports its bottom at
+  // ROW_BOTTOM instead, so a landing is "to:<LANDING>" and ↑ Top is "to:0".
+  // Fake timers make "300ms later" deterministic; act() is the async form.
+  beforeEach(() => { jest["useFakeTimers"](); });
+  afterEach(() => { jest["useRealTimers"](); });
+
+  const VIEWPORT = 800;
+  const ROW_BOTTOM = 5_000;
+  const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+  let calls: string[] = [];
+  let restore: (() => void) | null = null;
+  const fakeLayout = () => {
+    const win = (globalThis as any).window;
+    const proto = win.HTMLElement.prototype;
+    const origRect = proto.getBoundingClientRect;
+    const origTo = win.scrollTo;
+    const origBy = win.scrollBy;
+    const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
+    Object.defineProperty(win, "innerHeight", { configurable: true, get: () => VIEWPORT });
+    proto.getBoundingClientRect = () =>
+      ({ top: ROW_BOTTOM - 40, bottom: ROW_BOTTOM, left: 0, right: 0, width: 0, height: 40, x: 0, y: ROW_BOTTOM - 40, toJSON() {} });
+    calls = [];
+    win.scrollTo = (arg: any) => { calls.push(`to:${typeof arg === "object" ? arg.top : arg}`); };
+    win.scrollBy = (_x: number, y: number) => { calls.push(`by:${y}`); };
+    restore = () => {
+      proto.getBoundingClientRect = origRect;
+      win.scrollTo = origTo;
+      win.scrollBy = origBy;
+      if (origInner) Object.defineProperty(win, "innerHeight", origInner);
+      else delete win.innerHeight;
+    };
+  };
+  afterEach(() => { restore?.(); restore = null; });
+  const mount = async () => {
+    const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } };
     bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    spyScroll();
-    await act(() => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 10);
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act(async () => {});
+    return r;
+  };
+  const advance = async (ms: number) => { await act(async () => { jest.advanceTimersByTime(ms); }); };
+
+  it("lands a non-zero bottom in this layout (the probe the tests below rely on)", async () => {
+    fakeLayout();
+    await mount();
+    await advance(1000);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((c) => c.startsWith("to:") && c !== "to:0")).toBe(true);
+  });
+
+  it("↑ Top right after mount stays at the top: the mount's landing is cancelled", async () => {
+    fakeLayout();
+    const { container } = await mount();
+    // The mount's landing is pending: ↑ Top before it fires.
+    calls = [];
+    await act(async () => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); });
     expect(calls).toEqual(["to:0"]);
+    await advance(1000);
+    expect(calls).toEqual(["to:0"]);
+  });
+
+  it("Home right after mount is the same go-to-top and cancels the landing too", async () => {
+    fakeLayout();
+    await mount();
+    calls = [];
+    const win = (globalThis as any).window;
+    await act(async () => { document.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })); });
+    await advance(1000);
+    expect(calls).toEqual(["to:0"]);
+  });
+
+  it("a new landing replaces the pending one instead of stacking a second scroll", async () => {
+    fakeLayout();
+    const { container } = await mount();
+    calls = [];
+    await advance(200);
+    expect(calls).toEqual([]);
+    await act(async () => { (container.querySelector("#scroll-bottom") as HTMLButtonElement).click(); });
+    // The mount's landings would have fired at 300ms: they were replaced.
+    await advance(200);
+    expect(calls).toEqual([]);
+    await advance(1000);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toBe("to:0");
+  });
+
+  it("an unmount before the landing fires neither throws nor scrolls", async () => {
+    fakeLayout();
+    const { unmount } = await mount();
+    calls = [];
+    unmount();
+    expect(() => jest.advanceTimersByTime(1000)).not.toThrow();
+    expect(calls).toEqual([]);
   });
 });
 

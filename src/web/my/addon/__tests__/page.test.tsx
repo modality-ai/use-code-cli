@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { cleanup } from "@testing-library/react";
 import { render } from "reshow-unit";
 import React from "react";
-import AddonRoute from "./addon-route";
+import AddonRoute, { ADDON_REGISTRY, ADDON_TREE } from "./addon-route";
+import { decodePayload } from "../../../../lib/web/server-tree";
 import AddonLayout from "../layout";
-import AddonPage from "../page";
 import { MainColumn } from "../MainColumn";
 import { RightColumn } from "../RightColumn";
 
@@ -116,9 +116,9 @@ describe("AddonPage", () => {
     expect(bare.querySelector("main, aside")).toBeNull();
     expect(bare.textContent).toBe("");
     cleanup();
-    // The page alone renders the columns but not the shell: the layout is
-    // applied around it by the runner, never by the page.
-    const alone = mount(<AddonPage />);
+    // The page alone (its decoded payload) renders the columns but not the
+    // shell: the layout is applied around it by the runner, never by the page.
+    const alone = mount(<>{decodePayload(ADDON_TREE, ADDON_REGISTRY)}</>);
     expect(alone.querySelector("[data-addon-shell]")).toBeNull();
     expect(alone.querySelector('[data-column="main"]')).toBeTruthy();
     cleanup();
@@ -126,5 +126,14 @@ describe("AddonPage", () => {
     expect(page.querySelector('[data-column="main"]')?.textContent).toContain("Main");
     expect(page.querySelector("[data-aside-header]")?.textContent).toContain("Right");
     expect(page.querySelector("[data-aside-body]")).toBeNull();
+  });
+
+  it("is a server component: its payload references only the two client columns", () => {
+    const json = JSON.stringify(ADDON_TREE);
+    const ids = [...json.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]).sort();
+    expect(ids).toEqual(["src/web/my/addon/MainColumn.tsx#MainColumn", "src/web/my/addon/RightColumn.tsx#RightColumn"]);
+    // The page itself and its helpers never reach the browser.
+    expect(json).not.toContain("AddonPage");
+    expect(json).not.toContain("addonTitles");
   });
 });

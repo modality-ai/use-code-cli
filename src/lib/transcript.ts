@@ -175,11 +175,20 @@ function recapText(text: string): string {
   return recap || outer.trim();
 }
 
-/** True when a message's content is only text blocks — no tools or other block types. */
-function textsOnlyContent(content: unknown): boolean {
+/** True when a message's content is only text and thinking blocks — no tools or other block types. */
+function textsOrThinkingContent(content: unknown): boolean {
   if (typeof content === "string") return true;
   if (!Array.isArray(content)) return false;
-  return content.every((b) => (b as { type?: unknown } | null)?.type === "text");
+  return content.every((b) => {
+    const t = (b as { type?: unknown } | null)?.type;
+    return t === "text" || t === "thinking";
+  });
+}
+
+/** Collect a content block's chat text or native reasoning; other block types are ignored. */
+function pushTextOrThinking(b: any, texts: string[], reasonings: string[]): void {
+  if (b?.type === "text" && b.text) texts.push(b.text);
+  if (b?.type === "thinking" && b.thinking) reasonings.push(b.thinking);
 }
 
 /**
@@ -281,10 +290,14 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
     } else if (obj.type === "assistant" && obj.message) {
       const content = obj.message.content;
       const texts: string[] = [];
+      // Native reasoning blocks (Claude API shape: {type: "thinking", thinking,
+      // signature}) are kept apart from texts: they are reasoning, never chat
+      // text, and must not run through the <think> tag extraction below.
+      const reasonings: string[] = [];
       const tools: { name: string; id?: string; input?: any }[] = [];
       if (Array.isArray(content)) {
         for (const b of content) {
-          if (b?.type === "text" && b.text) texts.push(b.text);
+          pushTextOrThinking(b, texts, reasonings);
           if (b?.type === "tool_use") {
             const idx = tools.length;
             const toolObj: any = { name: b.name || "tool", id: b.id, input: b.input };
@@ -311,13 +324,15 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
         texts.push(content);
       }
       // Gateway transcripts can persist one assistant message as several
-      // consecutive text-only JSONL lines sharing message.id (reasoning is
-      // streamed in chunks). Join them before extracting thinking so a think
-      // block split across line boundaries is still detected. Stop at tools,
-      // other roles, or a different message id; keep the first line's id.
+      // consecutive JSONL lines sharing message.id: reasoning is streamed in
+      // chunks, sometimes as text-only lines and sometimes as native thinking
+      // blocks, with empty thinking blocks in between. Join them before
+      // extracting thinking so a think block split across line boundaries is
+      // still detected. Stop at tools, other roles, or a different message id;
+      // keep the first line's id.
       const entryId = lineIndex;
       const msgId = obj.message.id;
-      if (typeof msgId === "string" && msgId && textsOnlyContent(content)) {
+      if (typeof msgId === "string" && msgId && textsOrThinkingContent(content)) {
         let j = lineIndex + 1;
         while (j < lines.length) {
           let next: any;
@@ -330,22 +345,25 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
             next?.promptHistoryOnly ||
             next?.type !== "assistant" ||
             next?.message?.id !== msgId ||
-            !textsOnlyContent(next.message.content)
+            !textsOrThinkingContent(next.message.content)
           ) {
             break;
           }
           const nextContent = next.message.content;
           if (typeof nextContent === "string") texts.push(nextContent);
-          else for (const b of nextContent) if (b?.type === "text" && b.text) texts.push(b.text);
+          else for (const b of nextContent) pushTextOrThinking(b, texts, reasonings);
           lineIndex = j;
           j++;
         }
       }
       const joined = texts.join("\n");
       const thinkMatches = [...joined.matchAll(/<think>([\s\S]*?)<\/think>/g)];
-      const thinking = thinkMatches.length
-        ? thinkMatches.map((m) => m[1]!).join("\n")
-        : undefined;
+      // Tagged reasoning from texts first, then native thinking blocks.
+      const thinkingParts = [
+        ...thinkMatches.map((m) => m[1]!),
+        ...reasonings.map((r) => r.trim()),
+      ].filter(Boolean);
+      const thinking = thinkingParts.length ? thinkingParts.join("\n") : undefined;
       const text = stripThinkTags(joined);
       // An aborted step is stored with stop_reason null and output_tokens 0:
       // nothing in the row says it ended early, so mark it where we render it.

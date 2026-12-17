@@ -1,0 +1,207 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { renderToString } from "react-dom/server";
+import React from "react";
+import {
+  lazyClientIndex,
+  loadClientRegistry,
+  readServerTreeManifest,
+  renderServerTreeProps,
+  resolveWebModule,
+  serverTreeRoute,
+  serverTreeView,
+} from "../server-tree-page";
+import type { ServerTreeManifest } from "../../lib/web/server-tree";
+import Page from "./fixtures/server-tree/page";
+
+/**
+ * Phase 3 of server component pages: the server side. The fixture dir stands
+ * in for src/web (webDir), so "src/web/Counter.tsx" is fixtures/server-tree/Counter.tsx.
+ */
+const WEB = join(import.meta.dir, "fixtures", "server-tree");
+const resolveFile = (file: string) => resolveWebModule(WEB, file);
+const COUNTER = { file: "src/web/Counter.tsx", exports: ["Badge", "Counter"] };
+const STRAY = { file: "src/web/Stray.tsx", exports: ["Stray"] };
+const BROKEN = { file: "src/web/Broken.tsx", exports: [] };
+const MANIFEST: ServerTreeManifest = { routes: { shop: [COUNTER] }, clients: [COUNTER, STRAY] };
+
+const tmp = mkdtempSync(join(tmpdir(), "ucc-server-tree-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("readServerTreeManifest", () => {
+  test("is empty when the build has not written it", () => {
+    expect(readServerTreeManifest(join(tmp, "missing.json"))).toEqual({ routes: {}, clients: [] });
+  });
+
+  test("reads the manifest and re-reads it after a rebuild", () => {
+    const path = join(tmp, "server-tree.json");
+    writeFileSync(path, JSON.stringify(MANIFEST));
+    expect(readServerTreeManifest(path)).toEqual(MANIFEST);
+    writeFileSync(path, JSON.stringify({ routes: {}, clients: [] }));
+    utimesSync(path, new Date(), new Date(Date.now() + 5_000));
+    expect(readServerTreeManifest(path).routes).toEqual({});
+  });
+});
+
+describe("resolveWebModule", () => {
+  test("maps a module id to the source file, or the dist .js", () => {
+    expect(resolveWebModule(WEB, "src/web/Counter.tsx")).toBe(join(WEB, "Counter.tsx"));
+    const dist = mkdtempSync(join(tmp, "dist-"));
+    writeFileSync(join(dist, "Counter.js"), "export {};\n");
+    expect(resolveWebModule(dist, "src/web/Counter.tsx")).toBe(join(dist, "Counter.js"));
+    expect(() => resolveWebModule(WEB, "src/web/Nope.tsx")).toThrow(/client module src\/web\/Nope\.tsx not found/);
+  });
+});
+
+describe("loadClientRegistry", () => {
+  test("imports each listed export, memo-wrapped ones included", async () => {
+    const registry = await loadClientRegistry([COUNTER], resolveFile);
+    expect(Object.keys(registry).sort()).toEqual(["src/web/Counter.tsx#Badge", "src/web/Counter.tsx#Counter"]);
+  });
+
+  test("fails on an export the module does not have (stale build)", async () => {
+    await expect(loadClientRegistry([{ file: COUNTER.file, exports: ["Gone"] }], resolveFile)).rejects.toThrow(
+      /src\/web\/Counter\.tsx has no export "Gone"/,
+    );
+  });
+
+  test("a module that cannot load fails a route registry, but is skipped in the app-wide index", async () => {
+    await expect(loadClientRegistry([BROKEN], resolveFile)).rejects.toThrow(/browser only/);
+    const registry = await loadClientRegistry([BROKEN, STRAY], resolveFile, { skipUnloadable: true });
+    expect(Object.keys(registry)).toEqual(["src/web/Stray.tsx#Stray"]);
+  });
+
+  test("a listed export the module lacks is skipped in the app-wide index, not fatal", async () => {
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
+    try {
+      const registry = await loadClientRegistry([{ file: COUNTER.file, exports: ["Gone", "Counter"] }], resolveFile, {
+        skipUnloadable: true,
+      });
+      expect(Object.keys(registry)).toEqual(["src/web/Counter.tsx#Counter"]);
+    } finally {
+      console.warn = warn;
+    }
+    expect(warnings.some((w) => w.includes('src/web/Counter.tsx export "Gone"'))).toBe(true);
+  });
+});
+
+describe("serverTreeRoute + renderServerTreeProps", () => {
+  test("is undefined for a route that is not a server-tree route", () => {
+    expect(serverTreeRoute("other", MANIFEST, resolveFile)).toBeUndefined();
+  });
+
+  test("runs the async server page with params and searchParams, and the view renders the payload", async () => {
+    const route = (await serverTreeRoute("shop", MANIFEST, resolveFile))!;
+    const props = await renderServerTreeProps(Page, { params: { name: "cart" }, searchParams: { start: "4" } }, route);
+    // What the browser receives is plain JSON: the server page is not in it.
+    const wire = JSON.parse(JSON.stringify(props));
+    expect(wire).toEqual(props);
+    expect(JSON.stringify(wire)).not.toContain("Heading");
+    const html = renderToString(React.createElement(route.View, props));
+    expect(html).toBe('<h1>shop cart</h1><section data-count="4"><b>new</b><span>from the server</span></section>');
+  });
+
+  test("the browser's decode of the wire payload renders the same HTML as the server's", async () => {
+    const route = (await serverTreeRoute("shop", MANIFEST, resolveFile))!;
+    const props = await renderServerTreeProps(Page, { params: { name: "x" }, searchParams: {} }, route);
+    // The browser root builds its own registry from the same modules.
+    const browserRegistry = await loadClientRegistry([COUNTER], resolveFile);
+    const browser = renderToString(React.createElement(serverTreeView(browserRegistry), JSON.parse(JSON.stringify(props))));
+    expect(browser).toBe(renderToString(React.createElement(route.View, props)));
+  });
+
+  test("a client component outside the route's registry fails with its module", async () => {
+    const route = (await serverTreeRoute("shop", MANIFEST, resolveFile))!;
+    const { Stray } = await import("./fixtures/server-tree/Stray");
+    const StrayPage = () => React.createElement("main", null, React.createElement(Stray));
+    await expect(renderServerTreeProps(StrayPage, { params: {}, searchParams: {} }, route)).rejects.toThrow(
+      /client component Stray \(src\/web\/Stray\.tsx#Stray\) is not in this route's registry/,
+    );
+  });
+
+  test("a route-listed module that cannot load on the server makes the route throw", async () => {
+    const manifest: ServerTreeManifest = {
+      routes: { strict: [COUNTER, { ...BROKEN, exports: ["Anything"] }] },
+      clients: [COUNTER, BROKEN, STRAY],
+    };
+    await expect(serverTreeRoute("strict", manifest, resolveFile)!).rejects.toThrow(/browser only/);
+  });
+
+  test("the app-wide index never imports a module the payload does not reach", async () => {
+    // Broken.tsx throws on import: touching it would log a skip warning.
+    const manifest: ServerTreeManifest = { routes: { lazy: [COUNTER] }, clients: [COUNTER, BROKEN, STRAY] };
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
+    try {
+      const route = (await serverTreeRoute("lazy", manifest, resolveFile))!;
+      const props = await renderServerTreeProps(Page, { params: { name: "x" }, searchParams: {} }, route);
+      expect(JSON.stringify(props)).toContain("src/web/Counter.tsx#Counter");
+    } finally {
+      console.warn = warn;
+    }
+    expect(warnings.filter((w) => w.includes("Broken"))).toEqual([]);
+    expect(resolveFile(BROKEN.file) in require.cache || realpathSync(resolveFile(BROKEN.file)) in require.cache).toBe(false);
+  });
+
+  test("a rebuild replaces the route's cache entry: one entry per route, the newer manifest wins", async () => {
+    let resolves = 0;
+    const counting = (file: string) => {
+      resolves += 1;
+      return resolveFile(file);
+    };
+    const clients = [COUNTER, STRAY];
+    const first: ServerTreeManifest = { routes: { rebuilt: [COUNTER] }, clients };
+    const second: ServerTreeManifest = { routes: { rebuilt: [STRAY] }, clients };
+    const a = await serverTreeRoute("rebuilt", first, counting)!;
+    expect(Object.keys(a.registry).sort()).toEqual(["src/web/Counter.tsx#Badge", "src/web/Counter.tsx#Counter"]);
+    // Same content: served from the cache, nothing loaded again.
+    let before = resolves;
+    expect(await serverTreeRoute("rebuilt", first, counting)!).toBe(a);
+    expect(resolves).toBe(before);
+    // Rebuild: the newer content wins.
+    const b = await serverTreeRoute("rebuilt", second, counting)!;
+    expect(Object.keys(b.registry)).toEqual(["src/web/Stray.tsx#Stray"]);
+    // Back to the first content: its old entry was replaced, not kept beside
+    // the new one, so the route loads again instead of hitting a stale entry.
+    before = resolves;
+    const c = await serverTreeRoute("rebuilt", first, counting)!;
+    expect(c).not.toBe(a);
+    expect(resolves).toBeGreaterThan(before);
+    expect(Object.keys(c.registry).sort()).toEqual(Object.keys(a.registry).sort());
+  });
+
+  test("a failed load is not cached: the next request retries", async () => {
+    let resolves = 0;
+    const counting = (file: string) => {
+      resolves += 1;
+      return resolveFile(file);
+    };
+    const manifest: ServerTreeManifest = { routes: { broken: [{ ...BROKEN, exports: ["X"] }] }, clients: [] };
+    await expect(serverTreeRoute("broken", manifest, counting)!).rejects.toThrow(/browser only/);
+    const afterFirst = resolves;
+    await Promise.resolve();
+    await expect(serverTreeRoute("broken", manifest, counting)!).rejects.toThrow(/browser only/);
+    // The second request loaded the module again instead of replaying the failure.
+    expect(resolves).toBeGreaterThan(afterFirst);
+  });
+});
+
+describe("lazyClientIndex", () => {
+  test("imports a client module only once the server has evaluated it", async () => {
+    const web = mkdtempSync(join(tmp, "lazy-web-"));
+    writeFileSync(join(web, "Late.tsx"), '"use client";\nexport function Late() { return null; }\n');
+    const resolveLate = (file: string) => resolveWebModule(web, file);
+    const latePath = join(web, "Late.tsx");
+    const inCache = () => latePath in require.cache || realpathSync(latePath) in require.cache;
+    const index = lazyClientIndex([{ file: "src/web/Late.tsx", exports: ["Late"] }], resolveLate);
+    expect(await index(() => null)).toBeUndefined();
+    expect(inCache()).toBe(false);
+    const { Late } = await import(latePath);
+    expect(await index(Late)).toBe("src/web/Late.tsx#Late");
+  });
+});

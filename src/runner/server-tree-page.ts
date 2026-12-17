@@ -1,0 +1,209 @@
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
+import React from "react";
+import {
+  clientRefId,
+  decodePayload,
+  registrationOrder,
+  renderToPayload,
+  type ClientIndex,
+  type ClientModule,
+  type ClientRegistry,
+  type SearchParams,
+  type ServerTreeManifest,
+  type TreeNode,
+} from "../lib/web/server-tree";
+
+/**
+ * Server component pages, server side (design: src/lib/web/server-tree.ts).
+ *
+ * For a route in SERVER_TREE_ROUTES (src/lib/web/server-tree.ts), page.tsx is a
+ * server component: it runs here with { params, searchParams }, may be async,
+ * and its output becomes a payload ({ __tree }) that travels as the page's
+ * props - boot props on a full load, the JSON body on client navigation. The
+ * HTML is rendered from the decoded payload, with the same registry the
+ * route's browser root decodes it with, so both trees match.
+ * The build's server-tree.json (ServerTreeManifest) lists each route's
+ * registry and every client module in the app.
+ */
+
+let cached: { path: string; mtime: number; manifest: ServerTreeManifest } | undefined;
+
+/** The build's server-tree manifest, re-read when the file changes; empty when absent. */
+export function readServerTreeManifest(path: string): ServerTreeManifest {
+  let mtime = -1;
+  try {
+    mtime = statSync(path).mtimeMs;
+  } catch {}
+  if (cached && cached.path === path && cached.mtime === mtime) return cached.manifest;
+  let manifest: ServerTreeManifest = { routes: {}, clients: [] };
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (parsed && typeof parsed === "object") {
+      manifest = {
+        routes: parsed.routes && typeof parsed.routes === "object" ? parsed.routes : {},
+        clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+      };
+    }
+  } catch {}
+  cached = { path, mtime, manifest };
+  return manifest;
+}
+
+/**
+ * Where a module id's file is: "src/web/x/Y.tsx" under `webDir`, as .tsx / .ts
+ * from a source checkout or .js from the dist/ build.
+ */
+export function resolveWebModule(webDir: string, file: string): string {
+  const rel = file.replace(/^src\/web\//, "").replace(/\.tsx?$/, "");
+  for (const ext of [".tsx", ".ts", ".js"]) {
+    const candidate = join(webDir, rel + ext);
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(`server tree: client module ${file} not found under ${webDir}`);
+}
+
+/**
+ * A registry: each module's listed exports by "file#export", imported for
+ * real. A listed export the module does not have is a build/source mismatch.
+ */
+export async function loadClientRegistry(
+  modules: ClientModule[],
+  resolveFile: (file: string) => string,
+  options: { skipUnloadable?: boolean } = {},
+): Promise<ClientRegistry> {
+  const registry: ClientRegistry = {};
+  for (const { file, exports } of modules) {
+    // The app-wide index only feeds the unregistered-component check: a
+    // module or export it cannot load is skipped there with a warning, never
+    // in a route's own registry (one bad entry would fail every route).
+    const skip = (reason: string) =>
+      console.warn(`server tree: skipped ${reason} in the unregistered-component check`);
+    let mod: Record<string, unknown>;
+    try {
+      mod = await import(resolveFile(file));
+    } catch (error) {
+      if (!options.skipUnloadable) throw error;
+      skip(`client module ${file}: ${(error as Error).message}`);
+      continue;
+    }
+    for (const name of registrationOrder(exports)) {
+      const value = mod[name];
+      if (value === undefined) {
+        if (options.skipUnloadable) {
+          skip(`${file} export "${name}" (not found)`);
+          continue;
+        }
+        throw new Error(`server tree: ${file} has no export "${name}" (rebuild the client: bun run build:client)`);
+      }
+      registry[clientRefId(file, name)] = value as ClientRegistry[string];
+    }
+  }
+  return registry;
+}
+
+/** The decoded payload as a component: the page AppShell renders for a server-tree route. */
+export function serverTreeView(registry: ClientRegistry): React.ComponentType<{ __tree?: TreeNode }> {
+  return function ServerTreeView({ __tree }: { __tree?: TreeNode }) {
+    return React.createElement(React.Fragment, null, decodePayload(__tree ?? null, registry));
+  };
+}
+
+/**
+ * The app-wide client index, loaded on demand: a lookup imports only the
+ * modules the server has already evaluated (require.cache). A component can
+ * only reach the tree from a module that ran, so nothing is missed, and a
+ * module no request touched - one that would throw on the server, say - is
+ * never imported. Unloadable entries are skipped with a warning, as before.
+ */
+export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: string) => string): ClientIndex {
+  const ids = new Map<unknown, string>();
+  const unchecked = new Map(modules.map((module) => [module.file, module]));
+  // require.cache keys a module by the path it was imported with or by its
+  // real path (seen both ways: /var vs /private/var), so check both spellings.
+  const paths = new Map<string, string[]>();
+  const pathsOf = (file: string) => {
+    if (!paths.has(file)) {
+      try {
+        const path = resolveFile(file);
+        paths.set(file, [path, realpathSync(path)]);
+      } catch {
+        paths.set(file, []);
+      }
+    }
+    return paths.get(file)!;
+  };
+  // Every lookup waits for all loads started so far, so a lookup racing
+  // another one never misses a module the other took off `unchecked`.
+  let loaded = Promise.resolve();
+  return async (type) => {
+    const ready: ClientModule[] = [];
+    for (const [file, module] of unchecked) {
+      if (!pathsOf(file).some((path) => path in require.cache)) continue;
+      unchecked.delete(file);
+      ready.push(module);
+    }
+    if (ready.length > 0) {
+      loaded = loaded.then(async () => {
+        const registry = await loadClientRegistry(ready, resolveFile, { skipUnloadable: true });
+        for (const [id, component] of Object.entries(registry)) if (!ids.has(component)) ids.set(component, id);
+      });
+    }
+    await loaded;
+    return ids.get(type);
+  };
+}
+
+interface ServerTreeRoute {
+  registry: ClientRegistry;
+  clientComponents: ClientIndex;
+  View: React.ComponentType<{ __tree?: TreeNode }>;
+}
+
+/** One entry per route dir: a rebuild replaces it instead of adding another. */
+const routes = new Map<string, { key: string; route: Promise<ServerTreeRoute> }>();
+let allClients: { key: string; index: ClientIndex } | undefined;
+
+/**
+ * A server-tree route's registry, the app-wide client index and its view,
+ * loaded once per manifest content (a rebuild with different modules reloads).
+ */
+export function serverTreeRoute(
+  routeDir: string,
+  manifest: ServerTreeManifest,
+  resolveFile: (file: string) => string,
+): Promise<ServerTreeRoute> | undefined {
+  const modules = manifest.routes[routeDir];
+  if (!modules) return undefined;
+  const clientsKey = JSON.stringify(manifest.clients);
+  if (!allClients || allClients.key !== clientsKey) {
+    allClients = { key: clientsKey, index: lazyClientIndex(manifest.clients, resolveFile) };
+  }
+  const key = `${JSON.stringify(modules)}\n${clientsKey}`;
+  const cachedRoute = routes.get(routeDir);
+  if (cachedRoute?.key === key) return cachedRoute.route;
+  const clientComponents = allClients.index;
+  const route = (async () => {
+    const registry = await loadClientRegistry(modules, resolveFile);
+    return { registry, clientComponents, View: serverTreeView(registry) };
+  })();
+  const entry = { key, route };
+  // Never cache a failure: the next request retries (e.g. after a rebuild).
+  route.catch(() => {
+    if (routes.get(routeDir) === entry) routes.delete(routeDir);
+  });
+  routes.set(routeDir, entry);
+  return route;
+}
+
+/** Run the server page and return its props for AppShell and the browser: { __tree }. */
+export async function renderServerTreeProps(
+  Page: React.ComponentType<any>,
+  pageProps: { params: Record<string, string>; searchParams: SearchParams },
+  route: Pick<ServerTreeRoute, "registry" | "clientComponents">,
+): Promise<{ __tree: TreeNode }> {
+  const __tree = await renderToPayload(React.createElement(Page, pageProps), route.registry, {
+    clientComponents: route.clientComponents,
+  });
+  return { __tree };
+}

@@ -6,14 +6,33 @@
 // client-manifest.json maps route dir -> one entry script URL for server injection.
 // (build-css.ts has its own manifest.json — never clobber it.)
 
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { writeCompressedVariants } from "./compress-static";
 import { applyAutoLazy, directiveEnd, resolveSource } from "./auto-lazy";
 import { stripServerExports } from "./strip-server-exports";
+import {
+  clientRefId,
+  registrationOrder,
+  SERVER_TREE_MANIFEST,
+  SERVER_TREE_ROUTES,
+  type ClientModule,
+  type ServerTreeManifest,
+} from "../src/lib/web/server-tree";
 
 const SRC_ROOT = "src/web";
 const OUT_DIR = "public/dist";
+/** The server-tree payload encoder / decoder the generated roots import. */
+const SERVER_TREE_REL = "src/lib/web/server-tree.ts";
+
+/** What the server reads for server-tree routes (public/dist/server-tree.json). */
+export function serverTreeManifest(graph: Pick<ClientGraph, "routes">, sources: SourceFiles): ServerTreeManifest {
+  const routes: Record<string, ClientModule[]> = {};
+  for (const route of graph.routes) {
+    if (route.serverTree) routes[route.routeDir] = route.clientModules ?? [];
+  }
+  return { routes, clients: clientModuleIndex(sources) };
+}
 
 export type SourceFiles = Record<string, string>;
 type EntrySource = "derived" | "declared" | "generated";
@@ -40,6 +59,10 @@ interface RouteClientNode {
   layouts: string[];
   clientClosure: string[];
   directiveLeaves: string[];
+  /** Server-tree route: the page is a server component (see SERVER_TREE_ROUTES). */
+  serverTree?: boolean;
+  /** Server-tree route: its client modules and their exports (the registry). */
+  clientModules?: ClientModule[];
 }
 
 interface ClientGraph {
@@ -164,6 +187,15 @@ export function derivePageBoundaries(
   };
 }
 
+/** A route's generated browser root: src/web/<routeDir>/__ClientRoot.tsx. */
+const clientRootEntry = (routeDir: string) => posix.join(SRC_ROOT, routeDir, "__ClientRoot.tsx");
+
+/** Relative import specifier from one source file to another, extension dropped. */
+function specifierFrom(fromFile: string, file: string): string {
+  const modulePath = posix.relative(posix.dirname(fromFile), file.replace(/\.tsx?$/, ""));
+  return modulePath.startsWith(".") ? modulePath : `./${modulePath}`;
+}
+
 /** One browser entry per route; multiple boundaries get a generated aggregator. */
 export function buildRootEntry(
   routeDir: string,
@@ -174,14 +206,9 @@ export function buildRootEntry(
   if (boundaries.length === 0) throw new Error(`no client boundaries for route ${routeDir}`);
   if (boundaries.length === 1) return { rootEntry: boundaries[0]!, entrySource };
 
-  const rootEntry = posix.join(SRC_ROOT, routeDir, "__ClientRoot.tsx");
+  const rootEntry = clientRootEntry(routeDir);
   const imports = boundaries.map((boundary, index) => {
-    const specifier = resolveBoundary
-      ? resolveBoundary(boundary)
-      : (() => {
-          const modulePath = posix.relative(posix.dirname(rootEntry), boundary.replace(/\.tsx?$/, ""));
-          return modulePath.startsWith(".") ? modulePath : `./${modulePath}`;
-        })();
+    const specifier = resolveBoundary ? resolveBoundary(boundary) : specifierFrom(rootEntry, boundary);
     return `import Boundary${index} from ${JSON.stringify(specifier)};`;
   });
   const body = boundaries
@@ -260,11 +287,108 @@ function browserView(pageFile: string, sources: SourceFiles): SourceFiles {
   return { ...sources, [pageFile]: stripped };
 }
 
+/**
+ * A server page's client modules: every "use client" file the page reaches
+ * through value imports, walking through server modules and stopping at each
+ * client module (its own imports are browser code, not more references).
+ * Sorted, so the registry and the generated root are stable.
+ */
+export function deriveClientModules(pageFile: string, sources: SourceFiles): string[] {
+  if (hasUseClient(sources[pageFile] ?? "")) {
+    throw new Error(`${pageFile} is a server-tree page, so it must not start with "use client"`);
+  }
+  const found = new Set<string>();
+  const seen = new Set<string>([pageFile]);
+  const stack = [pageFile];
+  while (stack.length > 0) {
+    const file = stack.pop()!;
+    for (const entry of staticImports(sources[file] ?? "")) {
+      if (entry.typeOnly) continue;
+      const target = resolveSource(file, entry.specifier, sources);
+      if (target === undefined || seen.has(target)) continue;
+      seen.add(target);
+      if (hasUseClient(sources[target] ?? "")) found.add(target);
+      else stack.push(target);
+    }
+  }
+  return [...found].sort();
+}
+
+const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });
+
+/**
+ * A module's value export names ("default" for the default export), from the
+ * parser rather than a text scan: comments and strings never add a name, and
+ * every declarator of `export const a = 1, b = 2` counts. Type exports are
+ * skipped. A bare `export * from` hides its names, so it is an error: a
+ * client component missing from the registry would run as a server component.
+ * It is checked on the transpiled code, where comments are gone.
+ */
+export function moduleExports(code: string, file = "module"): string[] {
+  if (/\bexport\s*\*\s*from\b/.test(tsxTranspiler.transformSync(code))) {
+    throw new Error(`${file}: "export * from" in a "use client" module hides its exports; name them (export { A, B } from ...)`);
+  }
+  return [...tsxTranspiler.scan(code).exports].sort();
+}
+
+/**
+ * Every "use client" module in src/web with its exports. The server uses it
+ * to tell a client component that is missing from a route's registry (fail)
+ * from a server component (run): see renderToPayload's clientComponents.
+ */
+export function clientModuleIndex(sources: SourceFiles): ClientModule[] {
+  return Object.keys(sources)
+    .filter((file) => file.startsWith(`${SRC_ROOT}/`) && hasUseClient(sources[file] ?? ""))
+    .sort()
+    .map((file) => ({ file, exports: moduleExports(sources[file] ?? "", file) }));
+}
+
+/**
+ * The browser root of a server-tree route: imports the route's client modules
+ * into a registry keyed by clientRefId and renders the payload the server sent
+ * as props.__tree. Namespace imports only (never a default import), so the
+ * build's import transform leaves this file alone.
+ */
+export function buildServerTreeRootEntry(
+  routeDir: string,
+  clientModules: ClientModule[],
+  resolveModule: (file: string) => string = (file) => specifierFrom(clientRootEntry(routeDir), file),
+): RootEntry {
+  const rootEntry = clientRootEntry(routeDir);
+  const imports = clientModules.map(
+    ({ file }, index) => `import * as __client${index}__ from ${JSON.stringify(resolveModule(file))};`,
+  );
+  const entries = clientModules.flatMap(({ file, exports }, index) =>
+    registrationOrder(exports).map(
+      (name) => `  ${JSON.stringify(clientRefId(file, name))}: __client${index}__[${JSON.stringify(name)}],`,
+    ),
+  );
+  const generatedSource = [
+    `import { decodePayload } from ${JSON.stringify(resolveModule(SERVER_TREE_REL))};`,
+    ...imports,
+    ``,
+    `/** This route's client components, by reference id. */`,
+    `export const registry = {`,
+    ...entries,
+    `};`,
+    ``,
+    `export default function ServerTreeRoot(props: { __tree?: unknown }) {`,
+    `  return decodePayload((props.__tree ?? null) as never, registry);`,
+    `}`,
+    ``,
+  ].join("\n");
+  return { rootEntry, entrySource: "generated", generatedSource };
+}
+
 function usesHooks(code: string): boolean {
   return /\buse[A-Z]\w*\s*[<(]/.test(code);
 }
 
-export function buildClientGraph(sources: SourceFiles): ClientGraph {
+export function buildClientGraph(
+  sources: SourceFiles,
+  options: { serverTreeRoutes?: ReadonlySet<string> } = {},
+): ClientGraph {
+  const serverTreeRoutes = options.serverTreeRoutes ?? SERVER_TREE_ROUTES;
   const pages = Object.keys(sources).filter((file) => /(^|\/)page\.tsx$/.test(file)).sort();
   const routes: RouteClientNode[] = [];
   const serverOnlyPages: string[] = [];
@@ -274,6 +398,27 @@ export function buildClientGraph(sources: SourceFiles): ClientGraph {
 
   for (const pageFile of pages) {
     const dir = posix.dirname(pageFile);
+    const pageRouteDir = posix.dirname(posix.relative(SRC_ROOT, pageFile));
+    if (serverTreeRoutes.has(pageRouteDir)) {
+      // A server page never ships: its client modules are the entry's
+      // registry, and only they (and the layouts) are browser code.
+      const clientModules = deriveClientModules(pageFile, sources);
+      const layouts = routeLayoutFiles(pageRouteDir, sources);
+      const clientClosure = importClosure([...clientModules, ...layouts], sources);
+      routes.push({
+        routeDir: pageRouteDir,
+        pageFile,
+        boundaries: clientModules,
+        rootEntry: clientRootEntry(pageRouteDir),
+        entrySource: "generated",
+        layouts,
+        clientClosure,
+        directiveLeaves: clientClosure.filter((file) => !clientModules.includes(file) && hasUseClient(sources[file] ?? "")),
+        serverTree: true,
+        clientModules: clientModules.map((file) => ({ file, exports: moduleExports(sources[file] ?? "", file) })),
+      });
+      continue;
+    }
     const hasSiblingClientModule = Object.keys(sources).some(
       (file) => posix.dirname(file) === dir && /\.client\.tsx?$/.test(file),
     );
@@ -388,6 +533,44 @@ export function buildPreloadManifest(
   return preloads;
 }
 
+/**
+ * The bundler's view of src/web sources: a client-entry page loses its server
+ * exports (loadData and the imports only it uses: strip-server-exports.ts),
+ * and in production heavy imports get the auto transform (tools/auto-lazy.ts).
+ */
+export function createWebSourcePlugin(options: {
+  graph: Pick<ClientGraph, "routes">;
+  sources: SourceFiles;
+  /** Production builds only: the dev bundle stays untransformed (see the marker). */
+  transformImports: boolean;
+  root?: string;
+}): Bun.BunPlugin {
+  // The bundler reports real paths: resolve the root the same way, or a
+  // symlinked checkout (or /var -> /private/var) would never match a page and
+  // its loadData would ship.
+  const root = realpathSync(options.root ?? process.cwd());
+  // Client-entry pages ship to the browser, so their server exports must not.
+  const entryPages = new Set(
+    options.graph.routes.filter((route) => route.boundaries.includes(route.pageFile)).map((route) => route.pageFile),
+  );
+  return {
+    name: "web-sources",
+    setup(build) {
+      build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+        if (!String(args.path).includes("/src/web/")) return undefined;
+        let code: string;
+        try { code = await Bun.file(args.path).text(); } catch { return undefined; }
+        const importerRel = relative(root, args.path).split(sep).join(posix.sep);
+        const stripped = entryPages.has(importerRel) ? stripServerExports(code) : undefined;
+        const source = stripped ?? code;
+        const out = options.transformImports ? applyAutoLazy(source, importerRel, options.sources) : undefined;
+        const contents = out ?? stripped;
+        return contents === undefined ? undefined : { contents, loader: "tsx" };
+      });
+    },
+  };
+}
+
 export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
 
 /**
@@ -447,15 +630,17 @@ export function planClientBuild(
   return graph.routes.map((route) => {
     const wrapperRel = posix.relative(SRC_ROOT, route.rootEntry);
     const generated = route.entrySource === "generated";
-    const moduleAbs = generated ? resolve(stagingRoot, wrapperRel) : resolve(root, route.rootEntry);
-    const generatedSource = generated
-      ? buildRootEntry(
-          route.routeDir,
-          route.boundaries,
-          "generated",
-          (file) => resolve(root, file),
-        ).generatedSource!
-      : undefined;
+    // A generated root is staged beside its wrapper, never AT the wrapper's
+    // path: the wrapper (the entry, named after rootEntry so the URL is
+    // __ClientRoot.js) imports it, and sharing the path made the wrapper import
+    // itself - RootEntry undefined, nothing hydrated.
+    const generatedRel = wrapperRel.replace(/\.tsx$/, ".module.tsx");
+    const moduleAbs = generated ? resolve(stagingRoot, generatedRel) : resolve(root, route.rootEntry);
+    const generatedSource = !generated
+      ? undefined
+      : route.serverTree
+        ? buildServerTreeRootEntry(route.routeDir, route.clientModules ?? [], (file) => resolve(root, file)).generatedSource!
+        : buildRootEntry(route.routeDir, route.boundaries, "generated", (file) => resolve(root, file)).generatedSource!;
     // Nested layouts wrap the root entry, outermost first, exactly as the
     // server wraps the page (src/runner/server.ts). The composed component is
     // also the module's default export, so client-side navigation (AppShell
@@ -497,7 +682,7 @@ export function planClientBuild(
       wrapperSource,
       generated: generatedSource === undefined
         ? undefined
-        : { rel: wrapperRel, source: generatedSource },
+        : { rel: generatedRel, source: generatedSource },
     };
   });
 }
@@ -551,27 +736,7 @@ if (import.meta.main) {
     try { rmSync(join(OUT_DIR, rel), { force: true }); } catch {}
   }
 
-  // Client-entry pages: their server exports (loadData) never ship.
-  const entryPages = new Set(
-    graph.routes.filter((route) => route.boundaries.includes(route.pageFile)).map((route) => route.pageFile),
-  );
-  const webSourcePlugin: Bun.BunPlugin = {
-    name: "web-sources",
-    setup(build) {
-      build.onLoad({ filter: /\.tsx$/ }, async (args) => {
-        if (!String(args.path).includes("/src/web/")) return undefined;
-        let code: string;
-        try { code = await Bun.file(args.path).text(); } catch { return undefined; }
-        const importerRel = relative(process.cwd(), args.path).split(sep).join(posix.sep);
-        const stripped = entryPages.has(importerRel) ? stripServerExports(code) : undefined;
-        const source = stripped ?? code;
-        // Production only: the dev bundle stays untransformed (see the marker).
-        const out = isDev ? undefined : applyAutoLazy(source, importerRel, sources);
-        const contents = out ?? stripped;
-        return contents === undefined ? undefined : { contents, loader: "tsx" };
-      });
-    },
-  };
+  const webSourcePlugin = createWebSourcePlugin({ graph, sources, transformImports: !isDev });
   const result = await Bun.build({
     entrypoints: plan.map((item) => join(stagingRoot, item.wrapperRel)),
     outdir: OUT_DIR,
@@ -606,6 +771,9 @@ if (import.meta.main) {
     }
   });
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(versioned, null, 2) + "\n");
+  // Server-tree routes: the server's registries and the app-wide client index
+  // (src/runner/server-tree-page.ts reads it; written for every build).
+  await Bun.write(join(OUT_DIR, SERVER_TREE_MANIFEST), JSON.stringify(serverTreeManifest(graph, sources), null, 2) + "\n");
   // The dev bundle is untransformed (plugins: []), the production one is not.
   await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");
   if (!isDev && result.metafile) {

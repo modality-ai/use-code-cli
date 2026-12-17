@@ -86,23 +86,18 @@ const SESSION_PROPS = {
 const SCHEDULE_PAGE = join(WEB, "my/schedule/add/page.tsx");
 const SCHEDULE_CLIENT = join(WEB, "my/schedule/add/ScheduleAddPage.client.tsx");
 const SCHEDULE_PROPS = { date: "2026-12-09" };
-// A client route wrapped in nested layouts (my/layout.tsx, my/addon/layout.tsx).
-const ADDON_PAGE = join(WEB, "my/addon/page.tsx");
-const ADDON_LAYOUTS = [join(WEB, "my/layout.tsx"), join(WEB, "my/addon/layout.tsx")];
 
 describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   let session: Awaited<ReturnType<typeof roundTrip>>;
   let schedule: Awaited<ReturnType<typeof roundTrip>>;
   let dev: Awaited<ReturnType<typeof roundTrip>>;
   let plain: Awaited<ReturnType<typeof roundTrip>>;
-  let addon: Awaited<ReturnType<typeof roundTrip>>;
   beforeAll(async () => {
-    [session, schedule, dev, plain, addon] = await Promise.all([
+    [session, schedule, dev, plain] = await Promise.all([
       roundTrip("server-prod", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
       roundTrip("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS, "prod", SCHEDULE_CLIENT),
       roundTrip("server-dev", SESSION_PAGE, SESSION_PROPS, "dev", SESSION_CLIENT),
       roundTrip("plain", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
-      roundTrip("server-prod", ADDON_PAGE, {}, "prod", ADDON_PAGE, ADDON_LAYOUTS),
     ]);
   }, 30_000);
 
@@ -122,15 +117,6 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
     expect([schedule.errors, schedule.settled]).toEqual([[], true]);
   });
 
-  it("/my/addon: a client route wrapped in nested layouts hydrates with no mismatch", () => {
-    // Both layouts are in the server HTML, outermost first, around the page.
-    const my = addon.html.indexOf('data-layout="my"');
-    expect(my).toBeGreaterThan(-1);
-    expect(addon.html.indexOf("data-addon-shell")).toBeGreaterThan(my);
-    expect(addon.html.indexOf('data-column="main"')).toBeGreaterThan(addon.html.indexOf("data-addon-shell"));
-    expect([addon.errors, addon.settled]).toEqual([[], true]);
-  });
-
   it("dev bundle (untransformed) still hydrates: SSR stays untransformed", () => {
     expect(dev.html).not.toContain("<!--$-->");
     expect([dev.errors, dev.settled]).toEqual([[], true]);
@@ -138,6 +124,73 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
 
   it("harness detects the bug: untransformed SSR + production bundle mismatches", () => {
     expect(plain.errors.some((e) => /Hydration failed|didn't match/i.test(e))).toBe(true);
+  });
+});
+
+/**
+ * /my/addon is a server-tree route: the page runs on the server and the
+ * browser hydrates the decoded payload. These use the REAL pieces end to end:
+ * the HTML comes from src/runner/server.ts (createApp), and D1 imports the
+ * BUILT public/dist/my/addon/__ClientRoot.js and lets its own wrapper hydrate,
+ * so a broken entry (e.g. one that imports itself and never hydrates) fails
+ * here. D3 hydrates the same HTML from untransformed source (what the dev
+ * bundle ships), composed as the wrapper composes it. Needs a current build.
+ */
+describe("server-tree route /my/addon: real server HTML hydrates", () => {
+  const REPO = join(import.meta.dir, "..", "..", "..");
+  const ENTRY = join(REPO, "public", "dist", "my", "addon", "__ClientRoot.js");
+  const LAYOUTS = [join(WEB, "my/layout.tsx"), join(WEB, "my/addon/layout.tsx")].join(",");
+  // The server HTML with the main column's text changed, payload untouched:
+  // the browser's tree no longer matches, so hydration MUST report it.
+  const corrupt = (html: string) => {
+    const out = html.replace('uppercase">Main</span></main>', 'uppercase">Mian</span></main>');
+    if (out === html) throw new Error("control could not corrupt the server HTML");
+    return out;
+  };
+  const hydrate = async (args: string[], html: string): Promise<Hydration & { attached: number }> => {
+    const p = spawnFixture(args);
+    p.stdin.write(html);
+    await p.stdin.end();
+    return JSON.parse(await output(p));
+  };
+  let html = "";
+  let bundle: Hydration & { attached: number };
+  let bundleControl: Hydration & { attached: number };
+  let source: Hydration & { attached: number };
+  let sourceControl: Hydration & { attached: number };
+  beforeAll(async () => {
+    html = await output(spawnFixture([join(FIXTURES, "hydration-route-ssr.ts"), "/my/addon"]));
+    // The browser root build-client stages for this route, from source.
+    const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
+    const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
+    const rootFile = join(tmp, "addon-ClientRoot.tsx");
+    writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
+    const bundleArgs = [join(FIXTURES, "hydration-bundle-client.ts"), ENTRY];
+    const sourceArgs = [join(FIXTURES, "hydration-source-client.ts"), "my/addon", LAYOUTS, rootFile];
+    [bundle, bundleControl, source, sourceControl] = await Promise.all([
+      hydrate(bundleArgs, html),
+      hydrate(bundleArgs, corrupt(html)),
+      hydrate(sourceArgs, html),
+      hydrate(sourceArgs, corrupt(html)),
+    ]);
+  }, 30_000);
+
+  it("D1: the built __ClientRoot.js hydrates the real server HTML with no mismatch", () => {
+    expect(html).toMatch(/<div id="root"[^>]*><!--\$-->/);
+    expect(html).toContain('id="__CLIENT_PROPS__"');
+    expect([bundle.errors, bundle.settled]).toEqual([[], true]);
+    // It really hydrated: the shell, both columns and the nav carry fibers.
+    expect(bundle.attached).toBeGreaterThan(20);
+  });
+
+  it("D2: control - server HTML that disagrees with the payload MUST report a hydration error", () => {
+    expect(bundleControl.errors.join("\n")).toMatch(/#418|Hydration failed|didn't match/);
+    expect(sourceControl.errors.join("\n")).toMatch(/#418|Hydration failed|didn't match/);
+  });
+
+  it("D3: the untransformed source tree (dev) hydrates the same HTML with no mismatch", () => {
+    expect([source.errors, source.settled]).toEqual([[], true]);
+    expect(source.attached).toBe(bundle.attached);
   });
 });
 

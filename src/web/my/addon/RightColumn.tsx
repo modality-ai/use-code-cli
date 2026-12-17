@@ -1,3 +1,4 @@
+"use client";
 import type { ReactNode } from "react";
 import { AsideToggle, Icon, controlClass, dividerClass } from "./AddonControls";
 import { useAddonResizeContext } from "./addon-resize-context";
