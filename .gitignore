@@ -12,3 +12,4 @@ public/dist
 
 # Runtime artifacts
 .env
+.build-client-*

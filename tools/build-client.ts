@@ -6,7 +6,7 @@
 // client-manifest.json maps route dir -> one entry script URL for server injection.
 // (build-css.ts has its own manifest.json — never clobber it.)
 
-import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { writeCompressedVariants } from "./compress-static";
 import { applyAutoLazy, directiveEnd, resolveSource } from "./auto-lazy";
@@ -608,6 +608,50 @@ export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
  */
 const CLIENT_BUILD_MARKER = "client-build.json";
 
+function listFiles(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true }) as string[])
+    .map((name) => String(name).split(sep).join(posix.sep))
+    .filter((rel) => statSync(join(dir, rel)).isFile());
+}
+
+/**
+ * Moves a successful build from `stagedDir` into `outDir`, then removes client
+ * artifacts the new build no longer produces. Building into a staging dir keeps
+ * the previous bundle servable during a build and after a failed one; CSS and
+ * manifest assets owned by build-css.ts are never touched.
+ */
+export function publishClientBuild(
+  stagedDir: string,
+  outDir: string,
+  options: { keepMetafile: boolean; keepPreloads: boolean },
+): void {
+  mkdirSync(outDir, { recursive: true });
+  // Rewritten after publishing; absent meanwhile, so a server that loads pages
+  // mid-swap never trusts a previous build's mode.
+  rmSync(join(outDir, CLIENT_BUILD_MARKER), { force: true });
+
+  const fresh = new Set<string>();
+  for (const rel of listFiles(stagedDir)) {
+    const dest = join(outDir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    // Compressed siblings of the replaced file are stale until recompressed.
+    rmSync(`${dest}.gz`, { force: true });
+    rmSync(`${dest}.br`, { force: true });
+    renameSync(join(stagedDir, rel), dest);
+    fresh.add(rel);
+  }
+
+  for (const rel of listFiles(outDir)) {
+    const isStaleClientJs = /\.(?:js|js\.map)$/.test(rel) && !fresh.has(rel);
+    const isStaleJsCompression = /\.js\.(?:gz|br)$/.test(rel) && !fresh.has(rel.replace(/\.(?:gz|br)$/, ""));
+    const isStaleMetafile = rel === "client-metafile.json" && !options.keepMetafile;
+    const isStalePreloads = rel === "client-preloads.json" && !options.keepPreloads;
+    if (isStaleClientJs || isStaleJsCompression || isStaleMetafile || isStalePreloads) {
+      rmSync(join(outDir, rel), { force: true });
+    }
+  }
+}
+
 export const HYDRATE_CLIENT_SOURCE = `import React from "react";
 import { hydrateRoot } from "react-dom/client";
 import AppShell from "@app-shell";
@@ -725,6 +769,9 @@ if (import.meta.main) {
   }
 
   const stagingRoot = mkdtempSync(join(process.cwd(), ".build-client-"));
+  // An exit hook, not try/finally: Bun.build throws on syntax errors, and every
+  // failure path ends in process.exit, which skips finally blocks.
+  process.on("exit", () => rmSync(stagingRoot, { recursive: true, force: true }));
   const plan = planClientBuild(graph, stagingRoot);
   writeFileSync(join(stagingRoot, HYDRATE_CLIENT_REL), resolveHydrateClientSource(process.cwd()));
   for (const item of plan) {
@@ -749,25 +796,11 @@ if (import.meta.main) {
   const wantMetafile = args.includes("--metafile");
   process.env.NODE_ENV = isDev ? "development" : "production";
 
-  // Clean stale client build artifacts (js/maps/chunks/metafile) but preserve CSS/manifest assets owned by build-css.ts.
-  for (const name of readdirSync(OUT_DIR, { recursive: true }) as string[]) {
-    const rel = String(name).split(sep).join(posix.sep);
-    const isClientJs = /\.(?:js|js\.map)$/.test(rel);
-    const isStaleJsCompression = /\.js\.(?:gz|br)$/.test(rel);
-    const isStaleMetafile = rel === "client-metafile.json" && !wantMetafile;
-    const isStalePreloads = rel === "client-preloads.json" && isDev;
-    // Rewritten after a successful build; absent while building, so a server
-    // that loads pages mid-build never trusts a previous build's mode.
-    const isBuildMarker = rel === CLIENT_BUILD_MARKER;
-    if (!isClientJs && !isStaleJsCompression && !isStaleMetafile && !isStalePreloads && !isBuildMarker) continue;
-    if (rel === "client-manifest.json") continue;
-    try { rmSync(join(OUT_DIR, rel), { force: true }); } catch {}
-  }
-
+  const stagedOut = join(stagingRoot, ".out");
   const webSourcePlugin = createWebSourcePlugin({ graph, sources, transformImports: !isDev });
   const result = await Bun.build({
     entrypoints: plan.map((item) => join(stagingRoot, item.wrapperRel)),
-    outdir: OUT_DIR,
+    outdir: stagedOut,
     root: stagingRoot,
     target: "browser",
     splitting: true,
@@ -786,9 +819,9 @@ if (import.meta.main) {
 
   if (!result.success) {
     for (const m of result.logs) console.error(m);
-    try { rmSync(stagingRoot, { recursive: true, force: true }); } catch {}
     process.exit(1);
   }
+  publishClientBuild(stagedOut, OUT_DIR, { keepMetafile: wantMetafile, keepPreloads: !isDev });
 
   const manifest = buildManifest(graph.routes);
   const versioned = versionManifest(manifest, (url) => {
@@ -824,6 +857,5 @@ if (import.meta.main) {
   for (const dir of Object.keys(manifest).sort()) {
     console.log(dir, "->", manifest[dir].join(", "));
   }
-  try { rmSync(stagingRoot, { recursive: true, force: true }); } catch {}
   console.log(`built ${graph.routes.length} client roots (${isDev ? "dev" : "production"}) -> ${OUT_DIR}/client-manifest.json`);
 }

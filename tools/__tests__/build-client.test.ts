@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bunMockModule, clearAllMocks } from "modality-bun-kit";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -13,6 +14,7 @@ import {
   HYDRATE_CLIENT_REL,
   HYDRATE_CLIENT_SOURCE,
   planClientBuild,
+  publishClientBuild,
   readWebSources,
   resolveHydrateClientSource,
   routeLayoutFiles,
@@ -511,5 +513,61 @@ describe("versionManifest", () => {
     const v = versionManifest({ "my/x": ["/dist/my/x/X.client.js"] }, read);
     expect(v["my/x"]).toEqual(["/dist/my/x/X.client.js"]);
     expect(manifest["my/a"]).toEqual(["/dist/my/a/A.client.js"]);
+  });
+});
+
+describe("publishClientBuild", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "publish-client-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function put(rel: string, content: string): void {
+    const file = join(dir, rel);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+  }
+
+  test("swaps in the new bundle, drops stale client artifacts, keeps build-css assets", () => {
+    put("out/my/page.js", "old page");
+    put("out/my/page.js.gz", "old gz");
+    put("out/chunk-old.js", "old chunk");
+    put("out/chunk-old.js.gz", "old chunk gz");
+    put("out/client-build.json", "{}");
+    put("out/client-preloads.json", "{}");
+    put("out/client-metafile.json", "{}");
+    put("out/client-manifest.json", "{}");
+    put("out/manifest.json", "css manifest");
+    put("out/index.css", "css");
+    put("staged/my/page.js", "new page");
+    put("staged/chunk-new.js", "new chunk");
+
+    publishClientBuild(join(dir, "staged"), join(dir, "out"), { keepMetafile: false, keepPreloads: false });
+
+    const out = (rel: string) => join(dir, "out", rel);
+    expect(readFileSync(out("my/page.js"), "utf8")).toBe("new page");
+    expect(readFileSync(out("chunk-new.js"), "utf8")).toBe("new chunk");
+    for (const gone of ["my/page.js.gz", "chunk-old.js", "chunk-old.js.gz", "client-build.json", "client-preloads.json", "client-metafile.json"]) {
+      expect(existsSync(out(gone))).toBe(false);
+    }
+    for (const kept of ["client-manifest.json", "manifest.json", "index.css"]) {
+      expect(existsSync(out(kept))).toBe(true);
+    }
+  });
+
+  test("creates the output dir on a fresh checkout and honors keep options", () => {
+    put("staged/a.js", "a");
+    publishClientBuild(join(dir, "staged"), join(dir, "out"), { keepMetafile: true, keepPreloads: true });
+    expect(readFileSync(join(dir, "out", "a.js"), "utf8")).toBe("a");
+
+    put("out/client-preloads.json", "{}");
+    put("out/client-metafile.json", "{}");
+    put("staged/a.js", "a2");
+    publishClientBuild(join(dir, "staged"), join(dir, "out"), { keepMetafile: true, keepPreloads: true });
+    expect(existsSync(join(dir, "out", "client-preloads.json"))).toBe(true);
+    expect(existsSync(join(dir, "out", "client-metafile.json"))).toBe(true);
   });
 });
