@@ -52,22 +52,25 @@ export interface ClientModule {
  * public/dist/server-tree.json, written by tools/build-client.ts: each
  * server-tree route's client modules (its registry) and every "use client"
  * module in src/web (the guard against an unregistered client component).
+ * Its routes are the server-tree routes: the build derives them from each
+ * page's source (isServerTreePage), and the server reads them from here, so
+ * there is no route list to maintain by hand.
  */
 export interface ServerTreeManifest {
   routes: Record<string, ClientModule[]>;
   clients: ClientModule[];
+  /**
+   * Every page the build saw, by route dir, so the server can tell a page
+   * added or flipped since the last client build from one the build knows.
+   * Absent when there is no build or it predates the index.
+   */
+  pages?: Record<string, PageKind>;
 }
 
-export const SERVER_TREE_MANIFEST = "server-tree.json";
+/** How the build ships a page: server component, its own client entry, or no browser code. */
+export type PageKind = "server-tree" | "client-entry" | "server-only";
 
-/**
- * Routes whose page.tsx is a server component (no "use client"). Opt-in per
- * route while routes move over; the others keep their single-boundary entry.
- * Shared by the build (tools/build-client.ts) and the server, so a server
- * that finds a listed route missing from server-tree.json fails loudly
- * instead of rendering the server page as a client page.
- */
-export const SERVER_TREE_ROUTES: ReadonlySet<string> = new Set<string>(["my/addon"]);
+export const SERVER_TREE_MANIFEST = "server-tree.json";
 
 /** A server page's query: a key given more than once maps to all its values, like Next.js. */
 export type SearchParams = Record<string, string | string[]>;

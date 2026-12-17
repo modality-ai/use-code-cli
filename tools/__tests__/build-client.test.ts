@@ -139,8 +139,10 @@ describe("derivePageBoundaries", () => {
   test("requires an ordered clientEntry array for multiple matches", () => {
     const withoutDeclaration: SourceFiles = { ...twoBoundarySources };
     delete withoutDeclaration[twoBoundaryPage];
+    // loadData keeps it a client-entry page; without it, the page would be a
+    // server component with both modules in its registry (isServerTreePage).
     withoutDeclaration[twoBoundaryPage] =
-      `import A from "./A.client";\nimport B from "./B.client";\nexport default function Page() { return null; }\n`;
+      `import A from "./A.client";\nimport B from "./B.client";\nexport function loadData() { return {}; }\nexport default function Page() { return null; }\n`;
     expect(() => derivePageBoundaries(twoBoundaryPage, withoutDeclaration)).toThrow(/A\.client.*B\.client/);
     expect(() => buildClientGraph(withoutDeclaration)).toThrow(/A\.client.*B\.client/);
     expect(derivePageBoundaries(twoBoundaryPage, twoBoundarySources).boundaries).toEqual([boundaryA, boundaryB]);

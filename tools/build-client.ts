@@ -15,8 +15,8 @@ import {
   clientRefId,
   registrationOrder,
   SERVER_TREE_MANIFEST,
-  SERVER_TREE_ROUTES,
   type ClientModule,
+  type PageKind,
   type ServerTreeManifest,
 } from "../src/lib/web/server-tree";
 
@@ -26,12 +26,21 @@ const OUT_DIR = "public/dist";
 const SERVER_TREE_REL = "src/lib/web/server-tree.ts";
 
 /** What the server reads for server-tree routes (public/dist/server-tree.json). */
-export function serverTreeManifest(graph: Pick<ClientGraph, "routes">, sources: SourceFiles): ServerTreeManifest {
+export function serverTreeManifest(
+  graph: Pick<ClientGraph, "routes" | "serverOnlyPages">,
+  sources: SourceFiles,
+): ServerTreeManifest {
   const routes: Record<string, ClientModule[]> = {};
+  const kinds: Array<[string, PageKind]> = graph.serverOnlyPages.map((pageFile) => [
+    posix.dirname(posix.relative(SRC_ROOT, pageFile)),
+    "server-only",
+  ]);
   for (const route of graph.routes) {
     if (route.serverTree) routes[route.routeDir] = route.clientModules ?? [];
+    kinds.push([route.routeDir, route.serverTree ? "server-tree" : "client-entry"]);
   }
-  return { routes, clients: clientModuleIndex(sources) };
+  kinds.sort(([a], [b]) => a.localeCompare(b));
+  return { routes, clients: clientModuleIndex(sources), pages: Object.fromEntries(kinds) };
 }
 
 export type SourceFiles = Record<string, string>;
@@ -59,7 +68,7 @@ interface RouteClientNode {
   layouts: string[];
   clientClosure: string[];
   directiveLeaves: string[];
-  /** Server-tree route: the page is a server component (see SERVER_TREE_ROUTES). */
+  /** Server-tree route: the page is a server component (see isServerTreePage). */
   serverTree?: boolean;
   /** Server-tree route: its client modules and their exports (the registry). */
   clientModules?: ClientModule[];
@@ -314,6 +323,29 @@ export function deriveClientModules(pageFile: string, sources: SourceFiles): str
   return [...found].sort();
 }
 
+/**
+ * Whether a page is a server component (a server-tree route), derived from its
+ * source - there is no route list to keep in sync. Like the Next.js App
+ * Router, the "use client" directive is the only boundary: a page without it
+ * is a server component, and the "use client" modules it reaches are its
+ * registry (a *.client.tsx name is a convention, not a signal). A page that
+ * reaches none is server-only. The one exception is a page still on the
+ * client-entry API (loadData or clientEntry), which keeps its client entry.
+ */
+export function isServerTreePage(pageFile: string, sources: SourceFiles): boolean {
+  return serverTreeClientModules(pageFile, sources) !== undefined;
+}
+
+/** A server-tree page's client modules (its registry), or undefined for any other page. */
+function serverTreeClientModules(pageFile: string, sources: SourceFiles): string[] | undefined {
+  const code = sources[pageFile];
+  if (code === undefined || hasUseClient(code)) return undefined;
+  if (declaredClientEntry(code) !== undefined) return undefined;
+  if (moduleExports(code, pageFile).includes("loadData")) return undefined;
+  const clientModules = deriveClientModules(pageFile, sources);
+  return clientModules.length > 0 ? clientModules : undefined;
+}
+
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });
 
 /**
@@ -384,11 +416,7 @@ function usesHooks(code: string): boolean {
   return /\buse[A-Z]\w*\s*[<(]/.test(code);
 }
 
-export function buildClientGraph(
-  sources: SourceFiles,
-  options: { serverTreeRoutes?: ReadonlySet<string> } = {},
-): ClientGraph {
-  const serverTreeRoutes = options.serverTreeRoutes ?? SERVER_TREE_ROUTES;
+export function buildClientGraph(sources: SourceFiles): ClientGraph {
   const pages = Object.keys(sources).filter((file) => /(^|\/)page\.tsx$/.test(file)).sort();
   const routes: RouteClientNode[] = [];
   const serverOnlyPages: string[] = [];
@@ -399,10 +427,10 @@ export function buildClientGraph(
   for (const pageFile of pages) {
     const dir = posix.dirname(pageFile);
     const pageRouteDir = posix.dirname(posix.relative(SRC_ROOT, pageFile));
-    if (serverTreeRoutes.has(pageRouteDir)) {
+    const clientModules = serverTreeClientModules(pageFile, sources);
+    if (clientModules) {
       // A server page never ships: its client modules are the entry's
       // registry, and only they (and the layouts) are browser code.
-      const clientModules = deriveClientModules(pageFile, sources);
       const layouts = routeLayoutFiles(pageRouteDir, sources);
       const clientClosure = importClosure([...clientModules, ...layouts], sources);
       routes.push({
@@ -508,7 +536,7 @@ export function versionManifest(
 
 /** Chunks each route entry needs, so SSR HTML can preload them before hydration. */
 export function buildPreloadManifest(
-  metafile: Bun.Build.BuildMetafile,
+  metafile: Bun.BuildMetafile,
   manifest: Record<string, string[]>,
 ): Record<string, string[]> {
   const preloads: Record<string, string[]> = {};

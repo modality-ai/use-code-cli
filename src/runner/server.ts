@@ -13,8 +13,15 @@ import { registerServerAutoLazy } from "./server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
 import AppShell from "../lib/web/app-shell";
-import { readServerTreeManifest, renderServerTreeProps, resolveWebModule, serverTreeRoute } from "./server-tree-page";
-import { SERVER_TREE_MANIFEST, SERVER_TREE_ROUTES, searchParamsOf } from "../lib/web/server-tree";
+import {
+  isClientEntryPage,
+  readServerTreeManifest,
+  renderServerTreeProps,
+  resolveWebModule,
+  serverTreeRoute,
+  staleBuildError,
+} from "./server-tree-page";
+import { SERVER_TREE_MANIFEST, searchParamsOf } from "../lib/web/server-tree";
 
 export function routeSegment(name: string): string {
   return /^\[(.*)\]$/.test(name) ? `:${name.slice(1, -1)}` : name;
@@ -301,23 +308,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       const params = c.req.param() as Record<string, string>;
       const title = pageTitle(route, params);
       const relDir = relDirFromFilePath(filePath);
-      // Server-tree route (SERVER_TREE_ROUTES): page.tsx is a server
-      // component. It runs here, and what it rendered travels as the page's
-      // props ({ __tree }); AppShell renders the decoded tree. Only the listed
-      // routes consult server-tree.json: a stale build listing a route that
-      // went back to "use client" must not run that page as a server component.
-      const isServerTree = SERVER_TREE_ROUTES.has(relDir);
-      const treeRoute = isServerTree
-        ? serverTreeRoute(relDir, readServerTreeManifest(serverTreeManifestPath), (file) =>
-            resolveWebModule(webDir, file),
-          )
-        : undefined;
-      if (!treeRoute && isServerTree) {
-        throw new Error(
-          `server tree: ${relDir} is a server-tree route but ${SERVER_TREE_MANIFEST} does not list it ` +
-            `(missing or stale client build; rebuild the client: bun run build:client)`,
-        );
-      }
+      // Server-tree route: page.tsx is a server component. It runs here, and
+      // what it rendered travels as the page's props ({ __tree }); AppShell
+      // renders the decoded tree. The build lists those pages in
+      // server-tree.json (isServerTreePage in tools/build-client.ts).
+      const clientEntryPage = isClientEntryPage(mod);
+      const treeManifest = readServerTreeManifest(serverTreeManifestPath);
+      const treeRoute = clientEntryPage
+        ? undefined
+        : serverTreeRoute(relDir, treeManifest, (file) => resolveWebModule(webDir, file));
+      const staleBuild = treeRoute ? undefined : staleBuildError(relDir, treeManifest, clientEntryPage, Page);
+      if (staleBuild) throw new Error(staleBuild);
       let data: any;
       let PageView: React.ComponentType<any> = Page;
       if (treeRoute) {

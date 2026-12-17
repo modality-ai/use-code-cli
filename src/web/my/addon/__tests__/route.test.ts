@@ -152,7 +152,39 @@ describe("/my/addon with a stale client build", () => {
     }
     expect(res.status).toBe(500);
     expect(await res.text()).not.toContain("data-column");
-    expect(errors.map(String).join("\n")).toMatch(/my\/addon is a server-tree route but server-tree\.json does not list it.*rebuild the client/);
+    expect(errors.map(String).join("\n")).toMatch(/my\/addon is a server component but server-tree\.json does not list it.*rebuild the client/);
+  });
+
+  const fetchQuietly = async (target: ReturnType<typeof createApp>, path: string) => {
+    const errors: unknown[] = [];
+    const consoleError = console.error;
+    console.error = (...args: unknown[]) => void errors.push(...args);
+    try {
+      const res = await target.fetch(new Request(`http://localhost${path}`, { headers: { Cookie: authCookie } }));
+      return { res, errors: errors.map(String).join("\n") };
+    } finally {
+      console.error = consoleError;
+    }
+  };
+
+  it("fails loudly for a sync server page the build has not seen, never serving it unhydrated", async () => {
+    const manifestPath = join(dist, "server-tree-unseen.json");
+    const { routes, pages, ...rest } = treeManifest();
+    const { "my/notifications": _route, ...otherRoutes } = routes;
+    const { "my/notifications": _kind, ...otherPages } = pages!;
+    writeFileSync(manifestPath, JSON.stringify({ ...rest, routes: otherRoutes, pages: otherPages }));
+    const { res, errors } = await fetchQuietly(createApp({ serverTreeManifestPath: manifestPath }), "/my/notifications");
+    expect(res.status).toBe(500);
+    expect(errors).toMatch(/my\/notifications is a page server-tree\.json does not know.*rebuild the client/);
+  });
+
+  it("fails loudly when a page went back to the client-entry API after the build listed it as a server component", async () => {
+    const manifestPath = join(dist, "server-tree-flipped.json");
+    const manifest = treeManifest();
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, pages: { ...manifest.pages, "my/sessions": "server-tree" } }));
+    const { res, errors } = await fetchQuietly(createApp({ serverTreeManifestPath: manifestPath }), "/my/sessions");
+    expect(res.status).toBe(500);
+    expect(errors).toMatch(/my\/sessions is a client-entry page but server-tree\.json lists it as a server component/);
   });
 
   it("ignores a stale server-tree.json entry for a route that is not a server-tree route", async () => {

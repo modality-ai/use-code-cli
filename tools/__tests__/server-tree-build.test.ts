@@ -8,13 +8,13 @@ import {
   clientModuleIndex,
   createWebSourcePlugin,
   deriveClientModules,
+  isServerTreePage,
   moduleExports,
   planClientBuild,
   readWebSources,
   serverTreeManifest,
   type SourceFiles,
 } from "../build-client";
-import { SERVER_TREE_ROUTES } from "../../src/lib/web/server-tree";
 
 /**
  * Phase 2 of server component pages: the build side. A server-tree route's
@@ -36,7 +36,6 @@ const SERVER_PAGE: SourceFiles = {
   "src/web/shop/format.ts": "export const format = (n: number) => `#${n}`;\n",
   "src/web/shop/types.ts": "export interface Data { a: string }\n",
 };
-const TREE_ROUTES = new Set(["shop"]);
 
 describe("deriveClientModules", () => {
   test("finds client modules through server components and stops at each client module", () => {
@@ -50,6 +49,42 @@ describe("deriveClientModules", () => {
   test("rejects a server-tree page that starts with \"use client\"", () => {
     const sources = { ...SERVER_PAGE, "src/web/shop/page.tsx": '"use client";\n' + SERVER_PAGE["src/web/shop/page.tsx"] };
     expect(() => deriveClientModules("src/web/shop/page.tsx", sources)).toThrow(/server-tree page, so it must not start with "use client"/);
+  });
+});
+
+describe("isServerTreePage", () => {
+  const page = "src/web/shop/page.tsx";
+  const withPage = (code: string): SourceFiles => ({ ...SERVER_PAGE, [page]: code });
+
+  test("a page reaching \"use client\" modules, with no client-entry marker, is a server component", () => {
+    expect(isServerTreePage(page, SERVER_PAGE)).toBe(true);
+  });
+
+  test("a page exporting loadData is a client-entry page", () => {
+    expect(isServerTreePage(page, withPage("export function loadData() { return {}; }\n" + SERVER_PAGE[page]))).toBe(false);
+    expect(isServerTreePage(page, withPage("export const loadData = async () => ({});\n" + SERVER_PAGE[page]))).toBe(false);
+  });
+
+  test("\"use client\" is the only boundary: a *.client.tsx name is no signal either way", () => {
+    const app = '"use client";\nexport default function ShopApp() { return <div />; }\n';
+    const page_ = 'import App from "./ShopApp.client";\nexport default function Page() { return <App />; }\n';
+    // A directive-bearing *.client.tsx is just a client module: the page is a server component.
+    expect(isServerTreePage(page, { ...withPage(page_), "src/web/shop/ShopApp.client.tsx": app })).toBe(true);
+    // Without the directive, *.client.tsx is server code: nothing client is reached.
+    expect(isServerTreePage(page, { ...withPage(page_), "src/web/shop/ShopApp.client.tsx": app.replace('"use client";\n', "") })).toBe(false);
+  });
+
+  test("a page declaring clientEntry is a client-entry page", () => {
+    expect(isServerTreePage(page, withPage('export const clientEntry = "./Column";\n' + SERVER_PAGE[page]))).toBe(false);
+  });
+
+  test("a page reaching no \"use client\" module is server-only, and a \"use client\" page is not a server page", () => {
+    expect(isServerTreePage(page, withPage("export default function Page() { return <p>hi</p>; }\n"))).toBe(false);
+    expect(isServerTreePage(page, withPage('"use client";\n' + SERVER_PAGE[page]))).toBe(false);
+  });
+
+  test("the comment or a string mentioning loadData does not make a client-entry page", () => {
+    expect(isServerTreePage(page, withPage("// no loadData here\nconst s = \"export function loadData\";\n" + SERVER_PAGE[page]))).toBe(true);
   });
 });
 
@@ -89,7 +124,9 @@ describe("moduleExports", () => {
 });
 
 describe("server-tree routes in the client graph", () => {
-  const route = () => buildClientGraph(SERVER_PAGE, { serverTreeRoutes: TREE_ROUTES }).routes.find((r) => r.routeDir === "shop")!;
+  let real: ReturnType<typeof buildClientGraph> | undefined;
+  const realGraph = () => (real ??= buildClientGraph(readWebSources()));
+  const route = () => buildClientGraph(SERVER_PAGE).routes.find((r) => r.routeDir === "shop")!;
 
   test("uses the client modules as the generated root's registry, with their exports", () => {
     const r = route();
@@ -113,7 +150,7 @@ describe("server-tree routes in the client graph", () => {
   });
 
   test("the generated root imports namespaces into a registry and decodes props.__tree", () => {
-    const plan = planClientBuild(buildClientGraph(SERVER_PAGE, { serverTreeRoutes: TREE_ROUTES }), "/tmp/staging");
+    const plan = planClientBuild(buildClientGraph(SERVER_PAGE), "/tmp/staging");
     const item = plan.find((p) => p.routeDir === "shop")!;
     const root = item.generated!.source;
     // The wrapper (the entry) and the generated root never share a path: the
@@ -141,7 +178,7 @@ describe("server-tree routes in the client graph", () => {
   });
 
   test("the server-tree manifest lists each server-tree route's registry and every client module", () => {
-    const manifest = serverTreeManifest(buildClientGraph(SERVER_PAGE, { serverTreeRoutes: TREE_ROUTES }), SERVER_PAGE);
+    const manifest = serverTreeManifest(buildClientGraph(SERVER_PAGE), SERVER_PAGE);
     expect(manifest.routes).toEqual({
       shop: [
         { file: "src/web/shop/Column.tsx", exports: ["Column"] },
@@ -153,13 +190,30 @@ describe("server-tree routes in the client graph", () => {
       "src/web/shop/Icon.tsx",
       "src/web/shop/Toggle.tsx",
     ]);
-    // Off the list, a route contributes nothing.
-    expect(serverTreeManifest(buildClientGraph(SERVER_PAGE, { serverTreeRoutes: new Set() }), SERVER_PAGE).routes).toEqual({});
+    expect(manifest.pages).toEqual({ shop: "server-tree" });
+    // A client-entry page contributes no registry, only its kind.
+    const clientEntry = { ...SERVER_PAGE, "src/web/shop/page.tsx": "export async function loadData() { return {}; }\n" + SERVER_PAGE["src/web/shop/page.tsx"] };
+    expect(serverTreeManifest(buildClientGraph(clientEntry), clientEntry)).toMatchObject({ routes: {}, pages: { shop: "client-entry" } });
+  });
+
+  test("the page index covers every page of the real tree, server-only ones included", () => {
+    const sources = readWebSources();
+    const pages = serverTreeManifest(realGraph(), sources).pages!;
+    const pageDirs = Object.keys(sources).filter((f) => /(^|\/)page\.tsx$/.test(f)).map((f) => f.replace(/^src\/web\//, "").replace(/\/page\.tsx$/, ""));
+    expect(Object.keys(pages).sort()).toEqual(pageDirs.sort());
+    expect(pages).toMatchObject({ "help": "server-only", "my/addon": "server-tree", "my/sessions": "client-entry" });
   });
 
   test("A1: /my/addon is a server-tree route whose registry is exactly its two client columns", () => {
-    expect([...SERVER_TREE_ROUTES]).toEqual(["my/addon"]);
-    const addon = buildClientGraph(readWebSources()).routes.find((r) => r.routeDir === "my/addon")!;
+    // Every page without "use client" and off the client-entry API is a server component.
+    expect(realGraph().routes.filter((r) => r.serverTree).map((r) => r.routeDir)).toEqual([
+      "my/addon",
+      "my/notifications",
+      "my/see-desktop",
+      "my/trash",
+      "my/uploads",
+    ]);
+    const addon = realGraph().routes.find((r) => r.routeDir === "my/addon")!;
     expect(addon.serverTree).toBe(true);
     expect(addon.rootEntry).toBe("src/web/my/addon/__ClientRoot.tsx");
     expect(addon.clientModules).toEqual([
@@ -169,22 +223,33 @@ describe("server-tree routes in the client graph", () => {
   });
 
   test("A2: the page stays out of /my/addon's browser closure; the layout and its hook are in", () => {
-    const closure = buildClientGraph(readWebSources()).routes.find((r) => r.routeDir === "my/addon")!.clientClosure;
+    const closure = realGraph().routes.find((r) => r.routeDir === "my/addon")!.clientClosure;
     expect(closure).not.toContain("src/web/my/addon/page.tsx");
     expect(closure).toContain("src/web/my/addon/layout.tsx");
     expect(closure).toContain("src/web/my/layout.tsx");
     expect(closure).toContain("src/web/my/addon/use-addon-resize.ts");
   });
 
-  test("A3: the other 15 client routes are exactly as before /my/addon moved (snapshot taken before)", () => {
+  test("A1b: /my/see-desktop is a server-tree route reusing /my/addon's columns and layout", () => {
+    const route = realGraph().routes.find((r) => r.routeDir === "my/see-desktop")!;
+    expect(route.serverTree).toBe(true);
+    expect(route.rootEntry).toBe("src/web/my/see-desktop/__ClientRoot.tsx");
+    expect(route.layouts).toEqual(["src/web/my/layout.tsx", "src/web/my/see-desktop/layout.tsx"]);
+    expect(route.clientModules).toEqual([
+      { file: "src/web/my/addon/MainColumn.tsx", exports: ["MainColumn", "default"] },
+      { file: "src/web/my/addon/RightColumn.tsx", exports: ["RightColumn", "default"] },
+    ]);
+    expect(route.clientClosure).not.toContain("src/web/my/see-desktop/page.tsx");
+  });
+
+  test("A3: the 12 loadData client routes are exactly as before /my/addon moved (snapshot taken before)", () => {
     const now = Object.fromEntries(
-      buildClientGraph(readWebSources())
-        .routes.filter((r) => r.routeDir !== "my/addon")
+      realGraph()
+        .routes.filter((r) => !r.serverTree)
         .map((r) => [r.routeDir, { rootEntry: r.rootEntry, entrySource: r.entrySource, layouts: r.layouts }]),
     );
     expect(now).toEqual({
       "claude-login": { rootEntry: "src/web/claude-login/ClaudeLoginApp.client.tsx", entrySource: "derived", layouts: [] },
-      "my/notifications": { rootEntry: "src/web/my/notifications/NotificationsApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/project/[name]": { rootEntry: "src/web/my/project/[name]/ProjectExec.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/project/[name]/config": { rootEntry: "src/web/my/project/[name]/config/ProjectConfig.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/projects": { rootEntry: "src/web/my/projects/ProjectsApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
@@ -194,9 +259,7 @@ describe("server-tree routes in the client graph", () => {
       "my/session/[name]": { rootEntry: "src/web/my/session/[name]/SessionView.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/sessions": { rootEntry: "src/web/my/sessions/SessionsApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/terminal/[jobId]": { rootEntry: "src/web/my/terminal/[jobId]/TerminalApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
-      "my/trash": { rootEntry: "src/web/my/trash/TrashPage.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/tunnel": { rootEntry: "src/web/my/tunnel/TunnelApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
-      "my/uploads": { rootEntry: "src/web/my/uploads/UploadsApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "passkey": { rootEntry: "src/web/passkey/PasskeyApp.client.tsx", entrySource: "derived", layouts: [] },
     });
   });

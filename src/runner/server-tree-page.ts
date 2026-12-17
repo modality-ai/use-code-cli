@@ -6,6 +6,7 @@ import {
   decodePayload,
   registrationOrder,
   renderToPayload,
+  SERVER_TREE_MANIFEST,
   type ClientIndex,
   type ClientModule,
   type ClientRegistry,
@@ -17,7 +18,8 @@ import {
 /**
  * Server component pages, server side (design: src/lib/web/server-tree.ts).
  *
- * For a route in SERVER_TREE_ROUTES (src/lib/web/server-tree.ts), page.tsx is a
+ * For a server-tree route (listed in the build's server-tree.json; the build
+ * derives them with isServerTreePage in tools/build-client.ts), page.tsx is a
  * server component: it runs here with { params, searchParams }, may be async,
  * and its output becomes a payload ({ __tree }) that travels as the page's
  * props - boot props on a full load, the JSON body on client navigation. The
@@ -26,6 +28,43 @@ import {
  * The build's server-tree.json (ServerTreeManifest) lists each route's
  * registry and every client module in the app.
  */
+
+/**
+ * A page module still on the client-entry API (loadData or clientEntry): the
+ * server-side mirror of isServerTreePage's exclusion in tools/build-client.ts,
+ * so a stale server-tree.json entry never runs such a page as a server component.
+ */
+export function isClientEntryPage(mod: { loadData?: unknown; clientEntry?: unknown }): boolean {
+  return typeof mod.loadData === "function" || mod.clientEntry !== undefined;
+}
+
+/**
+ * Why the client build cannot serve this page, or undefined when it can. A
+ * page the build has not seen, or saw as another kind, would otherwise render
+ * against the wrong browser entry (or none) and silently never hydrate.
+ * Without the build's page index, only an async page is known to be a server
+ * component.
+ */
+export function staleBuildError(
+  relDir: string,
+  manifest: ServerTreeManifest,
+  clientEntryPage: boolean,
+  page: unknown,
+): string | undefined {
+  const rebuild = `(missing or stale client build; rebuild the client: bun run build:client)`;
+  const unlisted = `server tree: ${relDir} is a server component but ${SERVER_TREE_MANIFEST} does not list it ${rebuild}`;
+  if (!manifest.pages) {
+    const isAsync = typeof page === "function" && page.constructor.name === "AsyncFunction";
+    return !clientEntryPage && isAsync ? unlisted : undefined;
+  }
+  const kind = manifest.pages[relDir];
+  if (kind === undefined) return `server tree: ${relDir} is a page ${SERVER_TREE_MANIFEST} does not know ${rebuild}`;
+  if (!clientEntryPage && kind === "client-entry") return unlisted;
+  if (clientEntryPage && kind === "server-tree") {
+    return `server tree: ${relDir} is a client-entry page but ${SERVER_TREE_MANIFEST} lists it as a server component ${rebuild}`;
+  }
+  return undefined;
+}
 
 let cached: { path: string; mtime: number; manifest: ServerTreeManifest } | undefined;
 
@@ -44,6 +83,7 @@ export function readServerTreeManifest(path: string): ServerTreeManifest {
         routes: parsed.routes && typeof parsed.routes === "object" ? parsed.routes : {},
         clients: Array.isArray(parsed.clients) ? parsed.clients : [],
       };
+      if (parsed.pages && typeof parsed.pages === "object") manifest.pages = parsed.pages;
     }
   } catch {}
   cached = { path, mtime, manifest };

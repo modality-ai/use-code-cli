@@ -102,17 +102,17 @@ describe("web page SSR + client bundle injection", () => {
   it("injects exactly one manifest script on every client route", async () => {
     const clientRoutes: Array<[string, string]> = [
       ["/claude-login", "/dist/claude-login/ClaudeLoginApp.client.js"],
-      ["/my/notifications", "/dist/my/notifications/NotificationsApp.client.js"],
+      ["/my/notifications", "/dist/my/notifications/__ClientRoot.js"],
       ["/my/project/foo", "/dist/my/project/[name]/ProjectExec.client.js"],
       ["/my/project/foo/config", "/dist/my/project/[name]/config/ProjectConfig.client.js"],
       ["/my/projects", "/dist/my/projects/ProjectsApp.client.js"],
       ["/my/schedule", "/dist/my/schedule/ScheduleApp.client.js"],
       ["/my/schedule/add", "/dist/my/schedule/add/ScheduleAddPage.client.js"],
-      ["/my/trash", "/dist/my/trash/TrashPage.client.js"],
+      ["/my/trash", "/dist/my/trash/__ClientRoot.js"],
       ["/my/session/foo", "/dist/my/session/[name]/SessionView.client.js"],
       ["/my/sessions", "/dist/my/sessions/SessionsApp.client.js"],
       ["/my/tunnel", "/dist/my/tunnel/TunnelApp.client.js"],
-      ["/my/uploads", "/dist/my/uploads/UploadsApp.client.js"],
+      ["/my/uploads", "/dist/my/uploads/__ClientRoot.js"],
       ["/passkey", "/dist/passkey/PasskeyApp.client.js"],
     ];
     for (const [path, url] of clientRoutes) {

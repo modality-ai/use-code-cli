@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { renderToString } from "react-dom/server";
 import React from "react";
 import {
+  isClientEntryPage,
   lazyClientIndex,
   loadClientRegistry,
   readServerTreeManifest,
@@ -12,6 +13,7 @@ import {
   resolveWebModule,
   serverTreeRoute,
   serverTreeView,
+  staleBuildError,
 } from "../server-tree-page";
 import type { ServerTreeManifest } from "../../lib/web/server-tree";
 import Page from "./fixtures/server-tree/page";
@@ -29,6 +31,49 @@ const MANIFEST: ServerTreeManifest = { routes: { shop: [COUNTER] }, clients: [CO
 
 const tmp = mkdtempSync(join(tmpdir(), "ucc-server-tree-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("isClientEntryPage", () => {
+  test("a page exporting loadData or clientEntry stays a client-entry page, async or not", () => {
+    expect(isClientEntryPage({ loadData: async () => ({}) })).toBe(true);
+    expect(isClientEntryPage({ clientEntry: "./App.client" })).toBe(true);
+    expect(isClientEntryPage({ clientEntry: ["./A.client", "./B.client"] })).toBe(true);
+  });
+
+  test("a page with neither may be a server component", () => {
+    expect(isClientEntryPage({})).toBe(false);
+    expect(isClientEntryPage({ loadData: "not a function" })).toBe(false);
+  });
+});
+
+describe("staleBuildError", () => {
+  const syncPage = () => null;
+  const asyncPage = async () => null;
+  const indexed = (pages: ServerTreeManifest["pages"]): ServerTreeManifest => ({ routes: {}, clients: [], pages });
+
+  test("with the build's page index, a page it has not seen fails, sync or async, client entry or not", () => {
+    for (const [clientEntry, page] of [[false, syncPage], [false, asyncPage], [true, syncPage]] as const) {
+      expect(staleBuildError("shop", indexed({}), clientEntry, page)).toMatch(/shop is a page server-tree\.json does not know.*build:client/);
+    }
+  });
+
+  test("a page whose kind flipped since the build fails; a matching kind passes", () => {
+    expect(staleBuildError("shop", indexed({ shop: "client-entry" }), false, syncPage)).toMatch(/shop is a server component but server-tree\.json does not list it/);
+    expect(staleBuildError("shop", indexed({ shop: "server-tree" }), true, syncPage)).toMatch(/shop is a client-entry page but server-tree\.json lists it as a server component/);
+    expect(staleBuildError("shop", indexed({ shop: "client-entry" }), true, syncPage)).toBeUndefined();
+  });
+
+  test("a server-only page fits either way: loadData with no client boundary, or a plain server page", () => {
+    expect(staleBuildError("help", indexed({ help: "server-only" }), false, syncPage)).toBeUndefined();
+    expect(staleBuildError("design", indexed({ design: "server-only" }), true, syncPage)).toBeUndefined();
+  });
+
+  test("without the page index, only an async non-client-entry page is known to be stale", () => {
+    const bare: ServerTreeManifest = { routes: {}, clients: [] };
+    expect(staleBuildError("shop", bare, false, asyncPage)).toMatch(/shop is a server component but server-tree\.json does not list it/);
+    expect(staleBuildError("shop", bare, true, asyncPage)).toBeUndefined();
+    expect(staleBuildError("shop", bare, false, syncPage)).toBeUndefined();
+  });
+});
 
 describe("readServerTreeManifest", () => {
   test("is empty when the build has not written it", () => {
