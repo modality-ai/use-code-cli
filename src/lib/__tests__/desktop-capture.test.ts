@@ -1,11 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import {
   captureDesktop,
+  captureTarget,
   changedCells,
   createChangeGate,
   desktopCaptureSupported,
+  displayOrigin,
   GATE_DEFAULTS,
+  listDisplays,
   lumaGrid,
+  parseDisplay,
+  parseDisplayBounds,
+  parseDisplays,
   parseRegion,
   shrinkImage,
   type LumaGrid,
@@ -80,6 +86,75 @@ describe("parseRegion", () => {
     for (const raw of ["", "1,2,3", "1,2,3,4,5", "-1,0,10,10", "0,0,10.5,10", "0,0,0x10,10", "a,b,c,d", "0,0,0,10", "0,0,10,0", "0,0,1e3,10"]) {
       expect(parseRegion(raw)).toBeNull();
     }
+  });
+});
+
+describe("display selection", () => {
+  it("captureDesktop adds -D N only when a display is given", async () => {
+    const calls: string[][] = [];
+    const run: ProcessRunner = async (cmd) => {
+      calls.push(cmd);
+      return { exitCode: 0, stderr: "" };
+    };
+    await captureDesktop("/t/a.png", undefined, run, 2);
+    await captureDesktop("/t/b.png", undefined, run);
+    expect(calls).toEqual([
+      ["/usr/sbin/screencapture", "-x", "-t", "png", "-D", "2", "/t/a.png"],
+      ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/b.png"],
+    ]);
+  });
+
+  it("parseDisplay takes positive whole numbers only", () => {
+    expect([parseDisplay("1"), parseDisplay("12"), parseDisplay(3)]).toEqual([1, 12, 3]);
+    for (const bad of ["0", "-1", "1.5", "", "a", "2x", 0, 1.5, null, undefined, "99999999999999999999"]) expect(parseDisplay(bad)).toBeNull();
+  });
+
+  const profile = (ndrvs: object[]) => JSON.stringify({ SPDisplaysDataType: [{ _name: "GPU", spdisplays_ndrvs: ndrvs }] });
+  const builtIn = { _name: "Color LCD", _spdisplays_displayID: "1", _spdisplays_resolution: "1512 x 982 @ 120.00Hz", spdisplays_main: "spdisplays_yes" };
+  const dell = { _name: "DELL U2723QE", _spdisplays_displayID: "3", _spdisplays_resolution: "2560 x 1440 @ 60.00Hz" };
+
+  it("parseDisplays numbers the main display 1 (screencapture -D order) and attaches origins by display id", () => {
+    const origins = new Map([[1, { x: 0, y: 0 }], [3, { x: 1512, y: -458 }]]);
+    expect(parseDisplays(profile([dell, builtIn]), origins)).toEqual([
+      { index: 1, name: "Color LCD", width: 1512, height: 982, origin: { x: 0, y: 0 } },
+      { index: 2, name: "DELL U2723QE", width: 2560, height: 1440, origin: { x: 1512, y: -458 } },
+    ]);
+  });
+
+  it("parseDisplays: no bounds means origin null (never a guessed 0,0); junk is []", () => {
+    expect(parseDisplays(profile([builtIn]), null)[0]!.origin).toBeNull();
+    expect(parseDisplays(profile([{ _name: "x" }]), null)).toEqual([]);
+    expect(parseDisplays("not json", null)).toEqual([]);
+    expect(parseDisplays("{}", null)).toEqual([]);
+  });
+
+  it("parseDisplayBounds keeps well-formed rows and rejects non-JSON", () => {
+    expect(parseDisplayBounds('[{"id":1,"x":0,"y":0},{"id":"bad"}]')).toEqual(new Map([[1, { x: 0, y: 0 }]]));
+    expect(parseDisplayBounds("execution error")).toBeNull();
+    expect(parseDisplayBounds("{}")).toBeNull();
+  });
+
+  it("listDisplays never throws: failures are []", async () => {
+    expect(await listDisplays({ profile: async () => null, bounds: async () => "[]" })).toEqual([]);
+    expect(await listDisplays({ profile: async () => { throw new Error("spawn"); }, bounds: async () => { throw new Error("spawn"); } })).toEqual([]);
+    const listed = await listDisplays({ profile: async () => profile([builtIn]), bounds: async () => { throw new Error("no osascript"); } });
+    expect(listed).toEqual([{ index: 1, name: "Color LCD", width: 1512, height: 982, origin: null }]);
+  });
+
+  it("displayOrigin finds display N or null", async () => {
+    const list = async () => [{ index: 2, name: "D", width: 1, height: 1, origin: { x: 5, y: 6 } }];
+    expect(await displayOrigin(2, list)).toEqual({ x: 5, y: 6 });
+    expect(await displayOrigin(1, list)).toBeNull();
+  });
+
+  it("captureTarget: global -R = region + origin; -D only for a whole display; unknown origin is an error", () => {
+    const r = { x: 10, y: 20, width: 300, height: 200 };
+    // The main display's origin is always (0,0): no lookup, never an error.
+    expect(captureTarget(undefined, 1, null)).toEqual({ success: true, display: 1 });
+    expect(captureTarget(r, 1, null)).toEqual({ success: true, region: r });
+    expect(captureTarget(undefined, 2, null)).toEqual({ success: true, display: 2 });
+    expect(captureTarget(r, 2, { x: 1512, y: -458 })).toEqual({ success: true, region: { x: 1522, y: -438, width: 300, height: 200 } });
+    expect(captureTarget(r, 2, null)).toEqual({ success: false, error: "Region selection is unavailable on screen 2: its position on the desktop could not be read." });
   });
 });
 

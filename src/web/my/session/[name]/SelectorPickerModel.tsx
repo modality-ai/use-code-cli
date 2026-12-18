@@ -173,7 +173,8 @@ export interface AdvisoryBox {
  * from the rect route; `image` is the still's pixel size. A rect is dropped
  * when it is entirely off the image; a partially visible one is clipped to the
  * image edge, exactly as the user sees it. Nothing is drawn while a pick or
- * hover box owns the still, while the still is stale, or with no capture/scale.
+ * hover box owns the still, or with no capture/scale. A page that may have
+ * changed since the capture still draws: the boxes are of the capture.
  * The cap (ADVISORY_BOX_CAP) is applied server-side; off-image adds no text.
  */
 export function advisoryBoxes(input: {
@@ -181,12 +182,11 @@ export function advisoryBoxes(input: {
   capture: CaptureMeta | null;
   scale: number;
   image: { w: number; h: number };
-  stale: boolean;
   picked: boolean;
   hover: boolean;
 }): AdvisoryBox[] {
-  const { rects, capture, scale, image, stale, picked, hover } = input;
-  if (!rects || !capture || !scale || !image.w || !image.h || stale || picked || hover) return [];
+  const { rects, capture, scale, image, picked, hover } = input;
+  if (!rects || !capture || !scale || !image.w || !image.h || picked || hover) return [];
   const boxes: AdvisoryBox[] = [];
   for (const r of rects) {
     const e = docRectToImage(r, capture);
@@ -473,16 +473,24 @@ export function commandLine(
 
 /**
  * The line Add to message appends for an image capture: the verbatim marker,
- * plus the page context for page/full/file captures. An element capture keeps
- * the marker alone (its rich line is the selector commandLine), so the element
- * form stays byte-identical. No URL known => marker alone, never an invented one.
+ * plus the page context for page/full/file captures. An element capture adds
+ * `see --file` on the next line: an agent that cannot see images needs a
+ * command to run to get the prompt that explains how to read the pixels.
+ * No URL known => marker alone, never an invented one.
  * Same `  # at <url>` shape as commandLine, from the same helpers.
  */
 export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null } | null): string {
-  if (!input || input.mode === "element") return marker;
+  if (!input) return marker;
+  if (input.mode === "element") {
+    const path = /^\[image: (.+)\]$/.exec(marker)?.[1];
+    return path ? `${marker}\n${fileCommandLine(path)}` : marker;
+  }
   const page = pageContextSegment({ pageUrl: input.pageUrl });
   return page ? `${marker}  # ${page}` : marker;
 }
+
+/** The element image's marker has no command of its own; this one prints see's prompt. */
+export const fileCommandLine = (path: string) => `!use-code-cli see --file ${shellQuote(path)}`;
 
 /**
  * Which comment a selector line carries. @ref -> content only; unreachable

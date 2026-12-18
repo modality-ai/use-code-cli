@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { SCREEN_RECORDING_HINT } from "../../../../../lib/desktop-capture";
 import {
   DESKTOP_PRIVACY,
   DESKTOP_UNSUPPORTED,
@@ -8,8 +9,28 @@ import {
   desktopStatusText,
   initialDesktopState,
   parseDesktopEvent,
+  boxFromRegion,
+  centeredRegion,
+  containedBox,
+  dragBox,
+  nudgeRegion,
   regionArg,
   regionFromDrag,
+  regionLabel,
+  regionDraftLabel,
+  desktopCommandLine,
+  desktopCaptureBody,
+  desktopStreamUrl,
+  displayRegionNote,
+  parseSpacesReply,
+  captureMenu,
+  findCaptureOption,
+  DESKTOP_SPACES_PRIVACY,
+  spaceShotNote,
+  spaceRecaptureLabel,
+  windowLabel,
+  parseSpaceWindowsReply,
+  desktopWindowLine,
   type DesktopState,
 } from "../desktop-preview";
 
@@ -77,7 +98,19 @@ describe("desktop-preview: reducer", () => {
     const withHint = desktopReducer(live(), { type: "error", message: "screencapture failed (exit 1): could not create image from display. Grant Screen Recording…" });
     expect(desktopErrorView(withHint)?.hint).toBeUndefined();
     const without = desktopReducer(live(), { type: "error", message: "boom" });
-    expect(desktopErrorView(without)?.hint).toContain("Screen Recording");
+    // The CLI's own hint, not a second copy that could drift.
+    expect(desktopErrorView(without)?.hint).toBe(SCREEN_RECORDING_HINT);
+  });
+});
+
+describe("desktop-preview: status copy", () => {
+  it("names every state in the plan's words", () => {
+    expect(desktopStatusText(initialDesktopState)).toBe("Starting desktop capture…");
+    expect(desktopStatusText(live(3))).toBe("live · seq 3");
+    expect(desktopStatusText(desktopReducer(live(3), { type: "heartbeat", seq: 3, geometry }))).toBe("live · seq 3 · no change");
+    expect(desktopStatusText(desktopReducer(live(3), { type: "stop" }))).toBe("Stopped · last frame seq 3");
+    expect(desktopStatusText(desktopReducer(live(3), { type: "disconnect" }))).toBe("live · seq 3 · reconnecting…");
+    expect(desktopStatusText(desktopReducer(initialDesktopState, { type: "httpError", status: 501 }))).toBe(DESKTOP_UNSUPPORTED);
   });
 });
 
@@ -110,8 +143,172 @@ describe("desktop-preview: geometry", () => {
     expect(r.width).toBeGreaterThan(0);
   });
 
+  it("a drag that starts outside the picture is shortened, not shifted", () => {
+    // 50 px of the drag are left of the image: only 0..150 px is real.
+    const r = regionFromDrag({ x: -50, y: 0, w: 200, h: 100 }, { w: 1280, h: 800 }, { region: { x: 0, y: 0, width: 1280, height: 800 }, pixels: { w: 1280, h: 800 } })!;
+    expect(regionArg(r)).toBe("0,0,150,100");
+  });
+
+  it("a drag on an already-cropped frame lands inside that region, at 1x and 2x", () => {
+    // ?region=100,200,400,300 captured at 2x: the JPEG is 800x600 px, shown at 400x300.
+    const retina = { region: { x: 100, y: 200, width: 400, height: 300 }, pixels: { w: 800, h: 600 } };
+    expect(regionArg(regionFromDrag({ x: 40, y: 30, w: 200, h: 150 }, { w: 400, h: 300 }, retina)!)).toBe("140,230,200,150");
+    // Same region at 1x: 400x300 px, shown at 200x150 -> every displayed px is 2 points.
+    const plain = { region: { x: 100, y: 200, width: 400, height: 300 }, pixels: { w: 400, h: 300 } };
+    expect(regionArg(regionFromDrag({ x: 20, y: 15, w: 100, h: 75 }, { w: 200, h: 150 }, plain)!)).toBe("140,230,200,150");
+  });
+
+  it("containedBox finds the painted image inside a letterboxed element", () => {
+    // A 1280x800 JPEG in a 1000x800 box: 1000x625, centred vertically.
+    expect(containedBox({ w: 1000, h: 800 }, { w: 1280, h: 800 })).toEqual({ x: 0, y: 87.5, w: 1000, h: 625 });
+    expect(containedBox({ w: 0, h: 0 }, { w: 1280, h: 800 })).toBeNull();
+  });
+
+  it("dragBox normalises any drag direction and clamps to the picture", () => {
+    expect(dragBox({ x: 300, y: 200 }, { x: 100, y: 50 }, { w: 640, h: 400 })).toEqual({ x: 100, y: 50, w: 200, h: 150 });
+    expect(dragBox({ x: 600, y: 380 }, { x: 900, y: 900 }, { w: 640, h: 400 })).toEqual({ x: 600, y: 380, w: 40, h: 20 });
+  });
+
+  it("boxFromRegion is the inverse used to draw the selection", () => {
+    expect(boxFromRegion({ x: 378, y: 246, width: 756, height: 491 }, { w: 1512, h: 982 }, geometry.region)).toEqual({ x: 378, y: 246, w: 756, h: 491 });
+    expect(boxFromRegion({ x: 140, y: 230, width: 200, height: 150 }, { w: 400, h: 300 }, { x: 100, y: 200, width: 400, height: 300 })).toEqual({ x: 40, y: 30, w: 200, h: 150 });
+    expect(boxFromRegion({ x: 0, y: 0, width: 10, height: 10 }, { w: 400, h: 300 }, null)).toBeNull();
+  });
+
+  it("keyboard editing moves and resizes inside the captured region", () => {
+    const bounds = { x: 0, y: 0, width: 1512, height: 982 };
+    const start = centeredRegion(bounds);
+    expect(start).toEqual({ x: 378, y: 246, width: 756, height: 491 });
+    expect(nudgeRegion(start, bounds, "ArrowRight", false)).toEqual({ ...start, x: 388 });
+    expect(nudgeRegion(start, bounds, "ArrowDown", true)).toEqual({ ...start, height: 501 });
+    // Never past an edge, never smaller than one step.
+    expect(nudgeRegion({ x: 1500, y: 0, width: 12, height: 10 }, bounds, "ArrowRight", false).x).toBe(1500);
+    expect(nudgeRegion({ x: 0, y: 0, width: 12, height: 10 }, bounds, "ArrowLeft", true).width).toBe(10);
+    expect(nudgeRegion({ x: 1500, y: 0, width: 12, height: 10 }, bounds, "ArrowRight", true).width).toBe(12);
+  });
+
+  it("the Add command line always names the display, and the region only when one is applied", () => {
+    expect(desktopCommandLine(null, 1)).toBe("!use-code-cli see --desktop --display 1");
+    expect(desktopCommandLine({ x: 10, y: 20, width: 300, height: 200 }, 1)).toBe("!use-code-cli see --desktop --display 1 --region 10,20,300,200");
+  });
+
+  it("a chosen display is named in the command line, the stream URL and the capture body", () => {
+    const r = { x: 10, y: 20, width: 300, height: 200 };
+    expect(desktopCommandLine(null, 2)).toBe("!use-code-cli see --desktop --display 2");
+    expect(desktopCommandLine(r, 2)).toBe("!use-code-cli see --desktop --display 2 --region 10,20,300,200");
+    expect(desktopStreamUrl(null, 1)).toBe("/my/api/see/desktop/stream?display=1");
+    expect(desktopStreamUrl(r, 1)).toBe("/my/api/see/desktop/stream?region=10,20,300,200&display=1");
+    expect(desktopStreamUrl(null, 2)).toBe("/my/api/see/desktop/stream?display=2");
+    expect(desktopStreamUrl(r, 2)).toBe("/my/api/see/desktop/stream?region=10,20,300,200&display=2");
+    expect(desktopCaptureBody(null, 1)).toEqual({ display: 1 });
+    expect(desktopCaptureBody(r, 2)).toEqual({ region: "10,20,300,200", display: 2 });
+  });
+
+  it("parseSpacesReply keeps well-formed displays/Spaces; missing Spaces are [], missing permissions null", () => {
+    const ok = { index: 1, name: "Color LCD", width: 1512, height: 982, origin: { x: 0, y: 0 } };
+    const sp = { index: 1, uuid: "a", current: true };
+    expect(parseSpacesReply({ success: true, displays: [{ ...ok, spaces: [sp, { uuid: "x" }] }, { index: "2" }, { ...ok, index: 2, origin: { x: "1" } }], permissions: {} })).toEqual({
+      displays: [{ ...ok, spaces: [sp] }, { ...ok, index: 2, origin: null, spaces: [] }],
+      permissions: { screenRecording: null },
+    });
+    expect(parseSpacesReply({ success: false, error: "macOS only" })).toBeNull();
+    expect(parseSpacesReply(null)).toBeNull();
+  });
+
+  describe("captureMenu (screen / Space menu)", () => {
+    const d1 = { index: 1, name: "Color LCD", width: 1512, height: 982, origin: { x: 0, y: 0 }, spaces: [{ index: 1, uuid: "a", current: true }, { index: 2, uuid: "b", current: false }] };
+    const d2 = { index: 2, name: "DELL", width: 2560, height: 1440, origin: null, spaces: [] };
+    const granted = { screenRecording: true };
+    const rows = (menu: ReturnType<typeof captureMenu>) => menu.groups.map((g) => [g.label, g.options.map((o) => [o.value, o.label, o.otherSpace, o.disabled])]);
+
+    it("per display: each Space (current marked), then whole screen; Space-less displays keep phase 1; no merged option", () => {
+      const menu = captureMenu([d1, d2], granted);
+      expect(rows(menu)).toEqual([
+        ["Display 1 (Color LCD, 1512×982)", [["1:1", "Display 1 space 1 · current", true, false], ["1:2", "Display 1 space 2", true, false], ["1", "Display 1 whole screen", false, false]]],
+        ["Display 2 (DELL, 2560×1440)", [["2", "Display 2 · current screen", false, false]]],
+      ]);
+      expect(findCaptureOption(menu, "all")).toBeNull();
+      expect(menu.hasOtherSpaces).toBe(true);
+      expect(findCaptureOption(menu, "1:1")!.choice).toEqual({ display: 1, space: 1 });
+      expect(findCaptureOption(menu, "1:2")!.choice).toEqual({ display: 1, space: 2 });
+    });
+
+    it("without Screen Recording, other Spaces stay listed but disabled, with the reason in the label", () => {
+      for (const permissions of [{ screenRecording: false }, { screenRecording: null }, null]) {
+        const menu = captureMenu([d1], permissions);
+        expect(rows(menu)[0]![1]).toEqual([
+          ["1:1", "Display 1 space 1 · current", true, false],
+          ["1:2", "Display 1 space 2 (Needs Screen Recording permission)", true, true],
+          ["1", "Display 1 whole screen", false, false],
+        ]);
+      }
+    });
+
+    it("one Space only: no other Space, no Space privacy line needed", () => {
+      expect(captureMenu([{ ...d1, spaces: [d1.spaces[0]!] }], granted).hasOtherSpaces).toBe(false);
+    });
+
+    it("copy: the privacy line says windows are captured without switching", () => {
+      expect(DESKTOP_SPACES_PRIVACY).toBe("Choosing another Space lists its windows; the window you pick is captured without switching the screen.");
+      expect(DESKTOP_SPACES_PRIVACY).not.toContain("Accessibility");
+    });
+
+    it("the window note: capturing, captured (no switch), or the server's own failure with a retry", () => {
+      expect(spaceShotNote({ status: "failed", space: 2, error: "Could not capture that window: x.", window: "Notes" })).toBe("Could not capture that window: x.");
+      expect(spaceRecaptureLabel("Notes")).toBe("Capture Notes again");
+    });
+  });
+
+  it("a Space capture's command line records the Space as a comment (the CLI never switches)", () => {
+    expect(desktopCommandLine(null, 1, 2)).toBe("!use-code-cli see --desktop --display 1  # space 2");
+  });
+
+  it("displayRegionNote: only a chosen display without an origin explains itself", () => {
+    const list = [{ index: 1, name: "A", width: 1, height: 1, origin: { x: 0, y: 0 } }, { index: 2, name: "B", width: 1, height: 1, origin: null }];
+    expect(displayRegionNote(list, 1)).toBeNull();
+    // The main display's origin is known even before (or without) a listing.
+    expect(displayRegionNote(null, 1)).toBeNull();
+    expect(displayRegionNote(list, 2)).toBe("Region selection is unavailable on screen 2: its position on the desktop could not be read.");
+  });
+
+  it("the region label is full screen or x,y · w×h", () => {
+    expect(regionLabel(null)).toBe("Region: full screen");
+    expect(regionLabel({ x: 10, y: 20, width: 300, height: 200 })).toBe("Region: 10,20 · 300×200");
+    // The draft line matches the selection tag exactly.
+    expect(regionDraftLabel({ x: 10, y: 20, width: 300, height: 200 })).toBe("Region: 10,20,300,200");
+  });
+
+  it("a region change marks the frame stale until a new frame arrives; a plain restart does not", () => {
+    const stale = desktopReducer(live(4), { type: "start", regionChanged: true });
+    expect(stale.stale).toBe(true);
+    expect(stale.frame?.seq).toBe(4);
+    expect(desktopReducer(stale, { type: "heartbeat", seq: 4, geometry }).stale).toBe(true);
+    expect(desktopReducer(stale, frame(1)).stale).toBe(false);
+    expect(desktopReducer(live(4), { type: "start" }).stale).toBe(false);
+  });
+
   it("the privacy copy names the whole desktop", () => {
     expect(DESKTOP_PRIVACY).toContain("Everything on screen");
     expect(DESKTOP_PRIVACY).toContain("macOS only");
+  });
+});
+
+describe("desktop-preview: windows from another Space (no switch)", () => {
+  it("labels a window by app and title, falling back to the app or its id", () => {
+    expect(windowLabel({ id: 1, app: "Safari", title: "Docs" })).toBe("Safari — Docs");
+    expect(windowLabel({ id: 2, app: "Notes", title: "" })).toBe("Notes");
+    expect(windowLabel({ id: 3, app: "", title: "" })).toBe("Window 3");
+  });
+
+  it("parseSpaceWindowsReply: the list, the server's own failure, or null", () => {
+    expect(parseSpaceWindowsReply({ success: true, windows: [{ id: 1, app: "A", title: "T", width: 2, height: 3 }, { id: "x" }] })).toEqual({ success: true, windows: [{ id: 1, app: "A", title: "T", width: 2, height: 3 }] });
+    expect(parseSpaceWindowsReply({ success: false, error: "Can't tell which windows are on space 2: x." })).toEqual({ success: false, error: "Can't tell which windows are on space 2: x." });
+    expect(parseSpaceWindowsReply(null)).toBeNull();
+  });
+
+  it("the note and the Add line name the window, and say no switch happened", () => {
+    expect(spaceShotNote({ status: "capturing", space: 2, window: "Safari — Docs" })).toBe("Capturing Safari — Docs from space 2…");
+    expect(spaceShotNote({ status: "captured", space: 2, display: 1, path: "/p", url: "/u", window: "Safari — Docs", app: "Safari" })).toBe("Captured Safari — Docs from space 2 without switching. Add to message attaches it.");
+    expect(desktopWindowLine(1, 2, "Safari")).toBe("!use-code-cli see --desktop --display 1  # space 2, window: Safari");
   });
 });

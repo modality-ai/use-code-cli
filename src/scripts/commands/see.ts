@@ -5,7 +5,7 @@ import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
-import { captureDesktop, desktopCaptureSupported, parseRegion, shrinkImage, type Region } from "../../lib/desktop-capture";
+import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
 import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
 import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
@@ -18,7 +18,8 @@ const SeeArgsSchema = z.object({
   desktop: z.boolean().optional().default(false).describe(
     "Capture the macOS desktop (screencapture) instead of the browser. PRIVACY: everything on screen is saved to uploads, every window and notification included. Needs Screen Recording permission for this terminal (System Settings > Privacy & Security > Screen Recording); macOS only",
   ),
-  region: z.string().optional().describe("Capture only the screen rectangle x,y,w,h in points, e.g. 0,0,800,600 (implies --desktop)"),
+  region: z.string().optional().describe("Capture only the screen rectangle x,y,w,h in points, e.g. 0,0,800,600 (implies --desktop); relative to the captured display (the main one unless --display)"),
+  display: z.string().optional().describe("Which display to capture (1 = main, the default; 2 = secondary, …; screencapture -D) (implies --desktop)"),
   quiet: z.boolean().optional().default(false).describe("Print only the [image: <path>] marker, without the verification prompt"),
   // `--no-prompt` sets this false (the CLI kit maps --no-<key> to key=false).
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
@@ -57,8 +58,10 @@ export interface SeeDeps {
   isJsonMode?: () => boolean;
   /** §3f.9.4: resolve a `>>>` path before capture (honest errors, never the host). */
   resolveShadow?: (selector: string) => Promise<{ success: true; data: { count: number; tag: string } } | { success: false; error: string; code: string }>;
-  /** Desktop PNG into `path` (whole screen, or `region`). */
-  desktopCapture?: (path: string, region?: Region) => Promise<ScreenshotResult>;
+  /** Desktop PNG into `path` (one `display`, or a GLOBAL `region`). */
+  desktopCapture?: (path: string, region?: Region, display?: number) => Promise<ScreenshotResult>;
+  /** Global origin of display N, or null when unknown (a --region on it is then refused). */
+  displayOrigin?: (display: number) => Promise<Point | null>;
   /** Re-encode a desktop PNG as JPEG into `dest` (the over-limit fallback). */
   desktopJpeg?: (src: string, dest: string, quality: number) => Promise<ScreenshotResult>;
   /** process.platform; desktop capture is macOS only. */
@@ -180,6 +183,24 @@ function recaptureLines(selector?: string): string[] {
   ];
 }
 
+/**
+ * The non-visual path. Captures are PNG or JPEG and the reader may have no
+ * browser, so it goes through `sips` (macOS, reads both) to an uncompressed
+ * BMP any short script can parse. Names the method, never a skill file path:
+ * the agent reading this may not have that skill.
+ */
+const NOT_SEEN_LINES = [
+  '   - NOT-SEEN: only an "[Image: ...]" marker came back -> do not stop and do not guess.',
+  "     Read the pixels with Bash instead (visual-verify: use-bash-see-image):",
+  "       sips -s format bmp <image> --out /tmp/see.bmp",
+  "     then a short script reads /tmp/see.bmp (24-bit BMP: pixel offset u32@10,",
+  "     width i32@18, height i32@22 (negative = top-down), stride = ceil(w*3/4)*4)",
+  "     and prints an ASCII luma grid, or a binary '#' grid per crop for text.",
+  "     Calibrate on a known element first, and state the basis (pixel read + DOM",
+  "     geometry) in your report.",
+  "     For text, macOS OCR (macos-vision-ocr) is faster than a grid.",
+];
+
 /** The visual-verify protocol printed after the marker (product-owned copy). */
 function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string, jpegQuality?: number): string {
   const jpegNote = jpegQuality === undefined
@@ -192,7 +213,7 @@ function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string, jpegQua
     "",
     "1. SEE IT. Open the image with an image-capable reader.",
     "   - SEEN: the picture came back -> visual verdicts are allowed.",
-    '   - NOT-SEEN: only an "[Image: ...]" marker came back -> do not stop and do not guess. Decode the PNG and read pixels instead (base64 -> canvas -> colour threshold -> ASCII grid), and say in your report which basis you used.',
+    ...NOT_SEEN_LINES,
     `2. RECONCILE. ${reconcileLine(mode, g, selector)}`,
     "3. JUDGE AT REAL SIZE. Measure the feature at the smallest CSS px the product actually renders it (commonly 24-48px), never at the zoomed image size. A sub-pixel feature reads as a contrast drop, not as \"invisible\" or \"visible\".",
     ...jpegNote,
@@ -278,9 +299,15 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     return fail("Use either a positional selector or --selector, not both.", "invalid-args");
   }
   const rawSelector = args.target ?? args.selector;
-  const desktop = args.desktop === true || args.region !== undefined;
+  const desktop = args.desktop === true || args.region !== undefined || args.display !== undefined;
   if (desktop && (args.file !== undefined || full || rawSelector !== undefined)) {
-    return fail("--desktop/--region capture the screen; they cannot be combined with --file, --full or a selector.", "invalid-args");
+    return fail("--desktop/--region/--display capture the screen; they cannot be combined with --file, --full or a selector.", "invalid-args");
+  }
+  let display = MAIN_DISPLAY;
+  if (args.display !== undefined) {
+    const parsed = parseDisplay(args.display);
+    if (parsed === null) return fail(`Invalid --display "${args.display}": use a positive whole number (1 is the main display).`, "invalid-args");
+    display = parsed;
   }
   let region: Region | undefined;
   if (args.region !== undefined) {
@@ -316,8 +343,11 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     if (!desktopCaptureSupported(platform)) return fail(`--desktop needs macOS screencapture; it is not available on ${platform}.`, "unsupported");
     const png = join(tmpdir(), uniqueName(".png"));
     temps.push(png);
-    const capture = deps?.desktopCapture ?? captureDesktop;
-    const shot = await desktopStep(() => capture(png, region));
+    const origin = display !== MAIN_DISPLAY && region ? await (deps?.displayOrigin ?? ((n: number) => displayOrigin(n)))(display).catch(() => null) : null;
+    const target = captureTarget(region, display, origin);
+    if (!target.success) return fail(target.error, "invalid-args");
+    const capture = deps?.desktopCapture ?? ((path: string, r?: Region, d?: number) => captureDesktop(path, r, undefined, d));
+    const shot = await desktopStep(() => capture(png, target.region, target.display));
     if (!shot.success) return fail(`Desktop capture failed: ${shot.error}`, "unreachable");
     source = shot.path;
   } else {
@@ -436,6 +466,7 @@ export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
     "use-code-cli see --file ./mockup.png",
     "use-code-cli see --desktop",
     "use-code-cli see --region 0,0,800,600 --quiet",
+    "use-code-cli see --display 2",
     "use-code-cli see --quiet",
   ],
 };

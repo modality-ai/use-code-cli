@@ -50,3 +50,54 @@ export async function measureScale(deps: ProbeDeps, probePath: string): Promise<
   const size = deps.readSize(probePath);
   return size ? scaleFromProbe(size) : null;
 }
+
+/** One display as `system_profiler SPDisplaysDataType -json` lists it (only the fields read here). */
+interface ProfiledDisplay {
+  spdisplays_main?: string;
+  _spdisplays_pixels?: string;
+  _spdisplays_resolution?: string;
+}
+
+/** "3024 x 1964" or "1512 x 982 @ 120.00Hz" -> the leading width. */
+function leadingWidth(text: string | undefined): number | null {
+  const match = text ? /^\s*(\d+)\s*x\s*\d+/.exec(text) : null;
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * The main display's backing scale as system_profiler reports it (pixels over
+ * points), or null when the JSON is unreadable or names no main display.
+ */
+export function profilerScale(json: string): number | null {
+  let parsed: { SPDisplaysDataType?: { spdisplays_ndrvs?: ProfiledDisplay[] }[] };
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const displays = (parsed.SPDisplaysDataType ?? []).flatMap((gpu) => gpu.spdisplays_ndrvs ?? []);
+  const main = displays.find((d) => d.spdisplays_main === "spdisplays_yes");
+  const pixels = leadingWidth(main?._spdisplays_pixels);
+  const points = leadingWidth(main?._spdisplays_resolution);
+  if (!pixels || !points) return null;
+  return pixels / points;
+}
+
+/** Both scale readings, kept side by side; `scale` is the one the stream uses. */
+export interface ScaleCheck {
+  scale: number | null;
+  probe: number | null;
+  profiler: number | null;
+  /** False only when both readings exist and differ. */
+  agree: boolean;
+}
+
+/**
+ * The probe measures what screencapture actually produces, so it always wins;
+ * system_profiler is only a cross-check, recorded next to it, never a fallback
+ * (a failed probe stays null rather than borrowing the profiler's guess).
+ */
+export function reconcileScale(probe: number | null, profiler: number | null): ScaleCheck {
+  const agree = probe === null || profiler === null || probe === profiler;
+  return { scale: probe, probe, profiler, agree };
+}

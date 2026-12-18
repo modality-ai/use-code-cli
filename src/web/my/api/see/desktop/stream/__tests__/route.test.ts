@@ -147,6 +147,20 @@ describe("GET /my/api/see/desktop/stream", () => {
     expect(fake.removed).toEqual(["/fake/see-desktop-1"]);
   });
 
+  it("trusts the probe when system_profiler disagrees, and records both", async () => {
+    const fake = fakeDeps([0]);
+    const warnings: string[] = [];
+    // system_profiler claims 1x; the probe measured 2x (200 px for 100 points).
+    fake.deps.displayProfile = async () =>
+      JSON.stringify({ SPDisplaysDataType: [{ spdisplays_ndrvs: [{ spdisplays_main: "spdisplays_yes", _spdisplays_pixels: "1512 x 982", _spdisplays_resolution: "1512 x 982 @ 60.00Hz" }] }] });
+    fake.deps.warn = (message) => warnings.push(message);
+    const { events } = await readEvents(await streamDesktop(request(), fake.deps), 1);
+    expect(events[0]!.data.region).toEqual({ x: 0, y: 0, width: 1512, height: 982 });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("probe scale 2");
+    expect(warnings[0]).toContain("system_profiler 1");
+  });
+
   it("a probe that throws still starts sampling instead of hanging the stream", async () => {
     const fake = fakeDeps([0]);
     const readSize = fake.deps.readSize;
@@ -157,6 +171,79 @@ describe("GET /my/api/see/desktop/stream", () => {
     const { events } = await readEvents(await streamDesktop(request(), fake.deps), 1);
     expect(events[0]!.event).toBe("frame");
     expect(events[0]!.data.region).toBeNull();
+  });
+
+  describe("?display=N", () => {
+    const flag = (cmd: string[], name: string) => (cmd.includes(name) ? cmd[cmd.indexOf(name) + 1] : undefined);
+    const shots = (commands: string[][]) => commands.filter((c) => c[0]!.endsWith("screencapture"));
+
+    it("captures one display with -D N; the probe sits at that display's origin", async () => {
+      const fake = fakeDeps([0]);
+      fake.deps.displayOrigin = async (n) => (n === 2 ? { x: 1512, y: -200 } : null);
+      const { events } = await readEvents(await streamDesktop(request("?display=2"), fake.deps), 1);
+      const [probe, frame] = shots(fake.commands);
+      expect(flag(probe!, "-R")).toBe("1512,-200,100,100");
+      expect(flag(probe!, "-D")).toBeUndefined();
+      expect(flag(frame!, "-D")).toBe("2");
+      expect(flag(frame!, "-R")).toBeUndefined();
+      // Display-relative geometry: the client's drag maps onto this display alone.
+      expect(events[0]!.data.region).toEqual({ x: 0, y: 0, width: 1512, height: 982 });
+    });
+
+    it("display + region: -R is the region offset by the display's global origin", async () => {
+      const fake = fakeDeps([0]);
+      fake.deps.displayOrigin = async () => ({ x: 1512, y: 40 });
+      const { events } = await readEvents(await streamDesktop(request("?display=2&region=10,20,300,200"), fake.deps), 1);
+      const frame = shots(fake.commands)[1]!;
+      expect(flag(frame, "-R")).toBe("1522,60,300,200");
+      expect(flag(frame, "-D")).toBeUndefined();
+      // The frame echoes the region the client sent (display-relative).
+      expect(events[0]!.data.region).toEqual({ x: 10, y: 20, width: 300, height: 200 });
+    });
+
+    it("display 1 at origin (0,0): -R is the region unchanged (no double offset), no -D", async () => {
+      const fake = fakeDeps([0]);
+      fake.deps.displayOrigin = async () => ({ x: 0, y: 0 });
+      const { events } = await readEvents(await streamDesktop(request("?display=1&region=10,20,300,200"), fake.deps), 1);
+      const [probe, frame] = shots(fake.commands);
+      expect(flag(probe!, "-R")).toBe("0,0,100,100");
+      expect(flag(frame!, "-R")).toBe("10,20,300,200");
+      expect(frame).not.toContain("-D");
+      expect(events[0]!.data.region).toEqual({ x: 10, y: 20, width: 300, height: 200 });
+    });
+
+    it("unknown origin: a region is a 400 (never a silent 0,0); the whole display still streams without a region", async () => {
+      const fake = fakeDeps([0]);
+      fake.deps.displayOrigin = async () => null;
+      const res = await streamDesktop(request("?display=2&region=10,20,300,200"), fake.deps);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("Region selection is unavailable on screen 2: its position on the desktop could not be read.");
+      expect(fake.commands).toEqual([]);
+      const ok = fakeDeps([0]);
+      ok.deps.displayOrigin = async () => { throw new Error("osascript gone"); };
+      const { events } = await readEvents(await streamDesktop(request("?display=2"), ok.deps), 1);
+      expect(events[0]!.event).toBe("frame");
+      expect(events[0]!.data.region).toBeNull();
+      // No probe at a guessed origin: the only capture is the -D frame.
+      expect(shots(ok.commands).map((c) => flag(c, "-D"))).toEqual(["2"]);
+    });
+
+    it("no ?display= is the main display (-D 1), never every display merged", async () => {
+      const fake = fakeDeps([0]);
+      await readEvents(await streamDesktop(request(), fake.deps), 1);
+      const frames = shots(fake.commands).filter((c) => !c.includes("-R"));
+      expect(frames.length).toBeGreaterThan(0);
+      for (const c of frames) expect(c.slice(c.indexOf("-D"), c.indexOf("-D") + 2)).toEqual(["-D", "1"]);
+    });
+
+    it("rejects a bad display with 400 before any capture", async () => {
+      for (const bad of ["0", "-1", "1.5", "abc", "", "2x", "99999999999999999999"]) {
+        const fake = fakeDeps([0]);
+        const res = await streamDesktop(request(`?display=${encodeURIComponent(bad)}`), fake.deps);
+        expect([bad, res.status]).toEqual([bad, 400]);
+        expect(fake.commands).toEqual([]);
+      }
+    });
   });
 
   it("rejects a bad region with 400 and other platforms with 501", async () => {

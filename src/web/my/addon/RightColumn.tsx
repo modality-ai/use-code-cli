@@ -5,8 +5,9 @@ import { useAddonResizeContext } from "./addon-resize-context";
 import { ASIDE, TOGGLE_ID } from "./use-addon-resize";
 
 /**
- * /my/addon's right column. Fixed at the right from lg (1024px) up, hidden
- * below it.
+ * /my/addon's right column. Fixed at the right from lg (1024px) up; below it
+ * it is an ordinary block under main, full width - a page whose whole point is
+ * this column (e.g. /my/see-desktop) must stay usable on a phone.
  *
  * It COLLAPSES TO A RAIL (44px), never to nothing: the hidden checkbox is the
  * only state, and both controls are <label for> it, so collapse works with no
@@ -30,7 +31,7 @@ export function RightColumn({ title, children }: RightColumnProps) {
     <aside
       data-column="aside"
       aria-label="Right region"
-      className="border-border bg-surface hidden min-h-0 w-(--addon-aside-w) shrink-0 overflow-y-auto rounded-sm border p-3 has-checked:lg:w-11 has-checked:lg:p-0 lg:fixed lg:top-0 lg:right-0 lg:bottom-0 lg:z-10 lg:block lg:h-dvh lg:group-data-expanded/shell:left-(--addon-nav-w) lg:group-data-expanded/shell:w-auto"
+      className="border-border bg-surface min-h-0 w-full shrink-0 overflow-y-auto rounded-sm border p-3 has-checked:lg:w-11 has-checked:lg:p-0 lg:fixed lg:top-0 lg:right-0 lg:bottom-0 lg:z-10 lg:block lg:h-dvh lg:w-(--addon-aside-w) lg:group-data-expanded/shell:left-(--addon-nav-w) lg:group-data-expanded/shell:w-auto"
     >
       {/* First child: the collapse state, and the peer everything below reacts to. */}
       <input

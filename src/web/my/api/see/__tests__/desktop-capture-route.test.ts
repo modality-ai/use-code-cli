@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Region } from "../../../../../lib/desktop-capture";
 import type { ScreenshotResult } from "../../../../../scripts/commands/see";
 import { POST } from "../desktop/capture/route";
-import { seeApi } from "../see-runner";
+import { seeApi, type DesktopTarget } from "../see-runner";
 
 const original = { ...seeApi };
 let regions: Array<string | undefined>;
+let targets: DesktopTarget[];
 beforeEach(() => {
   regions = [];
-  // Never reach a real screen: the route only forwards the region to see --desktop.
-  seeApi.desktop = () => async (region?: string) => {
-    regions.push(region);
+  targets = [];
+  // Never reach a real screen: the route only forwards the region/display to see --desktop.
+  seeApi.desktop = () => async (target: DesktopTarget = {}) => {
+    regions.push(target.region);
+    targets.push(target);
     return { success: true, message: `[image: /u/desk.png]`, data: { path: "/u/desk.png", url: "/my/api/upload-list/desk.png", marker: "[image: /u/desk.png]", mode: "desktop", bytes: 10 } };
   };
 });
@@ -38,6 +41,20 @@ describe("POST /my/api/see/desktop/capture", () => {
       expect([JSON.stringify(region), res.status]).toEqual([JSON.stringify(region), 400]);
     }
     expect(regions).toEqual([]);
+  });
+
+  it("passes a display, alone or with a (display-relative) region", async () => {
+    expect((await (await post({ display: 2 })).json()).success).toBe(true);
+    expect((await (await post({ display: "3", region: "0,0,800,600" })).json()).success).toBe(true);
+    expect(targets).toEqual([{ display: 2 }, { display: 3, region: "0,0,800,600" }]);
+  });
+
+  it("rejects a bad display with 400 before any capture", async () => {
+    for (const display of [0, -1, 1.5, "x", null, true]) {
+      const res = await post({ display });
+      expect([JSON.stringify(display), res.status]).toEqual([JSON.stringify(display), 400]);
+    }
+    expect(targets).toEqual([]);
   });
 
   it("passes see's verbatim failure and code through", async () => {

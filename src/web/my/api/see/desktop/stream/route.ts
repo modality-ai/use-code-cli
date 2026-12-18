@@ -4,17 +4,26 @@ import { join } from "node:path";
 import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../../../../../../config/constants";
 import {
   captureDesktop,
+  captureTarget,
   createChangeGate,
   desktopCaptureSupported,
+  displayOrigin,
   GATE_SAMPLE,
   lumaGrid,
+  MAIN_DISPLAY,
+  MAIN_DISPLAY_ORIGIN,
+  parseDisplay,
   parseRegion,
+  readDisplayProfile,
   shrinkImage,
+  type Point,
   type ProcessRunner,
   type Region,
 } from "../../../../../../lib/desktop-capture";
 import {
   measureScale,
+  profilerScale,
+  reconcileScale,
   screenRegion,
   type FrameGeometry,
   type PixelSize,
@@ -40,6 +49,15 @@ export interface DesktopStreamDeps {
   readSize: (path: string) => PixelSize | undefined;
   now: () => number;
   intervalMs: number;
+  /**
+   * `system_profiler SPDisplaysDataType -json` stdout: a cross-check of the
+   * probe's scale, never a substitute. Undefined skips it (tests).
+   */
+  displayProfile?: () => Promise<string | null>;
+  /** Where a probe/profiler disagreement is recorded (console.warn in production). */
+  warn?: (message: string) => void;
+  /** Global origin of display N (CGDisplayBounds), or null when unknown. Only asked for with ?display=; undefined is unknown. */
+  displayOrigin?: (display: number) => Promise<Point | null>;
 }
 
 const defaultDeps: DesktopStreamDeps = {
@@ -50,6 +68,9 @@ const defaultDeps: DesktopStreamDeps = {
   readSize: (path) => imageSize(path),
   now: () => Date.now(),
   intervalMs: SAMPLE_INTERVAL_MS,
+  displayProfile: readDisplayProfile,
+  warn: (message) => console.warn(message),
+  displayOrigin: (display) => displayOrigin(display),
 };
 
 function errorResponse(message: string, status: number): Response {
@@ -63,7 +84,14 @@ type Sample =
   | { kind: "error"; error: string };
 
 /**
- * GET|POST /my/api/see/desktop/stream?region=x,y,w,h — the macOS desktop over SSE.
+ * GET|POST /my/api/see/desktop/stream?region=x,y,w,h&display=N — the macOS desktop over SSE.
+ *
+ * ?display=N is one display (screencapture -D N, 1-based); without it, the
+ * main display (1). A ?region= is relative to that display and is sent to -R
+ * offset by the display's global origin. When another display's origin is
+ * unknown, a region is a 400 and a whole-display stream skips the scale
+ * probe, so its frames carry region: null and the client cannot select one -
+ * capture and viewing keep working.
  *
  * Every SAMPLE_INTERVAL_MS the screen is captured and gated (lib/desktop-capture):
  * a sample that changed enough is sent as `event: frame` {seq, ts, mime, data
@@ -78,12 +106,24 @@ export async function streamDesktop(request: Request, deps: DesktopStreamDeps = 
   if (!desktopCaptureSupported(deps.platform())) {
     return errorResponse("Desktop capture needs macOS screencapture.", 501);
   }
-  const rawRegion = new URL(request.url).searchParams.get("region");
+  const params = new URL(request.url).searchParams;
+  const rawRegion = params.get("region");
   let region: Region | undefined;
   if (rawRegion !== null) {
     region = parseRegion(rawRegion) ?? undefined;
     if (!region) return errorResponse("region must be x,y,w,h in whole points with a non-zero size", 400);
   }
+  const rawDisplay = params.get("display");
+  let display = MAIN_DISPLAY;
+  if (rawDisplay !== null) {
+    const parsed = parseDisplay(rawDisplay);
+    if (parsed === null) return errorResponse("display must be a positive whole number (1 is the main display)", 400);
+    display = parsed;
+  }
+  let origin: Point | null = MAIN_DISPLAY_ORIGIN;
+  if (display !== MAIN_DISPLAY) origin = deps.displayOrigin ? await deps.displayOrigin(display).catch(() => null) : null;
+  const target = captureTarget(region, display, origin);
+  if (!target.success) return errorResponse(target.error, 400);
 
   const enc = new TextEncoder();
   const gate = createChangeGate();
@@ -118,7 +158,7 @@ export async function streamDesktop(request: Request, deps: DesktopStreamDeps = 
    */
   const sample = async (workDir: string, scale: number | null): Promise<Sample> => {
     const png = join(workDir, "screen.png");
-    const shot = await captureDesktop(png, region, deps.run);
+    const shot = await captureDesktop(png, target.region, deps.run, target.display);
     if (!shot.success) return { kind: "error", error: shot.error };
     const pngSize = deps.readSize(png);
     const points = region ?? (scale !== null && pngSize ? screenRegion(pngSize, scale) : null);
@@ -205,18 +245,39 @@ export async function streamDesktop(request: Request, deps: DesktopStreamDeps = 
         if (!closed) timer = setTimeout(() => void tick(scale), deps.intervalMs);
       };
 
+      // system_profiler runs beside the probe and never delays the first frame:
+      // it only cross-checks the probe, and a disagreement is recorded, not obeyed.
+      // It reports the MAIN display's scale, so another display has nothing to check against.
+      const onMain = display === MAIN_DISPLAY;
+      const profiled = onMain && deps.displayProfile
+        ? deps.displayProfile().then((json) => (json ? profilerScale(json) : null)).catch(() => null)
+        : Promise.resolve(null);
+      const recordDisagreement = (probe: number | null) =>
+        void profiled.then((profiler) => {
+          const check = reconcileScale(probe, profiler);
+          if (!check.agree) {
+            deps.warn?.(`see desktop: probe scale ${check.probe} disagrees with system_profiler ${check.profiler}; using the probe`);
+          }
+        });
+
       // The backing scale is measured once per stream (one -R probe) before the
       // first tick: a failed probe leaves it null and frames then carry pixels
-      // with region: null, never a guessed scale.
-      void measureScale(
-        {
-          capture: (path, rect) => captureDesktop(path, rect, deps.run),
-          readSize: deps.readSize,
-        },
-        join(workDir, "probe.png"),
-      )
+      // with region: null, never a guessed scale. On one display the probe sits
+      // at that display's origin (its own scale); with no origin there is no probe.
+      const probeAt = origin;
+      const probe = probeAt
+        ? measureScale(
+            {
+              capture: (path, rect) => captureDesktop(path, { ...rect, x: rect.x + probeAt.x, y: rect.y + probeAt.y }, deps.run),
+              readSize: deps.readSize,
+            },
+            join(workDir, "probe.png"),
+          )
+        : Promise.resolve(null);
+      void probe
         .catch(() => null)
         .then((scale) => {
+          recordDisagreement(scale);
           if (!closed) void tick(scale);
         });
     },

@@ -92,15 +92,51 @@ import {
 import { contextImageApi, isAbortError, newContextId } from "./context-image";
 import { connectSseStream } from "../../sse-stream";
 import {
+  boxFromRegion,
+  centeredRegion,
+  containedBox,
+  DESKTOP_ATTACH_FAILED,
+  DESKTOP_PICK_WINDOW,
   DESKTOP_PRIVACY,
-  DESKTOP_UNSUPPORTED,
+  DESKTOP_SPACES_PRIVACY,
+  captureMenu,
+  desktopCaptureBody,
   desktopErrorView,
+  desktopCommandLine,
+  desktopEventEndsStream,
+  desktopHttpError,
   desktopGeometryText,
   desktopReducer,
   desktopStatusText,
+  desktopStreamUrl,
+  displayRegionNote,
+  findCaptureOption,
+  dragBox,
   initialDesktopState,
+  nudgeRegion,
   parseDesktopEvent,
+  parseSpacesReply,
+  REGION_UNAVAILABLE,
+  regionArg,
+  regionFromDrag,
+  regionDraftLabel,
+  regionLabel,
+  spaceRecaptureLabel,
+  spaceShotNote,
+  desktopWindowLine,
+  parseSpaceWindowsReply,
+  spaceWindowsEmpty,
+  spaceWindowsHeading,
+  spaceWindowsLoading,
+  windowLabel,
+  windowPreviewCaption,
+  type Box,
+  type SpaceShot,
+  type SpaceWindow,
+  type CaptureOption,
+  type SpaceSources,
 } from "./desktop-preview";
+import { MAIN_DISPLAY, type Region } from "../../../../lib/desktop-capture";
 
 /**
  * Selector picker overlay (phrase-14 spec v3.2, flow §1–§5): pick an element
@@ -464,12 +500,18 @@ function ErrorBox({ view, children }: { view: ErrorView; children?: React.ReactN
   );
 }
 
-/** V4: the page moved since the capture; picking stays off until Rescan. */
-function StaleBanner({ className = "", onRescan }: { className?: string; onRescan: () => void }) {
+/** The page may have changed since the capture (scrolled or re-rendered). */
+const PAGE_CHANGED_TEXT = "The page may have changed since this capture. Rescan for a fresh one.";
+const PAGE_CHANGED_ANNOUNCE = "The page may have changed. Rescan for a fresh capture.";
+
+/**
+ * V4, advisory only: picking, Add and dragging all keep working on the
+ * capture as it is; only Rescan refreshes it (and clears this note).
+ */
+function PageChangedNote({ className = "", onRescan }: { className?: string; onRescan: () => void }) {
   return (
-    <div data-state="V4" className={"flex items-center gap-2 rounded-lg border border-orange bg-surface px-2.5 py-2 text-sm text-text-primary " + className}>
-      <b aria-hidden="true" className="text-orange">⚠</b>
-      <span>The page changed since this capture (scrolled or re-rendered).</span>
+    <div role="note" data-state="V4" className={"flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-sm text-text-muted " + className}>
+      <span>{PAGE_CHANGED_TEXT}</span>
       <button type="button" className={BTN + " ml-auto min-h-8"} onClick={onRescan}>
         Rescan
       </button>
@@ -837,8 +879,8 @@ function ElementList({
  * aria-hidden, never focusable, no live region: the option name stays the semantics.
  */
 function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMeta; url: string; node: PickNode | null; sheet: boolean; dimmed: boolean }) {
-  // §3i.2.2: the sheet strip shrinks to 72px, so the pane fits inside the strip it
-  // is actually in (scaled, never cut). Desktop keeps its fixed box.
+  // §3i.2.2: the sheet strip is a fixed 120px, so the pane is scaled to fit inside
+  // the strip it is actually in (never cut). Desktop keeps its fixed box.
   const box = sheet ? PREVIEW_BOX.sheet : PREVIEW_BOX.dialog;
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [stripH, setStripH] = useState(0);
@@ -868,7 +910,7 @@ function ListPreview({ capture, url, node, sheet, dimmed }: { capture: CaptureMe
       data-preview-state={state}
       className={
         "relative overflow-hidden rounded-lg border border-border bg-shell " +
-        (sheet ? "sticky top-0 z-[1] flex h-[120px] min-h-[72px] w-full shrink basis-[120px] items-center justify-center p-1 [@media(min-width:768px)_and_(max-height:907px)]:basis-[72px]" : "sticky top-0 flex h-[176px] w-[264px] shrink-0 items-center justify-center self-start px-1 py-2") +
+        (sheet ? "sticky top-0 z-[1] flex h-[120px] min-h-[72px] w-full shrink-0 basis-auto items-center justify-center p-1" : "sticky top-0 flex h-[176px] w-[264px] shrink-0 items-center justify-center self-start px-1 py-2") +
         (dimmed ? " opacity-60" : "")
       }
     >
@@ -931,7 +973,8 @@ export default function SelectorPicker({
 }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [scan, setScan] = useState<Scan>({ status: "scanning" });
-  const [stale, setStale] = useState(false);
+  /** Advisory: the page may have changed since the capture. It never blocks picking; Rescan clears it. */
+  const [pageChanged, setPageChanged] = useState(false);
   const [browserDown, setBrowserDown] = useState(false);
   const [hover, setHover] = useState<Hover | null>(null);
   const [picked, setPicked] = useState<Picked | null>(null);
@@ -1082,29 +1125,56 @@ export default function SelectorPicker({
     deskClose.current = null;
     setDesk((s) => desktopReducer(s, { type: "stop" }));
   };
-  const deskStart = () => {
+  /** The applied capture region in points; null is full screen (no ?region=). Survives Stop/Start. */
+  const [deskRegion, setDeskRegion] = useState<Region | null>(null);
+  const deskRegionRef = useRef<Region | null>(null);
+  /** The "Capture screen" menu's data: null until listed (or when the server cannot list). */
+  const [deskSources, setDeskSources] = useState<SpaceSources | null>(null);
+  const deskMenu = useMemo(() => (deskSources ? captureMenu(deskSources.displays, deskSources.permissions) : null), [deskSources]);
+  /** The chosen menu value; the main display's whole screen by default. */
+  const [deskValue, setDeskValue] = useState(String(MAIN_DISPLAY));
+  const deskValueRef = useRef(String(MAIN_DISPLAY));
+  /** The chosen display (screencapture -D N); the main display by default. */
+  const [deskDisplay, setDeskDisplay] = useState(MAIN_DISPLAY);
+  const deskDisplayRef = useRef(MAIN_DISPLAY);
+  /** The chosen Space, whose windows are listed and captured without switching; null is the display as it is now. */
+  const [deskSpace, setDeskSpace] = useState<number | null>(null);
+  const deskSpaceRef = useRef<number | null>(null);
+  /** A window captured from another Space (no switch); it replaces the preview and Add attaches it. */
+  const [deskShot, setDeskShot] = useState<SpaceShot | null>(null);
+  /** The chosen Space's windows (no switch): loading, the list, or why they cannot be listed. */
+  const [deskWindows, setDeskWindows] = useState<
+    | { status: "loading"; space: number }
+    | { status: "ready"; space: number; windows: SpaceWindow[] }
+    | { status: "unavailable"; space: number; error: string }
+    | null
+  >(null);
+  /** The window "Capture … again" repeats. */
+  const deskRetry = useRef<(() => void) | null>(null);
+  const deskMenuRef = useRef<HTMLSelectElement | null>(null);
+  /** The selection being dragged or keyboard-edited, in points; applied on release / Enter. */
+  const [deskDraft, setDeskDraft] = useState<Region | null>(null);
+  const [deskEditing, setDeskEditing] = useState(false);
+  const deskDrag = useRef<{ from: { x: number; y: number }; img: DOMRect; painted: Box } | null>(null);
+  const deskImgRef = useRef<HTMLImageElement | null>(null);
+  const deskViewRef = useRef<HTMLDivElement | null>(null);
+  const deskStart = (regionChanged = false) => {
     deskClose.current?.();
-    setDesk((s) => desktopReducer(s, { type: "start" }));
+    setDesk((s) => desktopReducer(s, { type: "start", regionChanged }));
     deskClose.current = connectSseStream(
-      "/my/api/see/desktop/stream",
+      desktopStreamUrl(deskRegionRef.current, deskDisplayRef.current),
       {
         onOpen: () => setDesk((s) => desktopReducer(s, { type: "open" })),
         onMessage: (data) => {
           const event = parseDesktopEvent(data);
           if (!event) return;
-          if (event.type === "error") {
-            // The server ends the stream after an error; connectSseStream would
-            // read that as a drop and reconnect, restarting capture every second.
+          if (desktopEventEndsStream(event)) {
             deskClose.current?.();
             deskClose.current = null;
-            shout(event.message);
           }
           setDesk((s) => desktopReducer(s, event));
         },
-        onHttpError: (error) => {
-          const status = Number(/HTTP (\d+)/.exec(error.message)?.[1] ?? 0);
-          setDesk((s) => desktopReducer(s, { type: "httpError", status }));
-        },
+        onHttpError: (error) => setDesk((s) => desktopReducer(s, desktopHttpError(error))),
         onDisconnect: () => setDesk((s) => desktopReducer(s, { type: "disconnect" })),
       },
     );
@@ -1113,28 +1183,234 @@ export default function SelectorPicker({
     if (tab !== "desktop") {
       deskClose.current?.();
       deskClose.current = null;
+      deskDrag.current = null;
+      setDeskEditing(false);
+      setDeskDraft(null);
       return;
     }
     deskStart();
+    // Listed once per open (read-only on the server): displays and Spaces rarely
+    // change while the picker is up, and a Space capture re-reads them anyway.
+    if (deskSources === null) {
+      void fetch("/my/api/see/desktop/spaces")
+        .then((r) => r.json())
+        .catch(() => null)
+        .then((reply) => {
+          if (mounted.current) setDeskSources(parseSpacesReply(reply) ?? { displays: [], permissions: { screenRecording: null } });
+        });
+    }
     return () => {
       deskClose.current?.();
       deskClose.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
-  /** One desktop capture through the route, appended as an image marker; the stream keeps its tab open. */
-  const appendDesktop = async () => {
-    setAttaching(true);
-    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/capture", {});
-    setAttaching(false);
-    if (!mounted.current) return;
-    if (!r.success) {
-      const view = desktopErrorView({ ...desk, status: r.code === "unsupported" ? "unsupported" : "error", error: r.error });
-      setDesk((s) => desktopReducer(s, { type: "error", message: r.error }));
-      if (view) shout(view.title);
+  /** A new region (null = full screen) restarts the stream; the old frame shows as stale until a new one arrives. */
+  const applyDeskRegion = (next: Region | null) => {
+    deskRegionRef.current = next;
+    setDeskRegion(next);
+    setDeskDraft(null);
+    setDeskEditing(false);
+    announce(regionLabel(next));
+    if (desk.status !== "unsupported") deskStart(true);
+  };
+  /**
+   * Apply a menu option. Another display restarts the stream on it and drops
+   * the region (it was relative to the old display). A
+   * Space only changes what Add captures and which Space's windows are listed:
+   * the live preview stays on the current Space.
+   */
+  const applyDeskOption = (option: CaptureOption) => {
+    setDeskShot(null);
+    setDeskWindows(null);
+    deskValueRef.current = option.value;
+    setDeskValue(option.value);
+    deskSpaceRef.current = option.choice.space;
+    setDeskSpace(option.choice.space);
+    if (option.choice.display === deskDisplayRef.current) return;
+    deskDisplayRef.current = option.choice.display;
+    setDeskDisplay(option.choice.display);
+    deskRegionRef.current = null;
+    setDeskRegion(null);
+    setDeskDraft(null);
+    setDeskEditing(false);
+    if (desk.status !== "unsupported") deskStart(true);
+  };
+  /** Every option applies at once; another Space then lists its windows. */
+  const chooseDeskOption = (value: string) => {
+    // onInput and onChange both fire for one pick: act once.
+    if (!deskMenu || value === deskValueRef.current) return;
+    const option = findCaptureOption(deskMenu, value);
+    if (!option || option.disabled) return;
+    applyDeskOption(option);
+    // Another Space: list its windows; the one picked is captured without switching.
+    if (option.otherSpace) void loadDeskWindows();
+  };
+  const loadDeskWindows = async () => {
+    const space = deskSpaceRef.current;
+    const display = deskDisplayRef.current;
+    if (space === null) return;
+    setDeskWindows({ status: "loading", space });
+    const reply = await fetch("/my/api/see/desktop/windows", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ display, space }),
+    })
+      .then((r) => r.json())
+      .catch(() => null);
+    if (!mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
+    const r = parseSpaceWindowsReply(reply);
+    if (r?.success) setDeskWindows({ status: "ready", space, windows: r.windows });
+    else setDeskWindows({ status: "unavailable", space, error: r?.error ?? "The window list could not be read." });
+  };
+  /** One window from the chosen Space, captured without switching the screen. */
+  const captureDeskWindow = async (w: SpaceWindow) => {
+    const space = deskSpaceRef.current;
+    const display = deskDisplayRef.current;
+    if (space === null) return;
+    const label = windowLabel(w);
+    deskRetry.current = () => void captureDeskWindow(w);
+    setDeskShot({ status: "capturing", space, window: label });
+    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/window-capture", { window: w.id });
+    if (!mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
+    const next: SpaceShot = r.success
+      ? { status: "captured", space, display, path: r.data.path, url: r.data.url, window: label, app: w.app }
+      : { status: "failed", space, error: r.error, window: label };
+    setDeskShot(next);
+    announce(spaceShotNote(next));
+  };
+  /** Why no region can be selected on the chosen display (its origin is unknown), or null. */
+  const deskDisplayNote = displayRegionNote(deskSources?.displays ?? null, deskDisplay);
+  // Dragging needs the server's measured geometry (never a guessed dpr) and a
+  // current picture: a stale frame belongs to the previous region.
+  /** A window captured from another Space replaces the live picture in the preview box. */
+  const deskWindowShot = deskShot?.status === "captured" ? deskShot : null;
+  const deskCanSelect = !!(desk.frame && desk.geometry.region && desk.geometry.pixels && !desk.stale && desk.status !== "unsupported" && !deskDisplayNote && !deskWindowShot);
+  /** The painted (object-contain) image rect, in client px. */
+  const deskPainted = (): { img: DOMRect; painted: Box } | null => {
+    const img = deskImgRef.current;
+    const pixels = desk.geometry.pixels;
+    if (!img || !pixels) return null;
+    const rect = img.getBoundingClientRect();
+    const painted = containedBox({ w: rect.width, h: rect.height }, pixels);
+    return painted ? { img: rect, painted } : null;
+  };
+  const deskPoint = (e: React.PointerEvent, at: { img: DOMRect; painted: Box }) => ({
+    x: e.clientX - at.img.left - at.painted.x,
+    y: e.clientY - at.img.top - at.painted.y,
+  });
+  /** Under this many px a press is a click, not a selection. */
+  const DESK_MIN_DRAG_PX = 4;
+  const onDeskPointerDown = (e: React.PointerEvent) => {
+    if (!deskCanSelect || e.button !== 0) return;
+    const at = deskPainted();
+    if (!at) return;
+    const from = deskPoint(e, at);
+    if (from.x < 0 || from.y < 0 || from.x > at.painted.w || from.y > at.painted.h) return;
+    e.preventDefault();
+    try { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* jsdom / released */ }
+    deskDrag.current = { from, ...at };
+    setDeskEditing(false);
+    setDeskDraft(null);
+  };
+  const deskDragRegion = (e: React.PointerEvent): { region: Region | null; box: Box } | null => {
+    const drag = deskDrag.current;
+    if (!drag) return null;
+    const size = { w: drag.painted.w, h: drag.painted.h };
+    const box = dragBox(drag.from, deskPoint(e, drag), size);
+    return { region: regionFromDrag(box, size, desk.geometry), box };
+  };
+  const onDeskPointerMove = (e: React.PointerEvent) => {
+    const d = deskDragRegion(e);
+    if (d) setDeskDraft(d.region);
+  };
+  const onDeskPointerUp = (e: React.PointerEvent) => {
+    const d = deskDragRegion(e);
+    deskDrag.current = null;
+    if (!d) return;
+    if (d.box.w < DESK_MIN_DRAG_PX || d.box.h < DESK_MIN_DRAG_PX || !d.region) {
+      setDeskDraft(null);
       return;
     }
-    onAppend(r.data.marker, "image");
+    applyDeskRegion(d.region);
+  };
+  const onDeskPointerCancel = () => {
+    deskDrag.current = null;
+    setDeskDraft(null);
+  };
+  /** Keyboard alternative: Enter starts/applies, arrows move, Shift+arrows resize, Esc cancels. */
+  const onDeskKey = (e: React.KeyboardEvent) => {
+    const bounds = desk.geometry.region;
+    if (deskEditing && e.key === "Escape") {
+      // Cancels the edit only; it must not reach the dialog's close handler.
+      e.preventDefault();
+      e.stopPropagation();
+      setDeskEditing(false);
+      setDeskDraft(null);
+      announce("Region selection cancelled.");
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (deskEditing && deskDraft) {
+        applyDeskRegion(deskDraft);
+      } else if (deskCanSelect && bounds) {
+        const start = centeredRegion(bounds);
+        setDeskEditing(true);
+        setDeskDraft(start);
+        announce(`Editing region. ${regionDraftLabel(start)}`);
+      } else if (desk.frame && !desk.geometry.region) {
+        announce(REGION_UNAVAILABLE);
+      }
+      return;
+    }
+    if (e.key.startsWith("Arrow") || e.key === " ") {
+      // The focused preview owns these keys even outside editing: otherwise
+      // they would scroll the dialog under the user's focus.
+      e.preventDefault();
+      if (deskEditing && deskDraft && bounds && e.key !== " ") setDeskDraft(nudgeRegion(deskDraft, bounds, e.key, e.shiftKey));
+    }
+  };
+  /** The selection drawn over the preview, in px inside the preview box. */
+  const deskSelectionBox = (): Box | null => {
+    const view = deskViewRef.current;
+    const at = deskPainted();
+    if (!deskDraft || !view || !at) return null;
+    const box = boxFromRegion(deskDraft, { w: at.painted.w, h: at.painted.h }, desk.geometry.region);
+    if (!box) return null;
+    const origin = view.getBoundingClientRect();
+    return { x: at.img.left - origin.left + at.painted.x + box.x, y: at.img.top - origin.top + at.painted.y + box.y, w: box.w, h: box.h };
+  };
+
+  /**
+   * One desktop capture through the route, appended like a selector (plan §3.5):
+   * the image marker, then the command line that reproduces it. A failed capture
+   * appends the line alone with DESKTOP_ATTACH_FAILED and leaves the stream's
+   * state alone - the preview is still running, so Stop must keep reading Stop.
+   */
+  const appendDesktop = async () => {
+    // The capture is of what the preview shows: the applied region, or the full screen.
+    const region = deskRegionRef.current;
+    const display = deskDisplayRef.current;
+    const space = deskSpaceRef.current;
+    const line = desktopCommandLine(region, display, space);
+    // Another Space: Add attaches the window picked there (captured without
+    // switching). Without one, the line goes alone with the reason: the
+    // capture's own error, or that no window was picked yet (not a failure).
+    if (space !== null) {
+      if (deskShot?.status === "captured" && deskShot.space === space && deskShot.display === display) {
+        onAppend(contextAppend(deskShot.path, desktopWindowLine(deskShot.display, space, deskShot.app)), "image");
+      } else {
+        onAppend(line, "selector", deskShot?.status === "failed" ? deskShot.error : DESKTOP_PICK_WINDOW);
+      }
+      return;
+    }
+    setAttaching(true);
+    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+    setAttaching(false);
+    if (!mounted.current) return;
+    if (r.success) onAppend(contextAppend(r.data.path, line), "image");
+    else onAppend(line, "selector", DESKTOP_ATTACH_FAILED);
   };
 
   const ready = scan.status === "ready" ? scan.data : null;
@@ -1161,6 +1437,15 @@ export default function SelectorPicker({
     setAlert("");
     setTimeout(() => setAlert(text), 30);
   };
+  // The Desktop status reaches the polite region on a state change only (not
+  // every seq, which would chatter at ~2 fps); a failure goes to the alert.
+  useEffect(() => {
+    if (tab !== "desktop") return;
+    const view = desktopErrorView(desk);
+    if (view) shout(view.detail ? `${view.title} ${view.detail}` : view.title);
+    else announce(desktopStatusText(desk));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, desk.status]);
 
   // ---- V1: fresh page capture + dump on every open (P4) ----------------------
   const rescan = async (mode: "page" | "full" = scanModeRef.current) => {
@@ -1168,7 +1453,7 @@ export default function SelectorPicker({
     resetFlight();
     const seq = ++scanSeq.current;
     setScan({ status: "scanning" });
-    setStale(false);
+    setPageChanged(false);
     setHover(null);
     setPickMiss(null);
     setPickError(null);
@@ -1215,12 +1500,12 @@ export default function SelectorPicker({
     setZoom(ZOOM_FIT);
     pendingScroll.current = { x: 0, y: 0 };
     const isOld = isStale(r.data.capture, r.data.scrollAfter);
-    setStale(isOld);
+    setPageChanged(isOld);
     // The capture's tab identity is derived at render time (captureTab below):
     // the pin that made it, else its pageUrl matched to the list.
     setCapturePin(tabPin);
     setTabStale(false);
-    announce(isOld ? "Page changed. Rescan to pick." : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
+    announce(isOld ? PAGE_CHANGED_ANNOUNCE : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
   };
 
   // ---- §3h browser tab selector ---------------------------------------------
@@ -1415,7 +1700,7 @@ export default function SelectorPicker({
     region.scrollTop = Math.max(0, y);
   };
 
-  const canPoint = !!ready && !stale;
+  const canPoint = !!ready;
 
   // ---- V2 hover / refine -----------------------------------------------------
   const aimAt = (d: { x: number; y: number } | null): Hover | null => {
@@ -1462,11 +1747,11 @@ export default function SelectorPicker({
     setField(res.appendSelector ?? res.selector);
     setFieldError(null);
     announce(pickedAnnouncement(res.appendSelector ?? res.selector, res.matchCount, pickUnverified(res, point, capture)) + (res.adjusted ? " Adjusted to the element actually on top." : ""));
-    // R1: the element moved since the dump -> V4; the pick itself survives (P5).
+    // R1: the element moved since the dump -> the V4 note; the pick stands and picking goes on.
     const dumped = nodes.find((n) => n[0] === res.i);
     if (dumped && rectMoved(rectOf(dumped), res.rect)) {
-      setStale(true);
-      announce("Page changed. Rescan to pick.");
+      setPageChanged(true);
+      announce(PAGE_CHANGED_ANNOUNCE);
     }
   };
 
@@ -1478,7 +1763,7 @@ export default function SelectorPicker({
 
   const stepPick = (dir: "parent" | "child") => {
     if (picked) {
-      if (stale || pickBusy) return;
+      if (pickBusy) return;
       const next = step(picked.path, picked.result.i, dir);
       // Parent/Child steps send only i: never verified, never V3a.
       if (next && next.i !== picked.result.i) void doPick(next.i, null, picked.path);
@@ -1497,7 +1782,7 @@ export default function SelectorPicker({
 
   // ---- Element list picks (§3c): verify-only, never adjusted, never scrolls the page ----
   const pickFromList = async (item: ListOption) => {
-    if (!capture || stale) return;
+    if (!capture) return;
     const req = listPickRequest(item.node, capture);
     const seq = ++pickSeq.current;
     setPickBusy(true);
@@ -1510,9 +1795,10 @@ export default function SelectorPicker({
     setPickBusy(false);
     if (!r.success) {
       if (r.code === "miss") {
-        // The row's index is gone: the DOM changed since the capture (V4).
-        setStale(true);
-        announce("Page changed. Rescan to pick.");
+        // The row's index is gone: the DOM changed since the capture. The V4 note
+        // says so; every other row stays pickable.
+        setPageChanged(true);
+        announce(PAGE_CHANGED_ANNOUNCE);
         return;
       }
       const v = errorView(r.code, r.error);
@@ -1534,8 +1820,8 @@ export default function SelectorPicker({
     // announces the same cross-root path the field/appended line carries.
     announce(pickedAnnouncement(res.appendSelector ?? res.selector, res.matchCount, !res.verified));
     if (rectMoved(rectOf(item.node), res.rect)) {
-      setStale(true);
-      announce("Page changed. Rescan to pick.");
+      setPageChanged(true);
+      announce(PAGE_CHANGED_ANNOUNCE);
     }
   };
 
@@ -2069,7 +2355,7 @@ export default function SelectorPicker({
       : null;
   /** Doc CSS rect -> display box over the zoomed screenshot; null while there is nothing to draw on. */
   const displayBox = (r: Rect | null) => {
-    if (!r || !capture || !scale || stale) return null;
+    if (!r || !capture || !scale) return null;
     const b = docRectToImage(r, capture);
     return { left: b.x * scale, top: b.y * scale, width: b.w * scale, height: b.h * scale };
   };
@@ -2078,13 +2364,12 @@ export default function SelectorPicker({
   const tagText = picked ? picked.result.selector : hover && shownNode ? tagLabel(shownNode.tag, shownNode) : "";
   // §3a.2 D1: the advisory group — typed text's on-image matches, only while no
   // pick/hover box owns the still (one primary). Same guards as displayBox
-  // (capture, scale, stale) so a V4 still shows nothing. All boxes are equal.
+  // (capture, scale). All boxes are equal.
   const advisory = advisoryBoxes({
     rects: rects && rects.selector === sel ? rects.list : null,
     capture,
     scale,
     image: { w: view.nw, h: view.nh },
-    stale,
     picked: !!picked,
     hover: !!hover,
   });
@@ -2135,6 +2420,7 @@ export default function SelectorPicker({
   // only drawn where there really is more to swipe to.
   const railRef = useRef<HTMLDivElement>(null);
   const railFrame = useRef<number | null>(null);
+  const onDesktopTab = tab === "desktop";
   const [railFades, setRailFades] = useState<RailOverflow>("none");
   const measureRail = () => {
     const el = railRef.current;
@@ -2167,7 +2453,8 @@ export default function SelectorPicker({
         railFrame.current = null;
       }
     };
-  }, [desktop]);
+    // The rail unmounts while the Desktop tab owns the bar: re-attach to the new node.
+  }, [desktop, onDesktopTab]);
   // The rail's content changes with the state (a result arrives, the tab switches),
   // and a ResizeObserver on the scroller never sees that: its own box did not move.
   // Re-measure after every render instead - two property reads, and the state only
@@ -2178,10 +2465,10 @@ export default function SelectorPicker({
   // §4d: the rail's order is fixed - buttons never reshuffle under the user's
   // thumb. Only the scroll port reacts, and only on a state transition, never on
   // every render. This moves no focus.
-  const railWas = useRef({ stale: false, picked: false, result: false, clearSeq: 0 });
+  const railWas = useRef({ pageChanged: false, picked: false, result: false, clearSeq: 0 });
   useEffect(() => {
     const was = railWas.current;
-    const now = { stale, picked: !!picked, result: !!result, clearSeq };
+    const now = { pageChanged, picked: !!picked, result: !!result, clearSeq };
     railWas.current = now;
     const el = railRef.current;
     if (desktop || !el) return;
@@ -2191,17 +2478,17 @@ export default function SelectorPicker({
       el.scrollTo?.({ left: 0, behavior });
       return;
     }
-    // Stale sends the user to Rescan; a locked pick and an arriving result send
+    // A changed page points the user at Rescan; a locked pick and an arriving result send
     // them to the Capture group, which is what they need next.
-    const to = now.stale && !was.stale ? "view" : (now.result && !was.result) || (now.picked && !was.picked) ? "capture" : null;
+    const to = now.pageChanged && !was.pageChanged ? "view" : (now.result && !was.result) || (now.picked && !was.picked) ? "capture" : null;
     if (!to) return;
     const group = el.querySelector(`[data-rail-group="${to}"]`) as HTMLElement | null;
     group?.scrollIntoView?.({ inline: "start", block: "nearest", behavior });
-  }, [desktop, stale, picked, result, clearSeq]);
+  }, [desktop, pageChanged, picked, result, clearSeq]);
 
   // ---- render ----------------------------------------------------------------------------
   const scanError = scan.status === "error" ? scan.view : null;
-  const captureBlocked = !ready || stale || browserDown || capturing !== null;
+  const captureBlocked = !ready || browserDown || capturing !== null;
   const addDisabled = result ? verdict?.kind === "mismatch" : !sel || !!problem || noMatch || checking || pickBusy || attaching;
   const freshness = capture ? new Date(capture.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "";
   // §4 T4: the tab the loaded capture came from, derived (never stored) so it
@@ -2220,7 +2507,13 @@ export default function SelectorPicker({
   // truncated line, so every state also has a short form (PO-approved copy). The
   // full sentence stays in the a11y tree either way: the screenshot region keeps
   // aria-describedby="selector-picker-hint".
-  const hints = tab === "list" && ready && !stale
+  const hints = tab === "desktop"
+    ? desk.frame && deskCanSelect
+      ? { long: "Drag to capture a region, or press Enter, then arrow keys to move, Shift+arrow keys to resize, Enter to apply, Escape to cancel.", short: "Drag or press Enter to pick a region." }
+      : desk.frame && !desk.geometry.region
+        ? { long: REGION_UNAVAILABLE, short: REGION_UNAVAILABLE }
+        : { long: "Starting desktop capture…", short: "Starting desktop capture…" }
+    : tab === "list" && ready
     ? picked
       ? { long: "Picked. Use ↑ Parent / ↓ Child to adjust, or pick another row.", short: "Picked. ↑/↓ to refine." }
       : { long: "Use ↑/↓ to move through the elements and Enter to pick. Type a name to jump.", short: "↑/↓ to move, Enter to pick." }
@@ -2228,13 +2521,11 @@ export default function SelectorPicker({
     ? scan.status === "scanning"
       ? { long: "Capturing the page…", short: "Capturing the page…" }
       : { long: "Picking needs a capture. Type a selector instead.", short: "Needs a capture. Type a selector." }
-    : stale
-      ? { long: "Picking is disabled until you rescan.", short: "Picking is off until you rescan." }
-      : picked
-        ? { long: "Picked. Use ↑ Parent / ↓ Child to adjust, or click another element.", short: "Picked. ↑/↓ to refine." }
-        : coarse
-          ? { long: "Hold and drag to aim. Lift to pick. Tap picks directly.", short: "Hold and drag to aim." }
-          : { long: "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.", short: "Click an element to pick it." };
+    : picked
+      ? { long: "Picked. Use ↑ Parent / ↓ Child to adjust, or click another element.", short: "Picked. ↑/↓ to refine." }
+      : coarse
+        ? { long: "Hold and drag to aim. Lift to pick. Tap picks directly.", short: "Hold and drag to aim." }
+        : { long: "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.", short: "Click an element to pick it." };
   const hint = desktop ? hints.long : hints.short;
   const canClear = !!picked || field !== "" || !!result || !!captureError || !!pickMiss || !!pickError || !!fieldError;
   const atTop = picked ? picked.path[0]?.i === picked.result.i : true;
@@ -2244,7 +2535,7 @@ export default function SelectorPicker({
   // refine row, actions row). Both branches below pick from this array by id, so
   // the disabled logic, the handler and the labels are written once. A control
   // whose `visible` is false is rendered in neither branch.
-  const refineOff = !picked || stale || pickBusy;
+  const refineOff = !picked || pickBusy;
   const toolbar: Ctl[] = [
     { id: "rescan", label: "Rescan", deskCls: " min-h-10", onClick: () => void rescan(), disabled: scan.status === "scanning" || scanError?.state === "S8a" },
     { id: "zoomOut", label: "−", aria: "Zoom out", cls: " px-0", onClick: () => zoomTo(zoomStep(zoomRef.current, -1)), disabled: !ready || zoom <= ZOOM_MIN },
@@ -2336,6 +2627,147 @@ export default function SelectorPicker({
   const container = desktop
     ? "fixed top-[5dvh] left-1/2 z-50 flex max-h-[90dvh] w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md"
     : "fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-[20px] border-t border-border bg-surface text-text-primary shadow-md";
+
+  // Plan §3.7: the Desktop tab's own control bar takes the action bar's slot -
+  // a sticky footer inside the dialog (>=1024px), and on the sheet the bottom
+  // rail outside the scroller, so Stop/Start and Add never scroll away.
+  const deskLive = desk.status === "live" || desk.status === "starting";
+  const deskBar = (
+    <div
+      data-desktop-controls=""
+      className={
+        desktop
+          ? "sticky bottom-0 z-10 -mx-4 mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3"
+          // On the sheet this rail is bounded and its own column scrolls, so a long
+          // app list can never push the preview out of view.
+          : "flex max-h-[45dvh] shrink-0 items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      }
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+        <span id="selector-picker-hint" className={"text-xs text-text-muted" + (desktop ? "" : " truncate")} data-desktop-hint="">
+          {hint}
+        </span>
+        <span className="truncate font-code text-xs text-text-muted" data-desktop-status="">
+          {desktopStatusText(desk)}
+        </span>
+        <span className="truncate font-code text-xs text-text-muted" data-desktop-geometry="">
+          {desktopGeometryText(desk.geometry)}
+        </span>
+        {/* WANDA: the screen/Space menu sits above the region line it scopes. Only
+            once the server listed displays (macOS); a failed list leaves it out. */}
+        {!!deskMenu?.groups.length && desk.status !== "unsupported" && (
+          <select
+            ref={deskMenuRef}
+            aria-label="Capture screen"
+            value={deskValue}
+            onChange={(e) => chooseDeskOption(e.target.value)}
+            onInput={(e) => chooseDeskOption(e.currentTarget.value)}
+            className={"my-1 self-start rounded-lg border border-border bg-surface px-2 text-sm text-text-primary" + (desktop ? " min-h-9" : " min-h-11 max-w-full")}
+            data-desktop-display=""
+          >
+            {deskMenu.groups.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.options.map((o) => (
+                  <option key={o.value} value={o.value} disabled={o.disabled}>
+                    {o.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        )}
+        {/* The chosen Space's windows: pick one, it is captured without switching. */}
+        {deskSpace !== null && deskWindows && deskWindows.space === deskSpace && (
+          <div
+            // The only scroller on this tab, and the part that yields: it shrinks to
+            // whatever is left under the preview, down to one row, and scrolls inside.
+            className="my-1 flex min-h-11 shrink flex-col gap-1 overflow-y-auto overscroll-contain [flex:1_1_0%]"
+            data-desktop-windows={deskWindows.status}
+          >
+            {deskWindows.status === "loading" && <span className="text-xs text-text-muted">{spaceWindowsLoading(deskSpace)}</span>}
+            {deskWindows.status === "unavailable" && (
+              <span role="status" className="text-xs text-orange" data-desktop-windows-error="">
+                {deskWindows.error}
+              </span>
+            )}
+            {deskWindows.status === "ready" && deskWindows.windows.length === 0 && (
+              <span className="text-xs text-text-muted">{spaceWindowsEmpty(deskSpace)}</span>
+            )}
+            {deskWindows.status === "ready" && deskWindows.windows.length > 0 && (
+              <div role="group" aria-label={spaceWindowsHeading(deskSpace)} className="flex flex-col gap-1">
+                <span className="text-xs text-text-muted">{spaceWindowsHeading(deskSpace)}</span>
+                {deskWindows.windows.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    className={BTN + " justify-start truncate text-left" + (desktop ? " min-h-8" : " min-h-11")}
+                    aria-pressed={deskShot?.window === windowLabel(w) || undefined}
+                    onClick={() => void captureDeskWindow(w)}
+                    disabled={deskShot?.status === "capturing"}
+                    data-desktop-window={w.id}
+                  >
+                    {windowLabel(w)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {/* The picked window's capture: progress, done (the image itself is in
+            the preview box), or the server's own failure with a retry. */}
+        {deskSpace !== null && deskShot && (
+          <span role="status" className="my-1 flex flex-wrap items-center gap-2 rounded-lg border border-accent-collaboration px-3 py-1.5 text-sm text-text-primary" data-desktop-space-note="" data-shot={deskShot.status}>
+            <span>{spaceShotNote(deskShot)}</span>
+            {deskShot.status === "failed" && (
+              <button type="button" className={BTN + (desktop ? " min-h-8" : " min-h-11")} onClick={() => deskRetry.current?.()} data-desktop-space-retry="">
+                {spaceRecaptureLabel(deskShot.window)}
+              </button>
+            )}
+          </span>
+        )}
+        {deskDisplayNote && (
+          <span className="text-xs text-text-muted" data-desktop-display-note="">
+            {deskDisplayNote}
+          </span>
+        )}
+        {/* The region line rides with the controls so Reset never scrolls away on the sheet. */}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="whitespace-nowrap font-code text-xs text-text-primary" data-desktop-region="">
+            {deskDraft ? regionDraftLabel(deskDraft) : regionLabel(deskRegion)}
+          </span>
+          {deskRegion && (
+            <button type="button" className={LINK + (desktop ? "" : " min-h-11")} onClick={() => applyDeskRegion(null)} data-desktop-reset="">
+              Reset to full screen
+            </button>
+          )}
+          {desk.frame && !desk.geometry.region && (
+            <span className="text-xs text-text-muted" data-desktop-region-unavailable="">
+              {REGION_UNAVAILABLE}
+            </span>
+          )}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={(deskLive ? BTN : BTN_PRIMARY) + (desktop ? " min-h-10" : " min-h-11")}
+        onClick={() => (deskLive ? deskStop() : deskStart())}
+        disabled={desk.status === "unsupported"}
+        data-desktop-toggle=""
+      >
+        {deskLive ? "Stop" : "Start"}
+      </button>
+      <button
+        type="button"
+        className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11")}
+        onClick={() => void appendDesktop()}
+        // A window captured from another Space is attachable even with no live frame.
+        disabled={attaching || (!desk.frame && !deskWindowShot) || deskShot?.status === "capturing"}
+        data-desktop-add=""
+      >
+        {attaching ? "Adding…" : "Add to message"}
+      </button>
+    </div>
+  );
 
   // §3i.2 rule 9: one bar, rendered in two places - inside the body scroller on
   // desktop (sticky), and as the scroller's sibling on the sheet (static, no z-index).
@@ -2489,15 +2921,65 @@ export default function SelectorPicker({
         style={desktop ? undefined : { paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
         {!desktop && <div aria-hidden="true" className="mx-auto mt-2 h-1 w-10 rounded-sm bg-border" />}
-        <div className="flex items-center gap-3 border-b border-border py-3 pl-4 pr-16">
+        {/* The tablist picks the capture SOURCE, so it lives in the header, above
+            every source's own controls. <1024px it drops to a second row. */}
+        <div
+          className={"flex border-b border-border py-3 pl-4 pr-16 " + (desktop ? "items-center gap-3" : "flex-col items-stretch gap-2")}
+          data-picker-header=""
+        >
           <h2 id="selector-picker-title" className="font-display text-lg font-semibold">
-            Capture browser
+            Capture
           </h2>
+          <div
+            role="tablist"
+            aria-label="Capture source"
+            // <1024px the tablist fills the header's second row; tabs grow to share it
+            // but never shrink below their label, so a narrow row scrolls instead of truncating.
+            className={"rounded-lg border border-border p-0.5 " + (desktop ? "inline-flex" : "flex w-full overflow-x-auto")}
+            data-picker-tabs=""
+          >
+            {(["page", "list", "desktop"] as const).map((t, ti, all) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`selector-picker-tab-${t}`}
+                aria-selected={tab === t}
+                aria-controls={`selector-picker-panel-${t}`}
+                // §2a: below 1024px the labels shorten to Page / List / Screen so
+                // the header's tab row fits a phone; the full name stays the accessible name (2.5.3).
+                // The Desktop tab is "Desktop" / "Screen" visibly, "Desktop screen" always.
+                aria-label={t === "desktop" ? "Desktop screen" : desktop ? undefined : t === "page" ? "Pick on page" : "Element list"}
+                tabIndex={tab === t ? 0 : -1}
+                onClick={() => switchTab(t, true)}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  const other = all[(ti + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]!;
+                  switchTab(other);
+                  document.getElementById(`selector-picker-tab-${other}`)?.focus();
+                }}
+                className={
+                  // §6/§8.8: 44px targets on the sheet; the dialog keeps today's 40px row.
+                  (desktop ? "min-h-10" : "min-h-11 shrink-0 grow") +
+                  " cursor-pointer rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                  (tab === t ? "bg-teal-soft font-semibold text-text-primary" : "text-text-muted hover:bg-border/30")
+                }
+              >
+                {t === "page" ? (desktop ? "Pick on page" : "Page") : t === "list" ? (desktop ? "Element list" : "List") : desktop ? "Desktop" : "Screen"}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* §3i.2.7: on short sheets the body must scroll, not clip - min-h-0 lets it
             shrink below its content. Desktop keeps the exact class. */}
         <div ref={bodyRef} className={"flex flex-auto flex-col gap-2.5 px-4 pt-3.5 " + (desktop ? "min-h-0 overflow-y-auto" : "min-h-[400px] overflow-y-auto")} data-picker-body="">
+          {/* The selector field, its notes and the browser scan's error belong to
+              the browser capture: the Desktop tab (screencapture) has no selector,
+              and its own panel reports its own errors. All of it returns on page/list. */}
+          {tab !== "desktop" && (
+          <>
           {/* Selector field (A4): typed, pasted, picked or Recent. */}
           <label htmlFor="selector-picker-field" className="text-xs font-semibold text-text-muted">
             Selector
@@ -2601,42 +3083,16 @@ export default function SelectorPicker({
               </div>
             </ErrorBox>
           )}
+          </>
+          )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div role="tablist" aria-label="How to pick" className="inline-flex rounded-lg border border-border p-0.5" data-picker-tabs="">
-              {(["page", "list", "desktop"] as const).map((t, ti, all) => (
-                <button
-                  key={t}
-                  type="button"
-                  role="tab"
-                  id={`selector-picker-tab-${t}`}
-                  aria-selected={tab === t}
-                  aria-controls={`selector-picker-panel-${t}`}
-                  // §2a: below 1024px the labels shorten to Page / List / Screen so
-                  // the view bar fits one row; the full name stays the accessible name (2.5.3).
-                  aria-label={desktop ? undefined : t === "page" ? "Pick on page" : t === "list" ? "Element list" : "Desktop screen"}
-                  tabIndex={tab === t ? 0 : -1}
-                  onClick={() => switchTab(t, true)}
-                  onKeyDown={(e) => {
-                    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                    e.preventDefault();
-                    const other = all[(ti + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]!;
-                    switchTab(other);
-                    document.getElementById(`selector-picker-tab-${other}`)?.focus();
-                  }}
-                  className={
-                    // §6/§8.8: 44px targets on the sheet; the dialog keeps today's 40px row.
-                    (desktop ? "min-h-10" : "min-h-11") +
-                    " cursor-pointer rounded-md px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
-                    (tab === t ? "bg-teal-soft font-semibold text-text-primary" : "text-text-muted hover:bg-border/30")
-                  }
-                >
-                  {t === "page" ? (desktop ? "Pick on page" : "Page") : t === "list" ? (desktop ? "Element list" : "List") : desktop ? "Desktop screen" : "Screen"}
-                </button>
-              ))}
-            </div>
+          {/* The view bar holds only browser-capture controls, so the Desktop tab has none. */}
+          {tab !== "desktop" && (
+          <div className="flex flex-wrap items-center gap-2" data-picker-view-bar="">
             {/* §2a/§2b: the tab chip sits left of freshness on BOTH branches (it
-                is context FOR the capture, so it never goes in the rail). */}
+                is context FOR the capture, so it never goes in the rail). The
+                chip, freshness, Rescan and Zoom all act on the browser capture,
+                so the Desktop tab (screencapture) shows none of them. */}
             <div className="relative ml-auto">
               <button
                 ref={tabTriggerRef}
@@ -2674,7 +3130,7 @@ export default function SelectorPicker({
               )}
             </div>
             <span className={"font-code text-xs text-text-muted" + (desktop ? "" : " min-w-0 truncate")} data-freshness="">
-              {capture ? `Captured ${freshness}${stale ? "" : " ✓"}` : ""}
+              {capture ? `Captured ${freshness}${pageChanged ? "" : " ✓"}` : ""}
             </span>
             {/* §2a: below 1024px Rescan and the zoom group move into the rail, which
                 is what makes the view bar one row. They are the same descriptors. */}
@@ -2694,6 +3150,7 @@ export default function SelectorPicker({
               </>
             )}
           </div>
+          )}
           {capture && tab === "page" && pageCutOff(capture) && (
             <div data-cut-off="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
               <span>{CUT_OFF_TEXT}</span>
@@ -2712,10 +3169,12 @@ export default function SelectorPicker({
             </div>
           )}
 
-          {/* The screenshot: pointer-first pick surface (role=application, spec §8). */}
+          {/* The screenshot: pointer-first pick surface (role=application, spec §8).
+              Shown on the page tab only, but kept mounted on the others so the
+              capture, pick and zoom survive a trip to List or Desktop. */}
           {scan.status !== "error" && (
             <div
-              className={(tab === "list" ? "hidden" : "flex") + " relative min-h-40 flex-auto flex-col"}
+              className={(tab === "page" ? "flex" : "hidden") + " relative min-h-40 flex-auto flex-col"}
               data-picker-frame=""
               id="selector-picker-panel-page"
               role="tabpanel"
@@ -2752,7 +3211,7 @@ export default function SelectorPicker({
                 // stops wheel chaining; touch-action none so one finger pans and
                 // two fingers pinch THIS image (handled in the pointer code).
                 "relative min-h-0 flex-auto select-none overflow-auto overscroll-contain rounded-lg border border-border bg-shell [touch-action:none] [-webkit-touch-callout:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
-                (panning ? "cursor-grabbing" : stale || !ready ? "cursor-not-allowed" : "cursor-crosshair")
+                (panning ? "cursor-grabbing" : !ready ? "cursor-not-allowed" : "cursor-crosshair")
               }
             >
               {ready ? (
@@ -2763,7 +3222,7 @@ export default function SelectorPicker({
                     alt=""
                     draggable={false}
                     onLoad={measure}
-                    className={"pointer-events-none block h-auto w-full " + (stale ? "opacity-60" : "")}
+                    className="pointer-events-none block h-auto w-full"
                   />
                   {box && (
                     <div
@@ -2826,7 +3285,7 @@ export default function SelectorPicker({
                 <div data-state="V1" className="aspect-[16/10] w-full motion-safe:animate-pulse" />
               )}
             </div>
-            {stale && <StaleBanner className="absolute inset-x-2.5 top-2.5" onRescan={() => void rescan()} />}
+            {pageChanged && <PageChangedNote className="absolute inset-x-2.5 top-2.5" onRescan={() => void rescan()} />}
             </div>
           )}
 
@@ -2902,7 +3361,7 @@ export default function SelectorPicker({
                   Show all elements
                 </button>
               </div>
-              {stale && <StaleBanner onRescan={() => void rescan()} />}
+              {pageChanged && <PageChangedNote onRescan={() => void rescan()} />}
               {!listModel || !capture ? (
                 <div data-state="V1" aria-busy="true" className="flex min-h-40 items-center justify-center rounded-lg border border-border text-sm text-text-muted motion-safe:animate-pulse">
                   Capturing the page…
@@ -2938,16 +3397,22 @@ export default function SelectorPicker({
                       )}
                     </div>
                   )}
-                  <div className={"flex flex-auto gap-3 " + (desktop ? "min-h-0 flex-row" : "min-h-[248px] flex-col")}>
+                  {/* Sheet: the preview strip keeps its fixed height and only the list scrolls;
+                      the floor is the preview plus a usable list, so the listbox keeps its 176px
+                      minimum and the panel scrolls when the sheet is shorter than that. */}
+                  <div
+                data-picker-list-wrap=""
+                className={"flex flex-auto gap-3 " + (desktop ? "min-h-0 flex-row" : "min-h-[312px] flex-col")}
+              >
                   {!desktop && (
-                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet dimmed={stale} />
+                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet dimmed={false} />
                   )}
                   <ElementList
                     model={listModel}
                     listRef={listRef}
                     pickedI={picked?.result.i ?? null}
                     selectors={selectors}
-                    disabled={stale || pickBusy}
+                    disabled={pickBusy}
                     onPick={(item) => void pickFromList(item)}
                     onNeedSelectors={(is) => void requestSelectors(is)}
                     onPreviewChange={queuePreview}
@@ -2961,7 +3426,7 @@ export default function SelectorPicker({
                     }
                   />
                   {desktop && (
-                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet={false} dimmed={stale} />
+                    <ListPreview capture={capture} url={ready!.capture.url} node={previewI === null ? null : (nodeByI.get(previewI) ?? null)} sheet={false} dimmed={false} />
                   )}
                   </div>
                 </>
@@ -2969,10 +3434,11 @@ export default function SelectorPicker({
             </div>
           )}
 
-          {captureError && <ErrorBox view={captureError} />}
+          {/* The browser capture's own notices: never on the Desktop tab (screencapture). */}
+          {tab !== "desktop" && captureError && <ErrorBox view={captureError} />}
           {/* §4 T4: a tab switch with a capture loaded never auto-rescans; the
               banner offers Rescan (primary) or Keep. A locked pick survives both. */}
-          {tabStale && capture && (
+          {tab !== "desktop" && tabStale && capture && (
             <div data-state="T4" className="flex flex-wrap items-center gap-2 rounded-lg border border-orange bg-surface px-3 py-2 text-sm text-text-primary">
               <b aria-hidden="true" className="text-orange">⚠</b>
               <span>{staleTabBanner(captureTab?.index ?? null, captureTab?.titleFragment ?? null, nowTab)}</span>
@@ -2986,7 +3452,7 @@ export default function SelectorPicker({
           )}
           {/* §4 T5/T6/T7/T9: the pin can't be trusted, or the browser can't be
               switched. The verbatim CLI detail rides in muted text (house rule). */}
-          {tabError && (
+          {tab !== "desktop" && tabError && (
             <div data-state="T5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
               <div className="font-semibold text-orange">{tabError.title}</div>
               {tabError.detail && <div className="mt-1 break-words font-code text-xs text-text-muted">{tabError.detail}</div>}
@@ -3006,77 +3472,123 @@ export default function SelectorPicker({
               id="selector-picker-panel-desktop"
               role="tabpanel"
               aria-labelledby="selector-picker-tab-desktop"
-              className={"flex flex-auto flex-col gap-2 " + (desktop ? "min-h-40" : "min-h-0")}
+              // When the dialog is short the panel itself scrolls (never the preview
+              // box): the preview keeps its ratio and the list keeps its floor.
+              className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto overscroll-contain"
+              data-picker-desktop-panel-scroller=""
               data-picker-desktop-panel=""
             >
               {/* The warning renders before the stream can start: the effect that
                   opens it runs after mount, so this is always on screen first. */}
-              <div role="note" data-desktop-privacy="" className="flex items-start gap-2 rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
+              <div role="note" data-desktop-privacy="" className="flex shrink-0 items-start gap-2 rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
                 <b aria-hidden="true" className="text-orange">⚠</b>
-                <span>{DESKTOP_PRIVACY}</span>
+                <span>
+                  {DESKTOP_PRIVACY}
+                  {deskMenu?.hasOtherSpaces && <span className="mt-1 block" data-desktop-spaces-privacy="">{DESKTOP_SPACES_PRIVACY}</span>}
+                </span>
               </div>
 
-              <div className="relative flex min-h-40 flex-auto items-center justify-center overflow-hidden rounded-lg border border-border bg-shell">
+              <div
+                ref={deskViewRef}
+                // A fixed 16:10 box (capped at min(60vh, 480px) tall via its width)
+                // so the layout never jumps between the placeholder and a frame.
+                // Focusable only once there is a picture to select on; the label
+                // carries the keyboard alternative to dragging.
+                tabIndex={desk.frame ? 0 : undefined}
+                role={desk.frame ? "application" : undefined}
+                aria-label={
+                  desk.frame
+                    ? deskCanSelect
+                      ? "Desktop preview. Drag to capture a region, or press Enter, then arrow keys to move, Shift+arrow keys to resize, Enter to apply, Escape to cancel."
+                      : desk.geometry.region
+                        ? "Desktop preview."
+                        : `Desktop preview. ${REGION_UNAVAILABLE}`
+                    : undefined
+                }
+                data-desktop-view=""
+                data-region-editing={deskEditing ? "" : undefined}
+                onPointerDown={onDeskPointerDown}
+                onPointerMove={onDeskPointerMove}
+                onPointerUp={onDeskPointerUp}
+                onPointerCancel={onDeskPointerCancel}
+                onKeyDown={onDeskKey}
+                className={
+                  // Never shrinks and keeps its 16:10 ratio in every viewport: the app
+                  // list below gives up its height instead, so the preview is whole.
+                  "relative mx-auto aspect-[16/10] w-full shrink grow-0 basis-auto max-h-[min(48vh,480px)] min-h-[180px] max-w-[calc(min(48vh,480px)*1.6)] touch-none select-none overflow-hidden rounded-lg border border-border bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                  (deskCanSelect ? "cursor-crosshair" : desk.frame && !desk.geometry.region ? "cursor-not-allowed" : "")
+                }
+              >
                 {desk.frame ? (
                   // Heartbeats never replace this image; only a new frame does.
                   <img
+                    ref={deskImgRef}
                     src={desk.frame.dataUrl}
                     alt={`Desktop frame ${desk.frame.seq}`}
                     data-desktop-frame=""
-                    className="max-h-[min(60vh,480px)] w-full object-contain"
+                    data-stale={desk.stale ? "" : undefined}
+                    draggable={false}
+                    className={"pointer-events-none h-full w-full object-contain motion-safe:transition-opacity " + (desk.stale ? "opacity-50" : "")}
                   />
                 ) : desk.status === "starting" || desk.status === "live" ? (
                   // Only a stream that can still deliver a frame pulses: unsupported
                   // (non-macOS) and error states never spin.
-                  <div data-state="V1" className="aspect-[16/10] w-full motion-safe:animate-pulse" />
+                  <div data-state="V1" className="h-full w-full motion-safe:animate-pulse" />
                 ) : (
-                  <div aria-hidden="true" className="aspect-[16/10] w-full" />
+                  <div aria-hidden="true" className="h-full w-full" />
+                )}
+                {/* The window captured from another Space IS the preview: shown over
+                    the live picture (which stays on the current Space) until another
+                    option is chosen. */}
+                {deskWindowShot && (
+                  <div className="absolute inset-0 flex flex-col bg-shell" data-desktop-window-preview="">
+                    <img
+                      src={deskWindowShot.url}
+                      alt={`${deskWindowShot.window} on space ${deskWindowShot.space}`}
+                      draggable={false}
+                      className="pointer-events-none min-h-0 flex-1 object-contain"
+                    />
+                    <span className="truncate px-2 py-1 text-center text-xs text-text-muted">
+                      {windowPreviewCaption(deskWindowShot.space, deskWindowShot.window)}
+                    </span>
+                  </div>
+                )}
+                {(() => {
+                  const sel = deskSelectionBox();
+                  if (!sel || !deskDraft) return null;
+                  return (
+                    // 3px accent + 2px white halo, like the context image's frame; the
+                    // 9999px spread is the dimming mask while the selection is being made.
+                    <div
+                      aria-hidden="true"
+                      data-desktop-selection=""
+                      className="pointer-events-none absolute border-[3px] border-[#0b6560] shadow-[0_0_0_2px_#fff,0_0_0_9999px_rgb(0_0_0/0.35)]"
+                      style={{ left: sel.x, top: sel.y, width: sel.w, height: sel.h }}
+                    >
+                      <span className="absolute left-0 top-0 whitespace-nowrap bg-[#1d1d1b] px-1 font-code text-xs text-white">{regionArg(deskDraft)}</span>
+                    </div>
+                  );
+                })()}
+                {desk.stale && desk.frame && (
+                  <span data-desktop-stale="" className="absolute inset-x-0 bottom-0 bg-surface/70 px-3 py-1.5 text-center text-xs font-semibold text-text-primary">
+                    Waiting for the new region…
+                  </span>
                 )}
                 {desk.status === "stopped" && (
                   <span data-desktop-stopped="" className="absolute inset-x-0 top-0 bg-surface/70 px-3 py-1.5 text-center text-xs font-semibold text-text-primary">
-                    Stopped
+                    {desktopStatusText(desk)}
                   </span>
                 )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-code text-xs text-text-muted" data-desktop-status="">
-                  {desktopStatusText(desk)}
-                </span>
-                <span className="font-code text-xs text-text-muted" data-desktop-geometry="">
-                  {desktopGeometryText(desk.geometry)}
-                </span>
-                <button
-                  type="button"
-                  className={(desk.status === "live" || desk.status === "starting" ? BTN : BTN_PRIMARY) + (desktop ? " ml-auto min-h-10" : " ml-auto min-h-11")}
-                  onClick={() => (desk.status === "live" || desk.status === "starting" ? deskStop() : deskStart())}
-                  disabled={desk.status === "unsupported"}
-                  data-desktop-toggle=""
-                >
-                  {desk.status === "live" || desk.status === "starting" ? "Stop" : "Start"}
-                </button>
               </div>
 
               {(() => {
                 const view = desktopErrorView(desk);
                 return view ? <ErrorBox view={view} /> : null;
               })()}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11") + " ml-auto"}
-                  onClick={() => void appendDesktop()}
-                  disabled={attaching || !desk.frame}
-                  data-desktop-add=""
-                >
-                  {attaching ? "Adding…" : "Add to message"}
-                </button>
-              </div>
             </div>
           )}
 
-          {result && verdict && (
+          {tab !== "desktop" && result && verdict && (
             <div data-state={verdict.kind === "match" ? "S7" : verdict.kind === "mismatch" ? "S7m" : "S7c"} className="grid grid-cols-[120px_1fr] gap-3 rounded-lg border border-border p-2.5">
               <img src={result.data.url} alt="Capture result" className="max-h-24 w-full rounded-md border border-border object-contain" />
               <div className="flex min-w-0 flex-col gap-1.5 text-xs">
@@ -3114,10 +3626,10 @@ export default function SelectorPicker({
           )}
           {/* L1 (v3.3): refine row + selected card + actions stay visible in one
               sticky block while the screenshot scrolls under them. */}
-          {desktop && actionBar}
+          {desktop && (tab === "desktop" ? deskBar : actionBar)}
         </div>
 
-        {!desktop && actionBar}
+        {!desktop && (tab === "desktop" ? deskBar : actionBar)}
 
         {/* Last in DOM so Tab reaches it last (flow §4); shown top-right. */}
         <button

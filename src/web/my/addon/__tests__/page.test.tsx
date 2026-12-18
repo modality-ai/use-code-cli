@@ -32,10 +32,13 @@ describe("AddonPage", () => {
     expect(el.querySelector("#side-nav")).toBeNull();
   });
 
-  it("keeps the right column hidden below lg (same breakpoint as the rail)", () => {
+  it("shows the right column under main below lg, full width (never hidden)", () => {
     const aside = mount(<AddonRoute />).querySelector('[data-column="aside"]');
-    expect(aside?.className).toContain("hidden");
+    // Below lg it is a normal block in the column flow; only the fixed layout starts at lg.
     expect(aside?.className).toContain("lg:block");
+    expect(aside?.className).not.toMatch(/(^|\s)hidden(\s|$)/);
+    expect(aside?.className).toContain("w-full");
+    expect(aside?.className).toContain("lg:w-(--addon-aside-w)");
   });
 
   it("fixes the right column and lets only it scroll from lg up", () => {

@@ -807,7 +807,7 @@ describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
   const img = { w: 2560, h: 1600 };
   const scale = 0.5; // the test DOM shows the image at half its pixel size
   const boxes = (rects: Array<{ x: number; y: number; w: number; h: number }> | null, over: Partial<Parameters<typeof advisoryBoxes>[0]> = {}) =>
-    advisoryBoxes({ rects, capture: cap, scale, image: img, stale: false, picked: false, hover: false, ...over });
+    advisoryBoxes({ rects, capture: cap, scale, image: img, picked: false, hover: false, ...over });
 
   it("N=1 draws exactly that one box, in display px (rect − scroll)·dpr·scale", () => {
     // doc (1060,1852) -> image (2120,1304) -> display (1060,652) at scale 0.5
@@ -844,9 +844,8 @@ describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
     expect(out).toEqual([{ left: 0, top: (1900 - 1200) * 2 * scale, width: 50 * 2 * scale, height: (2000 - 1900) * 2 * scale }]);
   });
 
-  it("guards: nothing while stale, picked, hovering, no capture, no scale or fresh (empty rects)", () => {
+  it("guards: nothing while picked, hovering, no capture, no scale or fresh (empty rects)", () => {
     const one = [{ x: 0, y: 1200, w: 100, h: 40 }];
-    expect(boxes(one, { stale: true })).toEqual([]);
     expect(boxes(one, { picked: true })).toEqual([]);
     expect(boxes(one, { hover: true })).toEqual([]);
     expect(boxes(one, { capture: null })).toEqual([]);
@@ -984,8 +983,13 @@ describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => 
     expect(markerLine("[image: /u/p.png]", null)).toBe("[image: /u/p.png]");
   });
 
-  it("markerLine: the element capture line stays byte-identical (marker alone)", () => {
-    expect(markerLine("[image: /u/el.png]", { mode: "element", pageUrl: "https://example.com/app" })).toBe("[image: /u/el.png]");
+  it("markerLine: an element capture adds the see --file line that prints the prompt (no URL: it is not the page's)", () => {
+    expect(markerLine("[image: /u/el.png]", { mode: "element", pageUrl: "https://example.com/app" }))
+      .toBe("[image: /u/el.png]\n!use-code-cli see --file '/u/el.png'");
+  });
+
+  it("markerLine: a marker that is not [image: path] is left alone on the element path", () => {
+    expect(markerLine("not a marker", { mode: "element" })).toBe("not a marker");
   });
 
   it("markerLine applies sanitizePageUrl: credentials stripped, exactly as on the element path", () => {

@@ -9,6 +9,8 @@
 
 const SCREENCAPTURE_BIN = "/usr/sbin/screencapture";
 const SIPS_BIN = "/usr/bin/sips";
+const OSASCRIPT_BIN = "/usr/bin/osascript";
+const SYSTEM_PROFILER_BIN = "/usr/sbin/system_profiler";
 
 /** Gate sample size: small enough to parse in ~1 ms, big enough to see a dialog appear. */
 export const GATE_SAMPLE = { width: 256, height: 160 } as const;
@@ -40,7 +42,8 @@ export type ProcessRunner = (cmd: string[]) => Promise<{ exitCode: number; stder
 
 export type StepResult = { success: true; path: string } | { success: false; error: string };
 
-const defaultRunner: ProcessRunner = async (cmd) => {
+/** The real process runner (Bun.spawn); tests inject their own. */
+export const defaultRunner: ProcessRunner = async (cmd) => {
   // env: the current environment, as the other spawners in this repo pass it.
   const proc = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe", stdin: "ignore", env: process.env });
   const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
@@ -71,13 +74,204 @@ async function runStep(run: ProcessRunner, cmd: string[], path: string, what: st
   }
 }
 
-/** One silent (-x) PNG of the whole desktop, or of `region`, written to `path`. */
-export async function captureDesktop(path: string, region?: Region, run: ProcessRunner = defaultRunner): Promise<StepResult> {
+/**
+ * One silent (-x) PNG of one `display` (screencapture -D, 1-based) or of
+ * `region`, written to `path`. `region` is in GLOBAL desktop points: callers
+ * holding a display-relative one go through `captureTarget` first.
+ */
+export async function captureDesktop(path: string, region?: Region, run: ProcessRunner = defaultRunner, display?: number): Promise<StepResult> {
   const cmd = [SCREENCAPTURE_BIN, "-x", "-t", "png"];
+  if (display !== undefined) cmd.push("-D", String(display));
   if (region) cmd.push("-R", `${region.x},${region.y},${region.width},${region.height}`);
   cmd.push(path);
   const result = await runStep(run, cmd, path, "screencapture");
   return result.success ? result : { success: false, error: `${result.error}. ${SCREEN_RECORDING_HINT}` };
+}
+
+/** A positive whole number ("1", 2, …) from a query string or JSON body; anything else is null. */
+export function parsePositiveInt(raw: unknown): number | null {
+  const text = typeof raw === "number" ? String(raw) : raw;
+  if (typeof text !== "string" || !/^\d+$/.test(text.trim())) return null;
+  const n = Number(text.trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** A display number as screencapture -D takes it (1 = main). */
+export const parseDisplay = parsePositiveInt;
+
+/** A display's top-left corner in global desktop points. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/** One display as the capture menu lists it; `index` is screencapture's -D number. */
+export interface DisplayInfo {
+  index: number;
+  name: string;
+  /** Size in points. */
+  width: number;
+  height: number;
+  /** Global origin (CGDisplayBounds), or null when it could not be read: then no region on this display. */
+  origin: Point | null;
+  /** CGDisplayCreateUUIDFromDisplayID, when read: how com.apple.spaces names this display. */
+  uuid?: string;
+}
+
+/** The system_profiler fields listDisplays reads. */
+interface ProfiledDisplay {
+  _name?: string;
+  _spdisplays_displayID?: string;
+  _spdisplays_resolution?: string;
+  spdisplays_main?: string;
+}
+
+/**
+ * Displays from `system_profiler SPDisplaysDataType -json`, numbered the way
+ * screencapture -D counts them: 1 is the main display, then the others in the
+ * profiler's order. `origins` maps a CGDirectDisplayID to its global origin.
+ * Unreadable JSON is [].
+ */
+export function parseDisplays(profileJson: string, origins: Map<number, DisplayBounds> | null): DisplayInfo[] {
+  let parsed: { SPDisplaysDataType?: { spdisplays_ndrvs?: ProfiledDisplay[] }[] };
+  try {
+    parsed = JSON.parse(profileJson);
+  } catch {
+    return [];
+  }
+  const all = (parsed.SPDisplaysDataType ?? []).flatMap((gpu) => gpu.spdisplays_ndrvs ?? []);
+  const sized = all.flatMap((d) => {
+    const m = d._spdisplays_resolution ? /^\s*(\d+)\s*x\s*(\d+)/.exec(d._spdisplays_resolution) : null;
+    return m ? [{ d, width: Number(m[1]), height: Number(m[2]) }] : [];
+  });
+  const isMain = (d: ProfiledDisplay) => d.spdisplays_main === "spdisplays_yes";
+  const ordered = [...sized.filter((s) => isMain(s.d)), ...sized.filter((s) => !isMain(s.d))];
+  return ordered.map(({ d, width, height }, i) => {
+    const id = Number(d._spdisplays_displayID);
+    const bounds = (Number.isSafeInteger(id) && origins?.get(id)) || null;
+    return {
+      index: i + 1,
+      name: d._name?.trim() || `Display ${i + 1}`,
+      width,
+      height,
+      origin: bounds ? { x: bounds.x, y: bounds.y } : null,
+      ...(bounds?.uuid ? { uuid: bounds.uuid } : {}),
+    };
+  });
+}
+
+/**
+ * JXA (read-only): every screen's CGDirectDisplayID, CGDisplayBounds origin
+ * (global, top-left) and display UUID (the name com.apple.spaces uses).
+ */
+const DISPLAY_BOUNDS_JXA = [
+  'ObjC.import("AppKit"); ObjC.import("CoreGraphics");',
+  "var s = $.NSScreen.screens, out = [];",
+  "for (var i = 0; i < s.count; i++) {",
+  '  var id = ObjC.unwrap(s.objectAtIndex(i).deviceDescription.objectForKey("NSScreenNumber"));',
+  "  var b = $.CGDisplayBounds(id), uuid = null;",
+  "  try { uuid = ObjC.unwrap(ObjC.castRefToObject($.CFUUIDCreateString(null, $.CGDisplayCreateUUIDFromDisplayID(id)))); } catch (e) {}",
+  "  out.push({ id: id, x: b.origin.x, y: b.origin.y, uuid: uuid });",
+  "}",
+  "JSON.stringify(out);",
+].join("\n");
+
+/** One display's global origin, plus its UUID when it was read. */
+export interface DisplayBounds extends Point {
+  uuid?: string;
+}
+
+/** Display id -> global origin (+ UUID), or null when osascript fails or prints something else. */
+export function parseDisplayBounds(stdout: string): Map<number, DisplayBounds> | null {
+  try {
+    const rows: unknown = JSON.parse(stdout);
+    if (!Array.isArray(rows)) return null;
+    const map = new Map<number, DisplayBounds>();
+    for (const r of rows as { id?: unknown; x?: unknown; y?: unknown; uuid?: unknown }[]) {
+      if (typeof r.id === "number" && typeof r.x === "number" && typeof r.y === "number") {
+        map.set(r.id, { x: r.x, y: r.y, ...(typeof r.uuid === "string" && r.uuid ? { uuid: r.uuid } : {}) });
+      }
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+/** A read-only command's stdout, or null when it fails to start or exits non-zero. */
+export async function readStdout(cmd: string[]): Promise<string | null> {
+  try {
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", env: process.env });
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    return code === 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A command's exit code, stdout and stderr - for callers that must report WHY it failed. */
+export type CapturedRun = { exitCode: number; stdout: string; stderr: string };
+
+export async function runCaptured(cmd: string[]): Promise<CapturedRun> {
+  try {
+    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { exitCode, stdout, stderr };
+  } catch (e) {
+    return { exitCode: -1, stdout: "", stderr: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** `system_profiler SPDisplaysDataType -json` stdout, or null when it fails. */
+export const readDisplayProfile = () => readStdout([SYSTEM_PROFILER_BIN, "SPDisplaysDataType", "-json"]);
+
+/** `osascript -l JavaScript` stdout for DISPLAY_BOUNDS_JXA, or null when it fails. */
+export const readDisplayBounds = () => readStdout([OSASCRIPT_BIN, "-l", "JavaScript", "-e", DISPLAY_BOUNDS_JXA]);
+
+export interface ListDisplaysDeps {
+  profile: () => Promise<string | null>;
+  bounds: () => Promise<string | null>;
+}
+
+/** The displays for the capture menu; [] on any failure, never a throw. */
+export async function listDisplays(deps: ListDisplaysDeps = { profile: readDisplayProfile, bounds: readDisplayBounds }): Promise<DisplayInfo[]> {
+  try {
+    const [profile, bounds] = await Promise.all([deps.profile().catch(() => null), deps.bounds().catch(() => null)]);
+    if (!profile) return [];
+    return parseDisplays(profile, bounds ? parseDisplayBounds(bounds) : null);
+  } catch {
+    return [];
+  }
+}
+
+/** What screencapture is asked for: a global -R region or a -D display. */
+export type CaptureTarget = { success: true; region?: Region; display?: number } | { success: false; error: string };
+
+/** The display captured when none is named: screencapture -D 1 is the main display. */
+export const MAIN_DISPLAY = 1;
+/** Global desktop coordinates are anchored at the main display's top-left corner. */
+export const MAIN_DISPLAY_ORIGIN: Point = { x: 0, y: 0 };
+
+export const regionUnavailableOnDisplay = (display: number) =>
+  `Region selection is unavailable on screen ${display}: its position on the desktop could not be read.`;
+
+/**
+ * A display-relative `region` on `display` becomes a GLOBAL -R rectangle
+ * (screencapture's -R is desktop-wide), offset by the display's origin. With
+ * a region, -D is left out: the global -R already names the screen, and -R
+ * alone means the same thing on every macOS. The main display's origin is
+ * always (0,0); another display's unknown origin is an error, never a silent (0,0).
+ */
+export function captureTarget(region: Region | undefined, display: number, origin: Point | null): CaptureTarget {
+  if (!region) return { success: true, display };
+  const at = display === MAIN_DISPLAY ? MAIN_DISPLAY_ORIGIN : origin;
+  if (!at) return { success: false, error: regionUnavailableOnDisplay(display) };
+  return { success: true, region: { ...region, x: region.x + at.x, y: region.y + at.y } };
+}
+
+/** The global origin of display `n` (1-based), or null when it is unknown. */
+export async function displayOrigin(n: number, list: () => Promise<DisplayInfo[]> = listDisplays): Promise<Point | null> {
+  return (await list()).find((d) => d.index === n)?.origin ?? null;
 }
 
 /** How sips should re-encode: an exact size (-z, may squash) or a longest side (-Z). */

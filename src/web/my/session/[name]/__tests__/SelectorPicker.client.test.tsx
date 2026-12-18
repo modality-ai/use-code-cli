@@ -549,27 +549,50 @@ describe("preview scroll + zoom (long pages, OQ-11 interim)", () => {
   });
 });
 
-describe("V4 stale (P5)", () => {
-  it("scroll moved between dump and screenshot: banner, no picking, no Capture", async () => {
+describe("V4: the page may have changed - advisory only, never blocks (P5)", () => {
+  const ADVISORY = "The page may have changed since this capture. Rescan for a fresh one.";
+
+  it("scroll moved between dump and screenshot: an advisory note; picking, Capture and Add all still work", async () => {
     routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 1150 });
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     const p = await open();
-    expect(p.$('[data-state="V4"]')!.textContent).toContain("The page changed since this capture (scrolled or re-rendered).");
-    expect(p.live()).toBe("Page changed. Rescan to pick.");
+    const note = p.$('[data-state="V4"]')!;
+    expect(note.textContent).toContain(ADVISORY);
+    expect(note.getAttribute("role")).toBe("note");
+    expect(p.live()).toBe("The page may have changed. Rescan for a fresh capture.");
+    // Not an error that stops the user: the still is pickable as it is.
+    expect(p.region().className).toContain("cursor-crosshair");
+    expect(p.region().className).not.toContain("cursor-not-allowed");
     await p.clickAt(1100, 1860);
-    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
-    expect(p.button("Capture page")!.disabled).toBe(true);
-    expect(p.button("Capture full")!.disabled).toBe(true);
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(true);
+    expect(p.$('[data-state="V3"]')).toBeTruthy();
+    expect(p.button("Capture page")!.disabled).toBe(false);
+    expect(p.button("Capture full")!.disabled).toBe(false);
+    expect(p.button("Add to message")!.disabled).toBe(false);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalled();
   });
 
-  it("a moved element after the pick turns V4 on; the pick survives and Add to message stays on", async () => {
+  it("Rescan re-captures and clears the note", async () => {
+    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 1150 });
+    const p = await open();
+    expect(p.$('[data-state="V4"]')).toBeTruthy();
+    routes["/my/api/see/pick-capture"] = () => pickCapture();
+    const before = calls.filter((c) => c.url === "/my/api/see/pick-capture").length;
+    await act(async () => { (p.$('[data-state="V4"] button') as HTMLButtonElement).click(); });
+    await settle();
+    expect(calls.filter((c) => c.url === "/my/api/see/pick-capture").length).toBe(before + 1);
+    expect(p.$('[data-state="V4"]')).toBeNull();
+  });
+
+  it("a moved element after the pick shows the note; the pick, Capture and Add stay on", async () => {
     const p = await open();
     const send = idx('[data-testid="send"]');
     routes["/my/api/see/pick"] = () => pickReply(send, { rect: { x: 1028, y: 1700, w: 228, h: 56 } });
     await p.clickAt(1100, 1845);
-    expect(p.$('[data-state="V4"]')).toBeTruthy();
+    expect(p.$('[data-state="V4"]')!.textContent).toContain(ADVISORY);
     expect(p.$('[data-state="V3"]')).toBeTruthy();
-    expect(p.button("Capture ▶")!.disabled).toBe(true);
-    expect(p.button("↑ Parent")!.disabled).toBe(true);
+    expect(p.button("Capture ▶")!.disabled).toBe(false);
     expect(p.button("Add to message")!.disabled).toBe(false);
     await act(() => { p.button("Add to message")!.click(); });
     expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"]'\``, "selector");
@@ -869,18 +892,19 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     expect(countCalls().at(-1)!.body).toEqual({ selector: "#two" });
   });
 
-  it("D3: the live count never re-enables picking nor dismisses the stale banner (V4)", async () => {
-    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 0 }); // scroll moved: V4
+  it("D3: with the V4 note up, the live count works, picking stays on, and the note stays until Rescan", async () => {
+    routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 0 }); // scroll moved: V4 note
     const q = await openFast();
     expect(q.$('[data-state="V4"]')).toBeTruthy();
     routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [onStill] } });
     await q.type("button");
     await waitForProbe();
     expect(q.$('[data-state="V4"]')).toBeTruthy();
-    expect(q.$("[data-picker-region]")!.getAttribute("aria-disabled") === "true" || q.$("[data-picker-region]")!.className.includes("cursor-not-allowed")).toBe(true);
+    expect(q.$("[data-picker-region]")!.className).toContain("cursor-crosshair");
     expect(note()).toContain("2 matches");
-    // §3a.2: a live rect on a stale still lies about what is where, so no box.
-    expect(boxes()).toHaveLength(0);
+    // The note is advisory: the boxes are drawn on the capture as it is.
+    await remeasure();
+    expect(boxes()).toHaveLength(1);
   });
 
   it("D4: a server error while typing shows nothing new; the error appears on Add", async () => {
@@ -1067,7 +1091,7 @@ describe("S8a browser unreachable (P2)", () => {
 describe("Capture results and errors", () => {
   const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", ...data } });
 
-  it("S7 MATCH → Add to message appends the verbatim marker", async () => {
+  it("S7 MATCH → Add to message appends the verbatim marker, then the see --file line", async () => {
     const p = await open();
     routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 } });
     await p.type("#a");
@@ -1078,7 +1102,7 @@ describe("Capture results and errors", () => {
     expect(p.$('[data-state="S7"]')!.textContent).toContain("expected 640×88 px, got 640×88 px");
     expect(p.$("[data-picker-jpeg]")).toBeNull(); // PNG: today's caption only
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]\n!use-code-cli see --file '/u/see-2.png'", "image");
   });
 
   it("page capture: Add to message appends the marker plus the capture's page URL", async () => {
@@ -1108,14 +1132,14 @@ describe("Capture results and errors", () => {
     expect(p.onAppend).toHaveBeenCalledWith("[image: /u/page.png]", "image");
   });
 
-  it("element capture line is unchanged: the exact appended string", async () => {
+  it("element capture line: the marker, then the see --file line that prints the prompt", async () => {
     const p = await open();
     routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", marker: "[image: /u/el.png]", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 }, pageUrl: "https://example.com/app" });
     await p.type("#a");
     await act(async () => { p.button("Capture ▶")!.click(); });
     await settle();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/el.png]", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/el.png]\n!use-code-cli see --file '/u/el.png'", "image");
   });
 
   it("page line uses the capture's own URL, never a stale selector capture's", async () => {
@@ -1218,13 +1242,14 @@ describe("modal mechanics", () => {
     expect(p.onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("Tab order: field, Paste, tab, Rescan, screenshot, Parent, Child, actions, ✕ last; body scroll locked", async () => {
+  it("Tab order: header source tabs, field, Paste, Rescan, screenshot, Parent, Child, actions, ✕ last; body scroll locked", async () => {
     const p = await open();
     const order = Array.from(document.querySelectorAll<HTMLElement>("#selector-picker button:not([disabled]), #selector-picker input, #selector-picker [tabindex='0']")).map(
       (el) => el.id || el.getAttribute("aria-label") || el.textContent?.trim(),
     );
-    expect(order[0]).toBe("selector-picker-field");
-    expect(order[1]).toBe("Paste");
+    // The source tablist lives in the header, so it precedes the body (roving
+    // tabIndex: only the selected tab is a Tab stop, all three are buttons here).
+    expect(order.slice(0, 5)).toEqual(["selector-picker-tab-page", "selector-picker-tab-list", "selector-picker-tab-desktop", "selector-picker-field", "Paste"]);
     expect(order.at(-1)).toBe("Close");
     const shot = order.indexOf("Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector.");
     expect(shot).toBeGreaterThan(order.indexOf("Rescan"));
@@ -1427,7 +1452,8 @@ describe("Element list (§3c)", () => {
   it("renders the segmented control when the dump has roles; the screenshot label names the list", async () => {
     const p = await open();
     const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-selected")]);
-    expect(tabs).toEqual([["Pick on page", "true"], ["Element list", "false"], ["Desktop screen", "false"]]);
+    expect(tabs).toEqual([["Pick on page", "true"], ["Element list", "false"], ["Desktop", "false"]]);
+    expect(p.$("#selector-picker-tab-desktop")!.getAttribute("aria-label")).toBe("Desktop screen");
     expect(p.$("#selector-picker h3")).toBeNull();
     expect(p.region().getAttribute("aria-label")).toBe("Page screenshot. Use the arrow keys to change element, Enter to pick, use the Element list, or type a selector.");
     expect(p.$("#selector-picker-panel-page")!.getAttribute("role")).toBe("tabpanel");
@@ -1539,12 +1565,14 @@ describe("Element list (§3c)", () => {
     expect(p.$('[data-list-row="5"]')!.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("V4: a stale capture dims the list and Enter does not pick; a miss marks the capture stale", async () => {
+  it("V4 in the list: the note shows but rows stay pickable; Rescan clears it; a miss only shows the note", async () => {
     routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, LIST, { x: 0, y: 900 });
+    routes["/my/api/see/pick"] = (b) => listPick(b);
     const p = await openList();
     expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeTruthy();
     await p.key("Enter");
-    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(false);
+    // The row was picked on the old capture.
+    expect(calls.some((c) => c.url === "/my/api/see/pick")).toBe(true);
 
     routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode);
     routes["/my/api/see/pick"] = () => ({ success: false, code: "miss", error: "gone" });
@@ -1553,7 +1581,9 @@ describe("Element list (§3c)", () => {
     expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeNull();
     await p.key("Enter");
     expect(p.$("[data-picker-list-panel] [data-state=V4]")).toBeTruthy();
-    expect(p.live()).toBe("Page changed. Rescan to pick.");
+    expect(p.live()).toBe("The page may have changed. Rescan for a fresh capture.");
+    // The list is not disabled by the note.
+    expect(p.list().getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("cap: 2,000 rows after the filter, cap notice announced; virtualised, End renders the last row", async () => {
@@ -1662,12 +1692,12 @@ describe("Element list (§3c)", () => {
       expect((strip.querySelector("[data-preview-strip-viewport]") as HTMLElement).style.top).toBe("40%");
     });
 
-    it("page capture: no location strip; V4 dims the pane with the list", async () => {
+    it("page capture: no location strip; the V4 note never dims the pane", async () => {
       routes["/my/api/see/pick-capture"] = (b) => listCapture(b.mode, LIST, { x: 0, y: 900 });
       await openList();
       await loadImg();
       expect(pane().querySelector("[data-preview-strip]")).toBeNull();
-      expect(pane().className).toContain("opacity-60");
+      expect(pane().className).not.toContain("opacity-60");
     });
 
     it("sheet: a 120px strip above the listbox", async () => {
@@ -1782,7 +1812,7 @@ describe("Clear: reset without closing (§3e)", () => {
     expect(clear().getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("keeps V4: only Rescan fixes a stale capture", async () => {
+  it("keeps the V4 note through Clear: only Rescan refreshes the capture", async () => {
     routes["/my/api/see/pick-capture"] = () => pickCapture({ x: 0, y: 900 });
     const p = await open();
     await p.type("#a");
@@ -2350,21 +2380,27 @@ describe("§3i element list floors in the sheet", () => {
     const list = p.$("[data-picker-list]")!;
     expect(list.className).toContain("min-h-[176px]");
     expect(list.className).not.toContain("min-h-0");
-    // §3i.2 rule 10: the list wins the split - flex 1 1 auto, not flex-auto.
+    // The list is the only scrolling part: it wins the split (flex 1 1 auto) and
+    // the preview above it is fixed.
     for (const cls of ["grow", "shrink", "basis-auto"]) expect(list.className).toContain(cls);
     expect(list.className).toContain("overflow-auto");
     const panel = p.$("[data-picker-list-panel]")!;
     expect(panel.className).toContain("min-h-0");
     expect(panel.className).not.toContain("min-h-40");
+    // The wrapper keeps room for the fixed 120px preview plus the listbox's 176px floor,
+    // so the list itself scrolls; a shorter sheet scrolls the panel.
+    const wrap = p.$("[data-picker-list-wrap]")!;
+    expect(wrap.className).toContain("min-h-[312px]");
+    expect(wrap.className).not.toContain("min-h-[248px]");
   });
 
   it("the preview yields space in the sheet (never hidden)", async () => {
     const p = await asSheet();
     const preview = p.$("[data-list-preview]")!;
-    for (const cls of ["h-[120px]", "min-h-[72px]", "shrink", "basis-[120px]"]) expect(preview.className).toContain(cls);
-    expect(preview.className).not.toContain("shrink-0");
-    // §3i.2 rule 10: the forced 72px basis when the listbox would fall under 272.
-    expect(preview.className).toContain("[@media(min-width:768px)_and_(max-height:907px)]:basis-[72px]");
+    // The strip is a FIXED 120px: it never shrinks, so only the list scrolls.
+    for (const cls of ["h-[120px]", "min-h-[72px]", "shrink-0"]) expect(preview.className).toContain(cls);
+    expect(preview.className).not.toContain("basis-[120px]");
+    expect(preview.className).not.toContain("basis-[72px]");
     // "hidden" as a display utility, not overflow-hidden: the strip is never hidden.
     expect(preview.className.split(/\s+/)).not.toContain("hidden");
   });
@@ -2753,6 +2789,7 @@ describe("Desktop source tab (Phase B)", () => {
   type DeskStream = { push: (payload: unknown) => void; close: () => void; cancelled: boolean };
   let desk: DeskStream | null;
   let deskFetches: number;
+  let deskUrls: string[];
   let originalFetchForDesk: typeof fetch;
   const encoder = new TextEncoder();
   const deskStreamResponse = (signal?: AbortSignal | null): Response => {
@@ -2786,10 +2823,12 @@ describe("Desktop source tab (Phase B)", () => {
   beforeEach(() => {
     desk = null;
     deskFetches = 0;
+    deskUrls = [];
     originalFetchForDesk = globalThis.fetch;
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       if (String(url).includes("/my/api/see/desktop/stream")) {
         deskFetches++;
+        deskUrls.push(String(url));
         return deskStreamResponse(init?.signal);
       }
       return originalFetchForDesk(url as any, init);
@@ -2829,8 +2868,51 @@ describe("Desktop source tab (Phase B)", () => {
     expect(toggle().textContent).toBe("Start");
     expect(status()).toBe("Stopped · last frame seq 2");
     expect(document.querySelector("[data-desktop-frame]")).toBeTruthy();
-    expect(document.querySelector("[data-desktop-stopped]")).toBeTruthy();
+    expect(document.querySelector("[data-desktop-stopped]")!.textContent).toBe("Stopped · last frame seq 2");
     expect(deskFetches).toBe(1);
+  });
+
+  it("Start after Stop reconnects, keeps the old frame until a new one, then goes live", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(2)); });
+    await settle();
+    await act(() => { toggle().click(); });
+    await settle();
+    await act(() => { toggle().click(); });
+    await settle();
+    expect(deskFetches).toBe(2);
+    expect(toggle().textContent).toBe("Stop");
+    expect(status()).toBe("Starting desktop capture…");
+    expect((document.querySelector("[data-desktop-frame]") as HTMLImageElement).alt).toBe("Desktop frame 2");
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    expect(status()).toBe("live · seq 1");
+  });
+
+  it("the Desktop tab is reachable by arrow keys (page → list → desktop → page) and by mouse", async () => {
+    const p = await open();
+    const tab = (t: string) => p.$<HTMLButtonElement>(`#selector-picker-tab-${t}`)!;
+    const arrow = async (from: string, key: string) => {
+      await act(() => { tab(from).dispatchEvent(new (win().KeyboardEvent)("keydown", { key, bubbles: true })); });
+      await settle();
+    };
+    await arrow("page", "ArrowLeft");
+    expect(tab("desktop").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("desktop"));
+    expect([tab("page").tabIndex, tab("list").tabIndex, tab("desktop").tabIndex]).toEqual([-1, -1, 0]);
+    expect(tab("desktop").getAttribute("aria-controls")).toBe("selector-picker-panel-desktop");
+    expect(p.$("#selector-picker-panel-desktop")!.getAttribute("role")).toBe("tabpanel");
+    await arrow("desktop", "ArrowRight");
+    expect(tab("page").getAttribute("aria-selected")).toBe("true");
+    await arrow("page", "ArrowRight");
+    await arrow("list", "ArrowRight");
+    expect(tab("desktop").getAttribute("aria-selected")).toBe("true");
+    await act(() => { tab("list").click(); });
+    await settle();
+    await act(() => { tab("desktop").click(); });
+    await settle();
+    expect(tab("desktop").getAttribute("aria-selected")).toBe("true");
+    expect(p.live()).toBe("Starting desktop capture…");
   });
 
   it("leaving the tab closes the stream; coming back opens a new one", async () => {
@@ -2842,17 +2924,81 @@ describe("Desktop source tab (Phase B)", () => {
     expect(deskFetches).toBe(2);
   });
 
+  it("the preview is a fixed 16:10 box before and after the first frame (no layout jump)", async () => {
+    await openDesktop();
+    const before = view().className;
+    expect(before).toContain("aspect-[16/10]");
+    // Capped by 48vh so the whole 16:10 box fits a short dialog; the list yields, not it.
+    expect(before).toContain("max-w-[calc(min(48vh,480px)*1.6)]");
+    expect(before).toContain("max-h-[min(48vh,480px)]");
+    expect(before).toContain("min-h-[180px]");
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    expect(view().className.replace(/cursor-\S+/, "")).toBe(before.replace(/cursor-\S+/, ""));
+    expect(document.querySelector("[data-desktop-frame]")!.className).toContain("object-contain");
+  });
+
+  it("≥1024px: the Desktop controls are the dialog's sticky footer, replacing the page action bar", async () => {
+    const p = await openDesktop();
+    const scroller = p.$("[data-picker-body]")!;
+    const bar = p.$("[data-desktop-controls]")!;
+    expect(scroller.contains(bar)).toBe(true);
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(["sticky", "bottom-0", "z-10", "mt-auto"]));
+    expect(bar.contains(toggle())).toBe(true);
+    expect(bar.contains(p.$("[data-desktop-add]"))).toBe(true);
+    expect(bar.contains(p.$("[data-desktop-status]"))).toBe(true);
+    expect(bar.contains(p.$("[data-desktop-region]"))).toBe(true);
+    expect(toggle().className).toContain("min-h-10");
+    // One footer only: the page tab's action bar is not on the Desktop tab.
+    expect(p.$("[data-picker-sticky]")).toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(p.$("[data-desktop-controls]")).toBeNull();
+    expect(p.$("[data-picker-sticky]")).toBeTruthy();
+  });
+
+  it("<1024px: the Desktop controls are the sheet's bottom rail, outside the scroller, with 44px targets", async () => {
+    win().matchMedia = (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+    const p = await openDesktop();
+    const scroller = p.$("[data-picker-body]")!;
+    const bar = p.$("[data-desktop-controls]")!;
+    // Like the sheet's action bar: the scroller's next sibling, so it never scrolls away.
+    expect(scroller.contains(bar)).toBe(false);
+    expect(scroller.nextElementSibling).toBe(bar);
+    expect(bar.className.split(/\s+/)).toEqual(expect.arrayContaining(["flex", "shrink-0", "border-t", "bg-surface"]));
+    expect(toggle().className).toContain("min-h-11");
+    expect((p.$("[data-desktop-add]") as HTMLElement).className).toContain("min-h-11");
+    // Stop/Start, the region line, Reset and Add all live in the rail.
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    await drag([64, 40], [320, 200]);
+    expect(bar.contains(p.$("[data-desktop-region]"))).toBe(true);
+    const reset = p.$("[data-desktop-reset]") as HTMLElement;
+    expect(bar.contains(reset)).toBe(true);
+    expect(reset.className).toContain("min-h-11");
+    // The privacy note stays at the top of the scrollable content.
+    expect(scroller.contains(privacy())).toBe(true);
+    // Back on the page tab the rail returns and still measures its overflow.
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(p.$('[role=group][aria-label="Picker actions"]')).toBeTruthy();
+    expect(p.$("[data-picker-rail]")!.getAttribute("data-overflow")).toBeTruthy();
+  });
+
   it("a 501 shows the macOS-only text with no stream and no spinner", async () => {
     globalThis.fetch = (async (url: string, init?: RequestInit) =>
       String(url).includes("/my/api/see/desktop/stream")
         ? new Response("", { status: 501 })
         : originalFetchForDesk(url as any, init)) as typeof fetch;
-    await openDesktop();
+    const p = await openDesktop();
     expect(status()).toBe("Desktop capture is macOS only.");
     expect(document.querySelector("[data-error-state]")!.textContent).toContain("Switch to Pick on page");
     // No pulsing placeholder: the unsupported state draws no spinner.
     expect(document.querySelector('[data-picker-desktop-panel] [data-state="V1"]')).toBeNull();
     expect(toggle().disabled).toBe(true);
+    // The failure reaches the alert region, not just the visible text.
+    expect(p.$("[data-picker-alert]")!.textContent).toBe("Desktop capture is macOS only.");
   });
 
   it("an error event shows ErrorBox with the permission hint", async () => {
@@ -2876,6 +3022,372 @@ describe("Desktop source tab (Phase B)", () => {
     expect(toggle().textContent).toBe("Start");
   });
 
+  /** The preview paints the 1280x800 JPEG at 640x400 from the view's origin (no letterbox). */
+  const layoutPreview = () => {
+    const box = (w: number, h: number) => () => ({ left: 0, top: 0, width: w, height: h, right: w, bottom: h, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    (document.querySelector("[data-desktop-frame]") as HTMLElement).getBoundingClientRect = box(640, 400);
+    (document.querySelector("[data-desktop-view]") as HTMLElement).getBoundingClientRect = box(640, 400);
+  };
+  const view = () => document.querySelector("[data-desktop-view]") as HTMLElement;
+  const regionText = () => document.querySelector("[data-desktop-region]")?.textContent ?? "";
+  const drag = async (from: [number, number], to: [number, number]) => {
+    const ptr = (type: string, [x, y]: [number, number]) =>
+      act(() => { view().dispatchEvent(new (win().PointerEvent)(type, { clientX: x, clientY: y, button: 0, pointerId: 1, pointerType: "mouse", bubbles: true })); });
+    await ptr("pointerdown", from);
+    await ptr("pointermove", to);
+    await ptr("pointerup", to);
+    await settle();
+  };
+  const key = async (k: string, extra: KeyboardEventInit = {}) => {
+    await act(() => { view().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: k, bubbles: true, ...extra })); });
+    await settle();
+  };
+
+  it("a drag selects a region with the measured scale and restarts the stream with ?region=", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    expect(regionText()).toBe("Region: full screen");
+    expect(deskUrls[0]).toBe("/my/api/see/desktop/stream?display=1");
+    // 640x400 displayed for 1512x982 points: (64,40)-(320,200) px -> 151,98 605×393 pt.
+    await drag([64, 40], [320, 200]);
+    expect(deskFetches).toBe(2);
+    expect(deskUrls[1]).toBe("/my/api/see/desktop/stream?region=151,98,605,393&display=1");
+    expect(regionText()).toBe("Region: 151,98 · 605×393");
+    // The old picture stays, marked stale, until the new region's first frame.
+    expect(document.querySelector("[data-desktop-frame]")!.hasAttribute("data-stale")).toBe(true);
+    expect(document.querySelector("[data-desktop-stale]")).toBeTruthy();
+    await act(() => { desk!.push({ ...frame(1), region: { x: 151, y: 98, width: 605, height: 393 }, pixels: { w: 1210, h: 786 } }); });
+    await settle();
+    expect(document.querySelector("[data-desktop-frame]")!.hasAttribute("data-stale")).toBe(false);
+  });
+
+  it("Stop/Start keeps the region; Reset to full screen drops it", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    await drag([64, 40], [320, 200]);
+    await act(() => { toggle().click(); });
+    await settle();
+    await act(() => { toggle().click(); });
+    await settle();
+    expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?region=151,98,605,393&display=1");
+    await act(() => { (document.querySelector("[data-desktop-reset]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?display=1");
+    expect(regionText()).toBe("Region: full screen");
+    expect(document.querySelector("[data-desktop-reset]")).toBeNull();
+  });
+
+  it("a stale frame cannot be dragged or keyboard-edited, even with a frame and geometry", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    await drag([64, 40], [320, 200]);
+    // The region was applied: the old frame (with its geometry) is still shown, but stale.
+    expect(document.querySelector("[data-desktop-frame]")!.hasAttribute("data-stale")).toBe(true);
+    expect(deskFetches).toBe(2);
+    await drag([10, 10], [200, 200]);
+    await key("Enter");
+    expect(deskFetches).toBe(2);
+    expect(document.querySelector("[data-desktop-selection]")).toBeNull();
+    expect(view().hasAttribute("data-region-editing")).toBe(false);
+    expect(view().className).not.toContain("cursor-crosshair");
+  });
+
+  it("arrow keys and Space on the focused preview never scroll the dialog, editing or not", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    view().focus();
+    const press = async (k: string) => {
+      const ev = new (win().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true });
+      await act(() => { view().dispatchEvent(ev); });
+      return ev.defaultPrevented;
+    };
+    for (const k of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "]) expect(await press(k)).toBe(true);
+    // Outside editing they do nothing else: no selection, no restart.
+    await settle();
+    expect(document.querySelector("[data-desktop-selection]")).toBeNull();
+    expect(deskFetches).toBe(1);
+    // Other keys still pass through (Tab must keep moving focus).
+    expect(await press("Tab")).toBe(false);
+  });
+
+  it("the hint speaks about the desktop: starting, drag/keyboard once a frame can be selected, unavailable without a region", async () => {
+    await openDesktop();
+    const hint = () => document.querySelector("[data-desktop-hint]")!;
+    expect(hint().id).toBe("selector-picker-hint");
+    expect(hint().textContent).toBe("Starting desktop capture…");
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    expect(hint().textContent).toBe("Drag to capture a region, or press Enter, then arrow keys to move, Shift+arrow keys to resize, Enter to apply, Escape to cancel.");
+    await act(() => { desk!.push({ ...frame(2), region: null }); });
+    await settle();
+    expect(hint().textContent).toBe("Region unavailable: the capture scale could not be measured.");
+    // Never the page tab's pointer copy.
+    expect(document.body.textContent).not.toContain("Point at an element");
+  });
+
+  it("browser-only chrome is gone on the Desktop tab and back on the page tab", async () => {
+    const p = await open();
+    const chrome = () => ({
+      chip: !!p.$("[data-picker-tab-chip]"),
+      freshness: !!p.$("[data-freshness]"),
+      zoom: !!p.$('[role=group][aria-label="Zoom"]'),
+      rescan: !!p.button("Rescan"),
+      parent: !!p.button("↑ Parent"),
+      child: !!p.button("↓ Child"),
+    });
+    const all = { chip: true, freshness: true, zoom: true, rescan: true, parent: true, child: true };
+    expect(chrome()).toEqual(all);
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    expect(chrome()).toEqual({ chip: false, freshness: false, zoom: false, rescan: false, parent: false, child: false });
+    // What stays: navigation, the warning, and the desktop's own controls.
+    expect(document.querySelectorAll("[role=tab]")).toHaveLength(3);
+    expect(privacy()).toBeTruthy();
+    expect(toggle()).toBeTruthy();
+    expect(p.$("[data-desktop-add]")).toBeTruthy();
+    expect(p.$("[data-desktop-region]")).toBeTruthy();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(chrome()).toEqual(all);
+  });
+
+  describe("the tablist is the header's source switch", () => {
+    const header = () => document.querySelector("[data-picker-header]") as HTMLElement;
+    const tablist = () => document.querySelector("[role=tablist]") as HTMLElement;
+    const clickTab = async (t: string) => {
+      await act(() => { (document.querySelector(`#selector-picker-tab-${t}`) as HTMLButtonElement).click(); });
+      await settle();
+    };
+
+    it("sits in the header next to the title, not in the body, and is named Capture source", async () => {
+      const p = await open();
+      expect(document.querySelectorAll("[role=tablist]")).toHaveLength(1);
+      expect(header().contains(tablist())).toBe(true);
+      expect(p.$("[data-picker-body]")!.contains(tablist())).toBe(false);
+      expect(tablist().getAttribute("aria-label")).toBe("Capture source");
+      expect(tablist().previousElementSibling!.id).toBe("selector-picker-title");
+      expect(p.$("#selector-picker")!.getAttribute("aria-labelledby")).toBe("selector-picker-title");
+    });
+
+    it("the title reads Capture on every tab", async () => {
+      await open();
+      const title = () => document.getElementById("selector-picker-title")!.textContent!.trim();
+      for (const t of ["page", "list", "desktop", "page"]) {
+        await clickTab(t);
+        expect(title()).toBe("Capture");
+      }
+    });
+
+    it("the Desktop tab renders no view bar row; page and list keep it", async () => {
+      await open();
+      const bar = () => document.querySelector("[data-picker-view-bar]");
+      expect(bar()).not.toBeNull();
+      await clickTab("list");
+      expect(bar()).not.toBeNull();
+      await clickTab("desktop");
+      expect(bar()).toBeNull();
+      expect(header().contains(tablist())).toBe(true);
+      await clickTab("page");
+      expect(bar()).not.toBeNull();
+    });
+
+    it("desktop: the tablist sits beside the title (not pushed to ✕) and keeps the selected-tab styling", async () => {
+      await open();
+      expect(header().className.split(/\s+/)).toEqual(expect.arrayContaining(["items-center", "gap-3"]));
+      expect(header().className).not.toContain("flex-col");
+      expect(tablist().className).not.toContain("ml-auto");
+      const selected = tablist().querySelector('[aria-selected="true"]')!;
+      expect(selected.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-teal-soft", "font-semibold"]));
+    });
+
+    it("Desktop tab: the body starts with the privacy warning, no leftover view-bar gap", async () => {
+      await open();
+      await clickTab("desktop");
+      const body = document.querySelector("[data-picker-body]")!;
+      // Flex gap only spaces displayed children; the kept-mounted page frame is display:none.
+      const shown = Array.from(body.children).filter((el) => !el.className.split(/\s+/).includes("hidden"));
+      expect(shown[0]!.id).toBe("selector-picker-panel-desktop");
+      expect(shown[0]!.firstElementChild!.hasAttribute("data-desktop-privacy")).toBe(true);
+    });
+
+    it("<1024px: two header rows, short 44px labels, scrollable tablist", async () => {
+      win().matchMedia = (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+      await open();
+      expect(header().className.split(/\s+/)).toEqual(expect.arrayContaining(["flex-col"]));
+      expect(header().contains(tablist())).toBe(true);
+      // Row 2 is filled, scrolls rather than truncates, and no tab shrinks under its label.
+      expect(tablist().className.split(/\s+/)).toEqual(expect.arrayContaining(["flex", "w-full", "overflow-x-auto"]));
+      expect(tablist().className).not.toContain("truncate");
+      const tabs = Array.from(tablist().querySelectorAll("[role=tab]"));
+      expect(tabs.map((t) => t.textContent)).toEqual(["Page", "List", "Screen"]);
+      for (const tab of tabs) expect(tab.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-h-11", "shrink-0", "grow"]));
+      // The selected tab keeps today's weight in the header.
+      expect(tabs[0]!.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-teal-soft", "font-semibold"]));
+    });
+  });
+
+  it("the browser preview is hidden on the Desktop tab (kept mounted) and comes back unchanged on page; List shows its own panel", async () => {
+    const p = await open();
+    const pagePanel = () => p.$("#selector-picker-panel-page")!;
+    const shown = (el: Element | null) => !!el && el.className.split(/\s+/).includes("flex") && !el.className.split(/\s+/).includes("hidden");
+    const before = pagePanel();
+    const img = p.$("[data-picker-region] img");
+    expect(shown(before)).toBe(true);
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    // Hidden, not unmounted: the same node with the same screenshot is still there.
+    expect(pagePanel()).toBe(before);
+    expect(shown(pagePanel())).toBe(false);
+    expect(pagePanel().className).toContain("hidden");
+    expect(p.$("[data-picker-list-panel]")).toBeNull();
+    expect(p.$("[data-list-preview]")).toBeNull();
+    // Only the Desktop panel is a visible tabpanel.
+    expect(p.$("[data-picker-desktop-panel]")).toBeTruthy();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(pagePanel()).toBe(before);
+    expect(shown(pagePanel())).toBe(true);
+    expect(p.$("[data-picker-region] img")).toBe(img);
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+    await settle();
+    expect(shown(pagePanel())).toBe(false);
+    expect(p.$("[data-picker-list-panel]")).toBeTruthy();
+    expect(p.$("[data-picker-desktop-panel]")).toBeNull();
+  });
+
+  it("the selector field, its note row and the scan error are absent on the Desktop tab and return unchanged on page", async () => {
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "Screenshot failed: connect ECONNREFUSED 127.0.0.1:9222" });
+    const p = await open();
+    await p.type("#nope");
+    await settle();
+    const present = () => ({
+      field: !!p.$("#selector-picker-field"),
+      label: !!p.$('label[for="selector-picker-field"]'),
+      note: !!p.$("#selector-picker-field-note"),
+      scanError: !!p.$('[data-error-state="S8a"]'),
+    });
+    expect(present()).toEqual({ field: true, label: true, note: true, scanError: true });
+    const errorText = p.$('[data-error-state="S8a"]')!.textContent;
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    expect(present()).toEqual({ field: false, label: false, note: false, scanError: false });
+    // The tablist and the Desktop panel are unaffected.
+    expect(document.querySelectorAll("[role=tab]")).toHaveLength(3);
+    expect(privacy()).toBeTruthy();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(present()).toEqual({ field: true, label: true, note: true, scanError: true });
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe("#nope");
+    expect(p.$('[data-error-state="S8a"]')!.textContent).toBe(errorText);
+  });
+
+  it("a browser capture result is not shown on the Desktop tab and is still there back on page", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 640, height: 88 } } });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7"]')).toBeTruthy();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7"]')).toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7"]')!.textContent).toContain("✓ MATCH");
+  });
+
+  it("<1024px: no rail groups (refine/view) on the Desktop tab; the page tab keeps its rail", async () => {
+    win().matchMedia = (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+    const p = await openDesktop();
+    expect(p.$('[role=group][aria-label="Picker actions"]')).toBeNull();
+    expect(p.$('[role=group][aria-label="Refine"]')).toBeNull();
+    expect(p.$('[role=group][aria-label="View"]')).toBeNull();
+    expect(p.$("[data-picker-tab-chip]")).toBeNull();
+    expect(p.$("[data-desktop-hint]")!.textContent).toBe("Starting desktop capture…");
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(p.$('[role=group][aria-label="Refine"]')).toBeTruthy();
+    expect(p.$('[role=group][aria-label="View"]')).toBeTruthy();
+  });
+
+  it("a click (no drag) selects nothing and keeps the stream", async () => {
+    await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    await drag([100, 100], [101, 101]);
+    expect(deskFetches).toBe(1);
+    expect(document.querySelector("[data-desktop-selection]")).toBeNull();
+  });
+
+  it("keyboard: Enter edits, arrows move, Shift+arrows resize, Esc cancels without closing, Enter applies", async () => {
+    const p = await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    view().focus();
+    await key("Enter");
+    expect(view().hasAttribute("data-region-editing")).toBe(true);
+    // While editing, the line and the selection tag use the same x,y,w,h.
+    expect(regionText()).toBe("Region: 378,246,756,491");
+    expect(document.querySelector("[data-desktop-selection]")!.textContent).toBe("378,246,756,491");
+    expect(document.querySelector("[data-desktop-selection]")).toBeTruthy();
+    await key("ArrowRight");
+    await key("ArrowDown", { shiftKey: true });
+    expect(regionText()).toBe("Region: 388,246,756,501");
+    await key("Escape");
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(view().hasAttribute("data-region-editing")).toBe(false);
+    expect(regionText()).toBe("Region: full screen");
+    expect(deskFetches).toBe(1);
+    await key("Enter");
+    await key("ArrowLeft");
+    await key("Enter");
+    expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?region=368,246,756,491&display=1");
+  });
+
+  it("region null (probe failed): no drag, not-allowed cursor, the exact copy; viewing and Add still work", async () => {
+    await openDesktop();
+    await act(() => { desk!.push({ ...frame(1), region: null }); });
+    await settle();
+    layoutPreview();
+    expect(view().className).toContain("cursor-not-allowed");
+    expect(document.querySelector("[data-desktop-region-unavailable]")!.textContent).toBe("Region unavailable: the capture scale could not be measured.");
+    await drag([64, 40], [320, 200]);
+    await key("Enter");
+    expect(deskFetches).toBe(1);
+    expect(document.querySelector("[data-desktop-selection]")).toBeNull();
+    expect(document.querySelector("[data-desktop-frame]")).toBeTruthy();
+    expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("Add captures the applied region and names it in the command line", async () => {
+    let body: unknown;
+    routes["/my/api/see/desktop/capture"] = (b: unknown) => {
+      body = b;
+      return { success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/u" } };
+    };
+    const p = await openDesktop();
+    await act(() => { desk!.push(frame(1)); });
+    await settle();
+    layoutPreview();
+    await drag([64, 40], [320, 200]);
+    await act(() => { desk!.push({ ...frame(2), region: { x: 151, y: 98, width: 605, height: 393 } }); });
+    await settle();
+    await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(body).toEqual({ region: "151,98,605,393", display: 1 });
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 1 --region 151,98,605,393", "image");
+  });
+
   it("Add to message appends the capture's [image: …] marker", async () => {
     routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png" } });
     const p = await openDesktop();
@@ -2883,10 +3395,11 @@ describe("Desktop source tab (Phase B)", () => {
     await settle();
     await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]", "image");
+    // Like a selector append: the marker line, then the command that reproduces it.
+    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 1", "image");
   });
 
-  it("Add is disabled until a frame exists, and a failed capture is reported, not appended", async () => {
+  it("Add is disabled until a frame exists; a failed capture appends the line alone and leaves the stream running", async () => {
     routes["/my/api/see/desktop/capture"] = () => ({ success: false, error: "Desktop capture failed: no permission", code: "unreachable" });
     const p = await openDesktop();
     expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(true);
@@ -2894,7 +3407,341 @@ describe("Desktop source tab (Phase B)", () => {
     await settle();
     await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
     await settle();
-    expect(p.onAppend).not.toHaveBeenCalled();
-    expect(document.querySelector("[data-error-state]")!.textContent).toContain("Desktop capture failed.");
+    expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1", "selector", "Couldn't attach the desktop screenshot; the command was added.");
+    // The add failed, not the stream: no error box, and Stop still reads Stop.
+    expect(document.querySelector("[data-error-state]")).toBeNull();
+    expect(toggle().textContent).toBe("Stop");
+    expect(status()).toBe("live · seq 1");
+  });
+
+  describe("Capture screen menu (display, phase 1)", () => {
+    const builtIn = { index: 1, name: "Color LCD", width: 1512, height: 982, origin: { x: 0, y: 0 } };
+    const dell = { index: 2, name: "DELL", width: 2560, height: 1440, origin: { x: 1512, y: -458 } };
+    const screenMenu = () => document.querySelector('select[aria-label="Capture screen"]') as HTMLSelectElement | null;
+    const choose = async (value: string) => {
+      await act(() => {
+        const sel = screenMenu()!;
+        sel.value = value;
+        sel.dispatchEvent(new (win().Event)("input", { bubbles: true }));
+        sel.dispatchEvent(new (win().Event)("change", { bubbles: true }));
+      });
+      await settle();
+    };
+    // The menu reads the spaces route; Space-less displays are the phase-1 menu.
+    const listing = (displays: unknown[]) => { routes["/my/api/see/desktop/spaces"] = () => ({ success: true, displays, permissions: { screenRecording: null } }); };
+
+    it("groups one option per display, defaults to the main display, and has no merged option", async () => {
+      listing([builtIn, dell]);
+      await openDesktop();
+      const sel = screenMenu()!;
+      expect(sel.value).toBe("1");
+      const groups = Array.from(sel.querySelectorAll("optgroup")).map((g) => [g.getAttribute("label"), Array.from(g.querySelectorAll("option")).map((o) => [o.value, o.textContent])]);
+      expect(groups).toEqual([
+        ["Display 1 (Color LCD, 1512×982)", [["1", "Display 1 · current screen"]]],
+        ["Display 2 (DELL, 2560×1440)", [["2", "Display 2 · current screen"]]],
+      ]);
+      expect(Array.from(sel.querySelectorAll("option")).map((o) => o.value)).not.toContain("all");
+      expect(deskUrls).toEqual(["/my/api/see/desktop/stream?display=1"]);
+    });
+
+    it("sits in the Desktop controls above the region line, after Stop/Start in the panel order", async () => {
+      listing([builtIn]);
+      await openDesktop();
+      const controls = document.querySelector("[data-desktop-controls]")!;
+      expect(controls.contains(screenMenu())).toBe(true);
+      const region = document.querySelector("[data-desktop-region]")!;
+      expect(screenMenu()!.compareDocumentPosition(region) & win().Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("choosing a display reopens the stream with ?display=N once, and back to the main one", async () => {
+      listing([builtIn, dell]);
+      await openDesktop();
+      await choose("2");
+      expect(deskUrls).toEqual(["/my/api/see/desktop/stream?display=1", "/my/api/see/desktop/stream?display=2"]);
+      await choose("1");
+      expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?display=1");
+      expect(deskUrls).toHaveLength(3);
+    });
+
+    it("a region on a display streams as region + display and Add sends both and names --display", async () => {
+      let body: unknown;
+      routes["/my/api/see/desktop/capture"] = (b: unknown) => {
+        body = b;
+        return { success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/u" } };
+      };
+      listing([builtIn, dell]);
+      const p = await openDesktop();
+      await choose("2");
+      await act(() => { desk!.push(frame(1)); });
+      await settle();
+      layoutPreview();
+      await drag([64, 40], [320, 200]);
+      // Display-relative region (the server adds the display's origin for -R).
+      expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?region=151,98,605,393&display=2");
+      await act(() => { desk!.push({ ...frame(2), region: { x: 151, y: 98, width: 605, height: 393 } }); });
+      await settle();
+      await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+      await settle();
+      expect(body).toEqual({ region: "151,98,605,393", display: 2 });
+      expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 2 --region 151,98,605,393", "image");
+    });
+
+    it("display 1 at origin (0,0): no region note, and the region goes out unchanged", async () => {
+      listing([builtIn, dell]);
+      await openDesktop();
+      await choose("1");
+      expect(document.querySelector("[data-desktop-display-note]")).toBeNull();
+      await act(() => { desk!.push(frame(1)); });
+      await settle();
+      layoutPreview();
+      await drag([64, 40], [320, 200]);
+      // Display-relative = global on the origin display: the same numbers as the default drag.
+      expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?region=151,98,605,393&display=1");
+      expect(document.querySelector("[data-desktop-display-note]")).toBeNull();
+    });
+
+    it("switching display drops the old region (it belonged to the other screen)", async () => {
+      listing([builtIn, dell]);
+      await openDesktop();
+      await act(() => { desk!.push(frame(1)); });
+      await settle();
+      layoutPreview();
+      await drag([64, 40], [320, 200]);
+      expect(regionText()).not.toBe("Region: full screen");
+      await choose("2");
+      expect(regionText()).toBe("Region: full screen");
+      expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?display=2");
+    });
+
+    it("unknown origin: says why, and region selection is off while capture and viewing keep working", async () => {
+      listing([builtIn, { ...dell, origin: null }]);
+      await openDesktop();
+      await choose("2");
+      expect(document.querySelector("[data-desktop-display-note]")!.textContent).toBe("Region selection is unavailable on screen 2: its position on the desktop could not be read.");
+      // Even a frame carrying geometry cannot be dragged on this display.
+      await act(() => { desk!.push(frame(1)); });
+      await settle();
+      layoutPreview();
+      await drag([64, 40], [320, 200]);
+      expect(regionText()).toBe("Region: full screen");
+      expect(deskUrls.at(-1)).toBe("/my/api/see/desktop/stream?display=2");
+      expect(document.querySelector("[data-desktop-frame]")).toBeTruthy();
+      expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(false);
+      await choose("1");
+      expect(document.querySelector("[data-desktop-display-note]")).toBeNull();
+    });
+
+    it("no menu when the displays cannot be listed (not macOS, or the route fails)", async () => {
+      routes["/my/api/see/desktop/spaces"] = () => ({ success: false, error: "Desktop capture needs macOS screencapture." });
+      await openDesktop();
+      expect(screenMenu()).toBeNull();
+    });
+
+    it("no menu for an empty list", async () => {
+      listing([]);
+      await openDesktop();
+      expect(screenMenu()).toBeNull();
+    });
+
+    describe("Spaces: another Space's windows are captured WITHOUT switching the screen", () => {
+      const withSpaces = { ...builtIn, spaces: [{ index: 1, uuid: "a", current: true }, { index: 2, uuid: "b", current: false }] };
+      const spacesListing = (permissions: { screenRecording: boolean | null } = { screenRecording: true }) => {
+        routes["/my/api/see/desktop/spaces"] = () => ({ success: true, displays: [withSpaces], permissions });
+      };
+      /** Desktop captures (the plain capture route); a Space never goes through it. */
+      const captures = () => calls.filter((c) => c.url === "/my/api/see/desktop/capture").map((c) => c.body);
+      const winRoutes = () => calls.filter((c) => c.url === "/my/api/see/desktop/windows").map((c) => c.body);
+      const windowCaptures = () => calls.filter((c) => c.url === "/my/api/see/desktop/window-capture").map((c) => c.body);
+      const listWindows = (reply: Reply) => { routes["/my/api/see/desktop/windows"] = () => reply; };
+      const twoWindows = { success: true, windows: [{ id: 501, app: "Safari", title: "Docs", width: 1200, height: 800 }, { id: 502, app: "Notes", title: "", width: 600, height: 500 }] };
+      /** Nothing that switches Spaces exists anymore. */
+      const noSwitchUi = () => {
+        expect(document.querySelector("[data-desktop-space-confirm]")).toBeNull();
+        expect(document.querySelector("[data-desktop-space-switch]")).toBeNull();
+      };
+      const add = async () => {
+        await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+        await settle();
+      };
+      const pick = async (id: number) => {
+        await act(() => { (document.querySelector(`[data-desktop-window="${id}"]`) as HTMLButtonElement).click(); });
+        await settle();
+      };
+
+      it("the menu: each Space, then whole screen; the privacy note says windows are captured without switching", async () => {
+        spacesListing();
+        await openDesktop();
+        const labels = Array.from(screenMenu()!.querySelectorAll("option")).map((o) => o.textContent);
+        expect(labels).toEqual(["Display 1 space 1 · current", "Display 1 space 2", "Display 1 whole screen"]);
+        const note = document.querySelector("[data-desktop-spaces-privacy]")!.textContent!;
+        expect(note).toBe("Choosing another Space lists its windows; the window you pick is captured without switching the screen.");
+        expect(document.querySelector("[data-desktop-privacy]")!.contains(document.querySelector("[data-desktop-spaces-privacy]"))).toBe(true);
+      });
+
+      it("every string in the Desktop controls is plain English (no CJK)", async () => {
+        spacesListing({ screenRecording: false });
+        await openDesktop();
+        const cjk = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
+        const texts = [document.querySelector("[data-desktop-controls]")!.textContent!, document.querySelector("[data-desktop-privacy]")!.textContent!, ...Array.from(screenMenu()!.querySelectorAll("optgroup")).map((g) => g.getAttribute("label")!)];
+        for (const t of texts) expect([t, cjk.test(t)]).toEqual([t, false]);
+      });
+
+      it("the current Space lists its windows; whole screen lists nothing and captures nothing", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        await openDesktop();
+        await choose("1:1");
+        expect(screenMenu()!.value).toBe("1:1");
+        // Same Space as the live preview: its windows are still listed, and nothing switches.
+        expect(winRoutes()).toEqual([{ display: 1, space: 1 }]);
+        await choose("1");
+        expect(winRoutes()).toEqual([{ display: 1, space: 1 }]);
+        expect(document.querySelector("[data-desktop-windows]")).toBeNull();
+        noSwitchUi();
+      });
+
+      it("without Screen Recording other Spaces are disabled options with the reason, and cannot be chosen", async () => {
+        spacesListing({ screenRecording: false });
+        await openDesktop();
+        const other = Array.from(screenMenu()!.querySelectorAll("option")).find((o) => o.value === "1:2")!;
+        expect(other.disabled).toBe(true);
+        expect(other.textContent).toBe("Display 1 space 2 (Needs Screen Recording permission)");
+        await choose("1:2");
+        expect(winRoutes()).toEqual([]);
+        expect(deskUrls).toEqual(["/my/api/see/desktop/stream?display=1"]);
+      });
+
+      it("choosing another Space lists its windows: no confirmation, no switch, no capture", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        await openDesktop();
+        await choose("1:2");
+        expect(winRoutes()).toEqual([{ display: 1, space: 2 }]);
+        const group = document.querySelector('[role=group][aria-label="Windows on space 2 (captured without switching)"]')!;
+        expect(Array.from(group.querySelectorAll("[data-desktop-window]")).map((b) => b.textContent)).toEqual(["Safari — Docs", "Notes"]);
+        expect(captures()).toEqual([]);
+        expect(windowCaptures()).toEqual([]);
+        noSwitchUi();
+      });
+
+      it("clicking a window replaces the stream preview with its capture; Add attaches it", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        routes["/my/api/see/desktop/window-capture"] = () => ({ success: true, data: { marker: "[image: /u/w.png]", path: "/u/w.png", url: "/my/api/upload-list/w.png" } });
+        const p = await openDesktop();
+        await act(() => { desk!.push(frame(1)); });
+        await settle();
+        await choose("1:2");
+        await pick(501);
+        expect(windowCaptures()).toEqual([{ window: 501 }]);
+        // The capture IS the preview: it covers the live stream picture in the same box.
+        const view = document.querySelector("[data-desktop-view]")!;
+        const preview = view.querySelector("[data-desktop-window-preview]")!;
+        expect(preview.className.split(/\s+/)).toEqual(expect.arrayContaining(["absolute", "inset-0"]));
+        expect(preview.querySelector("img")!.getAttribute("src")).toBe("/my/api/upload-list/w.png");
+        expect(preview.textContent).toBe("Space 2 · Safari — Docs (captured without switching)");
+        // No second, smaller copy in the note: the preview box shows it.
+        const note = document.querySelector("[data-desktop-space-note]")!;
+        expect(note.textContent).toBe("Captured Safari — Docs from space 2 without switching. Add to message attaches it.");
+        expect(note.querySelector("img")).toBeNull();
+        expect(document.querySelector('[data-desktop-window="501"]')!.getAttribute("aria-pressed")).toBe("true");
+        // No region drag on a window capture.
+        expect(view.className).not.toContain("cursor-crosshair");
+        await add();
+        expect(p.onAppend).toHaveBeenCalledWith("[image: /u/w.png]\n!use-code-cli see --desktop --display 1  # space 2, window: Safari", "image");
+        expect(captures()).toEqual([]);
+        noSwitchUi();
+      });
+
+      it("Add on a Space before any window is picked says so, never that a capture failed", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        const p = await openDesktop();
+        await act(() => { desk!.push(frame(1)); });
+        await settle();
+        await choose("1:2");
+        await add();
+        expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1  # space 2", "selector", "No window picked on that space yet, so only the command was added. Pick a window to attach its picture.");
+        expect(windowCaptures()).toEqual([]);
+      });
+
+      it("a captured window can be added even when the live stream never sent a frame", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        routes["/my/api/see/desktop/window-capture"] = () => ({ success: true, data: { marker: "[image: /u/w.png]", path: "/u/w.png", url: "/u/w" } });
+        const p = await openDesktop();
+        await choose("1:2");
+        await pick(501);
+        expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(false);
+        await add();
+        expect(p.onAppend).toHaveBeenCalledWith("[image: /u/w.png]\n!use-code-cli see --desktop --display 1  # space 2, window: Safari", "image");
+      });
+
+      it("another window replaces the preview; choosing another option brings the live stream back", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        let n = 0;
+        routes["/my/api/see/desktop/window-capture"] = () => ({ success: true, data: { marker: "m", path: `/u/${++n}.png`, url: `/u/${n}` } });
+        await openDesktop();
+        await choose("1:2");
+        await pick(501);
+        await pick(502);
+        expect(document.querySelector("[data-desktop-window-preview] img")!.getAttribute("src")).toBe("/u/2");
+        await choose("1:1");
+        expect(document.querySelector("[data-desktop-window-preview]")).toBeNull();
+      });
+
+      it("helper or private mapping unavailable: says why in plain English, captures nothing, keeps the live preview", async () => {
+        spacesListing();
+        listWindows({ success: false, error: "Can't tell which windows are on space 2: SLSCopySpacesForWindows is not available on this macOS.", code: "unavailable" });
+        await openDesktop();
+        await choose("1:2");
+        expect(document.querySelector("[data-desktop-windows-error]")!.textContent).toBe("Can't tell which windows are on space 2: SLSCopySpacesForWindows is not available on this macOS.");
+        expect(captures()).toEqual([]);
+        expect(windowCaptures()).toEqual([]);
+        expect(document.querySelector("[data-desktop-window-preview]")).toBeNull();
+        noSwitchUi();
+      });
+
+      it("a failed window capture shows the reason and retries the same window", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        let reply: Reply = { success: false, error: "Could not capture that window: macOS returned a blank image for that window (it may be minimized, or its contents were not kept).", code: "unreachable" };
+        routes["/my/api/see/desktop/window-capture"] = () => reply;
+        const p = await openDesktop();
+        await choose("1:2");
+        await pick(502);
+        expect(document.querySelector("[data-desktop-space-note]")!.textContent).toContain("macOS returned a blank image for that window");
+        expect(document.querySelector("[data-desktop-window-preview]")).toBeNull();
+        // Add without a capture appends the line with the reason; it never switches.
+        await act(() => { desk!.push(frame(1)); });
+        await settle();
+        await add();
+        expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1  # space 2", "selector", "Could not capture that window: macOS returned a blank image for that window (it may be minimized, or its contents were not kept).");
+        reply = { success: true, data: { marker: "m", path: "/u/n.png", url: "/u/n" } };
+        const retry = document.querySelector<HTMLButtonElement>("[data-desktop-space-retry]")!;
+        expect(retry.textContent).toBe("Capture Notes again");
+        await act(() => { retry.click(); });
+        await settle();
+        expect(windowCaptures()).toEqual([{ window: 502 }, { window: 502 }]);
+        expect(document.querySelector("[data-desktop-window-preview]")).toBeTruthy();
+        expect(captures()).toEqual([]);
+      });
+
+      it("no app windows on that Space: says so", async () => {
+        spacesListing();
+        listWindows({ success: true, windows: [] });
+        await openDesktop();
+        await choose("1:2");
+        expect(document.querySelector("[data-desktop-windows]")!.textContent).toBe("No app windows on space 2.");
+        noSwitchUi();
+      });
+
+      it("one Space per display: no other-Space options and no Space privacy line", async () => {
+        routes["/my/api/see/desktop/spaces"] = () => ({ success: true, displays: [{ ...builtIn, spaces: [withSpaces.spaces[0]] }], permissions: { screenRecording: true } });
+        await openDesktop();
+        expect(document.querySelector("[data-desktop-spaces-privacy]")).toBeNull();
+      });
+    });
   });
 });

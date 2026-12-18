@@ -318,6 +318,18 @@ describe("see: visual-verify prompt", () => {
     expect(r.message).toBe("");
   });
 
+  it("NOT-SEEN gives a runnable Bash path that works for PNG and JPEG, with no browser or skill file", async () => {
+    const { screenshot } = shooter();
+    await run({}, { screenshot });
+    const out = printed();
+    expect(out).toContain("sips -s format bmp <image> --out /tmp/see.bmp");
+    expect(out).toContain("24-bit BMP: pixel offset u32@10");
+    expect(out).toContain("state the basis (pixel read + DOM");
+    expect(out).not.toContain("canvas");
+    expect(out).not.toContain("Decode the PNG");
+    expect(out).not.toContain(".md");
+  });
+
   it("--no-prompt (prompt: false) prints only the marker", async () => {
     const { screenshot } = shooter();
     const r = await run({ prompt: false }, { screenshot });
@@ -549,13 +561,13 @@ describe("see: default deps", () => {
 });
 
 describe("see: --desktop / --region", () => {
-  type DesktopCall = { path: string; region?: { x: number; y: number; width: number; height: number } };
+  type DesktopCall = { path: string; region?: { x: number; y: number; width: number; height: number }; display?: number };
 
   /** A fake screencapture that writes a real PNG header into the temp path it is given. */
   function desktop(result?: { success: false; error: string }) {
     const calls: DesktopCall[] = [];
-    const desktopCapture = async (path: string, region?: DesktopCall["region"]) => {
-      calls.push({ path, ...(region ? { region } : {}) });
+    const desktopCapture = async (path: string, region?: DesktopCall["region"], display?: number) => {
+      calls.push({ path, ...(region ? { region } : {}), ...(display !== undefined ? { display } : {}) });
       if (result) return result;
       writeFileSync(path, pngBytes(1600, 1200));
       return { success: true as const, path };
@@ -564,13 +576,14 @@ describe("see: --desktop / --region", () => {
   }
   const mac = () => "darwin";
 
-  it("--desktop captures the whole screen once, copies it into uploads and deletes the temp file", async () => {
+  it("--desktop captures the main display once (-D 1, never every display merged), copies it into uploads and deletes the temp file", async () => {
     const { calls, desktopCapture } = desktop();
     const screenshot = async () => { throw new Error("the browser must not be used"); };
     const r = await run({ desktop: true, quiet: true }, { desktopCapture, platform: mac, screenshot });
     expect(r.success).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.region).toBeUndefined();
+    expect(calls[0]!.display).toBe(1);
     expect(r.data).toMatchObject({ mode: "desktop", width: 1600, height: 1200, marker: `[image: ${r.data.path}]` });
     expect(isUploaded(r.data.path)).toBe(true);
     expect(existsSync(r.data.path)).toBe(true);
@@ -586,6 +599,9 @@ describe("see: --desktop / --region", () => {
     expect(calls[0]!.region).toEqual({ x: 0, y: 0, width: 800, height: 600 });
     expect(printed()).toContain("real desktop capture");
     expect(printed()).toContain("This is a desktop capture");
+    // The desktop capture may be a JPEG: the same sips -> BMP path applies, no canvas.
+    expect(printed()).toContain("sips -s format bmp <image> --out /tmp/see.bmp");
+    expect(printed()).not.toContain("canvas");
   });
 
   it("an invalid --region is invalid-args before any capture", async () => {
@@ -649,9 +665,43 @@ describe("see: --desktop / --region", () => {
     expect(r.message).toContain("--region");
   });
 
-  it("the CLI parses --desktop and --region from argv", () => {
+  it("the CLI parses --desktop, --region and --display from argv", () => {
     const parse = (...argv: string[]) => validateCLICommandArgs(seeCommand as any, argv).data;
     expect(parse("--desktop")).toMatchObject({ desktop: true });
     expect(parse("--region", "0,0,800,600")).toMatchObject({ region: "0,0,800,600", desktop: false });
+    expect(parse("--display", "2")).toMatchObject({ display: "2" });
+  });
+
+  it("--display implies --desktop and captures that display alone (-D), no region", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ display: "2", quiet: true }, { desktopCapture, platform: mac });
+    expect(r.success).toBe(true);
+    expect(calls[0]).toMatchObject({ display: 2 });
+    expect(calls[0]!.region).toBeUndefined();
+  });
+
+  it("--display + --region: a region relative to the display, captured at its global position", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ display: "2", region: "10,20,300,200", quiet: true }, { desktopCapture, platform: mac, displayOrigin: async () => ({ x: 1512, y: -458 }) });
+    expect(r.success).toBe(true);
+    expect(calls[0]!.region).toEqual({ x: 1522, y: -438, width: 300, height: 200 });
+    expect(calls[0]!.display).toBeUndefined();
+  });
+
+  it("--display + --region with an unknown origin is refused before any capture (never 0,0)", async () => {
+    const { calls, desktopCapture } = desktop();
+    const r = await run({ display: "2", region: "10,20,300,200" }, { desktopCapture, platform: mac, displayOrigin: async () => null });
+    expect(r).toMatchObject({ success: false, code: "invalid-args" });
+    expect(r.message).toBe("Region selection is unavailable on screen 2: its position on the desktop could not be read.");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("an invalid --display is invalid-args before any capture", async () => {
+    const { calls, desktopCapture } = desktop();
+    for (const bad of ["0", "-1", "x", "1.5"]) {
+      const r = await run({ display: bad }, { desktopCapture, platform: mac });
+      expect(r).toMatchObject({ success: false, code: "invalid-args" });
+    }
+    expect(calls).toHaveLength(0);
   });
 });
