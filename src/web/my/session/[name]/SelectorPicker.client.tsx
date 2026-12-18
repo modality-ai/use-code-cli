@@ -137,6 +137,8 @@ import {
   type SpaceSources,
 } from "./desktop-preview";
 import { MAIN_DISPLAY, type Region } from "../../../../lib/desktop-capture";
+import { RegionLine, RegionSelection } from "../../../../lib/ui/organisms/DesktopRegionSelect";
+import { useRegionDrag } from "../../../../lib/ui/organisms/useRegionDrag";
 
 /**
  * Selector picker overlay (phrase-14 spec v3.2, flow §1–§5): pick an element
@@ -1152,10 +1154,6 @@ export default function SelectorPicker({
   /** The window "Capture … again" repeats. */
   const deskRetry = useRef<(() => void) | null>(null);
   const deskMenuRef = useRef<HTMLSelectElement | null>(null);
-  /** The selection being dragged or keyboard-edited, in points; applied on release / Enter. */
-  const [deskDraft, setDeskDraft] = useState<Region | null>(null);
-  const [deskEditing, setDeskEditing] = useState(false);
-  const deskDrag = useRef<{ from: { x: number; y: number }; img: DOMRect; painted: Box } | null>(null);
   const deskImgRef = useRef<HTMLImageElement | null>(null);
   const deskViewRef = useRef<HTMLDivElement | null>(null);
   const deskStart = (regionChanged = false) => {
@@ -1183,9 +1181,7 @@ export default function SelectorPicker({
     if (tab !== "desktop") {
       deskClose.current?.();
       deskClose.current = null;
-      deskDrag.current = null;
-      setDeskEditing(false);
-      setDeskDraft(null);
+      deskDrag.reset();
       return;
     }
     deskStart();
@@ -1209,8 +1205,7 @@ export default function SelectorPicker({
   const applyDeskRegion = (next: Region | null) => {
     deskRegionRef.current = next;
     setDeskRegion(next);
-    setDeskDraft(null);
-    setDeskEditing(false);
+    deskDrag.reset();
     announce(regionLabel(next));
     if (desk.status !== "unsupported") deskStart(true);
   };
@@ -1232,8 +1227,7 @@ export default function SelectorPicker({
     setDeskDisplay(option.choice.display);
     deskRegionRef.current = null;
     setDeskRegion(null);
-    setDeskDraft(null);
-    setDeskEditing(false);
+    deskDrag.reset();
     if (desk.status !== "unsupported") deskStart(true);
   };
   /** Every option applies at once; another Space then lists its windows. */
@@ -1287,100 +1281,7 @@ export default function SelectorPicker({
   const deskWindowShot = deskShot?.status === "captured" ? deskShot : null;
   const deskCanSelect = !!(desk.frame && desk.geometry.region && desk.geometry.pixels && !desk.stale && desk.status !== "unsupported" && !deskDisplayNote && !deskWindowShot);
   /** The painted (object-contain) image rect, in client px. */
-  const deskPainted = (): { img: DOMRect; painted: Box } | null => {
-    const img = deskImgRef.current;
-    const pixels = desk.geometry.pixels;
-    if (!img || !pixels) return null;
-    const rect = img.getBoundingClientRect();
-    const painted = containedBox({ w: rect.width, h: rect.height }, pixels);
-    return painted ? { img: rect, painted } : null;
-  };
-  const deskPoint = (e: React.PointerEvent, at: { img: DOMRect; painted: Box }) => ({
-    x: e.clientX - at.img.left - at.painted.x,
-    y: e.clientY - at.img.top - at.painted.y,
-  });
-  /** Under this many px a press is a click, not a selection. */
-  const DESK_MIN_DRAG_PX = 4;
-  const onDeskPointerDown = (e: React.PointerEvent) => {
-    if (!deskCanSelect || e.button !== 0) return;
-    const at = deskPainted();
-    if (!at) return;
-    const from = deskPoint(e, at);
-    if (from.x < 0 || from.y < 0 || from.x > at.painted.w || from.y > at.painted.h) return;
-    e.preventDefault();
-    try { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* jsdom / released */ }
-    deskDrag.current = { from, ...at };
-    setDeskEditing(false);
-    setDeskDraft(null);
-  };
-  const deskDragRegion = (e: React.PointerEvent): { region: Region | null; box: Box } | null => {
-    const drag = deskDrag.current;
-    if (!drag) return null;
-    const size = { w: drag.painted.w, h: drag.painted.h };
-    const box = dragBox(drag.from, deskPoint(e, drag), size);
-    return { region: regionFromDrag(box, size, desk.geometry), box };
-  };
-  const onDeskPointerMove = (e: React.PointerEvent) => {
-    const d = deskDragRegion(e);
-    if (d) setDeskDraft(d.region);
-  };
-  const onDeskPointerUp = (e: React.PointerEvent) => {
-    const d = deskDragRegion(e);
-    deskDrag.current = null;
-    if (!d) return;
-    if (d.box.w < DESK_MIN_DRAG_PX || d.box.h < DESK_MIN_DRAG_PX || !d.region) {
-      setDeskDraft(null);
-      return;
-    }
-    applyDeskRegion(d.region);
-  };
-  const onDeskPointerCancel = () => {
-    deskDrag.current = null;
-    setDeskDraft(null);
-  };
-  /** Keyboard alternative: Enter starts/applies, arrows move, Shift+arrows resize, Esc cancels. */
-  const onDeskKey = (e: React.KeyboardEvent) => {
-    const bounds = desk.geometry.region;
-    if (deskEditing && e.key === "Escape") {
-      // Cancels the edit only; it must not reach the dialog's close handler.
-      e.preventDefault();
-      e.stopPropagation();
-      setDeskEditing(false);
-      setDeskDraft(null);
-      announce("Region selection cancelled.");
-      return;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (deskEditing && deskDraft) {
-        applyDeskRegion(deskDraft);
-      } else if (deskCanSelect && bounds) {
-        const start = centeredRegion(bounds);
-        setDeskEditing(true);
-        setDeskDraft(start);
-        announce(`Editing region. ${regionDraftLabel(start)}`);
-      } else if (desk.frame && !desk.geometry.region) {
-        announce(REGION_UNAVAILABLE);
-      }
-      return;
-    }
-    if (e.key.startsWith("Arrow") || e.key === " ") {
-      // The focused preview owns these keys even outside editing: otherwise
-      // they would scroll the dialog under the user's focus.
-      e.preventDefault();
-      if (deskEditing && deskDraft && bounds && e.key !== " ") setDeskDraft(nudgeRegion(deskDraft, bounds, e.key, e.shiftKey));
-    }
-  };
-  /** The selection drawn over the preview, in px inside the preview box. */
-  const deskSelectionBox = (): Box | null => {
-    const view = deskViewRef.current;
-    const at = deskPainted();
-    if (!deskDraft || !view || !at) return null;
-    const box = boxFromRegion(deskDraft, { w: at.painted.w, h: at.painted.h }, desk.geometry.region);
-    if (!box) return null;
-    const origin = view.getBoundingClientRect();
-    return { x: at.img.left - origin.left + at.painted.x + box.x, y: at.img.top - origin.top + at.painted.y + box.y, w: box.w, h: box.h };
-  };
+  const deskPainted = () => deskDrag.paintedRect(deskImgRef.current);
 
   /**
    * One desktop capture through the route, appended like a selector (plan §3.5):
@@ -1437,6 +1338,13 @@ export default function SelectorPicker({
     setAlert("");
     setTimeout(() => setAlert(text), 30);
   };
+  // The draft, the drag and the keyboard edit: shared with /my/see-desktop.
+  const deskDrag = useRegionDrag({
+    geometry: desk.geometry,
+    canSelect: deskCanSelect,
+    onApply: (region) => applyDeskRegion(region),
+    onAnnounce: announce,
+  });
   // The Desktop status reaches the polite region on a state change only (not
   // every seq, which would chatter at ~2 fps); a failure goes to the alert.
   useEffect(() => {
@@ -2736,21 +2644,14 @@ export default function SelectorPicker({
           </span>
         )}
         {/* The region line rides with the controls so Reset never scrolls away on the sheet. */}
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-          <span className="whitespace-nowrap font-code text-xs text-text-primary" data-desktop-region="">
-            {deskDraft ? regionDraftLabel(deskDraft) : regionLabel(deskRegion)}
-          </span>
-          {deskRegion && (
-            <button type="button" className={LINK + (desktop ? "" : " min-h-11")} onClick={() => applyDeskRegion(null)} data-desktop-reset="">
-              Reset to full screen
-            </button>
-          )}
-          {desk.frame && !desk.geometry.region && (
-            <span className="text-xs text-text-muted" data-desktop-region-unavailable="">
-              {REGION_UNAVAILABLE}
-            </span>
-          )}
-        </span>
+        <RegionLine
+          region={deskRegion}
+          draft={deskDrag.draft}
+          desktop={desktop}
+          styles={{ btn: BTN, link: LINK }}
+          onReset={() => applyDeskRegion(null)}
+          unavailable={desk.frame && !deskCanSelect && !deskDisplayNote && !deskRegion ? REGION_UNAVAILABLE : null}
+        />
       </div>
       <button
         type="button"
@@ -3518,12 +3419,12 @@ export default function SelectorPicker({
                     : undefined
                 }
                 data-desktop-view=""
-                data-region-editing={deskEditing ? "" : undefined}
-                onPointerDown={onDeskPointerDown}
-                onPointerMove={onDeskPointerMove}
-                onPointerUp={onDeskPointerUp}
-                onPointerCancel={onDeskPointerCancel}
-                onKeyDown={onDeskKey}
+                data-region-editing={deskDrag.editing ? "" : undefined}
+                onPointerDown={(e) => deskDrag.onPointerDown(e, deskImgRef.current)}
+                onPointerMove={deskDrag.onPointerMove}
+                onPointerUp={deskDrag.onPointerUp}
+                onPointerCancel={deskDrag.onPointerCancel}
+                onKeyDown={deskDrag.onKeyDown}
                 className={
                   // Never shrinks and keeps its 16:10 ratio in every viewport: the app
                   // list below gives up its height instead, so the preview is whole.
@@ -3565,22 +3466,7 @@ export default function SelectorPicker({
                     </span>
                   </div>
                 )}
-                {(() => {
-                  const sel = deskSelectionBox();
-                  if (!sel || !deskDraft) return null;
-                  return (
-                    // 3px accent + 2px white halo, like the context image's frame; the
-                    // 9999px spread is the dimming mask while the selection is being made.
-                    <div
-                      aria-hidden="true"
-                      data-desktop-selection=""
-                      className="pointer-events-none absolute border-[3px] border-[#0b6560] shadow-[0_0_0_2px_#fff,0_0_0_9999px_rgb(0_0_0/0.35)]"
-                      style={{ left: sel.x, top: sel.y, width: sel.w, height: sel.h }}
-                    >
-                      <span className="absolute left-0 top-0 whitespace-nowrap bg-[#1d1d1b] px-1 font-code text-xs text-white">{regionArg(deskDraft)}</span>
-                    </div>
-                  );
-                })()}
+                <RegionSelection box={deskDrag.selectionBox(deskViewRef.current, deskImgRef.current)} region={deskDrag.draft} />
                 {desk.stale && desk.frame && (
                   <span data-desktop-stale="" className="absolute inset-x-0 bottom-0 bg-surface/70 px-3 py-1.5 text-center text-xs font-semibold text-text-primary">
                     Waiting for the new region…

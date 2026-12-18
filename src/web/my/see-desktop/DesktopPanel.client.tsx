@@ -1,6 +1,8 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseRegion, type Region } from "../../../lib/desktop-capture";
+import { RegionLine, RegionSelection } from "../../../lib/ui/organisms/DesktopRegionSelect";
+import { useRegionDrag } from "../../../lib/ui/organisms/useRegionDrag";
 import { TOGGLE_ID } from "../addon/use-addon-resize";
 import { connectSseStream } from "../sse-stream";
 import {
@@ -16,14 +18,15 @@ import {
   initialDesktopState,
   parseDesktopEvent,
   regionArg,
-  regionLabel,
 } from "../session/[name]/desktop-preview";
 
 /**
  * /my/see-desktop's Desktop panel (plan §4, Phase E): a read-only live view of
  * the screen. Appearance only - which payload is a frame, the state machine
  * and every line of copy come from the Picker's leaf module (desktop-preview),
- * so the two surfaces can never disagree. No Add to message, no drag-select.
+ * so the two surfaces can never disagree. No Add to message; the region is
+ * picked by dragging the preview, by the keyboard, or typed in the field, all
+ * through the same hook the Picker uses.
  *
  * Capture is bound to visibility, not to mount: the stream runs only while
  * the user wants it (Start/Stop) AND the panel can be seen - the right column
@@ -36,6 +39,9 @@ export interface DesktopPanelProps {
   /** The server's platform verdict: false never opens a connection (plan §4: "不連線"). */
   supported?: boolean;
 }
+
+const LINK =
+  "cursor-pointer whitespace-nowrap text-xs text-accent-collaboration underline underline-offset-2 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
 
 const BTN =
   "inline-flex min-h-10 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration disabled:cursor-not-allowed disabled:opacity-45";
@@ -51,6 +57,8 @@ export function DesktopPanel({ supported = true }: DesktopPanelProps) {
   const [regionText, setRegionText] = useState("");
   const [regionError, setRegionError] = useState<string | null>(null);
   const rootRef = useRef<HTMLElement | null>(null);
+  const viewRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   /** The region the last stream opened with: a different one marks the shown frame stale. */
   const openedRegion = useRef<Region | null>(null);
 
@@ -112,9 +120,8 @@ export function DesktopPanel({ supported = true }: DesktopPanelProps) {
       setRunning(true);
     }
   };
-  const applyRegion = (e: FormEvent) => {
-    e.preventDefault();
-    const text = regionText.trim();
+  const applyRegion = (raw?: string) => {
+    const text = (raw ?? regionText).trim();
     const next = text === "" ? null : parseRegion(text);
     if (text !== "" && !next) {
       setRegionError(DESKTOP_REGION_INVALID);
@@ -125,6 +132,17 @@ export function DesktopPanel({ supported = true }: DesktopPanelProps) {
     if ((next && region && regionArg(next) === regionArg(region)) || (!next && !region)) return;
     setRegion(next);
   };
+  // Dragging needs the measured geometry and a current picture, the same rule as the Picker.
+  const canSelect = !!(desk.frame && desk.geometry.region && desk.geometry.pixels && !desk.stale && desk.status !== "unsupported");
+  const drag = useRegionDrag({
+    geometry: desk.geometry,
+    canSelect,
+    onApply: (r) => {
+      setRegionText(regionArg(r));
+      setRegionError(null);
+      setRegion(r);
+    },
+  });
   const error = unsupported ? null : desktopErrorView(desk);
   // Announced on a state change only: every seq would chatter at ~2 fps.
   const [announced, setAnnounced] = useState("");
@@ -170,38 +188,45 @@ export function DesktopPanel({ supported = true }: DesktopPanelProps) {
             </span>
           </div>
 
-          <form onSubmit={applyRegion} className="flex flex-wrap items-center gap-2" data-desktop-region-form="">
-            <label htmlFor="see-desktop-region" className="text-xs text-text-muted">
-              Region
-            </label>
-            <input
-              id="see-desktop-region"
-              value={regionText}
-              onInput={(e) => setRegionText((e.target as HTMLInputElement).value)}
-              placeholder="full screen"
-              inputMode="numeric"
-              spellCheck={false}
-              aria-invalid={regionError ? true : undefined}
-              aria-describedby={regionError ? "see-desktop-region-error" : undefined}
-              className="min-h-10 w-40 min-w-0 rounded-lg border border-border bg-surface px-2 font-code text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-            />
-            <span className="font-code text-xs text-text-muted" data-desktop-region="">
-              {regionLabel(region)}
-            </span>
-            {regionError && (
-              <span id="see-desktop-region-error" role="alert" className="w-full text-xs text-orange">
-                {regionError}
-              </span>
-            )}
-          </form>
+          <RegionLine
+            region={region}
+            draft={drag.draft}
+            desktop
+            styles={{ btn: BTN, link: LINK }}
+            onReset={() => {
+              setRegionText("");
+              applyRegion("");
+            }}
+            input={{
+              id: "see-desktop-region",
+              text: regionText,
+              error: regionError,
+              onChange: setRegionText,
+              onSubmit: () => applyRegion(),
+            }}
+          />
         </>
       )}
 
       {/* A fixed 16:10 box, so the layout never jumps between nothing and a frame. */}
-      <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg border border-border bg-shell" data-desktop-view="">
+      <div
+        ref={viewRef}
+        className={"relative aspect-[16/10] w-full overflow-hidden rounded-lg border border-border bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " + (canSelect ? "cursor-crosshair" : "")}
+        data-desktop-view=""
+        data-region-editing={drag.editing ? "" : undefined}
+        tabIndex={0}
+        role="application"
+        aria-label="Desktop preview. Drag to capture a region, or press Enter, then arrow keys to move, Shift+arrow keys to resize, Enter to apply, Escape to cancel."
+        onPointerDown={(e) => drag.onPointerDown(e, imgRef.current)}
+        onPointerMove={drag.onPointerMove}
+        onPointerUp={drag.onPointerUp}
+        onPointerCancel={drag.onPointerCancel}
+        onKeyDown={drag.onKeyDown}
+      >
         {desk.frame ? (
           // Heartbeats never replace this image; only a new frame does.
           <img
+            ref={imgRef}
             src={desk.frame.dataUrl}
             alt={`Desktop frame ${desk.frame.seq}`}
             data-desktop-frame=""
@@ -212,6 +237,7 @@ export function DesktopPanel({ supported = true }: DesktopPanelProps) {
           // Only a stream that can still deliver a frame pulses; 501, error and stopped never do.
           <div data-state="V1" className="h-full w-full motion-safe:animate-pulse" />
         ) : null}
+        <RegionSelection box={drag.selectionBox(viewRef.current, imgRef.current)} region={drag.draft} />
         {desk.status === "stopped" && desk.frame && (
           <span data-desktop-stopped="" className="absolute inset-x-0 top-0 bg-surface/70 px-3 py-1.5 text-center text-xs font-semibold text-text-primary">
             {desktopStatusText(desk)}
