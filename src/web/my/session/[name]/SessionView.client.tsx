@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { normalizeText } from "../../../../lib/output/format";
+import { matchesSentText } from "../../../../lib/image-attach-text";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
@@ -681,10 +682,7 @@ export default function SessionView(props: BootProps) {
         // incorrectly evict an optimistic item that has not yet been persisted.
         const matched = next.some((e: Entry, idx: number) => {
           if (e?.role !== "user") return false;
-          if (
-            normalizeText(String(e.text ?? e.html ?? "")) !==
-            normalizeText(String(o.text ?? ""))
-          )
+          if (!matchesSentText(String(o.text ?? ""), String(e.text ?? e.html ?? ""), !!o.imagePath))
             return false;
           // Ids are physical transcript lines, so they stay valid when the SSR
           // tail is replaced by the full transcript; indexes do not.
@@ -963,9 +961,10 @@ export default function SessionView(props: BootProps) {
     const baseCount = entriesRef.current.length;
     const lastId = entriesRef.current[baseCount - 1]?.id;
     const baseId = typeof lastId === "number" ? lastId : undefined;
+    const imagePath = uploadedImage || undefined;
     setOptimistic((prev) => [
       ...prev,
-      { localId, text, baseCount, baseId, status: "sending" },
+      { localId, text, baseCount, baseId, status: "sending", imagePath },
     ]);
     // Optimistically flag reconnecting until the send finishes. Keep the mobile
     // perf guard: don't flip state while the view is frozen.

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { MAX_UPLOAD_BYTES } from "../../../config/constants";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -70,6 +71,7 @@ function setup() {
     readStdinMessageOrUndefined: async () => stdinValue,
     sendWithReply: sendWithReplyFn,
     label,
+    uploadsDir: () => join(home, "uploads"),
   };
 
   function addSession(
@@ -151,7 +153,7 @@ function setup() {
     rmSync(home, { recursive: true, force: true });
   });
 
-  return { addSession, run, home, socketPath, sessions, received: () => received };
+  return { addSession, run, home, socketPath, sessions, deps, received: () => received };
 }
 
 function parseFlags(tokens: string[]): Record<string, any> {
@@ -223,5 +225,238 @@ describe("talk", () => {
     expect(res.received()).toContain("Done.");
     expect(res.received()).not.toContain("report back with");
     expect(res.out).toContain("looks like an automatic reply");
+  });
+});
+
+describe("talk image paths", () => {
+  const READ_LINE = "Read the attached";
+
+  function withImage(h: ReturnType<typeof setup>, name = "shot.png", bytes = "png-bytes") {
+    const path = join(h.home, name);
+    writeFileSync(path, bytes);
+    return path;
+  }
+  const uploads = (h: ReturnType<typeof setup>) => {
+    try {
+      return readdirSync(join(h.home, "uploads"));
+    } catch {
+      return [];
+    }
+  };
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it("uploads an existing image path under its content hash and rewrites the message", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h);
+
+    const res = await h.run("worker", `look at ${img}, then fix it`, { args: true });
+
+    expect(res.code).toBe(0);
+    const body = lastContent(res.received());
+    const files = uploads(h);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^[0-9a-f]{16}\.png$/);
+    const uploaded = join(h.home, "uploads", files[0]!);
+    expect(body).toContain(`look at [image: ${uploaded}], then fix it`);
+    expect(body).not.toContain(` ${img}`);
+    expect(count(body, READ_LINE)).toBe(1);
+    expect(body).toContain(`before answering: ${uploaded}`);
+  });
+
+  it("makes one copy for two mentions of the same file and one instruction line", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h, "a.JPG");
+    const twin = withImage(h, "b.jpg"); // same bytes, other name → same upload
+
+    const res = await h.run("worker", `${img} vs ${img} vs ${twin}`, { args: true });
+
+    const body = lastContent(res.received());
+    expect(uploads(h)).toHaveLength(1);
+    expect(count(body, "[image: ")).toBe(3);
+    expect(count(body, READ_LINE)).toBe(1);
+    expect(body).toContain("Read the attached image with");
+  });
+
+  it("names every distinct image in the single instruction line", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const a = withImage(h, "a.png", "one");
+    const b = withImage(h, "b.webp", "two");
+
+    const body = lastContent((await h.run("worker", `${a} and ${b}.`, { args: true })).received());
+
+    expect(uploads(h)).toHaveLength(2);
+    expect(count(body, READ_LINE)).toBe(1);
+    expect(body).toContain("Read the attached images with");
+  });
+
+  it.each([
+    ["a missing path", (img: string) => `see ${img.replace("shot", "shoot")}`],
+    ["a non-image path", (img: string) => `see ${img.replace(".png", ".txt")}`],
+    ["a URL", () => "see https://example.com/shot.png and file:///tmp/shot.png"],
+    ["a fenced code block", (img: string) => `run:\n\`\`\`\ncat ${img}\n\`\`\`\ndone`],
+    ["an unclosed fence", (img: string) => `run:\n\`\`\`\ncat ${img}`],
+    ["inline code", (img: string) => `the file \`${img}\` is the default`],
+    ["double-quoted text", (img: string) => `the docs say "save to ${img}" here`],
+    ["single-quoted text", (img: string) => `don't set it to '${img}' yet`],
+    ["a blockquote line", (img: string) => `you wrote:\n> ${img} is wrong\nok`],
+  ])("leaves %s alone", async (_label, build) => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h);
+    writeFileSync(img.replace(".png", ".txt"), "text");
+    const message = build(img);
+
+    const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+    expect(body).toContain(message);
+    expect(body).not.toContain("[image: ");
+    expect(body).not.toContain(READ_LINE);
+    expect(uploads(h)).toHaveLength(0);
+  });
+
+  it.each([
+    ["a marker naming a non-image file", (h: ReturnType<typeof setup>) => {
+      const secret = join(h.home, "id_rsa");
+      writeFileSync(secret, "key");
+      return `[image: ${secret}]`;
+    }],
+    ["an image-named symlink to a non-image file", (h: ReturnType<typeof setup>) => {
+      const secret = join(h.home, "id_rsa");
+      writeFileSync(secret, "key");
+      symlinkSync(secret, join(h.home, "shot.png"));
+      return `see ${join(h.home, "shot.png")}`;
+    }],
+    ["an image over the upload size cap", (h: ReturnType<typeof setup>) =>
+      `see ${withImage(h, "big.png", "x".repeat(MAX_UPLOAD_BYTES + 1))}`],
+  ])("never uploads %s", async (_label, build) => {
+    const h = setup();
+    h.addSession("worker");
+    const message = build(h);
+
+    const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+    expect(body).toContain(message);
+    expect(body).not.toContain(READ_LINE);
+    expect(uploads(h)).toHaveLength(0);
+  });
+
+  it("converts a path outside quotes while keeping the quoted mention as text", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h);
+
+    const body = lastContent((await h.run("worker", `"${img}" is here: ${img}`, { args: true })).received());
+
+    expect(body).toContain(`"${img}" is here: [image: `);
+    expect(uploads(h)).toHaveLength(1);
+  });
+
+  it("converts image paths in --one-way messages too", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h);
+
+    const body = lastContent((await h.run("worker", img, "--one-way", { args: true })).received());
+
+    expect(body).toContain("[image: ");
+    expect(count(body, READ_LINE)).toBe(1);
+  });
+
+  describe("[image: <path>] markers (the web page's upload)", () => {
+    const saved = process.env.USE_CODE_CLI_UPLOADS_DIR;
+    afterEach(() => {
+      if (saved === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+      else process.env.USE_CODE_CLI_UPLOADS_DIR = saved;
+    });
+
+    function uploadedImage(h: ReturnType<typeof setup>, dirName = "uploads", name = "1797635651151-nz8n20c3.png") {
+      const dir = join(h.home, dirName);
+      mkdirSync(dir, { recursive: true });
+      process.env.USE_CODE_CLI_UPLOADS_DIR = dir;
+      const path = join(dir, name);
+      writeFileSync(path, "png-bytes");
+      return path;
+    }
+
+    it("keeps an upload's marker in place, adds the Read instruction and makes no copy", async () => {
+      const h = setup();
+      h.addSession("worker");
+      const image = uploadedImage(h);
+      const message = `what is this?\n\n[image: ${image}]`;
+
+      const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+      expect(body).toContain(message);
+      expect(count(body, "[image: ")).toBe(1);
+      expect(count(body, READ_LINE)).toBe(1);
+      expect(body).toContain(`before answering: ${image}`);
+      expect(uploads(h)).toEqual(["1797635651151-nz8n20c3.png"]);
+    });
+
+    it("parses a marker whose path has spaces", async () => {
+      const h = setup();
+      h.addSession("worker");
+      const image = uploadedImage(h, "my uploads", "a shot.png");
+
+      const body = lastContent((await h.run("worker", `look [image:  ${image} ]`, { args: true })).received());
+
+      expect(body).toContain(`look [image: ${image}]`);
+      expect(body).toContain(`before answering: ${image}`);
+    });
+
+    it("copies a marker's file from outside uploads under its content hash", async () => {
+      const h = setup();
+      h.addSession("worker");
+      uploadedImage(h);
+      const outside = withImage(h, "else where.png", "other-bytes");
+
+      const body = lastContent((await h.run("worker", `[image: ${outside}]`, { args: true })).received());
+
+      expect(body).not.toContain(outside);
+      expect(uploads(h)).toHaveLength(2);
+      expect(count(body, READ_LINE)).toBe(1);
+    });
+
+    it.each([
+      ["names a missing file", (img: string) => `[image: ${img.replace(".png", "-gone.png")}]`],
+      ["sits in inline code", (img: string) => `the format is \`[image: ${img}]\``],
+      ["sits in a fenced block", (img: string) => `\`\`\`\n[image: ${img}]\n\`\`\``],
+    ])("leaves a marker alone when it %s", async (_label, build) => {
+      const h = setup();
+      h.addSession("worker");
+      const message = build(uploadedImage(h));
+
+      const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+      expect(body).toContain(message);
+      expect(body).not.toContain(READ_LINE);
+    });
+
+    it("lists a marker and a typed path in one instruction line", async () => {
+      const h = setup();
+      h.addSession("worker");
+      const image = uploadedImage(h);
+      const typed = withImage(h, "typed.png", "typed-bytes");
+
+      const body = lastContent((await h.run("worker", `${typed} [image: ${image}]`, { args: true })).received());
+
+      expect(count(body, "[image: ")).toBe(2);
+      expect(count(body, READ_LINE)).toBe(1);
+      expect(body).toContain("Read the attached images with");
+    });
+
+    it("uses a typed path that is already in uploads in place", async () => {
+      const h = setup();
+      h.addSession("worker");
+      const image = uploadedImage(h);
+
+      const body = lastContent((await h.run("worker", `see ${image}`, { args: true })).received());
+
+      expect(body).toContain(`see [image: ${image}]`);
+      expect(uploads(h)).toEqual(["1797635651151-nz8n20c3.png"]);
+    });
   });
 });

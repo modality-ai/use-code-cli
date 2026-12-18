@@ -1,0 +1,30 @@
+import { describe, expect, it } from "bun:test";
+import { matchesSentText, readInstruction } from "../image-attach-text";
+
+const U = "/tmp/.use-code-cli/uploads/0123456789abcdef.png";
+
+describe("matchesSentText", () => {
+  it("matches identical text regardless of whitespace", () => {
+    expect(matchesSentText("plain  message", "plain message\n", false)).toBe(true);
+  });
+
+  it("rejects a text-only send that merely shares a prefix", () => {
+    expect(matchesSentText("plain message", "plain message with more words", false)).toBe(false);
+    expect(matchesSentText("plain message", `plain message [image: ${U}]`, false)).toBe(false);
+  });
+
+  it("accepts the web upload's appended marker when the send carried one", () => {
+    expect(matchesSentText("look at this", `look at this\n\n[image: ${U}]`, true)).toBe(true);
+  });
+
+  it("accepts a typed path talk rewrote inline, via its Read line", () => {
+    const recorded = `look at [image: ${U}], then fix it\n\n${readInstruction([U])}`;
+    expect(matchesSentText("look at ~/Desktop/shot.png, then fix it", recorded, false)).toBe(true);
+    expect(matchesSentText("look at ~/Desktop/shot.png, then break it", recorded, false)).toBe(false);
+  });
+
+  it("accepts a typed marker with spaces that talk normalized", () => {
+    const recorded = `see [image: ${U}]\n\n${readInstruction([U])}`;
+    expect(matchesSentText("see [image:  /Users/me/a shot.png ]", recorded, false)).toBe(true);
+  });
+});

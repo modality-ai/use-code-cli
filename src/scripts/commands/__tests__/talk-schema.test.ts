@@ -8,12 +8,12 @@ describe("TalkArgsSchema", () => {
     expect(parsed.message).toBe("hi");
   });
 
-  it("accepts an optional image path", () => {
+  it("has no image flag: attachments ride in the message", () => {
     const parsed: any = talkCommand.inputSchema!.parse({
       target: "s1",
       message: "hi",
       image: "/tmp/.use-code-cli/uploads/x.png",
     });
-    expect(parsed.image).toBe("/tmp/.use-code-cli/uploads/x.png");
+    expect(parsed.image).toBeUndefined();
   });
 });

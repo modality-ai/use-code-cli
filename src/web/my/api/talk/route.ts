@@ -48,7 +48,8 @@ export async function POST(request: Request): Promise<Response> {
   const fullMessage = image ? `${message}\n\n[image: ${image}]` : message;
   try {
     const target = await resolveTalkTarget(name);
-    const result = await aiTool.execute({ command: "talk", target, message, "one-way": true, image });
+    // The upload rides in the message as an [image: …] marker; talk turns it into a Read instruction.
+    const result = await aiTool.execute({ command: "talk", target, message: fullMessage, "one-way": true });
 
     // Record the submitted prompt best-effort so it feeds `use-code-cli
     // prompts` and Claude Code's up-arrow history. Neither write touches the

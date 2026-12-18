@@ -146,3 +146,98 @@ describe("recon", () => {
     expect(rows[2]).toContain("gamma");
   });
 });
+
+describe("recon with an uploaded image", () => {
+  const IMG = "/tmp/uploads/a.png";
+  // The upload endpoint the ChatInput posts to, then the talk endpoint.
+  const setupWithUpload = (entries: any[] = [entry(0, "alpha")]) => {
+    sse.reset();
+    const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } } as any;
+    globalThis.fetch = sse.fetchMock(async (url: string) => {
+      if (String(url).includes("/my/api/upload"))
+        return { ok: true, json: async () => ({ success: true, path: IMG }) } as any;
+      if (String(url).includes("/my/api/talk"))
+        return { json: async () => ({ success: true, data: { success: true } }) } as any;
+      if (String(url).includes("/my/api/session")) return { json: async () => initial } as any;
+      return { json: async () => ({}) } as any;
+    });
+    return { initial };
+  };
+  const uploadImage = async (container: HTMLElement) => {
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["x"], "a.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    const ChangeEvent = (fileInput.ownerDocument.defaultView as any).Event;
+    await act(() => { fileInput.dispatchEvent(new ChangeEvent("change", { bubbles: true })); }, 20);
+  };
+  const send = async (container: HTMLElement, text: string) => {
+    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.value = text;
+    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+    await act(() => { btn.click(); }, 20);
+  };
+  const pushUser = (id: number, text: string) =>
+    push({
+      success: true,
+      append: true,
+      appended: [entry(id, text)],
+      data: { name: "alpha", entries: [], online: true, status: "idle" },
+    });
+
+  it("reconciles once the server records the [image: …] marker", async () => {
+    const { initial } = setupWithUpload();
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await uploadImage(container);
+    await send(container, "look at this");
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+    await pushUser(2, `look at this\n\n[image: ${IMG}]`);
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+    const rows = entryTexts(container);
+    expect(rows.filter((t) => t.includes("look at this")).length).toBe(1);
+  });
+
+  it("reconciles the talk path, which also appends the Read instruction line", async () => {
+    const { initial } = setupWithUpload();
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await uploadImage(container);
+    await send(container, "look at this");
+    await pushUser(2, `look at this\n\n[image: ${IMG}]\n\nRead the attached image with the Read tool before answering: ${IMG}`);
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+  });
+
+  it("a text-only send still needs an exact match", async () => {
+    const { initial } = setup([]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await send(container, "plain message");
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+    // A different text that merely shares the prefix must not evict it.
+    await pushUser(2, "plain message with more words");
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+    await pushUser(3, "plain message");
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+  });
+
+  it("reconciles a text-only send whose typed path talk rewrote inline", async () => {
+    const { initial } = setup([]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await send(container, "look at ~/shot.png, then fix it");
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+    await pushUser(2, `look at [image: ${IMG}], then fix it\n\nRead the attached image with the Read tool before answering: ${IMG}`);
+    expect(container.querySelector("[data-optimistic]")).toBeNull();
+  });
+
+  it("keeps the baseId guard: an older identical entry does not evict", async () => {
+    const { initial } = setupWithUpload([entry(0, "alpha")]);
+    const { container } = render(<SessionView name="alpha" initial={initial} />);
+    await act();
+    await uploadImage(container);
+    await send(container, "look at this");
+    // Same text and marker, but at an id the transcript already had before sending.
+    await pushUser(0, `look at this\n\n[image: ${IMG}]`);
+    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+  });
+});

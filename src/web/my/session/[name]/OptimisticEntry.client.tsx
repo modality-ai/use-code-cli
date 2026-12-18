@@ -8,6 +8,9 @@ export interface OptimisticEntry {
    *  SSR tail is later replaced by the full transcript, which shifts indexes. */
   baseId?: number;
   status: "sending" | "sent" | "failed";
+  /** The uploaded image sent with this message, if any. The server records its
+   *  marker on the user turn, so reconciliation accepts marker rewriting for it. */
+  imagePath?: string;
 }
 
 const STATUS_TEXT: Record<OptimisticEntry["status"], string> = {

@@ -1,11 +1,17 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { extname, join, resolve } from "node:path";
 import { type CLICommand } from "modality-cli-kit";
 import { z } from "zod";
+import { MAX_UPLOAD_BYTES } from "../../config/constants";
+import { readInstruction } from "../../lib/image-attach-text";
 import { ancestorPids, liveSessions, type LiveSession } from "../../lib/peer";
 import { sendWithReply } from "../../lib/reply-send";
 import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
 import { readStdinMessageOrUndefined } from "../../lib/talk-argv";
 import { sessionLabel as label } from "../../lib/sessions";
-import { isUploaded } from "../../lib/uploads";
+import { ensureUploadsDir, isUploaded, uploadsDir } from "../../lib/uploads";
 
 const TalkArgsSchema = z.object({
   target: z
@@ -36,10 +42,6 @@ const TalkArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Send even when this session already answered --in-reply-to"),
-  image: z
-    .string()
-    .optional()
-    .describe("Optional uploaded image path (must be under the uploads directory, /tmp/.use-code-cli/uploads by default) to attach to the message"),
 });
 
 export type TalkArgs = z.infer<typeof TalkArgsSchema>;
@@ -57,6 +59,124 @@ export interface TalkDeps {
     force?: boolean;
   }) => Promise<{ success: boolean; message: string }>;
   label?: (session: LiveSession) => string;
+  uploadsDir?: () => string;
+}
+
+const IMAGE_EXT = "png|jpe?g|gif|webp|bmp";
+const IMAGE_FILE = new RegExp(`\\.(?:${IMAGE_EXT})$`, "i");
+
+/**
+ * Spans the scan must skip: fenced code, inline code, URLs, quoted text and
+ * blockquote lines. A message that talks ABOUT a path must stay text.
+ * Single quotes count only as a pair outside words, so "don't" is no quote.
+ */
+const PROTECTED_SPAN = new RegExp(
+  [
+    "(```|~~~)[\\s\\S]*?(?:\\1|(?![\\s\\S]))",
+    "`[^`\\n]*`",
+    "[a-z][\\w+.-]*:\\/\\/\\S+",
+    "\"[^\"\\n]*\"",
+    "\u201c[^\u201d\\n]*\u201d",
+    "(?<!\\w)'[^'\\n]*'(?!\\w)",
+    "^[ \\t]*>.*$",
+  ].join("|"),
+  "gim",
+);
+
+/** An explicit `[image: <path>]` marker; the path may contain spaces. */
+const IMAGE_MARKER = /\[image:[ \t]*([^\]\n]*?)[ \t]*\]/g;
+
+/** An image path token: absolute, ~/, ./, ../ or bare relative; no spaces. */
+const IMAGE_PATH = new RegExp(
+  `(?<![\\w./~:@%+=-])((?:~|\\.{1,2})?\\/?(?:[\\w.@%+=-]+\\/)*[\\w.@%+=-]+\\.(?:${IMAGE_EXT}))(?![\\w/-]|\\.\\w)`,
+  "gi",
+);
+
+/** Splits text into marker and plain segments, so plain paths are scanned only between markers. */
+function* markerSegments(text: string): Generator<{ marker?: string; text: string }> {
+  let last = 0;
+  for (const m of text.matchAll(IMAGE_MARKER)) {
+    yield { text: text.slice(last, m.index) };
+    yield { marker: m[1], text: m[0] };
+    last = m.index + m[0].length;
+  }
+  yield { text: text.slice(last) };
+}
+
+/**
+ * The resolved path of an image file `token` names, within the upload size cap.
+ * Uploads are served through the tunnel, so the extension is checked on the
+ * real path too: a `shot.png` symlink to a key file must not pass.
+ */
+function existingImage(token: string): string | undefined {
+  const expanded = token === "~" || token.startsWith("~/") ? join(homedir(), token.slice(1)) : token;
+  const abs = resolve(expanded);
+  try {
+    const st = statSync(abs);
+    if (!st.isFile() || st.size > MAX_UPLOAD_BYTES) return undefined;
+    return IMAGE_FILE.test(abs) && IMAGE_FILE.test(realpathSync(abs)) ? abs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Copies a file into uploads under its content hash; the same bytes reuse one copy. */
+function uploadByHash(source: string, dir: string): string {
+  const bytes = readFileSync(source);
+  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const dest = join(dir, `${hash}${extname(source).toLowerCase()}`);
+  if (!existsSync(dest)) copyFileSync(source, dest);
+  return dest;
+}
+
+/**
+ * Outside protected spans, turns each existing image path and each
+ * `[image: <path>]` marker naming an existing image into an
+ * `[image: <uploaded>]` marker, then appends one Read instruction. A missing or
+ * unreadable file stays as written, as does everything when uploads is unusable.
+ */
+function attachImagePaths(message: string, dir: () => string): string {
+  const uploaded = new Map<string, string>();
+  let uploadsRoot: string | undefined;
+  /** The uploaded path for `token`, or undefined to leave the text as written. */
+  const upload = (token: string): string | undefined => {
+    const source = existingImage(token);
+    if (!source) return undefined;
+    try {
+      uploadsRoot ??= ensureUploadsDir(dir());
+      // A path already in uploads (e.g. the web page's upload) is used in place: no second copy.
+      const dest = uploaded.get(source) ?? (isUploaded(source) ? source : uploadByHash(source, uploadsRoot));
+      uploaded.set(source, dest);
+      return dest;
+    } catch {
+      return undefined;
+    }
+  };
+  const marker = (token: string, original: string) => {
+    const dest = upload(token);
+    return dest === undefined ? original : `[image: ${dest}]`;
+  };
+  const convert = (text: string) => {
+    let out = "";
+    for (const seg of markerSegments(text)) {
+      out += seg.marker === undefined
+        ? seg.text.replace(IMAGE_PATH, (token: string) => marker(token, token))
+        : marker(seg.marker, seg.text);
+    }
+    return out;
+  };
+
+  let out = "";
+  let last = 0;
+  for (const span of message.matchAll(PROTECTED_SPAN)) {
+    out += convert(message.slice(last, span.index)) + span[0];
+    last = span.index + span[0].length;
+  }
+  out += convert(message.slice(last));
+
+  const paths = [...new Set(uploaded.values())];
+  if (paths.length === 0) return message;
+  return `${out}\n\n${readInstruction(paths)}`;
 }
 
 function findTargets(sessions: LiveSession[], target: string): LiveSession[] {
@@ -152,10 +272,7 @@ async function talk(args: TalkArgs, deps?: TalkDeps) {
     }
   }
 
-  let finalMessage = message;
-  if (args.image && isUploaded(args.image)) {
-    finalMessage = `${message}\n\n[image: ${args.image}]`;
-  }
+  const finalMessage = attachImagePaths(message, deps?.uploadsDir ?? uploadsDir);
 
   return sendWithReplyFn({
     session,
