@@ -2979,7 +2979,7 @@ export default function SelectorPicker({
 
         {/* §3i.2.7: on short sheets the body must scroll, not clip - min-h-0 lets it
             shrink below its content. Desktop keeps the exact class. */}
-        <div ref={bodyRef} className={"flex flex-auto flex-col gap-2.5 px-4 pt-3.5 " + (desktop ? "min-h-0 overflow-y-auto" : "min-h-[400px] overflow-y-auto")} data-picker-body="">
+        <div ref={bodyRef} className={"flex flex-auto flex-col gap-2.5 px-4 pt-3.5 " + (desktop ? "min-h-0 overflow-y-auto" : "min-h-0 overflow-y-auto")} data-picker-body="">
           {/* The selector field, its notes and the browser scan's error belong to
               the browser capture: the Desktop tab (screencapture) has no selector,
               and its own panel reports its own errors. All of it returns on page/list. */}
@@ -3485,7 +3485,14 @@ export default function SelectorPicker({
             >
               {/* The warning renders before the stream can start: the effect that
                   opens it runs after mount, so this is always on screen first. */}
-              <div role="note" data-desktop-privacy="" className="flex shrink-0 items-start gap-2 rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 text-sm">
+              <div
+                role="note"
+                data-desktop-privacy=""
+                // On the sheet the warning comes after the preview (order-last, DOM
+                // order unchanged): a tiny screen must show the preview whole first,
+                // and the panel scrolls to the warning.
+                className={"flex shrink items-start gap-2 rounded-lg border border-dashed border-text-muted bg-shell/40 px-3 py-2.5 " + (desktop ? "text-sm" : "order-last text-xs")}
+              >
                 <b aria-hidden="true" className="text-orange">⚠</b>
                 <span>
                   {DESKTOP_PRIVACY}
@@ -3520,7 +3527,7 @@ export default function SelectorPicker({
                 className={
                   // Never shrinks and keeps its 16:10 ratio in every viewport: the app
                   // list below gives up its height instead, so the preview is whole.
-                  "relative mx-auto aspect-[16/10] w-full shrink grow-0 basis-auto max-h-[min(48vh,480px)] min-h-[180px] max-w-[calc(min(48vh,480px)*1.6)] touch-none select-none overflow-hidden rounded-lg border border-border bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+                  "relative mx-auto aspect-[16/10] w-full shrink grow-0 basis-auto max-h-[min(48vh,480px)] " + (desktop ? "min-h-[180px] " : "min-h-[120px] ") + "max-w-[calc(min(48vh,480px)*1.6)] touch-none select-none overflow-hidden rounded-lg border border-border bg-shell focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
                   (deskCanSelect ? "cursor-crosshair" : desk.frame && !desk.geometry.region ? "cursor-not-allowed" : "")
                 }
               >
