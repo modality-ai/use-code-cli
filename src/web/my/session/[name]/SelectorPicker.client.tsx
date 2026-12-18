@@ -2637,13 +2637,18 @@ export default function SelectorPicker({
       data-desktop-controls=""
       className={
         desktop
-          ? "sticky bottom-0 z-10 -mx-4 mt-auto flex flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3"
+          // Bounded on the dialog too: the rail scrolls its own column, so a long app
+          // list can never take the preview's place.
+          ? "sticky bottom-0 z-10 -mx-4 mt-auto flex max-h-[55dvh] flex-wrap items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 py-3"
           // On the sheet this rail is bounded and its own column scrolls, so a long
           // app list can never push the preview out of view.
           : "flex max-h-[45dvh] shrink-0 items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       }
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+      {/* Capped: on a wrapped flex line the rail's max-height cannot shrink this
+          column (its content sets the line's cross size), so it caps itself. The
+          app list shrinks inside, and the preview above is never pushed away. */}
+      <div className="flex max-h-[28dvh] min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
         <span id="selector-picker-hint" className={"text-xs text-text-muted" + (desktop ? "" : " truncate")} data-desktop-hint="">
           {hint}
         </span>
