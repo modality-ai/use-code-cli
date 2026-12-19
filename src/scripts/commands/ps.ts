@@ -17,13 +17,14 @@ import {
   type JobStreamSubscription,
   type StopJobDeps,
 } from "../../lib/pty";
+import { findPtyLaunchForSession } from "../../lib/pty-session";
 
 const PsArgsSchema = z.object({
   target: z
     .string()
     .min(1)
     .optional()
-    .describe("Job id to stop or attach"),
+    .describe("Job id to stop; job id or session name/sessionId/pid to attach"),
   stop: z
     .boolean()
     .optional()
@@ -33,7 +34,7 @@ const PsArgsSchema = z.object({
     .boolean()
     .optional()
     .default(false)
-    .describe("Attach to <jobId> with ANSI-preserving output; detach with double Ctrl-]"),
+    .describe("Attach to <jobId>, or to the pty job a session name runs in, with ANSI-preserving output; detach with double Ctrl-]"),
   all: z.boolean().optional().default(false).describe("Include exited jobs"),
 });
 
@@ -66,6 +67,7 @@ interface AttachSignals {
 interface AttachDeps {
   listJobs?: ListJobs;
   getControlTarget?: typeof getControlTarget;
+  findPtyLaunchForSession?: typeof findPtyLaunchForSession;
   readScreen?: ReadScreen;
   readStream?: ReadStream;
   subscribeStream?: SubscribeStream;
@@ -94,6 +96,21 @@ type AttachResult = {
   data: { jobId?: string; pid?: number; statusCode: number };
 };
 
+/** Matches the ids pty.ts issues (`pty-<seq>-<pid>`); such a target is never a session handle. */
+const JOB_ID_PATTERN = /^pty-\d+-\d+$/;
+
+/** The pty job a session handle (name, sessionId or pid) runs in, or why there is none. */
+async function sessionJobId(handle: string, deps?: AttachDeps): Promise<{ jobId: string } | { error: string }> {
+  try {
+    const found = await (deps?.findPtyLaunchForSession ?? findPtyLaunchForSession)(handle);
+    if ("error" in found) return found;
+    if (found.pty?.jobId) return { jobId: found.pty.jobId };
+    return { error: `Session ${handle} is not running in a pty job.` };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult> {
   if (!jobId) {
     return { success: false, message: "jobId required for --attach", data: { statusCode: 400 } };
@@ -107,7 +124,15 @@ async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult
     };
   }
   const findControlTarget = deps?.getControlTarget ?? getControlTarget;
-  const target = await findControlTarget(jobId, deps?.listJobs);
+  let target = await findControlTarget(jobId, deps?.listJobs);
+  if (!target && !JOB_ID_PATTERN.test(jobId)) {
+    const session = await sessionJobId(jobId, deps);
+    if ("error" in session) {
+      return { success: false, message: session.error, data: { statusCode: 404 } };
+    }
+    jobId = session.jobId;
+    target = await findControlTarget(jobId, deps?.listJobs);
+  }
   if (!target) {
     return { success: false, message: `Unknown job: ${jobId}`, data: { statusCode: 404 } };
   }
@@ -531,7 +556,7 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
 export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
   name: "ps",
   aliases: ["project-ps", "project ps"],
-  description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId> --attach, or stop with --stop; use --all to include exited jobs",
+  description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId|session> --attach, or stop with --stop; use --all to include exited jobs",
   inputSchema: PsArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => runPs(args),
@@ -541,6 +566,7 @@ export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
     "use-code-cli ps --all",
     "use-code-cli ps pty-1-12345",
     "use-code-cli ps pty-1-12345 --attach",
+    "use-code-cli ps --attach my-session",
     "use-code-cli ps pty-1-12345 --stop",
     "use-code-cli project-ps  # deprecated alias",
   ],

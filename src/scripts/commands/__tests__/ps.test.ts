@@ -71,6 +71,8 @@ function attachDeps(overrides: Record<string, any> = {}) {
       controlPath: "/tmp/pty.sock",
       approvable: true,
     }),
+    // Hermetic: never read the real session files when a job id misses.
+    findPtyLaunchForSession: async () => ({ error: "no session" }),
     // Phase 1 cases intentionally exercise the snapshot fallback path.
     readStream: async () => ({ kind: "unsupported" }),
     readScreen: async () => "screen-1",
@@ -615,6 +617,70 @@ describe("ps", () => {
       expect(exitedResult.success).toBe(false);
       expect(exitedResult.message).toBe("Job pty-1-4242 is already exited.");
       expect(exitedResult.data?.statusCode).toBe(409);
+    });
+
+    describe("by session name", () => {
+      const knownJob = (jobId: string) =>
+        jobId === "pty-1-15736" ? { pid: 15736, controlPath: "/tmp/pty.sock", approvable: true } : undefined;
+      const session = { name: "my-session", sessionId: "s-1", pid: 15920, cwd: "/w", online: true };
+
+      it("attaches by job id without resolving a session", async () => {
+        const looked: string[] = [];
+        const t = attachDeps({
+          getControlTarget: async (jobId: string) => knownJob(jobId),
+          findPtyLaunchForSession: async (handle: string) => { looked.push(handle); return { error: "unused" }; },
+        });
+        const pending = psCommand.create!(t.deps)({ target: "pty-1-15736", attach: true } as any);
+        await settle();
+        t.detach();
+        const result = await pending;
+        expect(result.message).toBe("Detached from job pty-1-15736.");
+        expect(looked).toEqual([]);
+      });
+
+      it("reports an unknown job id without resolving a session", async () => {
+        const looked: string[] = [];
+        const t = attachDeps({
+          getControlTarget: async (jobId: string) => knownJob(jobId),
+          findPtyLaunchForSession: async (handle: string) => { looked.push(handle); return { error: "unused" }; },
+        });
+        const result = await psCommand.create!(t.deps)({ target: "pty-9-1", attach: true } as any);
+        expect(result.message).toBe("Unknown job: pty-9-1");
+        expect(result.data?.statusCode).toBe(404);
+        expect(looked).toEqual([]);
+      });
+
+      it("resolves a session name to its pty job and attaches to it", async () => {
+        const asked: string[] = [];
+        const t = attachDeps({
+          getControlTarget: async (jobId: string) => { asked.push(jobId); return knownJob(jobId); },
+          findPtyLaunchForSession: async (handle: string) =>
+            handle === "my-session" ? { session, pty: { pid: 15736, jobId: "pty-1-15736" } } : { error: "no match" },
+        });
+        const pending = psCommand.create!(t.deps)({ target: "my-session", attach: true } as any);
+        await settle();
+        t.detach();
+        const result = await pending;
+        expect(asked).toEqual(["my-session", "pty-1-15736"]);
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Detached from job pty-1-15736.");
+        expect(result.data?.jobId).toBe("pty-1-15736");
+      });
+
+      it.each([
+        ["is not in a pty job", async () => ({ session }), "Session my-session is not running in a pty job."],
+        ["is ambiguous", async () => ({ error: '"my-session" is ambiguous; use a full name or sessionId:' }), '"my-session" is ambiguous; use a full name or sessionId:'],
+        ["lookup throws", async () => { throw new Error("sessions unreadable"); }, "sessions unreadable"],
+      ])("returns 404 with the reason when the session %s", async (_label, lookup, message) => {
+        const t = attachDeps({
+          getControlTarget: async (jobId: string) => knownJob(jobId),
+          findPtyLaunchForSession: lookup,
+        });
+        const result = await psCommand.create!(t.deps)({ target: "my-session", attach: true } as any);
+        expect(result.success).toBe(false);
+        expect(result.message).toBe(message);
+        expect(result.data?.statusCode).toBe(404);
+      });
     });
 
     it("rejects attach combined with stop and normalizes nested project ps to top-level ps", async () => {
