@@ -1,3 +1,5 @@
+import { CDP_BIN, runCdpCli } from "./cdp-cli";
+
 /**
  * Browser side of the selector picker (phrase-14 spec §9, flow §7): one
  * in-page script, run through `use-cdp-cli eval`, that dumps element rects
@@ -634,18 +636,10 @@ export function rectsScript(selector: string, cap = ADVISORY_BOX_CAP): string {
   return `() => (${documentRects.toString()})(window, ${JSON.stringify(selector)}, ${cap})`;
 }
 
-const CDP_BIN = "use-cdp-cli";
-
 /** Raw output of one use-cdp-cli call; injectable so tests never touch a browser. */
 export type CdpRunner = (args: string[]) => Promise<{ stdout: string; stderr: string }>;
 
-export const defaultCdpRunner: CdpRunner = async (args) => {
-  // env: the current PATH; without it Bun resolves the binary on the PATH it started with.
-  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  await proc.exited;
-  return { stdout, stderr };
-};
+export const defaultCdpRunner: CdpRunner = (args) => runCdpCli(args);
 
 /** `unreachable` covers a missing CLI, no connected browser and any other cdp failure. */
 type CdpErrorCode = "unreachable" | "invalid-selector";

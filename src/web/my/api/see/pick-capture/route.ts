@@ -1,5 +1,5 @@
 import { pickCapture, type TabPin } from "../../../../../lib/see-pick";
-import { badRequest, readBody, seeApi } from "../see-runner";
+import { badRequest, readBody, seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/pick-capture {mode?: "page"|"full", tab?: {index, titleFragment} | null}
@@ -19,6 +19,6 @@ export async function POST(request: Request): Promise<Response> {
     if (typeof tab.titleFragment !== "string") return badRequest("tab.titleFragment must be a string");
     pin = { index: tab.index, titleFragment: tab.titleFragment };
   }
-  const result = await pickCapture(mode, seeApi.cdp, seeApi.see(), pin);
+  const result = await withReconnect(() => pickCapture(mode, seeApi.cdp, seeApi.see(), pin));
   return Response.json(result);
 }

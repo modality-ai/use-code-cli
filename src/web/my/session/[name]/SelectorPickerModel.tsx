@@ -558,6 +558,9 @@ export function verdictOf(data: CaptureData): Verdict {
   return data.mode === "page" || data.mode === "full" ? { kind: "page" } : { kind: "content" };
 }
 
+/** S8a's title, shared by the scan/capture box and the tab alert (dedupe key). */
+export const BROWSER_UNREACHABLE_TITLE = "Can't reach the browser.";
+
 type ErrorState = "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e";
 
 export interface ErrorView {
@@ -588,7 +591,7 @@ export function errorView(code: string | undefined, error: string, selector?: st
     case "not-found":
       return { state: "S6", title: error, detail: "", hint: "Scan the page again: the DOM may have changed since the snapshot." };
     case "unreachable":
-      return { state: "S8a", title: "Can't reach the browser.", detail: error, hint: "Run use-cdp-cli connect --auto, then retry." };
+      return { state: "S8a", title: BROWSER_UNREACHABLE_TITLE, detail: error, hint: "Tried use-cdp-cli connect --auto. Open Chrome (click Allow if it asks), then retry." };
     case "not-rendered":
       return { state: "S8b", title: "This element is hidden (display:none, visibility:hidden or a hidden parent), so there is nothing to capture.", detail: error };
     case "zero-size":
@@ -1031,7 +1034,7 @@ export const TABS_LOADING_TEXT = "Loading browser tabs…";
 export function tabErrorView(code: string | undefined, error: string): { title: string; detail: string } {
   if (code === "tab-gone" || code === "no-page") return { title: TAB_GONE_TEXT, detail: code === "no-page" ? error : "" };
   if (code === "switch-failed") return { title: TAB_SWITCH_FAILED_TEXT, detail: error };
-  if (code === "unreachable") return { title: "Can't reach the browser.", detail: error };
+  if (code === "unreachable") return { title: BROWSER_UNREACHABLE_TITLE, detail: error };
   return { title: "Capture failed.", detail: error };
 }
 

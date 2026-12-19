@@ -5,6 +5,7 @@ import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
+import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
 import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
 import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
@@ -70,7 +71,6 @@ export interface SeeDeps {
 
 /** Same set the upload-list route serves. */
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
-const CDP_BIN = "use-cdp-cli";
 const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and retry.`;
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
 /**
@@ -107,16 +107,12 @@ type SeeErrorCode =
   | "unsupported";
 
 async function runCdpScreenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
-  const cmd = [CDP_BIN, "screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : [])];
-  if (options.jpegQuality !== undefined) cmd.push("--screenshot-format", "jpeg", "--screenshot-quality", String(options.jpegQuality));
-  cmd.push("--json");
+  const args = ["screenshot", ...(options.selector ? [options.selector] : []), ...(options.full ? ["--full"] : [])];
+  if (options.jpegQuality !== undefined) args.push("--screenshot-format", "jpeg", "--screenshot-quality", String(options.jpegQuality));
   let stdout: string;
   let stderr: string;
   try {
-    // env: the current PATH; without it Bun resolves the binary on the PATH it started with.
-    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
-    [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    await proc.exited;
+    ({ stdout, stderr } = await runCdpCli(args));
   } catch {
     return { success: false, error: `${CDP_BIN} not found on PATH.` };
   }

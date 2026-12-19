@@ -81,6 +81,7 @@ import {
   capturedTabIndex,
   staleTabBanner,
   tabErrorView,
+  BROWSER_UNREACHABLE_TITLE,
   tabSelectedAnnouncement,
   tabsAnnouncement,
   TAB_GONE_TEXT,
@@ -2396,6 +2397,9 @@ export default function SelectorPicker({
 
   // ---- render ----------------------------------------------------------------------------
   const scanError = scan.status === "error" ? scan.view : null;
+  // One "Can't reach the browser." box at a time: a failed tab list during an
+  // S8a scan/capture error repeats it, so the tab alert yields to that box.
+  const browserBoxShown = scanError?.state === "S8a" || captureError?.state === "S8a";
   const captureBlocked = !ready || browserDown || capturing !== null;
   const addDisabled = result ? verdict?.kind === "mismatch" : !sel || !!problem || noMatch || checking || pickBusy || attaching;
   const freshness = capture ? new Date(capture.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "";
@@ -3358,7 +3362,7 @@ export default function SelectorPicker({
           )}
           {/* §4 T5/T6/T7/T9: the pin can't be trusted, or the browser can't be
               switched. The verbatim CLI detail rides in muted text (house rule). */}
-          {tab !== "desktop" && tabError && (
+          {tab !== "desktop" && tabError && !(tabError.title === BROWSER_UNREACHABLE_TITLE && browserBoxShown) && (
             <div data-state="T5" className="rounded-lg border border-orange px-3 py-2.5 text-sm">
               <div className="font-semibold text-orange">{tabError.title}</div>
               {tabError.detail && <div className="mt-1 break-words font-code text-xs text-text-muted">{tabError.detail}</div>}

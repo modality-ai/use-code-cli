@@ -1,5 +1,5 @@
 import { pickElement, type PickRequest } from "../../../../../lib/see-pick";
-import { badRequest, readBody, seeApi } from "../see-runner";
+import { badRequest, readBody, seeApi, withReconnect } from "../see-runner";
 
 const isCoord = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
@@ -24,5 +24,5 @@ export async function POST(request: Request): Promise<Response> {
     ...(hasPoint ? { x: x as number, y: y as number } : {}),
     ...(keep === true ? { keep: true } : {}),
   };
-  return Response.json(await pickElement(seeApi.cdp, pickRequest));
+  return Response.json(await withReconnect(() => pickElement(seeApi.cdp, pickRequest)));
 }

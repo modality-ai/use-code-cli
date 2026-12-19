@@ -1069,6 +1069,9 @@ describe("browser tab selector copy (§3h)", () => {
     expect(model.tabErrorView("unreachable", "No browser connected")).toEqual({ title: "Can't reach the browser.", detail: "No browser connected" });
     // T8 (permission denied) has no invented copy: it reuses T7's until real output is observed (OQ-T2).
     expect(model.tabErrorView("unreachable", "denied")).toEqual({ title: "Can't reach the browser.", detail: "denied" });
+    // The picker shows one unreachable box: the tab alert yields to S8a by this shared title.
+    expect(model.tabErrorView("unreachable", "x").title).toBe(model.BROWSER_UNREACHABLE_TITLE);
+    expect(model.errorView("unreachable", "x").title).toBe(model.BROWSER_UNREACHABLE_TITLE);
   });
 
   it("announcements: open count and selection", () => {

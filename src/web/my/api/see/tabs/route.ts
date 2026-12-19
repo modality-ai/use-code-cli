@@ -1,5 +1,5 @@
 import { focusedTabIndex, focusedTabUrl, listTabs } from "../../../../../lib/see-pick";
-import { seeApi } from "../see-runner";
+import { seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/tabs -> {success:true, data:{tabs, focused, focusedUrl}}
@@ -8,7 +8,7 @@ import { seeApi } from "../see-runner";
  * can't be reached is {success:false, code:"unreachable", error:<verbatim>}.
  */
 export async function POST(): Promise<Response> {
-  const tabs = await listTabs(seeApi.cdp);
+  const tabs = await withReconnect(() => listTabs(seeApi.cdp));
   if (!tabs.success) return Response.json({ success: false, error: tabs.error, code: tabs.code });
   const focused = focusedTabIndex(tabs.value);
   const focusedUrl = focused === null ? null : await focusedTabUrl(seeApi.cdp);

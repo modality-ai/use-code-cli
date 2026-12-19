@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seeCommand, type SeeDeps } from "../../../../scripts/commands/see";
+import { connectAuto } from "../../../../lib/cdp-cli";
 import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
 import { captureWindow, listWindows, spaceWindows, type SpaceWindowsResult } from "../../../../lib/desktop-windows";
@@ -71,12 +72,14 @@ const realSpaceWindows = (target: { display: number; space: number }): Promise<S
 /** The browser-facing pieces the see routes use; tests swap them so no test reaches a real browser. */
 export const seeApi: {
   cdp: CdpRunner;
+  connect: () => Promise<boolean>;
   see: () => SeeRunner;
   desktop: () => ReturnType<typeof desktopSeeAsJson>;
   spaceWindows: (target: { display: number; space: number }) => Promise<SpaceWindowsResult>;
   windowDesktop: () => ReturnType<typeof windowDesktopAsJson>;
 } = {
   cdp: defaultCdpRunner,
+  connect: () => connectAuto(),
   see: () => seeAsJson(),
   desktop: () => desktopSeeAsJson(),
   spaceWindows: realSpaceWindows,
@@ -95,4 +98,28 @@ export async function readBody(request: Request): Promise<Record<string, unknown
 
 export function badRequest(error: string): Response {
   return Response.json({ success: false, error, code: "invalid-args" }, { status: 400 });
+}
+
+/** One connect attempt at a time: the picker's capture and tab list fail together, and share it (one Allow dialog). */
+let connecting: Promise<boolean> | null = null;
+function connectOnce(): Promise<boolean> {
+  connecting ??= seeApi
+    .connect()
+    .catch(() => false)
+    .finally(() => {
+      connecting = null;
+    });
+  return connecting;
+}
+
+/**
+ * Run a browser operation; when it fails as `unreachable`, try
+ * `use-cdp-cli connect --auto` once and retry. Only a failure that survives the
+ * reconnect reaches the caller (and the picker's "Can't reach the browser.").
+ */
+export async function withReconnect<T extends { success: boolean; code?: string }>(op: () => Promise<T>): Promise<T> {
+  const first = await op();
+  if (first.success || first.code !== "unreachable") return first;
+  if (!(await connectOnce())) return first;
+  return op();
 }

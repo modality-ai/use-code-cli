@@ -21,6 +21,7 @@ writeFileSync(shotFile, Buffer.from("89504e470d0a1a0a0000000d4948445200000003000
 
 const original = { ...seeApi };
 let cdpCalls: string[][];
+let connectCalls: number;
 let logSpy: ReturnType<typeof spyOn>;
 beforeEach(() => {
   cdpCalls = [];
@@ -30,6 +31,12 @@ beforeEach(() => {
   };
   seeApi.see = () => async () => {
     throw new Error("unstubbed see call");
+  };
+  // The automatic `use-cdp-cli connect --auto` never runs for real: it fails unless a test says otherwise.
+  connectCalls = 0;
+  seeApi.connect = async () => {
+    connectCalls++;
+    return false;
   };
   logSpy = spyOn(console, "log").mockImplementation(() => {});
 });
@@ -129,6 +136,28 @@ describe("POST /my/api/see/pick-capture", () => {
     seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
     const json = await (await post(pickCapture, {})).json();
     expect(json).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
+    // One automatic connect was tried before the error reached the picker.
+    expect(connectCalls).toBe(1);
+  });
+
+  it("an unreachable browser triggers one connect --auto, then the retry succeeds", async () => {
+    const nodes = [{ i: 0, tag: "body", rect: { x: 0, y: 0, w: 10, h: 10 } }];
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    seeApi.connect = async () => {
+      connectCalls++;
+      return true;
+    };
+    const json = await (await post(pickCapture, {})).json();
+    expect(json.success).toBe(true);
+    expect(connectCalls).toBe(1);
+  });
+
+  it("a non-unreachable failure never tries to connect", async () => {
+    seeApi.see = seeWith({ success: false, error: "Element not found" });
+    const json = await (await post(capture, { selector: "#gone" })).json();
+    expect(json.code).toBe("not-found");
+    expect(connectCalls).toBe(0);
   });
 
   it("rejects an unknown mode", async () => {
@@ -193,6 +222,28 @@ describe("POST /my/api/see/tabs", () => {
     seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
     expect(await (await post(tabs, {})).json()).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
   });
+
+  it("capture and tab list failing together share one connect attempt", async () => {
+    let failedOps = 0;
+    seeApi.cdp = async () => {
+      failedOps++;
+      return { stdout: JSON.stringify({ success: false, error: "No browser connected" }), stderr: "" };
+    };
+    let release!: (ok: boolean) => void;
+    seeApi.connect = () => {
+      connectCalls++;
+      return new Promise<boolean>((r) => (release = r));
+    };
+    const both = Promise.all([post(pickCapture, {}), post(tabs, {})]);
+    // Hold the connect open until both requests have failed and joined it.
+    while (failedOps < 2) await new Promise((r) => setTimeout(r, 1));
+    await new Promise((r) => setTimeout(r, 1));
+    release(false);
+    const [a, b] = await Promise.all((await both).map((r) => r.json()));
+    expect(a.code).toBe("unreachable");
+    expect(b.code).toBe("unreachable");
+    expect(connectCalls).toBe(1);
+  });
 });
 
 describe("POST /my/api/see/pick", () => {
@@ -202,6 +253,17 @@ describe("POST /my/api/see/pick", () => {
     const json = await (await post(pick, { i: 2, x: 1100, y: 1860 })).json();
     expect(json).toEqual({ success: true, data });
     expect(cdpCalls[0]![1]).toContain('{"op":"pick","i":2,"x":1100,"y":1860}');
+  });
+
+  it("an unreachable browser triggers one connect --auto, then the pick retries", async () => {
+    const data = { i: 2, selector: "#a", kind: "id", matchCount: 1, tag: "div", rect: { x: 0, y: 0, w: 1, h: 1 }, verified: false, adjusted: false };
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut(data));
+    seeApi.connect = async () => {
+      connectCalls++;
+      return true;
+    };
+    expect(await (await post(pick, { i: 2 })).json()).toEqual({ success: true, data });
+    expect(connectCalls).toBe(1);
   });
 
   it("a Parent/Child step sends only the index", async () => {

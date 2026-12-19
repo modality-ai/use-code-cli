@@ -1,4 +1,4 @@
-import { badRequest, readBody, seeApi } from "../see-runner";
+import { badRequest, readBody, seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/capture {selector?, full?} -> see's JSON `data`, or its
@@ -11,7 +11,7 @@ export async function POST(request: Request): Promise<Response> {
   const { selector, full } = body;
   if (selector !== undefined && typeof selector !== "string") return badRequest("selector must be a string");
   if (full !== undefined && typeof full !== "boolean") return badRequest("full must be a boolean");
-  const result = await seeApi.see()({ ...(selector !== undefined ? { selector } : {}), full: full === true });
+  const result = await withReconnect(() => seeApi.see()({ ...(selector !== undefined ? { selector } : {}), full: full === true }));
   if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
   return Response.json({ success: true, data: result.data });
 }

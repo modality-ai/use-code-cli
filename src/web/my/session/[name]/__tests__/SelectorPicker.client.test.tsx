@@ -1065,7 +1065,7 @@ describe("S8a browser unreachable (P2)", () => {
     const box = p.$('[data-error-state="S8a"]')!;
     expect(box.textContent).toContain("Can't reach the browser.");
     expect(box.textContent).toContain("ECONNREFUSED 127.0.0.1:9222");
-    expect(box.textContent).toContain("Run use-cdp-cli connect --auto, then retry.");
+    expect(box.textContent).toContain("Tried use-cdp-cli connect --auto. Open Chrome (click Allow if it asks), then retry.");
     expect(document.activeElement).toBe(p.$("#selector-picker-field"));
     expect(p.$("[data-picker-region]")).toBeNull();
     await p.type('[data-testid="send"]');
