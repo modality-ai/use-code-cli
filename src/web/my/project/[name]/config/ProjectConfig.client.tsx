@@ -72,7 +72,7 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
 
   if (!ok) {
     return (
-      <div className="max-w-4xl mx-auto my-6 p-4">
+      <div className="max-w-4xl">
         <h1 className="text-xl font-semibold mb-4">{name ? `Project config: ${name}` : "Project config"}</h1>
         <div className="bg-surface border border-border rounded-xl p-6">
           <p className="text-text-primary mb-4">{result?.message || "Project not found."}</p>
@@ -83,7 +83,7 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
   }
 
   return (
-    <div className="max-w-4xl mx-auto my-6 p-4">
+    <div className="max-w-4xl">
       <h1 className="text-xl font-semibold mb-4">{name ? `Project config: ${name}` : "Project config"}</h1>
       <div className="bg-surface border border-border rounded-xl p-6">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">

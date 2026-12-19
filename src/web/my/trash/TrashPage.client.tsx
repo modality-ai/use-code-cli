@@ -151,9 +151,11 @@ export default function TrashPageClient() {
     && (scheduleSummary.count > 0 || counts.totalTrash > 0);
 
   return (
-    <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[880px]" data-testid="trash-page">
+    // #root (src/web/layout.tsx) owns the page column and padding; no extra inset so the layout matches /my/sessions.
+    <main className="schedule-page w-full pb-16" data-testid="trash-page">
       <Breadcrumb
         className="mb-4 flex flex-wrap items-center gap-2"
+        currentClassName="text-2xl font-semibold font-display"
         items={[
           { label: "Home", href: "/" },
           { label: "Trash" },

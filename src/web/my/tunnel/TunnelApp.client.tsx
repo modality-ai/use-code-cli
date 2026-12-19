@@ -265,7 +265,8 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   const showNamedUnlink = namedConfigured && hasUrl;
 
   return (
-    <div className="max-w-3xl mx-auto my-6 p-4">
+    // #root (src/web/layout.tsx) owns the page column and padding; no extra inset so the layout matches /my/sessions.
+    <div>
       <div className="flex items-center gap-2 mb-4">
         <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
         <span className="text-text-muted">/</span>

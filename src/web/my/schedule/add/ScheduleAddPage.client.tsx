@@ -49,7 +49,7 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
 
   if (!project) {
     return (
-      <main className="mx-auto w-full max-w-[440px] px-5 pt-5">
+      <main className="w-full max-w-[440px]">
         <h1 className="text-2xl font-semibold font-display text-text-primary">Choose a project first</h1>
         <p className="mt-3 text-sm text-text-muted" role="status">
           Schedule items belong to a project. Redirecting to the picker…
@@ -65,7 +65,7 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
   }
 
   return (
-    <main className="mx-auto w-full max-w-[440px] px-5 pt-5">
+    <main className="w-full max-w-[440px]">
       <a
         href={PICKER_HREF}
         className="inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"

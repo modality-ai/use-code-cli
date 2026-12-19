@@ -475,9 +475,11 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
   return (
     <>
-      <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-28 pt-5 md:max-w-[880px] md:pb-8 xl:max-w-[1120px]">
+      {/* #root (src/web/layout.tsx) already owns the page column and padding; no extra inset here so the layout matches /my/sessions. */}
+      <main className="schedule-page w-full pb-28 md:pb-8">
         <Breadcrumb
           className="mb-4 flex flex-wrap items-center gap-2"
+          currentClassName="text-2xl font-semibold font-display"
           items={[
             { label: "Home", href: "/" },
             { label: "Schedule" },

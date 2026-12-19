@@ -497,7 +497,7 @@ export default function ScheduleDetail({
   const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
 
   return (
-    <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[720px]" data-testid="schedule-detail">
+    <main className="schedule-page w-full max-w-[440px] pb-16 md:max-w-[720px]" data-testid="schedule-detail">
       <Breadcrumb
         className="flex flex-wrap items-center gap-2"
         currentAs="span"

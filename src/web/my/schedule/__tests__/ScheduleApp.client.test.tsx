@@ -404,7 +404,7 @@ describe("ScheduleApp", () => {
     const h1 = nav.querySelector("h1") as HTMLElement;
     expect(h1).not.toBeNull();
     expect(h1.textContent).toBe("Schedule");
-    expect(h1.className).toContain("text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary");
+    expect(h1.className).toContain("text-2xl font-semibold font-display");
     expect(nav.querySelectorAll('span[aria-hidden="true"]').length).toBe(1);
     expect(nav.lastElementChild?.getAttribute("aria-live")).toBe("polite");
   });

@@ -150,6 +150,12 @@ html, body, #root {
   min-width: 0;
 }
 
+/* Reserve the scrollbar gutter on every page, so the centered #root column
+   sits at the same x whether the page scrolls (Schedule) or not (Sessions). */
+html {
+  scrollbar-gutter: stable;
+}
+
 /* Schedule: double-bezel cards with a warm, low-contrast shadow. */
 .schedule-card {
   border-radius: var(--radius-card);
