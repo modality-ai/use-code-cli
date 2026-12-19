@@ -1271,9 +1271,9 @@ describe("PO card style", () => {
   const po = (extra: Partial<ProjectSession> = {}) => sess("my-po", { hero: "SARAH", ...extra });
   const cardOf = (c: HTMLElement) => c.querySelector("[data-session-card]") as HTMLAnchorElement;
   const classes = (el: Element) => el.className.split(/\s+/).filter(Boolean);
-  const renderCard = async (s: ProjectSession, props: { current?: boolean; selected?: boolean } = {}) => {
+  const renderCard = async (s: ProjectSession, props: { current?: boolean; selected?: boolean; po?: boolean } = {}) => {
     const { container } = render(
-      <SessionCard s={s} current={!!props.current} now={null} selected={!!props.selected} onStop={() => {}} />,
+      <SessionCard s={s} current={!!props.current} now={null} selected={!!props.selected} po={!!props.po} onStop={() => {}} />,
     );
     await act();
     return container as HTMLElement;
@@ -1302,7 +1302,7 @@ describe("PO card style", () => {
   ];
   for (const [label, s, current, look] of STATES) {
     it(`${label}: rendered card has its look, the stripe, and the chip`, async () => {
-      const c = await renderCard(s, { current });
+      const c = await renderCard(s, { current, po: true });
       const a = cardOf(c);
       expect(a.className.endsWith(STRIPE + " " + look)).toBe(true);
       expect(classes(a)).toContain(STRIPE);
@@ -1324,7 +1324,7 @@ describe("PO card style", () => {
   });
 
   it("chip: PO cards only, aria-hidden, titled 'Product Owner', with the spec classes", async () => {
-    const c = await renderCard(po());
+    const c = await renderCard(po(), { po: true });
     const chip = c.querySelector("[data-po-chip]")!;
     expect(chip.textContent).toBe("PO");
     expect(chip.getAttribute("aria-hidden")).toBe("true");
@@ -1334,12 +1334,12 @@ describe("PO card style", () => {
   });
 
   it("aria-label announces 'Product Owner' once (chip hidden from AT)", async () => {
-    const c = await renderCard(po({ status: "busy" }), { current: true });
+    const c = await renderCard(po({ status: "busy" }), { current: true, po: true });
     expect(cardOf(c).getAttribute("aria-label")).toBe("my-po — SARAH (Product Owner), ⏳ busy, current session");
   });
 
   it("keyboard-selected PO card carries the ring AND the stripe", async () => {
-    const c = await renderCard(po(), { selected: true });
+    const c = await renderCard(po(), { selected: true, po: true });
     const cls = classes(cardOf(c));
     expect(cls).toContain("ring-2");
     expect(cls).toContain("ring-accent-collaboration");
@@ -1347,7 +1347,7 @@ describe("PO card style", () => {
   });
 
   it("header row order: avatar, chip, time (chip before the ml-auto span)", async () => {
-    const c = await renderCard(po());
+    const c = await renderCard(po(), { po: true });
     const header = cardOf(c).firstElementChild!;
     const kids = Array.from(header.children);
     expect(kids).toHaveLength(3);
@@ -1361,16 +1361,37 @@ describe("PO card style", () => {
     expect(classes(header)).not.toContain("flex-wrap");
   });
 
-  it("in the switcher, only the SARAH card gets the chip; Stop stays on its tint", async () => {
+  const renderSwitcher = async (list: ProjectSession[], projectPo?: string | null) => {
     render(
-      <SessionSwitcher open onClose={() => {}} list={PROJECT} cur={{ sessionId: "id-peter", name: "peter" }} state="ready" now={null} cwd={CWD} />,
+      <SessionSwitcher open onClose={() => {}} list={list} cur={{ sessionId: "id-peter", name: "peter" }} state="ready" now={null} cwd={CWD} projectPo={projectPo} />,
     );
     await act();
-    const chips = document.querySelectorAll("[data-po-chip]");
-    expect(chips).toHaveLength(1);
-    const card = chips[0]!.closest("[data-session-card]")!;
-    expect(card.getAttribute("data-session-card")).toBe("id-po-use-code-cli");
+  };
+  const chipOwners = () =>
+    Array.from(document.querySelectorAll("[data-po-chip]")).map((c) => c.closest("[data-session-card]")!.getAttribute("data-session-card"));
+
+  it("in the switcher, only the configured PO card gets the chip; Stop stays on its tint", async () => {
+    await renderSwitcher(PROJECT, "po-use-code-cli");
+    expect(chipOwners()).toEqual(["id-po-use-code-cli"]);
+    const card = document.querySelector("[data-session-card=\"id-po-use-code-cli\"]")!;
     expect(card.parentElement!.querySelector("[data-card-stop]")!.className).toContain("bg-surface");
+  });
+
+  it("two SARAH sessions: only the one the project names is marked", async () => {
+    const two = [sess("po-use-code-cli", { hero: "SARAH" }), sess("use-code-cli-10", { hero: "SARAH" })];
+    await renderSwitcher(two, "use-code-cli-10");
+    expect(chipOwners()).toEqual(["id-use-code-cli-10"]);
+  });
+
+  it("configured PO not running: exactly one SARAH fallback card, not all of them", async () => {
+    const two = [sess("po-use-code-cli", { hero: "SARAH" }), sess("use-code-cli-10", { hero: "SARAH" })];
+    await renderSwitcher(two, "po-not-running");
+    expect(chipOwners()).toEqual(["id-po-use-code-cli"]);
+  });
+
+  it("no SARAH session and no configured PO: no chip at all", async () => {
+    await renderSwitcher([sess("dev", { hero: "JAMES" }), sess("peter", { hero: "PETER" })], "po-not-running");
+    expect(chipOwners()).toEqual([]);
   });
 });
 
@@ -1383,12 +1404,15 @@ describe("PO style on strip chips", () => {
     sess("po-use-code-cli", { hero: "SARAH" }),
     sess("po-wait", { hero: "sarah", status: "waiting", waitingFor: "permission" }),
   ];
-  const renderStrip = async (curName: string, list = LIST) => {
+  // The project PO is LIST's `po-use-code-cli` unless a case says otherwise;
+  // `po-wait` is the second SARAH session the fallback rule used to mark too.
+  const renderStrip = async (curName: string, list = LIST, projectPo: string | null = "po-use-code-cli") => {
     render(
-      <SwitcherStrip list={list} cur={{ sessionId: `id-${curName}`, name: curName }} state="ready" now={null} expanded={false} onOpen={() => {}} />,
+      <SwitcherStrip list={list} cur={{ sessionId: `id-${curName}`, name: curName }} state="ready" now={null} expanded={false} onOpen={() => {}} projectPo={projectPo} />,
     );
     await act();
   };
+  const poTags = () => Array.from(document.querySelectorAll("[data-po-tag]")).map((tag) => tag.closest("[data-session-chip]")!.getAttribute("data-session-chip"));
   const chip = (name: string) => document.querySelector(`[data-session-chip="id-${name}"]`) as HTMLAnchorElement;
 
   it("chipLook matrix: exact border + fill per state (current > waiting > PO)", () => {
@@ -1410,10 +1434,11 @@ describe("PO style on strip chips", () => {
     expect(chip("po-use-code-cli").className).not.toContain("shadow-[");
     expect(c).not.toContain("bg-surface");
     expect(c).not.toContain("hover:bg-border/30");
-    // PO + waiting keeps the orange border and the "!" badge.
+    // The second SARAH session is not the project PO: no PO tint, but waiting
+    // still keeps the orange border and the "!" badge.
     const w = chip("po-wait");
     expect(classes(w)).toContain("border-orange");
-    expect(classes(w)).toContain("bg-po-soft");
+    expect(classes(w)).not.toContain("bg-po-soft");
     expect(classes(w)).not.toContain(STRIPE);
     expect(Array.from(w.querySelectorAll("span")).some((sp) => sp.textContent === "!" && classes(sp).includes("bg-orange"))).toBe(true);
   });
@@ -1440,16 +1465,34 @@ describe("PO style on strip chips", () => {
     expect(classes(a.querySelector("[data-status-dot]")!)).toContain("ring-teal-soft");
   });
 
-  it("PO tag: on every PO pill (current included), aria-hidden, absent on workers", async () => {
+  it("PO tag: on the PO pill (current included), aria-hidden, absent elsewhere", async () => {
     await renderStrip("po-use-code-cli");
-    for (const name of ["po-use-code-cli", "po-wait"]) {
-      const tag = chip(name).querySelector("[data-po-tag]")!;
-      expect(tag).not.toBeNull();
-      expect(tag.textContent).toBe("PO");
-      expect(tag.getAttribute("aria-hidden")).toBe("true");
-      for (const t of ["absolute", "-top-1.5", "left-6", "bg-accent-po", "text-surface", "ring-2", "ring-surface"]) expect(classes(tag)).toContain(t);
-    }
-    for (const name of ["dev", "dev-wait"]) expect(chip(name).querySelector("[data-po-tag]")).toBeNull();
+    const tag = chip("po-use-code-cli").querySelector("[data-po-tag]")!;
+    expect(tag).not.toBeNull();
+    expect(tag.textContent).toBe("PO");
+    expect(tag.getAttribute("aria-hidden")).toBe("true");
+    for (const t of ["absolute", "-top-1.5", "left-6", "bg-accent-po", "text-surface", "ring-2", "ring-surface"]) expect(classes(tag)).toContain(t);
+    for (const name of ["dev", "dev-wait", "po-wait"]) expect(chip(name).querySelector("[data-po-tag]")).toBeNull();
+  });
+
+  it("one PO per project: the configured name decides, two SARAH chips never both get it", async () => {
+    await renderStrip("dev");
+    expect(poTags()).toEqual(["id-po-use-code-cli"]);
+  });
+
+  it("the configured PO wins over list order (the later SARAH is marked)", async () => {
+    await renderStrip("dev", LIST, "po-wait");
+    expect(poTags()).toEqual(["id-po-wait"]);
+  });
+
+  it("configured PO not running: a single SARAH fallback, the first in list order", async () => {
+    await renderStrip("dev", LIST, "po-not-running");
+    expect(poTags()).toEqual(["id-po-use-code-cli"]);
+  });
+
+  it("no SARAH session and no configured PO: no PO tag", async () => {
+    await renderStrip("dev", [sess("dev", { hero: "JAMES" }), sess("peter", { hero: "PETER" })], "po-not-running");
+    expect(poTags()).toEqual([]);
   });
 
   it("strip list has top room (pt-1.5) so the PO tag and the '!' are not clipped", async () => {
@@ -1460,10 +1503,10 @@ describe("PO style on strip chips", () => {
     expect(classes(ul)).not.toContain("py-0.5");
   });
 
-  it("aria-label says 'Product Owner' for PO chips only", async () => {
+  it("aria-label says 'Product Owner' for the PO chip only", async () => {
     await renderStrip("dev");
     expect(chip("po-use-code-cli").getAttribute("aria-label")).toContain("SARAH (Product Owner)");
-    expect(chip("po-wait").getAttribute("aria-label")).toContain("sarah (Product Owner)");
+    expect(chip("po-wait").getAttribute("aria-label")).not.toContain("Product Owner");
     expect(chip("dev").getAttribute("aria-label")).not.toContain("Product Owner");
   });
 

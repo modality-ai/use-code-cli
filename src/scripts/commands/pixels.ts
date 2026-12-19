@@ -24,16 +24,17 @@ import {
 import { buildLayout, renderLayout, renderPicture, type LayoutText } from "../../lib/image-layout";
 import { findShapes, type Shape } from "../../lib/image-shapes";
 import { inkColor, readText, type OcrResult } from "../../lib/image-text";
+import { explainImage, FOLLOW_UP_HINT, type ExplainResult } from "../../lib/pixels-explain";
 
 const PixelsArgsSchema = z.object({
   target: z
     .string()
     .optional()
-    .describe("Image to read: any PNG/JPG/GIF/… path sips can open, e.g. an uploads path printed by `see`"),
+    .describe("Path to the image file (PNG, JPG, GIF, or any other format macOS can open), for example an uploads path printed by `see`"),
   color: z
     .string()
     .optional()
-    .describe("Colour to locate, as r,g,b (0-255 each) or #rrggbb. Without it: the picture and the layout of shapes (and text with --ocr)"),
+    .describe("A color to find, as r,g,b (each 0 to 255) or #rrggbb. Leave it out to get a text picture of the whole image instead"),
   tolerance: z.coerce
     .number()
     .int()
@@ -41,34 +42,39 @@ const PixelsArgsSchema = z.object({
     .max(255)
     .optional()
     .default(10)
-    .describe("Per-channel tolerance when matching --color (default 10; 0 = exact)"),
+    .describe("How close a pixel must be to --color to count as a match: red, green and blue may each be off by this much (default 10; 0 means an exact match only)"),
   grid: z
     .string()
     .optional()
     .default("6x12")
-    .describe("ASCII art cell size in pixels, WxH (default 6x12, the visual-verify doc's cell)"),
+    .describe("For --color: how many pixels each character of the drawing covers, as width x height (default 6x12)"),
   width: z.coerce
     .number()
     .int()
     .min(1)
     .max(400)
     .optional()
-    .describe("Width in characters of the picture (default: one character per 4 px of the image, at most 120)"),
+    .describe("Width of the text picture, in characters (default: one character for every 4 pixels of the image, at most 120)"),
   calibrate: z
     .boolean()
     .optional()
     .default(false)
-    .describe("Calibrate first: write a known target, read it back through the same parser and detector, and fail loudly if it is not located exactly"),
+    .describe("Self-check first: draw a test shape whose position is known, find it with the same code, and stop with an error if it is not found in exactly the right place"),
   control: z
     .boolean()
     .optional()
     .default(false)
-    .describe("Positive control: force a known overlap of the target colour and assert the detector reports it (run before trusting an empty result)"),
+    .describe("Self-check for --color: add a patch of that color where it is known to be, and check that it is found. Use it before trusting a search that found nothing"),
   ocr: z
     .boolean()
     .optional()
     .default(false)
-    .describe("Also read the text (macOS Vision OCR) and write it into the picture. Off by default: OCR can misread look-alike characters and icons (e.g. 螢 as 蛋, ✓ as ♥), and its output must not pass for the image's real text"),
+    .describe("Also read the words in the image (with macOS text recognition) and write them into the picture. Off by default: text recognition can confuse letters and icons that look alike, and its guesses must not be taken for the real text"),
+  explain: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("After the report, send the image to the `explain-image` session (started if needed, reused if it is already running), print its short description of the image, and show how to ask it more questions"),
 });
 
 type PixelsArgs = z.input<typeof PixelsArgsSchema>;
@@ -83,6 +89,8 @@ export interface PixelsDeps {
   readText?: (path: string) => Promise<OcrResult>;
   /** True when stdout can show ANSI colour; undefined checks it for real. */
   supportsColor?: () => boolean;
+  /** --explain; undefined asks the real `explain-image` session. */
+  explain?: (path: string) => Promise<ExplainResult>;
 }
 
 /**
@@ -146,13 +154,13 @@ function saveExact(imagePath: string, exact: string, raster: Raster): ExactFile 
 }
 
 function exactFileLine(file: ExactFile): string {
-  const size = `${(file.bytes / 1024).toFixed(1)} KB, ${file.colors} colours`;
+  const size = `${(file.bytes / 1024).toFixed(1)} KB, ${file.colors} colors`;
   let check: string;
-  if (file.error) check = `NOT verified (${file.error})`;
-  else if (file.different === 0) check = "verified: read back from disk, 0 px differ";
-  else if (file.different === null) check = "FAILED: read back from disk, the image size differs";
-  else check = `FAILED: read back from disk, ${file.different} px differ`;
-  return `every pixel (lossless): ${file.path} (${size}) ${check}`;
+  if (file.error) check = `NOT checked (${file.error})`;
+  else if (file.different === 0) check = "checked: read back from the file, 0 pixels differ";
+  else if (file.different === null) check = "FAILED: read back from the file, the image size differs";
+  else check = `FAILED: read back from the file, ${file.different} pixels differ`;
+  return `every pixel, saved exactly: ${file.path} (${size}) ${check}`;
 }
 
 interface ReadReport {
@@ -222,7 +230,7 @@ function checkFile(raw: string): { path: string } | { error: string } {
 function reportLine(label: string, report: ReadReport): string {
   const read = report.read ? `[${boundsArray(report.read)!.join(",")}]` : "none";
   const expected = `[${boundsArray(report.expected)!.join(",")}]`;
-  return `${label.padEnd(12)}${report.ok ? "yes" : "NO"} — ${report.detail} (expected ${expected}, read ${read})`;
+  return `${label.padEnd(12)}${report.ok ? "passed" : "FAILED"}: ${report.detail} (expected ${expected}, found ${read})`;
 }
 
 /** The human report; JSON mode gets `data` instead. */
@@ -231,12 +239,14 @@ function renderReport(data: PixelsData, colorPicture: string | null): string {
   if (data.color) {
     lines.push(`image       ${data.path}`);
     lines.push(`size        ${data.size[0]}x${data.size[1]} px`);
-    lines.push("method      direct pixel read (sips -> uncompressed BMP, per-pixel RGB)");
+    lines.push("method      every pixel read directly, nothing estimated");
     const hex = `#${data.color.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
-    const box = data.bbox ? `bbox [${data.bbox.join(",")}] (inclusive, 0-based), ${data.matched} px` : "no pixel matched";
-    lines.push(`target      ${hex} ±${data.tolerance} -> ${box}`);
+    const box = data.bbox
+      ? `found in [${data.bbox.join(",")}] (left, top, right, bottom; counted from 0, edges included), ${data.matched} pixels`
+      : "no pixel matched";
+    lines.push(`looking for ${hex}, within ${data.tolerance}: ${box}`);
     if (data.art) {
-      lines.push("art         (# = at least half a cell, + = some, space = none)");
+      lines.push("drawing     (# = at least half the cell matches, + = some of it, space = none)");
       for (const line of data.art.split("\n")) lines.push(`            ${line}`);
     }
   } else {
@@ -245,16 +255,16 @@ function renderReport(data: PixelsData, colorPicture: string | null): string {
     // The measured details are in --json.
     // With OCR, the header says so on the first line, so no reader takes a
     // misread for the image's real text.
-    const ocrNote = data.text && !("error" in data.text) ? "; text = OCR, may misread look-alike characters and icons" : "";
+    const ocrNote = data.text && !("error" in data.text) ? "; the words were read by text recognition and may be wrong where letters or icons look alike" : "";
     lines.push(`${data.path} (${data.size[0]}x${data.size[1]} px${ocrNote})`);
     lines.push(colorPicture ?? data.picture ?? "");
-    if (data.text && "error" in data.text) lines.push(`text not read: ${data.text.error}`);
+    if (data.text && "error" in data.text) lines.push(`words not read: ${data.text.error}`);
   }
   if (data.exactFile) lines.push(exactFileLine(data.exactFile));
-  if (data.calibration) lines.push(reportLine("calibration", data.calibration));
-  if (data.control) lines.push(reportLine("positive", data.control));
+  if (data.calibration) lines.push(reportLine("self-check", data.calibration));
+  if (data.control) lines.push(reportLine("color check", data.control));
   if (data.color && data.matched === 0 && !data.control) {
-    lines.push("note        the target read is EMPTY; run with --control before trusting it (or --calibrate to trust the reader itself).");
+    lines.push("note        nothing matched; run again with --control before trusting that (or with --calibrate to check the reader itself).");
   }
   return lines.join("\n");
 }
@@ -265,10 +275,10 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
 
   const color = args.color === undefined ? null : parseColor(args.color);
   if (args.color !== undefined && color === null) {
-    return fail(`Invalid --color "${args.color}": use r,g,b (0-255 each) or #rrggbb.`);
+    return fail(`Invalid --color "${args.color}": use r,g,b (each 0 to 255) or #rrggbb.`);
   }
   const grid = parseGrid(args.grid);
-  if (grid === null) return fail(`Invalid --grid "${args.grid}": use WxH in whole pixels, e.g. 6x12.`);
+  if (grid === null) return fail(`Invalid --grid "${args.grid}": use width x height in whole pixels, for example 6x12.`);
   // z.input leaves a coerce field as unknown; the CLI has already validated it.
   const tolerance = (args.tolerance as number | undefined) ?? DEFAULT_TOLERANCE;
 
@@ -290,11 +300,11 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
 
   const calibration = args.calibrate ? (deps?.calibrate ?? calibrate)() : null;
   if (calibration && !calibration.ok) {
-    return fail(`Calibration FAILED: ${calibration.detail}. Do not trust this reader's output.`);
+    return fail(`Self-check FAILED: ${calibration.detail}. Do not trust what this tool reports.`);
   }
   const control = args.control ? positiveControl(raster, color, tolerance) : null;
   if (control && !control.ok) {
-    return fail(`Positive control FAILED: ${control.detail}. An empty result from this run would be meaningless.`);
+    return fail(`Color check FAILED: ${control.detail}. A search that finds nothing in this run would mean nothing.`);
   }
 
   // Lossless output is a claim, so prove it before printing: a text that does
@@ -304,7 +314,7 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
     const back = decodeExact(exact);
     const different = back ? countDifferentPixels(raster, back) : null;
     if (different !== 0) {
-      return fail(`Exact encoding FAILED its round-trip (${different === null ? "undecodable" : `${different} px differ`}). Do not trust this reader's output.`);
+      return fail(`The exact copy of the pixels FAILED its check (${different === null ? "it could not be read back" : `${different} pixels differ`}). Do not trust what this tool reports.`);
     }
   }
 
@@ -362,8 +372,19 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
     control: control ? { ok: control.ok, expected: control.expected, read: control.read, detail: control.detail } : null,
   };
 
-  if ((deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: undefined, data };
-  console.log(renderReport(data, colorPicture));
+  const json = (deps?.isJsonMode ?? isJsonMode)();
+  // The report prints before --explain starts: the session can take up to a minute.
+  if (!json) console.log(renderReport(data, colorPicture));
+  if (!args.explain) return { success: true, message: undefined, data };
+
+  const explained = await (deps?.explain ?? explainImage)(file.path);
+  if (json) {
+    return { success: true, message: undefined, data: { ...data, explain: explained, explainHint: FOLLOW_UP_HINT } };
+  }
+  console.log("");
+  console.log(explained.ok && explained.reply ? explained.reply : `(explain-image did not answer: ${explained.error ?? "no reply"})`);
+  console.log("");
+  console.log(FOLLOW_UP_HINT);
   return { success: true, message: undefined, data };
 }
 
@@ -371,12 +392,12 @@ export const pixelsCommand: CLICommand<PixelsDeps, PixelsArgs, any> = {
   name: "pixels",
   aliases: ["pix"],
   description:
-    "Read the pixels of an image file (any PNG/JPG path, e.g. a `see` uploads path) as colour evidence: with --color, the exact bounding box and ASCII art of that colour; without it, for a reader that cannot see the image: a picture of the image as text (measured boxes drawn, backgrounds shaded), the layout (fills, boxes, outlines and lines with exact colours, pixel boxes and measured corner radii) in --json, the palette, and every pixel saved losslessly to a .pixt file beside the image, verified by reading it back. --ocr also reads the text (macOS Vision, via a small Swift helper compiled once on first use) and writes it into the picture; it is off by default because OCR can misread look-alike characters and icons. --calibrate proves the reader works on a known target and --control proves the detector finds a forced overlap, so an all-zero result is never trusted silently",
+    "Show an image as text, for anyone who cannot see it. By default it prints a text picture of the image (boxes and lines drawn, backgrounds shaded) and saves every pixel exactly to a .pixt file next to the image, checked by reading it back. --json adds the details: each box and line with its exact color, position and corner roundness, and the main colors. --color finds one color and shows where it is. --ocr also reads the words in the image and writes them into the picture; it is off by default because text recognition can confuse letters and icons that look alike. --explain asks a Claude session to describe the image. --calibrate and --control are self-checks, so a search that finds nothing is never trusted without proof",
   inputSchema: PixelsArgsSchema,
   execute: (args) => pixels(args as PixelsArgs),
   create: (deps) => (args) => pixels(args as PixelsArgs, deps),
   positionalKeys: ["target"],
-  usage: ["use-code-cli pixels <image-path> [--ocr] [--color r,g,b] [--tolerance n] [--grid 6x12] [--json] [--calibrate] [--control]"],
+  usage: ["use-code-cli pixels <image-path> [--ocr] [--explain] [--color r,g,b] [--tolerance n] [--grid 6x12] [--json] [--calibrate] [--control]"],
   examples: [
     "use-code-cli pixels /tmp/.use-code-cli/uploads/see-123.png",
     "use-code-cli pix shot.png --ocr",
@@ -385,5 +406,6 @@ export const pixelsCommand: CLICommand<PixelsDeps, PixelsArgs, any> = {
     "use-code-cli pixels shot.png --color '#0a84ff' --grid 4x8 --json",
     "use-code-cli pixels shot.png --color 255,0,0 --control",
     "use-code-cli pixels shot.png --calibrate",
+    "use-code-cli pixels shot.png --explain",
   ],
 };

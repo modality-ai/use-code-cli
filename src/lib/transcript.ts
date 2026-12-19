@@ -208,6 +208,13 @@ function isAbortedStep(message: any): boolean {
   return Number(message.usage?.output_tokens ?? 0) === 0;
 }
 
+/**
+ * The note Claude Code records as its own meta user line after a pasted image
+ * (`[Image: source: <path>]`). The turn itself already shows `[Image #N]`, so
+ * the note is not a second message.
+ */
+const IMAGE_SOURCE_NOTE = /^(?:\[Image: source: [^\]\n]*\]\s*)+$/;
+
 export function parseTranscript(lines: string[]): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
   // map tool_use_id -> index in entries tools for attaching results
@@ -282,6 +289,7 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
           text = content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n");
         }
         text = cleanPrompt(text);
+        if (obj.isMeta && IMAGE_SOURCE_NOTE.test(text)) continue;
         if (text) {
           const hasBashTags = /<bash-(stdout|stderr)>/.test(text);
           entries.push({ role: "user", text, html: hasBashTags ? preHtml(text) : undefined, id: lineIndex });

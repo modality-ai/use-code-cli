@@ -111,10 +111,18 @@ describe("POST /my/api/session/interrupt", () => {
   });
 
   it("leaves confirmed null on paths where the stop is not in doubt", async () => {
-    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal" } });
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "interrupt" } });
     const res = await post({ name: "alpha" });
     const body = await res.json();
     expect(body.confirmed).toBeNull();
+  });
+
+  it("forwards whether an Escape stop was seen to end the turn", async () => {
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal", confirmed: true } });
+    expect((await (await post({ name: "alpha" })).json()).confirmed).toBe(true);
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal" } });
+    // Never defaulted to true: a missing confirmation is an unconfirmed stop.
+    expect((await (await post({ name: "alpha" })).json()).confirmed).toBe(false);
   });
 
   it("surfaces the SIGSTOP last resort as frozen, as a caution not a control", async () => {

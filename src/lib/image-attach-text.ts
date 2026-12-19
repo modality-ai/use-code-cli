@@ -7,6 +7,8 @@ import { normalizeText } from "./output/format";
 
 const READ_LINE_TAIL = /\s*Read the attached images? with the Read tool before answering:[^\n]*$/;
 const MARKER = /\[image:[^\]\n]*\]/g;
+/** Claude Code's placeholder for an image pasted into its terminal (the web page's upload path). */
+const PASTED_IMAGE = /\[Image #\d+\]/g;
 /** What a marker may have replaced: a typed path token, the typed marker itself, or nothing (an appended upload). */
 const MARKER_SOURCE = String.raw`\s*(?:\[image:[^\]]*\]|\S+)?\s*`;
 
@@ -24,9 +26,11 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 export function matchesSentText(typed: string, recorded: string, hadUpload: boolean): boolean {
   const want = normalizeText(typed);
-  if (want === normalizeText(recorded)) return true;
-  const body = recorded.replace(READ_LINE_TAIL, "");
-  if (!hadUpload && body === recorded) return false;
+  // A pasted upload is recorded with Claude Code's `[Image #N]` in place of its path.
+  const delivered = hadUpload ? recorded.replace(PASTED_IMAGE, "") : recorded;
+  if (want === normalizeText(delivered)) return true;
+  const body = delivered.replace(READ_LINE_TAIL, "");
+  if (!hadUpload && body === delivered) return false;
   const pattern = normalizeText(body)
     .split(MARKER)
     .map((part) => escapeRegExp(part.trim()))

@@ -17,6 +17,17 @@ describe("parseTranscript", () => {
     expect(out[0]).toMatchObject({ role: "user", text: "hello" });
   });
 
+  it("keeps a pasted-image turn as one message, without Claude Code's source note", () => {
+    const lines = [
+      JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "[Image #8]這個呢？" }, { type: "image", source: {} }] } }),
+      JSON.stringify({ type: "user", isMeta: true, message: { content: [{ type: "text", text: "[Image: source: /tmp/.use-code-cli/uploads/a b.png]" }] } }),
+      // The same text typed by the user (not meta) is a real message.
+      JSON.stringify({ type: "user", message: { content: "[Image: source: /tmp/x.png]" } }),
+    ];
+    const out = parseTranscript(lines);
+    expect(out.map((e) => e.text)).toEqual(["[Image #8]這個呢？", "[Image: source: /tmp/x.png]"]);
+  });
+
   it("parses a user message with text blocks", () => {
     const lines = [JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "hi" }] } })];
     const out = parseTranscript(lines);

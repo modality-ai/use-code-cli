@@ -641,3 +641,22 @@ describe("projectSize (switcher strip reservation)", () => {
     }
   });
 });
+
+describe("projectPo (switcher marks exactly one)", () => {
+  it("reports the project's PO name, only when asked, without touching the default", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/golden-snake", online: true, status: "idle", updatedAt: 1 }];
+    const r = await fetchSessionData("alpha", { includeEntries: false, projectPo: true });
+    // No stored override: the default derives from the folder name.
+    expect(r.data?.projectPo).toBe("po-golden-snake");
+    const plain = await fetchSessionData("alpha", { includeEntries: false });
+    expect(plain.data && "projectPo" in plain.data).toBe(false);
+  });
+
+  it("is omitted when the session has no cwd to key the project by", async () => {
+    listed = [];
+    offlinePath = "/some/where/alpha.jsonl";
+    const r = await fetchSessionData("alpha", { includeEntries: false, projectPo: true });
+    expect(r.data && "projectPo" in r.data).toBe(false);
+    offlinePath = null;
+  });
+});

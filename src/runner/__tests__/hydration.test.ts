@@ -87,18 +87,82 @@ const SCHEDULE_PAGE = join(WEB, "my/schedule/add/page.tsx");
 const SCHEDULE_CLIENT = join(WEB, "my/schedule/add/ScheduleAddPage.client.tsx");
 const SCHEDULE_PROPS = { date: "2026-12-09" };
 
+function parityCases() {
+  return Promise.all([
+    roundTrip("server-prod", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
+    roundTrip("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS, "prod", SCHEDULE_CLIENT),
+    roundTrip("server-dev", SESSION_PAGE, SESSION_PROPS, "dev", SESSION_CLIENT),
+    roundTrip("plain", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
+  ]);
+}
+
+/**
+ * /my/addon is a server-tree route: the page runs on the server and the
+ * browser hydrates the decoded payload. These use the REAL pieces end to end:
+ * the HTML comes from src/runner/server.ts (createApp), and D1 imports the
+ * BUILT public/dist/my/addon/__ClientRoot.js and lets its own wrapper hydrate,
+ * so a broken entry (e.g. one that imports itself and never hydrates) fails
+ * here. D3 hydrates the same HTML from untransformed source (what the dev
+ * bundle ships), composed as the wrapper composes it. Needs a current build.
+ */
+const REPO = join(import.meta.dir, "..", "..", "..");
+const ADDON_ENTRY = join(REPO, "public", "dist", "my", "addon", "__ClientRoot.js");
+const ADDON_LAYOUTS = [join(WEB, "my/layout.tsx"), join(WEB, "my/addon/layout.tsx")].join(",");
+type AddonHydration = Hydration & { attached: number };
+
+// The server HTML with the main column's text changed, payload untouched:
+// the browser's tree no longer matches, so hydration MUST report it.
+function corrupt(html: string): string {
+  const out = html.replace('uppercase">Main</span></main>', 'uppercase">Mian</span></main>');
+  if (out === html) throw new Error("control could not corrupt the server HTML");
+  return out;
+}
+
+async function hydrate(args: string[], html: string): Promise<AddonHydration> {
+  const p = spawnFixture(args);
+  p.stdin.write(html);
+  await p.stdin.end();
+  return JSON.parse(await output(p));
+}
+
+async function addonCases() {
+  const html = await output(spawnFixture([join(FIXTURES, "hydration-route-ssr.ts"), "/my/addon"]));
+  // The browser root build-client stages for this route, from source.
+  const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
+  const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
+  const rootFile = join(tmp, "addon-ClientRoot.tsx");
+  writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
+  const bundleArgs = [join(FIXTURES, "hydration-bundle-client.ts"), ADDON_ENTRY];
+  const sourceArgs = [join(FIXTURES, "hydration-source-client.ts"), "my/addon", ADDON_LAYOUTS, rootFile];
+  const [bundle, bundleControl, source, sourceControl] = await Promise.all([
+    hydrate(bundleArgs, html),
+    hydrate(bundleArgs, corrupt(html)),
+    hydrate(sourceArgs, html),
+    hydrate(sourceArgs, corrupt(html)),
+  ]);
+  return { html, bundle, bundleControl, source, sourceControl };
+}
+
+// Both groups only wait on fixture processes: start them together so their
+// startups overlap instead of running one group after the other. Each
+// describe's beforeAll awaits its own run, so a failure lands on its group.
+let parityRun: ReturnType<typeof parityCases>;
+let addonRun: ReturnType<typeof addonCases>;
+beforeAll(() => {
+  parityRun = parityCases();
+  addonRun = addonCases();
+  // Awaited below; this only keeps an early rejection from being reported as unhandled.
+  parityRun.catch(() => {});
+  addonRun.catch(() => {});
+});
+
 describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   let session: Awaited<ReturnType<typeof roundTrip>>;
   let schedule: Awaited<ReturnType<typeof roundTrip>>;
   let dev: Awaited<ReturnType<typeof roundTrip>>;
   let plain: Awaited<ReturnType<typeof roundTrip>>;
   beforeAll(async () => {
-    [session, schedule, dev, plain] = await Promise.all([
-      roundTrip("server-prod", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
-      roundTrip("server-prod", SCHEDULE_PAGE, SCHEDULE_PROPS, "prod", SCHEDULE_CLIENT),
-      roundTrip("server-dev", SESSION_PAGE, SESSION_PROPS, "dev", SESSION_CLIENT),
-      roundTrip("plain", SESSION_PAGE, SESSION_PROPS, "prod", SESSION_CLIENT),
-    ]);
+    [session, schedule, dev, plain] = await parityRun;
   }, 30_000);
 
   it("/my/session/<id>: server HTML hydrates with no mismatch", () => {
@@ -127,52 +191,14 @@ describe("SSR/hydration parity with the production (auto-lazy) bundle", () => {
   });
 });
 
-/**
- * /my/addon is a server-tree route: the page runs on the server and the
- * browser hydrates the decoded payload. These use the REAL pieces end to end:
- * the HTML comes from src/runner/server.ts (createApp), and D1 imports the
- * BUILT public/dist/my/addon/__ClientRoot.js and lets its own wrapper hydrate,
- * so a broken entry (e.g. one that imports itself and never hydrates) fails
- * here. D3 hydrates the same HTML from untransformed source (what the dev
- * bundle ships), composed as the wrapper composes it. Needs a current build.
- */
 describe("server-tree route /my/addon: real server HTML hydrates", () => {
-  const REPO = join(import.meta.dir, "..", "..", "..");
-  const ENTRY = join(REPO, "public", "dist", "my", "addon", "__ClientRoot.js");
-  const LAYOUTS = [join(WEB, "my/layout.tsx"), join(WEB, "my/addon/layout.tsx")].join(",");
-  // The server HTML with the main column's text changed, payload untouched:
-  // the browser's tree no longer matches, so hydration MUST report it.
-  const corrupt = (html: string) => {
-    const out = html.replace('uppercase">Main</span></main>', 'uppercase">Mian</span></main>');
-    if (out === html) throw new Error("control could not corrupt the server HTML");
-    return out;
-  };
-  const hydrate = async (args: string[], html: string): Promise<Hydration & { attached: number }> => {
-    const p = spawnFixture(args);
-    p.stdin.write(html);
-    await p.stdin.end();
-    return JSON.parse(await output(p));
-  };
   let html = "";
-  let bundle: Hydration & { attached: number };
-  let bundleControl: Hydration & { attached: number };
-  let source: Hydration & { attached: number };
-  let sourceControl: Hydration & { attached: number };
+  let bundle: AddonHydration;
+  let bundleControl: AddonHydration;
+  let source: AddonHydration;
+  let sourceControl: AddonHydration;
   beforeAll(async () => {
-    html = await output(spawnFixture([join(FIXTURES, "hydration-route-ssr.ts"), "/my/addon"]));
-    // The browser root build-client stages for this route, from source.
-    const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
-    const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
-    const rootFile = join(tmp, "addon-ClientRoot.tsx");
-    writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
-    const bundleArgs = [join(FIXTURES, "hydration-bundle-client.ts"), ENTRY];
-    const sourceArgs = [join(FIXTURES, "hydration-source-client.ts"), "my/addon", LAYOUTS, rootFile];
-    [bundle, bundleControl, source, sourceControl] = await Promise.all([
-      hydrate(bundleArgs, html),
-      hydrate(bundleArgs, corrupt(html)),
-      hydrate(sourceArgs, html),
-      hydrate(sourceArgs, corrupt(html)),
-    ]);
+    ({ html, bundle, bundleControl, source, sourceControl } = await addonRun);
   }, 30_000);
 
   it("D1: the built __ClientRoot.js hydrates the real server HTML with no mismatch", () => {

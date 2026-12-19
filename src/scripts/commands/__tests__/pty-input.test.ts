@@ -83,3 +83,59 @@ describe("pty-input", () => {
     expect(missing.data?.statusCode).toBe(404);
   });
 });
+
+describe("pty-input --enter", () => {
+
+  const remote = (results: boolean[]) => {
+    const sent: string[] = [];
+    const sleeps: number[] = [];
+    const run = ptyInputCommand.create!({
+      getJob: () => undefined,
+      listJobs: async () => [{ jobId: "pty-remote", controlPath: "/tmp/pty.sock" }] as any,
+      sendInput: async (_path, data) => {
+        sent.push(data);
+        return results.shift() ?? false;
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    return { sent, sleeps, run };
+  };
+
+  it("pastes the data, waits for the paste to close, then presses Enter", async () => {
+    const { sent, sleeps, run } = remote([true, true]);
+    const result = await run({ jobId: "pty-remote", data: "hi\nthere", enter: true } as any);
+    expect(result.success).toBe(true);
+    expect(sent).toEqual(["\x1b[200~hi\nthere\x1b[201~", "\r"]);
+    // Claude Code closes a paste after 100 ms of quiet; an earlier Enter joins the paste.
+    expect(sleeps[0]).toBeGreaterThan(100);
+  });
+
+  it("strips control characters so the data cannot end the paste itself", async () => {
+    const { sent, run } = remote([true, true]);
+    await run({ jobId: "pty-remote", data: "a\x1b[201~\rb\tc", enter: true } as any);
+    expect(sent[0]).toBe("\x1b[200~a[201~b\tc\x1b[201~");
+  });
+
+  it("does not press Enter when the paste was refused", async () => {
+    const { sent, run } = remote([false]);
+    const result = await run({ jobId: "pty-remote", data: "hi", enter: true } as any);
+    expect(result.success).toBe(false);
+    expect(result.data?.submitted).toBeUndefined();
+    expect(sent.length).toBe(1);
+  });
+
+  it("marks a pasted-but-unsubmitted prompt so callers do not resend it", async () => {
+    const { run } = remote([true, false]);
+    const result = await run({ jobId: "pty-remote", data: "hi", enter: true } as any);
+    expect(result.success).toBe(false);
+    expect(result.data?.submitted).toBe(false);
+  });
+
+  it("writes data unchanged without --enter", async () => {
+    const { sent, run } = remote([true]);
+    await run({ jobId: "pty-remote", data: "y\r" } as any);
+    expect(sent).toEqual(["y\r"]);
+  });
+});

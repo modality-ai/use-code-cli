@@ -2,6 +2,49 @@ import { aiTool } from "../../../../scripts/index";
 import { appendPrompt, appendPromptHistory, findSessions, readSessions, SessionInfo } from "../../../../lib/sessions";
 import { pickBestSession, resolveSessionTarget } from "../../session/[name]/session-data";
 import { isUploaded } from "../../../../lib/uploads";
+import { listJobs } from "../../../../lib/pty";
+
+type SubmitResult = { success?: boolean; data?: { submitted?: false } };
+
+interface TerminalDeps {
+  listJobs?: typeof listJobs;
+  /** Submits text through `pty-input --enter`; tests pass a stub. */
+  submit?: (jobId: string, text: string) => Promise<SubmitResult>;
+}
+
+async function submitViaPtyInput(jobId: string, text: string): Promise<SubmitResult> {
+  return (await aiTool.execute({ command: "pty-input", jobId, data: text, enter: true })) as SubmitResult;
+}
+
+/**
+ * Type the message into the session's use-code-cli terminal, the way the user
+ * would (`pty-input --enter`).
+ *
+ * This is why the web chat prefers the terminal. A message on the messaging
+ * socket reaches Claude Code as a peer's message, not the user's, so after an
+ * interrupt every such message keeps the "the user has not written since"
+ * reminder alive and the model declines to act on it. Typed input is the user.
+ * Only the web chat may do this: it is the user typing. Agent-to-agent talk
+ * stays on the socket, or a peer would speak with the user's voice.
+ *
+ * Returns "no-terminal" when the session has no live terminal, so the caller
+ * can fall back to talk; "failed" when the paste itself was refused (nothing
+ * was typed, so falling back is safe); "unsubmitted" when the text is in the
+ * input box but Enter was not accepted (falling back would send it twice).
+ */
+export async function typeIntoTerminal(
+  pid: number,
+  text: string,
+  deps: TerminalDeps = {},
+): Promise<"sent" | "no-terminal" | "failed" | "unsubmitted"> {
+  const jobs = await (deps.listJobs ?? listJobs)();
+  const job = jobs.find((j) => j.live && j.pid === pid && j.controlPath);
+  if (!job) return "no-terminal";
+
+  const result = await (deps.submit ?? submitViaPtyInput)(job.jobId, text);
+  if (result?.success === true) return "sent";
+  return result?.data?.submitted === false ? "unsubmitted" : "failed";
+}
 
 /**
  * The page sends a session's display name, but the talk command matches against
@@ -47,6 +90,32 @@ export async function POST(request: Request): Promise<Response> {
   }
   const fullMessage = image ? `${message}\n\n[image: ${image}]` : message;
   try {
+    // A pasted line that is an image path becomes a real image attachment in
+    // Claude Code, so the terminal gets the bare path rather than the marker.
+    // Claude Code records typed prompts in the transcript and its history itself.
+    const live = await resolveSession(name).catch(() => null);
+    if (live?.online) {
+      // A frozen process cannot read its terminal; talk thaws it on delivery,
+      // so the terminal path has to as well.
+      if (live.stopped) {
+        try {
+          process.kill(live.pid, "SIGCONT");
+        } catch {
+          // best-effort: a failed paste falls back to talk below
+        }
+      }
+      const typed = await typeIntoTerminal(live.pid, image ? `${message}\n${image}` : message);
+      if (typed === "sent") {
+        return Response.json({ success: true, data: { via: "terminal", pid: live.pid } });
+      }
+      if (typed === "unsubmitted") {
+        return Response.json(
+          { success: false, error: "the message was typed into the session's terminal but Enter was not accepted" },
+          { status: 502 },
+        );
+      }
+    }
+
     const target = await resolveTalkTarget(name);
     // The upload rides in the message as an [image: …] marker; talk turns it into a Read instruction.
     const result = await aiTool.execute({ command: "talk", target, message: fullMessage, "one-way": true });

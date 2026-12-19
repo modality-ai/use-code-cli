@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { normalizeText } from "../../../../lib/output/format";
 import { LABEL_META_KEY, matchToolKey } from "../../../../lib/web/tool-label-meta";
 import { sessionStatusRank } from "../../../../lib/status";
-import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
+import { encodeProjectDir, findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
+import { getProjectPo } from "../../../../lib/project-store";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/pty-launch";
@@ -180,6 +181,9 @@ export interface SessionData {
     /** Live sessions sharing this cwd (incl. this one), when requested: lets
      *  the page reserve the switcher strip before the peers arrive. */
     projectSize?: number;
+    /** The project's PO session name (`use-code-cli project` prints `po`), when
+     *  requested: the switcher marks that session and only it. */
+    projectPo?: string;
     /** The switcher strip's chips, when requested: the page renders them in
      *  its HTML, so they no longer wait for the stream's first push. Absent
      *  (never empty) when the listing failed, which keeps the placeholders. */
@@ -257,6 +261,9 @@ export async function fetchSessionData(
     /** With includeEntries: false, also report data.projectSize (free: counted
      *  from the live session list this path reads anyway). */
     projectSize?: boolean;
+    /** With includeEntries: false, also report data.projectPo (the session the
+     *  project names as its PO) so the switcher marks exactly one. */
+    projectPo?: boolean;
     /** With includeEntries: false, also report data.peers (the switcher's
      *  same-project chips) — one shared session listing, cached for the
      *  stream connect that follows. */
@@ -282,6 +289,10 @@ export async function fetchSessionData(
       options?.projectSize && self.cwd
         ? { projectSize: live.filter((x: any) => x?.cwd === self.cwd && x?.sessionId !== self.sessionId).length + 1 }
         : {};
+    // The PO the project names (stored override or `po-<folder>`). A pure
+    // file read of the project state, so it costs nothing per request.
+    const poOf = (self: { cwd?: string | null }) =>
+      options?.projectPo && self.cwd ? { projectPo: getProjectPo(encodeProjectDir(self.cwd), self.cwd) } : {};
     // Chips for the switcher strip, from the same listing the stream uses
     // (shared cache), so the SSR markup and the first push agree. An empty
     // list means the listing failed: omit the field and let the placeholders
@@ -341,6 +352,7 @@ export async function fetchSessionData(
         cwd: s.cwd ?? null,
         launchedBy: await launchedByForPid(s.pid),
         ...sizeOf(s),
+        ...poOf(s),
         ...(await peersOf(s)),
       },
     };

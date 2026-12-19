@@ -88,8 +88,24 @@ export const canStop = (s: ProjectSession): boolean =>
  */
 export const PO_STRIPE = "shadow-[inset_0_3px_0_0_var(--color-accent-po)]";
 
-/** The product-owner session (hero SARAH) gets an additive PO cue on its card. */
-export const isPo = (s: ProjectSession): boolean => String(s?.hero || "").trim().toUpperCase() === "SARAH";
+/**
+ * The product-owner marker, resolved once per list instead of per session.
+ *
+ * The PO is the session the project names (`use-code-cli project` prints it as
+ * `po`: the stored override or `po-<folder name>`), so exactly one session can
+ * be marked in a project. When that session is not running, the hero-SARAH rule
+ * decides - but still at most one, the first in list order, so two SARAH
+ * sessions can never both wear the chip.
+ *
+ * Returns the marked session's key (sessionKey), or undefined when none is.
+ */
+export function poKey(list: ProjectSession[], projectPo?: string | null): string | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const want = String(projectPo ?? "").trim();
+  let i = want ? list.findIndex((s) => displayName(s) === want) : -1;
+  if (i < 0) i = list.findIndex((s) => String(s?.hero || "").trim().toUpperCase() === "SARAH");
+  return i >= 0 ? sessionKey(list[i]!, i) : undefined;
+}
 
 /** Keep only sessions whose cwd is exactly the given project path. */
 export function sameProject(
@@ -211,12 +227,13 @@ function spokenAgo(ago: string): string {
   return ago === "now" ? "active now" : `${ago} ago`;
 }
 
-/** Accessible name shared by chips and cards. */
-export function sessionLabel(s: ProjectSession, current: boolean, now: number | null): string {
+/** Accessible name shared by chips and cards. `po` is the caller's resolved
+ *  marker (see poKey) - a decision about the whole list, not about `s`. */
+export function sessionLabel(s: ProjectSession, current: boolean, now: number | null, po = false): string {
   const parts = [
     // PO is announced in words; the visual chip is aria-hidden. The terminal
     // badge is aria-hidden too, so its meaning is spoken here, after the PO note.
-    `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}${
+    `${displayName(s)} — ${s.hero || "no hero"}${po ? " (Product Owner)" : ""}${
       s.launchedBy === "pty" ? " (launched from a terminal)" : ""
     }`,
     statusDetail(s, now),

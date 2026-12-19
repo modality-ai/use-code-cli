@@ -76,7 +76,7 @@ describe("pixels: core reader", () => {
     };
     const r = await run({ target: imagePath, calibrate: true }, broken);
     expect(r.success).toBe(false);
-    expect(r.message).toContain("Calibration FAILED");
+    expect(r.message).toContain("Self-check FAILED");
   });
 
   it("without --color reports a palette and a luminance map", async () => {
@@ -110,10 +110,10 @@ describe("pixels: core reader", () => {
 
     const printed = String(logSpy.mock.calls.at(-1)![0]);
     expect(printed).not.toContain("PIXT1");
-    const line = printed.split("\n").find((l) => l.startsWith("every pixel (lossless):"))!;
+    const line = printed.split("\n").find((l) => l.startsWith("every pixel, saved exactly:"))!;
     expect(line).toContain(saved);
-    expect(line).toContain("2 colours");
-    expect(line).toContain("verified: read back from disk, 0 px differ");
+    expect(line).toContain("2 colors");
+    expect(line).toContain("checked: read back from the file, 0 pixels differ");
   });
 
   it("says plainly the exact file was NOT verified when it cannot be written", async () => {
@@ -126,9 +126,9 @@ describe("pixels: core reader", () => {
       expect(r.success).toBe(true);
       expect(r.data.exactFile.different).toBeNull();
       expect(existsSync(join(locked, "shot.pixt"))).toBe(false);
-      const line = String(logSpy.mock.calls.at(-1)![0]).split("\n").find((l) => l.startsWith("every pixel (lossless):"))!;
-      expect(line).toContain("NOT verified (not written:");
-      expect(line).not.toContain("0 px differ");
+      const line = String(logSpy.mock.calls.at(-1)![0]).split("\n").find((l) => l.startsWith("every pixel, saved exactly:"))!;
+      expect(line).toContain("NOT checked (not written:");
+      expect(line).not.toContain("0 pixels differ");
     } finally {
       chmodSync(locked, 0o700);
       rmSync(locked, { recursive: true, force: true });
@@ -169,13 +169,13 @@ describe("pixels: core reader", () => {
     const r = await run({ target: imagePath, ocr: true }, { readText: async () => ({ ok: true, lines: [] }) });
     expect(r.data.text).toEqual({ lines: [] });
     const printed = String(logSpy.mock.calls.at(-1)![0]);
-    expect(printed).not.toContain("text not read");
+    expect(printed).not.toContain("words not read");
   });
 
   it("text: an OCR failure is reported as not read, and the layout of shapes still comes", async () => {
     const r = await run({ target: imagePath, ocr: true }, { readText: async () => ({ ok: false, error: "Reading text needs macOS Vision; it is not available on linux." }) });
     const printed = String(logSpy.mock.calls.at(-1)![0]);
-    expect(printed).toContain("text not read: Reading text needs macOS Vision; it is not available on linux.");
+    expect(printed).toContain("words not read: Reading text needs macOS Vision; it is not available on linux.");
     expect(r.data.layout).toContain("  fill    #ff0000 [7,3 → 16,7] 10x5");
     expect(r.success).toBe(true);
   });
@@ -198,9 +198,9 @@ describe("pixels: core reader", () => {
     const r = await run({ target: imagePath, ocr: true }, { readText: async () => ({ ok: true, lines: [{ text: "Hi", confidence: 1, box: { x0: 20, y0: 18, x1: 30, y1: 26 } }] }) });
     const printed = String(logSpy.mock.calls.at(-1)![0]).split("\n");
     // One header line, the picture itself unindented, then where every pixel is kept.
-    expect(printed[0]).toBe(`${imagePath} (40x30 px; text = OCR, may misread look-alike characters and icons)`);
+    expect(printed[0]).toBe(`${imagePath} (40x30 px; the words were read by text recognition and may be wrong where letters or icons look alike)`);
     expect(printed.slice(1, 4)).toEqual([" ░▓▓░", "", "     Hi"]);
-    expect(printed[4]).toStartWith("every pixel (lossless):");
+    expect(printed[4]).toStartWith("every pixel, saved exactly:");
     expect(printed).toHaveLength(5);
     // 40x30 px -> 10 columns x 3 rows of 10 px. The red block (x 7..16, y 3..7)
     // fills columns 2-3 of row 0 (the furthest from the white page: densest)
@@ -234,7 +234,7 @@ describe("pixels: core reader", () => {
 
     await run({ target: imagePath, ocr: true }, { readText });
     expect(calls).toBe(1);
-    expect(String(logSpy.mock.calls.at(-1)![0]).split("\n")[0]).toContain("text = OCR, may misread look-alike characters and icons");
+    expect(String(logSpy.mock.calls.at(-1)![0]).split("\n")[0]).toContain("the words were read by text recognition and may be wrong where letters or icons look alike");
   });
 
   it("--ocr parses as a flag", () => {
@@ -285,5 +285,56 @@ describe("pixels: failures", () => {
     });
     expect(r.success).toBe(false);
     expect(r.message).toBe("boom");
+  });
+});
+
+describe("pixels: --explain", () => {
+  it("prints the session's explanation and the follow-up hint", async () => {
+    const calls: string[] = [];
+    const r = await run(
+      { target: imagePath, explain: true },
+      {
+        explain: async (path) => {
+          calls.push(path);
+          return { ok: true, path, session: "explain-image", reply: "A red rectangle on white." };
+        },
+      },
+    );
+    expect(r.success).toBe(true);
+    expect(calls).toEqual([imagePath]);
+    const printed = logSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
+    expect(printed).toContain("A red rectangle on white.");
+    expect(printed).toContain('use-code-cli talk explain-image "your question"');
+  });
+
+  it("reports the error when the session cannot answer, and still succeeds", async () => {
+    const r = await run(
+      { target: imagePath, explain: true },
+      { explain: async (path) => ({ ok: false, path, session: "explain-image", error: "No reply within 60s" }) },
+    );
+    expect(r.success).toBe(true);
+    const printed = logSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
+    expect(printed).toContain("No reply within 60s");
+    expect(printed).toContain("talk explain-image");
+  });
+
+  it("puts the explanation in the JSON data, not in the printed report", async () => {
+    const r = await run(
+      { target: imagePath, explain: true },
+      {
+        isJsonMode: () => true,
+        explain: async (path) => ({ ok: true, path, session: "explain-image", reply: "Red box." }),
+      },
+    );
+    expect(r.success).toBe(true);
+    expect(r.data.explain).toEqual({ ok: true, path: imagePath, session: "explain-image", reply: "Red box." });
+    expect(r.data.explainHint).toContain("talk explain-image");
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not touch the session when --explain is absent", async () => {
+    let called = false;
+    await run({ target: imagePath }, { explain: async (path) => { called = true; return { ok: true, path, session: "explain-image" }; } });
+    expect(called).toBe(false);
   });
 });

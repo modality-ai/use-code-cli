@@ -256,6 +256,14 @@ use-code-cli pty-input <jobId> $'y\r'    # "y" + Enter
 
 Input is written to the terminal verbatim, so use `$'...'` (ANSI-C quoting) for control bytes such as `\r` (Enter) or `\x03` (Ctrl-C); plain single quotes send the literal backslash sequence instead.
 
+To submit text as one prompt to a Claude Code session, use `--enter`:
+
+```bash
+use-code-cli pty-input <jobId> --enter $'first line\nsecond line'
+```
+
+`--enter` removes control characters, sends the text as one bracketed paste, waits 300 ms, then presses Enter. Claude Code closes a paste only after 100 ms without input, and an earlier Enter would be pasted as a newline instead of submitting. A typed prompt counts as the user's own input, so the web chat uses this path for sessions that run in a use-code-cli terminal; messages from the messaging socket count as a peer's. If the paste lands but Enter is refused, the result has `submitted: false`: the text is already in the input box, so do not resend it. Use `--enter` only for prompt text, never for keystrokes (Escape, `y\r` at a permission prompt) or for programs that have not turned on bracketed-paste mode.
+
 Attach to a detached PTY job and drive it from the current terminal:
 
 ```bash

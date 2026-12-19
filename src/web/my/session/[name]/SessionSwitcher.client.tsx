@@ -8,8 +8,8 @@ import {
   filterSessions,
   formatAgo,
   isCurrent,
-  isPo,
   PO_STRIPE,
+  poKey,
   middleTruncate,
   needsYou,
   needsYouCount,
@@ -115,10 +115,13 @@ export function SessionCard({
   onStop,
   stopping = false,
   onClose,
+  po = false,
 }: {
   s: ProjectSession;
   current: boolean;
   now: number | null;
+  /** This session is the project's PO (resolved once per list by poKey). */
+  po?: boolean;
   /** Visible name budget for this layout (sheet vs dialog). */
   nameMax?: number;
   /** Keyboard selection (Alt+←/→): ringed regardless of :focus-visible. */
@@ -140,7 +143,6 @@ export function SessionCard({
   const ago = formatAgo(s.updatedAt, now);
   const reason = statusReason(s, now);
   const showStop = !current && !!onStop && canStop(s);
-  const po = isPo(s);
   const look = cardLook({ current, waiting, po });
   // The link covers the whole card; Stop is its sibling (a button inside <a>
   // is invalid nested-interactive HTML), laid over the reserved bottom padding
@@ -174,7 +176,7 @@ export function SessionCard({
           onClose?.();
         }}
         aria-current={current ? "page" : undefined}
-        aria-label={sessionLabel(s, current, now)}
+        aria-label={sessionLabel(s, current, now, po)}
         data-session-card={cardKey}
         data-card-selected={selected ? "" : undefined}
         className={
@@ -277,6 +279,7 @@ export default function SessionSwitcher({
   state,
   now,
   cwd,
+  projectPo,
 }: {
   open: boolean;
   onClose: () => void;
@@ -285,6 +288,8 @@ export default function SessionSwitcher({
   state: LoadState;
   now: number | null;
   cwd?: string | null;
+  /** The project's PO session name (`use-code-cli project` → `po`). */
+  projectPo?: string | null;
   /** The trigger that opened the dialog (focus-return fallback). */
   openerRef?: React.RefObject<HTMLElement | null>;
 }) {
@@ -423,6 +428,9 @@ export default function SessionSwitcher({
   const shown = stopped.size ? list.filter((s) => !stopped.has(stopTarget(s))) : list;
   const needs = needsYouCount(shown);
   const rows = filterSessions(shown, tab, query);
+  // One PO per project, resolved over the full list (a tab or search filter
+  // must never move the marker to a different session).
+  const poSessionKey = poKey(shown, projectPo);
   const q = query.trim();
   // A filter change re-renders a different card set: drop the stale ring.
   const selectTab = (next: SwitcherTab) => {
@@ -538,6 +546,8 @@ export default function SessionSwitcher({
                 s={s}
                 current={isCurrent(s, cur)}
                 now={now}
+                // poKey indexed the full list; `i` counts only the filtered rows.
+                po={poSessionKey === sessionKey(s, shown.indexOf(s))}
                 nameMax={desktop ? CARD_NAME_MAX : CARD_NAME_MAX_SHEET}
                 selected={key === selectedKey}
                 cardKey={key}

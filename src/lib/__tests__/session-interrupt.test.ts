@@ -62,11 +62,22 @@ function queueSpy(queued: string[] = [], leftover = 0) {
 }
 
 describe("interruptTarget", () => {
+  it("does not claim an Escape stop it could not confirm", async () => {
+    const spy = queueSpy([]);
+    const result = await interruptTarget(session(), {
+      ...spy.deps,
+      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: false }),
+    });
+    expect(result.data).toMatchObject({ via: "terminal", confirmed: false });
+    expect(result.message).toContain("could not be read to confirm");
+    expect(result.message).not.toContain("Stopped the running turn");
+  });
+
   it("stops the turn, discards the queue and leaves nothing held", async () => {
     const spy = queueSpy(["typed ahead"]);
     const result = await interruptTarget(session(), {
       ...spy.deps,
-      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1" }),
+      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: true }),
     });
     expect(result.success).toBe(true);
     // Nothing held and nothing to resume: the next message the user sends is
@@ -84,7 +95,7 @@ describe("interruptTarget", () => {
     const spy = queueSpy([], 1);
     await interruptTarget(session(), {
       ...spy.deps,
-      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1" }),
+      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: true }),
     });
     expect(spy.drainersStarted).toEqual([4242]);
   });
@@ -93,7 +104,7 @@ describe("interruptTarget", () => {
     const spy = queueSpy(["a", "b"]);
     await interruptTarget(session(), {
       ...spy.deps,
-      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1" }),
+      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: true }),
     });
     // The stop takes seconds and a drainer parked on the idle reading it
     // produces would deliver into that window, so the gate has to outlive it -
@@ -187,7 +198,7 @@ describe("interruptTarget", () => {
     await expect(
       interruptTarget(session(), {
         ...spy.deps,
-        stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1" }),
+        stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: true }),
         discardQueue: async () => { throw new Error("queue unreadable"); },
       }),
     ).rejects.toThrow("queue unreadable");
@@ -202,7 +213,7 @@ describe("interruptTarget", () => {
     await interruptTarget({ ...session(), stopped: true } as SessionInfo, {
       ...spy.deps,
       kill: (pid, signal) => { signals.push([pid, signal]); },
-      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1" }),
+      stopTurn: async () => ({ stopped: true, via: "terminal", jobId: "j1", confirmed: true }),
     });
     // A frozen process cannot act on Escape, so it is thawed first.
     expect(signals).toEqual([[4242, "SIGCONT"]]);

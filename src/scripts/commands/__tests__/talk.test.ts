@@ -354,6 +354,42 @@ describe("talk image paths", () => {
     expect(uploads(h)).toHaveLength(1);
   });
 
+  it("converts an @path mention and drops the @", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const img = withImage(h);
+
+    const body = lastContent((await h.run("worker", `look @${img} now`, { args: true })).received());
+
+    const files = uploads(h);
+    expect(files).toHaveLength(1);
+    expect(body).toContain(`look [image: ${join(h.home, "uploads", files[0]!)}] now`);
+    expect(body).not.toContain("@");
+    expect(count(body, READ_LINE)).toBe(1);
+  });
+
+  it("keeps an @path to a missing file as written", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const message = `look @${join(h.home, "missing.png")}`;
+
+    const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+    expect(body).toContain(message);
+    expect(body).not.toContain(READ_LINE);
+  });
+
+  it("leaves an @ that follows a word character alone", async () => {
+    const h = setup();
+    h.addSession("worker");
+    const message = `mail user@${withImage(h)} about it`;
+
+    const body = lastContent((await h.run("worker", message, { args: true })).received());
+
+    expect(body).toContain(message);
+    expect(uploads(h)).toHaveLength(0);
+  });
+
   it("converts image paths in --one-way messages too", async () => {
     const h = setup();
     h.addSession("worker");

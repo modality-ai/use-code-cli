@@ -86,9 +86,14 @@ const PROTECTED_SPAN = new RegExp(
 /** An explicit `[image: <path>]` marker; the path may contain spaces. */
 const IMAGE_MARKER = /\[image:[ \t]*([^\]\n]*?)[ \t]*\]/g;
 
-/** An image path token: absolute, ~/, ./, ../ or bare relative; no spaces. */
+/**
+ * An image path token: absolute, ~/, ./, ../ or bare relative; no spaces.
+ * An optional leading `@` (the Claude Code mention form) is matched and dropped
+ * on upload, since the receiver reads `@path` as plain text. `user@host.png`
+ * stays text: the `@` there follows a word character.
+ */
 const IMAGE_PATH = new RegExp(
-  `(?<![\\w./~:@%+=-])((?:~|\\.{1,2})?\\/?(?:[\\w.@%+=-]+\\/)*[\\w.@%+=-]+\\.(?:${IMAGE_EXT}))(?![\\w/-]|\\.\\w)`,
+  `(?<![\\w./~:@%+=-])@?((?:~|\\.{1,2})?\\/?(?:[\\w.@%+=-]+\\/)*[\\w.@%+=-]+\\.(?:${IMAGE_EXT}))(?![\\w/-]|\\.\\w)`,
   "gi",
 );
 
@@ -160,7 +165,7 @@ function attachImagePaths(message: string, dir: () => string): string {
     let out = "";
     for (const seg of markerSegments(text)) {
       out += seg.marker === undefined
-        ? seg.text.replace(IMAGE_PATH, (token: string) => marker(token, token))
+        ? seg.text.replace(IMAGE_PATH, (match: string, token: string) => marker(token, match))
         : marker(seg.marker, seg.text);
     }
     return out;

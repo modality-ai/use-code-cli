@@ -5,11 +5,11 @@ import {
   hasOthers,
   indexOfCurrent,
   isCurrent,
-  isPo,
   isSameSession,
   middleTruncate,
   needsYou,
   placeholderCount,
+  poKey,
   sessionHref,
   sessionKey,
   sessionLabel,
@@ -81,6 +81,7 @@ function SessionChip({
   now,
   onSelect,
   same,
+  po = false,
 }: {
   s: ProjectSession;
   current: boolean;
@@ -89,16 +90,17 @@ function SessionChip({
   onSelect?: () => void;
   /** Plain click would re-enter the page already shown: cancel it instead. */
   same?: boolean;
+  /** This session is the project's PO (resolved once per list by poKey). */
+  po?: boolean;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
-  const po = isPo(s);
   const look = chipLook({ current, waiting, po });
   return (
     <a
       href={sessionHref(s)}
       aria-current={current ? "page" : undefined}
-      aria-label={sessionLabel(s, current, now)}
+      aria-label={sessionLabel(s, current, now, po)}
       // A chip has no room for the reason; hover says why it waits.
       title={waiting ? `${name} — ${statusDetail(s, now)}` : name}
       data-session-chip={sessionKey(s)}
@@ -194,6 +196,7 @@ export default function SwitcherStrip({
   expanded,
   onOpen,
   projectSize,
+  projectPo,
   settled = false,
 }: {
   list: ProjectSession[];
@@ -203,6 +206,8 @@ export default function SwitcherStrip({
   expanded: boolean;
   /** Live sessions in this project, known at SSR (placeholder sizing). */
   projectSize?: number | null;
+  /** The project's PO session name (`use-code-cli project` → `po`). */
+  projectPo?: string | null;
   /** The page stream answered; a list still loading then means "no peers". */
   settled?: boolean;
   /** Receives the clicked trigger so focus can return to it on close. */
@@ -259,6 +264,8 @@ export default function SwitcherStrip({
 
   const others = list.filter((s) => !isCurrent(s, cur));
   const needOthers = others.filter(needsYou).length;
+  // One PO per project, resolved over the whole list (never per chip).
+  const poSessionKey = poKey(list, projectPo);
 
   return (
     <nav
@@ -282,6 +289,7 @@ export default function SwitcherStrip({
               s={s}
               current={i === index}
               now={now}
+              po={poSessionKey === sessionKey(s, i)}
               same={isSameSession(s, cur, here)}
               onSelect={() => setPendingKey(sessionKey(s, i))}
             />

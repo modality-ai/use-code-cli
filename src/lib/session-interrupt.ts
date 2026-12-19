@@ -148,7 +148,9 @@ async function stopAndGate(s: SessionInfo, deps?: InterruptDeps): Promise<GatedS
 
   const head =
     outcome.via === "terminal"
-      ? `Stopped the running turn of session ${label(s)} (pid ${s.pid}) with Escape; the process keeps running and reads the next message.`
+      ? outcome.confirmed
+        ? `Stopped the running turn of session ${label(s)} (pid ${s.pid}) with Escape; the process keeps running and reads the next message.`
+        : `Sent Escape to session ${label(s)} (pid ${s.pid}), but its state could not be read to confirm the turn ended - check its transcript before relying on it.`
       : outcome.via === "interrupt"
         ? `Sent an interrupt to session ${label(s)} (pid ${s.pid}) over its messaging socket; the process keeps running.`
         : outcome.via === "now"
@@ -161,7 +163,7 @@ async function stopAndGate(s: SessionInfo, deps?: InterruptDeps): Promise<GatedS
     via: outcome.via,
     frozen: outcome.via === "sigstop",
     head,
-    ...(outcome.via === "now" && { confirmed: outcome.confirmed }),
+    ...((outcome.via === "now" || outcome.via === "terminal") && { confirmed: outcome.confirmed }),
   };
 }
 
@@ -219,7 +221,7 @@ export async function interruptTarget(s: SessionInfo, deps?: InterruptDeps): Pro
       frozen,
       discarded,
       ...(gated.stopped
-        ? { via: gated.via, ...(gated.via === "now" && { confirmed: gated.confirmed }) }
+        ? { via: gated.via, ...(gated.confirmed !== undefined && { confirmed: gated.confirmed }) }
         : { idle: true }),
     },
   };

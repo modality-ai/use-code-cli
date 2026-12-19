@@ -23,6 +23,13 @@ describe("matchesSentText", () => {
     expect(matchesSentText("look at ~/Desktop/shot.png, then break it", recorded, false)).toBe(false);
   });
 
+  it("accepts Claude Code's [Image #N] for an upload pasted into the terminal", () => {
+    expect(matchesSentText("這個呢？", "[Image #8]這個呢？", true)).toBe(true);
+    expect(matchesSentText("這個呢？", "[Image #8]那個呢？", true)).toBe(false);
+    // Without an upload the placeholder is the user's own text.
+    expect(matchesSentText("這個呢？", "[Image #8]這個呢？", false)).toBe(false);
+  });
+
   it("accepts a typed marker with spaces that talk normalized", () => {
     const recorded = `see [image: ${U}]\n\n${readInstruction([U])}`;
     expect(matchesSentText("see [image:  /Users/me/a shot.png ]", recorded, false)).toBe(true);

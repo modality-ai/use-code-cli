@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createConnection } from "node:net";
 import { readdir, readFile } from "node:fs/promises";
 import { parentPid } from "./process-info";
-import { getControlTarget, listJobs, sendJobInput } from "./pty";
+import { getControlTarget, listJobs, readJobScreen, sendJobInput } from "./pty";
 import {
   readSessionsLive,
   readTranscriptModel,
@@ -376,8 +376,9 @@ export const STOP_INSTRUCTION =
   `Reply with one short line confirming you stopped, then wait for the next instruction.`;
 
 export type StopTurnOutcome =
-  /** The turn was stopped in band (Escape to the session's terminal). */
-  | { stopped: true; via: "terminal"; jobId: string }
+  /** The turn was stopped in band (Escape to the session's terminal).
+   *  `confirmed` is false when the session's state could not be read. */
+  | { stopped: true; via: "terminal"; jobId: string; confirmed: boolean }
   /** The running step was aborted with a priority-"now" message. The abort is
    *  step-wise: completed tool calls and the partial text survive, only the
    *  un-generated remainder is lost, and a running tool finishes first. */
@@ -406,13 +407,17 @@ export interface StopTurnDeps {
   /** Delivers the priority-"now" stop message; tests pass a stub. */
   deliverNow?: (s: LiveSession, message: string) => Promise<string>;
   /**
-   * Checks whether the "now" abort really ended the turn: true once the
-   * session is idle, false if it is still busy, undefined when it cannot be
-   * told. The send itself never proves the abort happened.
+   * Checks whether an Escape or "now" abort really ended the turn: true once
+   * the session is idle, false if it is still busy, undefined when it cannot
+   * be told. The send itself never proves the abort happened.
    */
   confirmStop?: (s: LiveSession) => Promise<boolean | undefined>;
   /** Signal delivery for the SIGSTOP fallback; injectable so tests can stub. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Reads the job's rendered screen; tests pass a stub. */
+  readScreen?: (controlPath: string) => Promise<string | null>;
+  /** Waits; tests pass a stub so no real time passes. */
+  sleep?: (ms: number) => Promise<void>;
   /** Re-reads the session's state before sending anything; defaults to reading the live sessions. */
   refresh?: (s: LiveSession) => Promise<LiveSession | undefined>;
 }
@@ -456,8 +461,10 @@ async function deliverSoftStop(
 /**
  * Stop a session's running turn. Paths, tried in order:
  *  1. The session's terminal (pty job sharing its pid): write Escape, the same
- *     abort as the user pressing it. This is the only in-band path that works
- *     on CLI 2.1.332, whose messaging socket does not serve control_request.
+ *     abort as the user pressing it, and watch the turn end (a second Escape
+ *     when vim INSERT mode swallowed the first). This is the only in-band path
+ *     that works on CLI 2.1.332, whose messaging socket does not serve
+ *     control_request. Escape that never ends the turn falls through.
  *  2. The messaging socket's interrupt frame, when the build serves it and 1
  *     is unavailable.
  *  3. A priority-"now" message: the receiver aborts its running model step.
@@ -487,13 +494,14 @@ export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise
   }
 
   let jobId: string | undefined;
+  let escape: "refused" | "unstopped" = "refused";
   try {
     jobId = await terminalJobId(s.pid, deps);
     if (jobId) {
       const target = await (deps.getControlTarget ?? getControlTarget)(jobId);
-      if (target && (await (deps.sendJobInput ?? sendJobInput)(target.controlPath, ESCAPE_KEY))) {
-        return { stopped: true, via: "terminal", jobId };
-      }
+      const landed = target ? await escapeUntilStopped(target.controlPath, current, deps) : "refused";
+      if (typeof landed === "object") return { stopped: true, via: "terminal", jobId, confirmed: landed.confirmed };
+      escape = landed;
     }
   } catch {
     // A control socket that timed out or went away is a terminal that did not
@@ -531,16 +539,156 @@ export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise
     return {
       stopped: true,
       via: "sigstop",
-      reason: `the process was frozen (SIGSTOP) and the stop message could not be delivered through the freeze either${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames. The next message sent to it will thaw it on delivery`,
+      reason: `the process was frozen (SIGSTOP) and the stop message could not be delivered through the freeze either${jobId ? ` (pty job ${jobId} ${escape === "unstopped" ? "took Escape but the turn kept running" : "did not accept Escape"})` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames. The next message sent to it will thaw it on delivery`,
     };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     return {
       stopped: false,
       via: "none",
-      reason: `${jobId ? `the terminal of pty job ${jobId} did not accept input` : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, the stop message could not be delivered, and SIGSTOP failed: ${why}`,
+      reason: `${jobId ? (escape === "unstopped" ? `Escape to pty job ${jobId} did not end the turn` : `the terminal of pty job ${jobId} did not accept input`) : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, the stop message could not be delivered, and SIGSTOP failed: ${why}`,
     };
   }
+}
+
+/**
+ * Escapes sent before the terminal rung gives up. With Claude Code's vim
+ * editor mode (`editorMode: "vim"`) the input starts in INSERT mode, and there
+ * the first Escape only switches to NORMAL mode: the turn keeps running and
+ * the second Escape is the one that cancels it (useCancelRequest is inactive
+ * while vimMode === 'INSERT'). Measured on 2.1.345: the first stop of every
+ * fresh vim-mode session was a no-op that this rung reported as success.
+ */
+const ESCAPE_ATTEMPTS = 2;
+/** Kill to line end / line start; alternated, they empty the box line by line. */
+const CTRL_K = "\x0b";
+const CTRL_U = "\x15";
+/** Keys spent on one restored prompt, two per visual line. */
+const CLEAR_MAX_KEYS = 64;
+/**
+ * Keys in a row that may leave the box unchanged before the clear gives up.
+ * Ctrl-K at a line's end is a legitimate no-op, so one is allowed; text no key
+ * removes (a placeholder, an unexpected screen) would otherwise cost every key
+ * its full wait.
+ */
+const CLEAR_IDLE_KEYS = 2;
+/** How long one key gets to show its effect on screen. */
+const CLEAR_KEY_WAIT_MS = 600;
+/** How long the screen is watched for the restored prompt, and how often. */
+const RESTORE_WAIT_MS = 2_000;
+const RESTORE_POLL_MS = 150;
+
+/**
+ * Write Escape and watch for the turn to end, once more if it did not.
+ * "refused" (the terminal took no input) and "unstopped" (Escape landed but
+ * never ended the turn) both leave the stop to the next rung. A confirmation
+ * that cannot be read stops the retries: blind extra Escapes on an idle prompt
+ * open the rewind selector.
+ *
+ * The box is read before the first Escape: text already in it is the user's
+ * own draft (Claude Code restores a prompt only into an empty box), and the
+ * clear must never erase it.
+ */
+async function escapeUntilStopped(
+  controlPath: string,
+  current: LiveSession,
+  deps: StopTurnDeps,
+): Promise<{ confirmed: boolean } | "refused" | "unstopped"> {
+  const draft = await readInputBox(controlPath, deps).catch(() => undefined);
+  for (let attempt = 0; attempt < ESCAPE_ATTEMPTS; attempt++) {
+    let landed: boolean;
+    try {
+      landed = await (deps.sendJobInput ?? sendJobInput)(controlPath, ESCAPE_KEY);
+    } catch (err) {
+      // A retry that throws still follows an Escape that landed.
+      if (attempt === 0) throw err;
+      landed = false;
+    }
+    if (!landed) return attempt === 0 ? "refused" : "unstopped";
+    let ended: boolean | undefined;
+    try {
+      ended = await (deps.confirmStop ?? confirmTurnEnded)(current);
+    } catch {
+      ended = undefined;
+    }
+    if (ended === true && !draft) await clearRestoredPrompt(controlPath, deps);
+    if (ended !== false) return { confirmed: ended === true };
+  }
+  return "unstopped";
+}
+
+/**
+ * Escape before any meaningful response makes Claude Code rewind that turn and
+ * put its prompt back in the input box for editing (REPL auto-restore, only
+ * for a user-cancel). Whoever interrupted means to send something else next,
+ * and a terminal paste would be glued onto the restored text, so it is cleared.
+ *
+ * The restore lands some hundreds of ms after the session already reads idle,
+ * so the screen is watched for it instead of guessing a delay; an interrupt
+ * after output started restores nothing and leaves the box alone. The clear
+ * alternates Ctrl-K and Ctrl-U, which cross newlines when repeated
+ * (Cursor.deleteToLineStart/End) and reach the text input in vim INSERT and
+ * NORMAL mode alike. It runs only after a confirmed stop on a box that was
+ * empty before the Escape, never ahead of an ordinary paste.
+ */
+async function clearRestoredPrompt(controlPath: string, deps: StopTurnDeps): Promise<void> {
+  const readBox = () => readInputBox(controlPath, deps);
+  const sleep = deps.sleep ?? Bun.sleep;
+  /**
+   * Polls until the box differs from `from`; undefined when the screen stayed
+   * unreadable. A job nobody has inspected builds its screen on the first read,
+   * and that read can time out (measured on fresh sessions), so an unreadable
+   * screen is retried within the wait rather than taken as final.
+   */
+  const boxAfter = async (from: string, waitMs: number) => {
+    for (let waited = 0; ; waited += RESTORE_POLL_MS) {
+      const box = await readBox();
+      if ((box !== undefined && box !== from) || waited >= waitMs) return box;
+      await sleep(RESTORE_POLL_MS);
+    }
+  };
+
+  let box = await boxAfter("", RESTORE_WAIT_MS);
+  let idleKeys = 0;
+  // One key per read: Claude Code turns a run of bytes in one read into a
+  // single key event, so a burst of Ctrl-U is ignored (NORMAL) or inserted as
+  // text (INSERT). Each key waits for its effect before the next is sent.
+  for (let key = 0; box && key < CLEAR_MAX_KEYS && idleKeys < CLEAR_IDLE_KEYS; key++) {
+    try {
+      await (deps.sendJobInput ?? sendJobInput)(controlPath, key % 2 === 0 ? CTRL_K : CTRL_U);
+    } catch {
+      return; // the turn is stopped either way; leftover text is the lesser problem
+    }
+    const next = await boxAfter(box, CLEAR_KEY_WAIT_MS);
+    idleKeys = next === box ? idleKeys + 1 : 0;
+    box = next;
+  }
+}
+
+/** The input box text on the job's screen; undefined when it cannot be read. */
+async function readInputBox(controlPath: string, deps: StopTurnDeps): Promise<string | undefined> {
+  const screen = await (deps.readScreen ?? readJobScreen)(controlPath);
+  return screen === null ? undefined : inputBoxText(screen);
+}
+
+/** A horizontal rule of Claude Code's input box (the top one may carry the session name). */
+const BOX_RULE = /^─{8,}/;
+
+/**
+ * The text in Claude Code's input box on a rendered screen: the lines between
+ * the last two rules, the first one starting with the ❯ prompt. Empty string
+ * for an empty box, undefined when no input box is on screen.
+ */
+export function inputBoxText(screen: string): string | undefined {
+  const lines = screen.split("\n");
+  const rules = lines.flatMap((line, i) => (BOX_RULE.test(line) ? [i] : []));
+  if (rules.length < 2) return undefined;
+  const box = lines.slice(rules[rules.length - 2]! + 1, rules[rules.length - 1]);
+  if (!box[0]?.startsWith("❯")) return undefined;
+  return box
+    .map((line, i) => (i === 0 ? line.slice(1) : line))
+    .join("\n")
+    .trim();
 }
 
 /** Deliver the stop as a priority-"now" message, waking a frozen process first

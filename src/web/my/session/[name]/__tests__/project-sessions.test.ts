@@ -5,13 +5,14 @@ import {
   hydrateCurrentPeer,
   formatAgo,
   hasOthers,
-  isPo,
   isSameSession,
   middleTruncate,
   neighbors,
   needsYouCount,
+  poKey,
   sameProject,
   sessionHref,
+  sessionKey,
   sessionLabel,
   sortStable,
   statusDetail,
@@ -254,22 +255,46 @@ describe("middleTruncate", () => {
   });
 });
 
-describe("isPo / PO label", () => {
-  it("detects the SARAH hero, case-insensitive and trimmed", () => {
-    expect(isPo(s("a", { hero: "SARAH" }))).toBe(true);
-    expect(isPo(s("a", { hero: "sarah" }))).toBe(true);
-    expect(isPo(s("a", { hero: "  Sarah \n" }))).toBe(true);
+describe("poKey / PO label", () => {
+  const names = (list: ProjectSession[], projectPo?: string | null) =>
+    list.filter((x, i) => sessionKey(x, i) === poKey(list, projectPo)).map((x) => x.name);
+
+  it("marks the session the project names as PO, and only it", () => {
+    const list = [s("po-use-code-cli", { hero: "SARAH" }), s("use-code-cli-10", { hero: "SARAH" })];
+    expect(names(list, "po-use-code-cli")).toEqual(["po-use-code-cli"]);
+    expect(names(list, "use-code-cli-10")).toEqual(["use-code-cli-10"]);
   });
 
-  it("is false for other heroes and no hero", () => {
+  it("two SARAH sessions, no configured PO running: a single fallback, the first", () => {
+    const list = [s("a", { hero: "JAMES" }), s("po-elsewhere", { hero: "SARAH" }), s("po-other", { hero: "sarah" })];
+    expect(names(list, "po-use-code-cli")).toEqual(["po-elsewhere"]);
+  });
+
+  it("no SARAH session: no marker at all", () => {
+    const list = [s("a", { hero: "JAMES" }), s("b", { hero: "PETER" })];
+    expect(poKey(list, "po-use-code-cli")).toBeUndefined();
+    expect(poKey(list, "")).toBeUndefined();
+    expect(poKey([], "po-use-code-cli")).toBeUndefined();
+  });
+
+  it("the configured name wins even when another session is SARAH", () => {
+    const list = [s("sarah-one", { hero: "SARAH" }), s("the-po", { hero: "JAMES" })];
+    expect(names(list, "the-po")).toEqual(["the-po"]);
+  });
+
+  it("without a configured PO the SARAH fallback still applies (case-insensitive, trimmed)", () => {
+    for (const hero of ["SARAH", "sarah", "  Sarah \n"]) {
+      expect(names([s("a", { hero })], null)).toEqual(["a"]);
+    }
     for (const hero of ["JAMES", "PETER", "WANDA", "SARAHX", "SAR AH", "", undefined]) {
-      expect(isPo(s("a", { hero }))).toBe(false);
+      expect(poKey([s("a", { hero })], null)).toBeUndefined();
     }
   });
 
-  it("sessionLabel says 'Product Owner' after the hero for PO sessions only", () => {
+  it("sessionLabel says 'Product Owner' after the hero only for the marked session", () => {
     const po = s("my-po", { hero: "SARAH", status: "busy" });
-    expect(sessionLabel(po, true, null)).toBe("my-po — SARAH (Product Owner), ⏳ busy, current session");
+    expect(sessionLabel(po, true, null, true)).toBe("my-po — SARAH (Product Owner), ⏳ busy, current session");
+    expect(sessionLabel(po, true, null)).not.toContain("Product Owner");
     expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("Product Owner");
   });
 
@@ -278,7 +303,7 @@ describe("isPo / PO label", () => {
     expect(sessionLabel(pty, false, null)).toContain("(launched from a terminal)");
     // Order: PO note first, then the terminal note.
     const both = s("my-po", { hero: "SARAH", launchedBy: "pty" });
-    const label = sessionLabel(both, false, null);
+    const label = sessionLabel(both, false, null, true);
     expect(label.indexOf("(Product Owner)")).toBeLessThan(label.indexOf("(launched from a terminal)"));
     // Only pty sessions say it.
     expect(sessionLabel(s("dev", { hero: "JAMES" }), false, null)).not.toContain("terminal");

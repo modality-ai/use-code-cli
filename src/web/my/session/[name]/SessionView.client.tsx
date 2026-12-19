@@ -1430,6 +1430,7 @@ export default function SessionView(props: BootProps) {
           <SwitcherStrip
             list={project.list}
             projectSize={initial?.data?.projectSize}
+            projectPo={initial?.data?.projectPo}
             settled={peersSettled}
             cur={cur}
             state={project.state}
@@ -1510,6 +1511,7 @@ export default function SessionView(props: BootProps) {
         state={project.state}
         now={now}
         cwd={identity.cwd}
+        projectPo={initial?.data?.projectPo}
       />
     </div>
   );

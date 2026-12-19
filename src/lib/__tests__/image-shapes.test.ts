@@ -12,34 +12,64 @@ type Radii = [number, number, number, number];
 /** Inside a rounded rect [x0,x1)x[y0,y1) with per-corner radii tl/tr/br/bl. */
 function inside(px: number, py: number, x0: number, y0: number, x1: number, y1: number, r: Radii): boolean {
   if (px < x0 || px > x1 || py < y0 || py > y1) return false;
-  const corners: [number, number, number][] = [
-    [x0 + r[0], y0 + r[0], r[0]],
-    [x1 - r[1], y0 + r[1], r[1]],
-    [x1 - r[2], y1 - r[2], r[2]],
-    [x0 + r[3], y1 - r[3], r[3]],
-  ];
-  const [cx, cy, cr] = corners[(px < (x0 + x1) / 2 ? (py < (y0 + y1) / 2 ? 0 : 3) : py < (y0 + y1) / 2 ? 1 : 2)]!;
-  const outX = px < (x0 + x1) / 2 ? px < cx : px > cx;
-  const outY = py < (y0 + y1) / 2 ? py < cy : py > cy;
+  // The nearest corner's circle (tl, tr, br, bl = r[0..3]); built per call, no arrays.
+  const left = px < (x0 + x1) / 2;
+  const top = py < (y0 + y1) / 2;
+  let cr: number;
+  if (top) cr = left ? r[0] : r[1];
+  else cr = left ? r[3] : r[2];
+  const cx = left ? x0 + cr : x1 - cr;
+  const cy = top ? y0 + cr : y1 - cr;
+  const outX = left ? px < cx : px > cx;
+  const outY = top ? py < cy : py > cy;
   return !(outX && outY) || Math.hypot(px - cx, py - cy) <= cr;
 }
 
-/** An anti-aliased (8x8 supersampled) rounded rect: a fill, or a ring of `stroke` px. */
-function render(bg: RGB, fg: RGB, rect: [number, number, number, number], r: Radii, stroke = 0, size: [number, number] = [120, 90]): Raster {
+type Rect = [number, number, number, number];
+
+/**
+ * How the unit cell at (x, y) meets a convex rounded rect: every sample lies
+ * strictly inside the cell, so a cell off the bounding box has none inside, and
+ * a cell whose four corners are inside has all of them inside (convexity).
+ */
+function cellIn(x: number, y: number, [x0, y0, x1, y1]: Rect, r: Radii): "none" | "all" | "some" {
+  if (x + 1 <= x0 || x >= x1 || y + 1 <= y0 || y >= y1) return "none";
+  const all =
+    inside(x, y, x0, y0, x1, y1, r) &&
+    inside(x + 1, y, x0, y0, x1, y1, r) &&
+    inside(x, y + 1, x0, y0, x1, y1, r) &&
+    inside(x + 1, y + 1, x0, y0, x1, y1, r);
+  return all ? "all" : "some";
+}
+
+/**
+ * An anti-aliased (8x8 supersampled) rounded rect: a fill, or a ring of `stroke` px.
+ * Only edge cells are supersampled; the rest are exactly 0 or 1 (see cellIn).
+ */
+function render(bg: RGB, fg: RGB, rect: Rect, r: Radii, stroke = 0, size: [number, number] = [120, 90]): Raster {
   const SS = 8;
   const [x0, y0, x1, y1] = rect;
-  return createRaster(size[0], size[1], (x, y) => {
+  const innerRect: Rect = [x0 + stroke, y0 + stroke, x1 - stroke, y1 - stroke];
+  const innerR = r.map((v) => Math.max(0, v - stroke)) as Radii;
+  const coverage = (x: number, y: number): number => {
+    const outer = cellIn(x, y, rect, r);
+    const inner = stroke > 0 ? cellIn(x, y, innerRect, innerR) : "none";
+    if (outer === "none" || inner === "all") return 0;
+    if (outer === "all" && inner === "none") return 1;
     let cov = 0;
     for (let i = 0; i < SS; i++) {
       for (let j = 0; j < SS; j++) {
         const sx = x + (i + 0.5) / SS;
         const sy = y + (j + 0.5) / SS;
-        const outer = inside(sx, sy, x0, y0, x1, y1, r);
-        const inner = stroke > 0 && inside(sx, sy, x0 + stroke, y0 + stroke, x1 - stroke, y1 - stroke, r.map((v) => Math.max(0, v - stroke)) as Radii);
-        if (outer && !inner) cov++;
+        const inOuter = inside(sx, sy, x0, y0, x1, y1, r);
+        const inInner = stroke > 0 && inside(sx, sy, innerRect[0], innerRect[1], innerRect[2], innerRect[3], innerR);
+        if (inOuter && !inInner) cov++;
       }
     }
-    const a = cov / (SS * SS);
+    return cov / (SS * SS);
+  };
+  return createRaster(size[0], size[1], (x, y) => {
+    const a = coverage(x, y);
     return [0, 1, 2].map((k) => Math.round(bg[k]! + (fg[k]! - bg[k]!) * a)) as unknown as RGB;
   });
 }

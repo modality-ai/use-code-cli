@@ -64,10 +64,10 @@ export async function POST(request: Request): Promise<Response> {
     success: true,
     turnStopped: data?.stopped === true,
     via: data?.via ?? null,
-    // Only the "now" abort reports whether it was seen to work; null for every
-    // other path, where the stop is not in doubt. Never defaulted to true: an
-    // unconfirmed stop must not reach the UI as a stopped turn.
-    confirmed: data?.via === "now" ? data?.confirmed === true : null,
+    // Escape and the "now" abort report whether they were seen to work; null
+    // for the other paths, where the stop is not in doubt. Never defaulted to
+    // true: an unconfirmed stop must not reach the UI as a stopped turn.
+    confirmed: data?.via === "now" || data?.via === "terminal" ? data?.confirmed === true : null,
     // True when the ladder had to leave the process SIGSTOP'd. Nothing resumes
     // it - the next message thaws it on delivery - so this is a caution the UI
     // shows, not a control it offers.

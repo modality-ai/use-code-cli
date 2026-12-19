@@ -13,6 +13,8 @@ import {
   STOP_MARKER,
   stopTurn,
   type LiveSession,
+  type StopTurnDeps,
+  inputBoxText,
 } from "../peer";
 import { parentPid } from "../process-info";
 
@@ -466,7 +468,25 @@ describe("auto-resume on delivery to a stopped session", () => {
   });
 });
 
+const RULE = "─".repeat(40);
+const screenWithBox = (...box: string[]) =>
+  ["⏺ earlier answer", `${RULE} my-session ─`, ...box, RULE, "  status line"].join("\n");
+
+describe("inputBoxText", () => {
+  it("reads the input box between the last two rules", () => {
+    expect(inputBoxText(screenWithBox("❯ restored line one", "  line two"))).toBe("restored line one\n  line two");
+    expect(inputBoxText(screenWithBox("❯ "))).toBe("");
+  });
+
+  it("ignores ❯ lines in the chat history and reports a missing box", () => {
+    expect(inputBoxText(["❯ old prompt in history", RULE, "❯ ", RULE].join("\n"))).toBe("");
+    expect(inputBoxText("no box here")).toBeUndefined();
+  });
+});
+
 describe("stopTurn", () => {
+  const CTRL_K = "\x0b";
+  const CTRL_U = "\x15";
   const session = (extra: Partial<LiveSession> = {}): LiveSession =>
     ({ pid: 4242, sessionId: "s-stop", cwd: "/tmp", status: "busy", ...extra }) as LiveSession;
   const liveJob = (jobId: string, pid: number) =>
@@ -485,11 +505,186 @@ describe("stopTurn", () => {
         written.push({ controlPath, data });
         return true;
       },
+      confirmStop: async () => true,
+      // The restored prompt shows up, then the first key empties the box.
+      readScreen: async () =>
+        screenWithBox(written.length === 1 ? "❯ the prompt Claude Code restored" : "❯ "),
+      sleep: async () => {},
     });
-    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242" });
+    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242", confirmed: true });
     // ESC is Claude Code's interrupt key: the turn aborts, the process lives.
-    expect(written).toEqual([{ controlPath: "/tmp/pty-1-4242.sock", data: "\x1b" }]);
+    // Then the prompt Claude Code restores after an early Escape is cleared.
+    expect(written).toEqual([
+      { controlPath: "/tmp/pty-1-4242.sock", data: "\x1b" },
+      { controlPath: "/tmp/pty-1-4242.sock", data: CTRL_K },
+    ]);
     expect(signals).toEqual([]);
+  });
+
+  const terminalDeps = (confirms: Array<boolean | undefined>, written: string[], extra: Partial<StopTurnDeps> = {}): StopTurnDeps => ({
+    refresh: running,
+    listJobs: async () => [liveJob("pty-1-4242", 4242)],
+    getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+    sendJobInput: async (_path, data) => {
+      written.push(data);
+      return true;
+    },
+    confirmStop: async () => confirms.shift(),
+    // Restored once Escape landed; each clear key then removes one line.
+    readScreen: async () => {
+      const keys = written.filter((d) => d === CTRL_K || d === CTRL_U).length;
+      return screenWithBox(written.length > 0 && keys === 0 ? "❯ restored" : "❯ ");
+    },
+    sleep: async () => {},
+    ...extra,
+  });
+
+  it("sends a second Escape when vim INSERT mode swallowed the first", async () => {
+    // Claude Code with editorMode vim: the first Escape only leaves INSERT mode.
+    const written: string[] = [];
+    const outcome = await stopTurn(session(), terminalDeps([false, true], written));
+    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242", confirmed: true });
+    expect(written).toEqual(["\x1b", "\x1b", CTRL_K]);
+  });
+
+  it("falls through to the next rung when Escape never ends the turn", async () => {
+    const written: string[] = [];
+    const sent: string[] = [];
+    const outcome = await stopTurn(
+      session(),
+      terminalDeps([false, false, true], written, {
+        deliverNow: async (_s, message) => {
+          sent.push(message);
+          return "msg-esc";
+        },
+      }),
+    );
+    expect(written).toEqual(["\x1b", "\x1b"]);
+    expect(outcome).toEqual({ stopped: true, via: "now", msgId: "msg-esc", confirmed: true });
+    expect(sent).toEqual([STOP_INSTRUCTION]);
+  });
+
+  it("waits for the restored prompt to appear, and clears nothing when none does", async () => {
+    // The restore lands after the session already reads idle.
+    const screens = [screenWithBox("❯ "), screenWithBox("❯ "), screenWithBox("❯ late restore")];
+    const written: string[] = [];
+    await stopTurn(
+      session(),
+      terminalDeps([true], written, {
+        readScreen: async () =>
+          written.length !== 1 ? screenWithBox("❯ ") : screens.shift() ?? screenWithBox("❯ late restore"),
+      }),
+    );
+    expect(written).toEqual(["\x1b", CTRL_K]);
+
+    // An interrupt after output started restores nothing: the box is left alone.
+    const untouched: string[] = [];
+    await stopTurn(session(), terminalDeps([true], untouched, { readScreen: async () => screenWithBox("❯ ") }));
+    expect(untouched).toEqual(["\x1b"]);
+  });
+
+  it("keeps reading a screen that is not built yet instead of giving up", async () => {
+    // A fresh job builds its screen on the first read, which can time out.
+    const written: string[] = [];
+    const screens: Array<string | null> = [null, null, screenWithBox("❯ restored")];
+    await stopTurn(
+      session(),
+      terminalDeps([true], written, {
+        readScreen: async () =>
+          written.length !== 1 ? screenWithBox("❯ ") : screens.shift() ?? screenWithBox("❯ restored"),
+      }),
+    );
+    expect(written).toEqual(["\x1b", CTRL_K]);
+  });
+
+  it("clears a multi-line prompt one key at a time, each after the last took effect", async () => {
+    // Line by line: K kills to line end, U to line start (and the newline before it).
+    const boxes = ["❯ one\n  two\n  three", "❯ one\n  two\n  three", "❯ one\n  two\n  thr", "❯ one\n  two", "❯ one", "❯ "];
+    const written: string[] = [];
+    let reads = 0;
+    await stopTurn(
+      session(),
+      terminalDeps([true], written, {
+        readScreen: async () => {
+          reads++;
+          if (written.length === 0) return screenWithBox("❯ ");
+          const keys = written.filter((d) => d === CTRL_K || d === CTRL_U).length;
+          return screenWithBox(...boxes[Math.min(keys + 1, boxes.length - 1)]!.split("\n"));
+        },
+      }),
+    );
+    expect(written.slice(1)).toEqual([CTRL_K, CTRL_U, CTRL_K, CTRL_U]);
+    // Never two keys without a screen read between them.
+    expect(reads).toBeGreaterThanOrEqual(written.length);
+  });
+
+  it("gives up clearing when keys stop changing the box", async () => {
+    const written: string[] = [];
+    await stopTurn(
+      session(),
+      terminalDeps([true], written, {
+        readScreen: async () => screenWithBox(written.length === 0 ? "❯ " : "❯ text no key removes"),
+      }),
+    );
+    expect(written).toEqual(["\x1b", CTRL_K, CTRL_U]);
+  });
+
+  it("never clears a draft the user typed before the Escape", async () => {
+    // Claude Code restores a prompt only into an empty box: text already there is the user's.
+    const written: string[] = [];
+    const outcome = await stopTurn(
+      session(),
+      terminalDeps([true], written, { readScreen: async () => screenWithBox("❯ my unsent draft") }),
+    );
+    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242", confirmed: true });
+    expect(written).toEqual(["\x1b"]);
+  });
+
+  it("a retry Escape that throws is reported as an Escape that did not end the turn", async () => {
+    const written: string[] = [];
+    const outcome = await stopTurn(
+      session(),
+      terminalDeps([false], written, {
+        sendJobInput: async (_path, data) => {
+          if (written.length > 0) throw new Error("socket timed out");
+          written.push(data);
+          return true;
+        },
+        deliverNow: async () => {
+          throw new Error("socket gone");
+        },
+        kill: () => {
+          throw new Error("EPERM");
+        },
+      }),
+    );
+    expect(written).toEqual(["\x1b"]);
+    expect((outcome as { reason: string }).reason).toContain("Escape to pty job pty-1-4242 did not end the turn");
+  });
+
+  it("says Escape landed but did not end the turn when every later rung fails", async () => {
+    const outcome = await stopTurn(
+      session(),
+      terminalDeps([false, false], [], {
+        deliverNow: async () => {
+          throw new Error("socket gone");
+        },
+        kill: () => {
+          throw new Error("EPERM");
+        },
+      }),
+    );
+    expect(outcome.stopped).toBe(false);
+    expect((outcome as { reason: string }).reason).toContain("Escape to pty job pty-1-4242 did not end the turn");
+  });
+
+  it("stops after one Escape when the state cannot be read, reporting it unconfirmed", async () => {
+    // A blind second Escape on an idle prompt would open the rewind selector.
+    const written: string[] = [];
+    const outcome = await stopTurn(session(), terminalDeps([undefined], written));
+    expect(outcome).toEqual({ stopped: true, via: "terminal", jobId: "pty-1-4242", confirmed: false });
+    // Unconfirmed: no clear either, the session may not be ready for input.
+    expect(written).toEqual(["\x1b"]);
   });
 
   it("aborts with a priority-now message when there is no terminal for this session", async () => {
