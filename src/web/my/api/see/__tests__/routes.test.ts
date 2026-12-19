@@ -13,7 +13,7 @@ import { POST as rect } from "../rect/route";
 import { POST as pickCapture } from "../pick-capture/route";
 import { POST as rank } from "../rank/route";
 import { POST as tabs } from "../tabs/route";
-import { seeApi, seeAsJson } from "../see-runner";
+import { resetBrowserConnectionForTests, seeApi, seeAsJson } from "../see-runner";
 
 // Uploads already point into the preload's temp HOME; the screenshot source is a temp PNG too.
 const shotFile = join(mkdtempSync(join(tmpdir(), "see-routes-")), "shot.png");
@@ -34,6 +34,7 @@ beforeEach(() => {
   };
   // The automatic `use-cdp-cli connect --auto` never runs for real: it fails unless a test says otherwise.
   connectCalls = 0;
+  resetBrowserConnectionForTests();
   seeApi.connect = async () => {
     connectCalls++;
     return false;
@@ -132,32 +133,63 @@ describe("POST /my/api/see/pick-capture", () => {
     expect(cdpCalls.map((c) => c[0])).toEqual(["eval", "eval"]);
   });
 
-  it("an unreachable browser fails before any screenshot", async () => {
+  it("an unreachable browser fails before any screenshot, after one connect and no second", async () => {
     seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
     const json = await (await post(pickCapture, {})).json();
     expect(json).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
-    // One automatic connect was tried before the error reached the picker.
+    // One automatic connect was tried; a failed one is not repeated, so Chrome asks once.
     expect(connectCalls).toBe(1);
   });
 
-  it("an unreachable browser triggers one connect --auto, then the retry succeeds", async () => {
+  it("the first action waits for one connect --auto, then runs", async () => {
     const nodes = [{ i: 0, tag: "body", rect: { x: 0, y: 0, w: 10, h: 10 } }];
-    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    const order: string[] = [];
+    const run = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = (args) => {
+      order.push("cdp");
+      return run(args);
+    };
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    seeApi.connect = async () => {
+      connectCalls++;
+      order.push("connect");
+      return true;
+    };
+    const json = await (await post(pickCapture, {})).json();
+    expect(json.success).toBe(true);
+    expect(order[0]).toBe("connect");
+    expect(connectCalls).toBe(1);
+    // Connected now: the next action does not connect again.
+    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    expect((await (await post(pickCapture, {})).json()).success).toBe(true);
+    expect(connectCalls).toBe(1);
+  });
+
+  it("a connection that drops later reconnects once and retries", async () => {
+    const nodes = [{ i: 0, tag: "body", rect: { x: 0, y: 0, w: 10, h: 10 } }];
     seeApi.see = seeWith({ success: true, path: shotFile });
     seeApi.connect = async () => {
       connectCalls++;
       return true;
     };
-    const json = await (await post(pickCapture, {})).json();
-    expect(json.success).toBe(true);
-    expect(connectCalls).toBe(1);
+    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    expect((await (await post(pickCapture, {})).json()).success).toBe(true);
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    expect((await (await post(pickCapture, {})).json()).success).toBe(true);
+    // One connect before the first action, one after the drop.
+    expect(connectCalls).toBe(2);
   });
 
-  it("a non-unreachable failure never tries to connect", async () => {
+  it("a failure other than unreachable never reconnects", async () => {
+    seeApi.connect = async () => {
+      connectCalls++;
+      return true;
+    };
     seeApi.see = seeWith({ success: false, error: "Element not found" });
     const json = await (await post(capture, { selector: "#gone" })).json();
     expect(json.code).toBe("not-found");
-    expect(connectCalls).toBe(0);
+    // Only the connect before the first action.
+    expect(connectCalls).toBe(1);
   });
 
   it("rejects an unknown mode", async () => {
@@ -223,10 +255,10 @@ describe("POST /my/api/see/tabs", () => {
     expect(await (await post(tabs, {})).json()).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
   });
 
-  it("capture and tab list failing together share one connect attempt", async () => {
-    let failedOps = 0;
+  it("requests that arrive together wait for one connect before touching the browser", async () => {
+    let cdpRuns = 0;
     seeApi.cdp = async () => {
-      failedOps++;
+      cdpRuns++;
       return { stdout: JSON.stringify({ success: false, error: "No browser connected" }), stderr: "" };
     };
     let release!: (ok: boolean) => void;
@@ -234,14 +266,15 @@ describe("POST /my/api/see/tabs", () => {
       connectCalls++;
       return new Promise<boolean>((r) => (release = r));
     };
-    const both = Promise.all([post(pickCapture, {}), post(tabs, {})]);
-    // Hold the connect open until both requests have failed and joined it.
-    while (failedOps < 2) await new Promise((r) => setTimeout(r, 1));
-    await new Promise((r) => setTimeout(r, 1));
+    const all = Promise.all([post(pickCapture, {}), post(tabs, {}), post(pick, { i: 1 })]);
+    // While the connect is open, every request waits: none has reached the browser.
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 1));
+    expect(cdpRuns).toBe(0);
+    expect(connectCalls).toBe(1);
     release(false);
-    const [a, b] = await Promise.all((await both).map((r) => r.json()));
-    expect(a.code).toBe("unreachable");
-    expect(b.code).toBe("unreachable");
+    const results = await Promise.all((await all).map((r) => r.json()));
+    expect(results.map((r) => r.code)).toEqual(["unreachable", "unreachable", "unreachable"]);
+    // Still one connect: a failed one is not repeated, so Chrome asked once.
     expect(connectCalls).toBe(1);
   });
 });
@@ -255,7 +288,7 @@ describe("POST /my/api/see/pick", () => {
     expect(cdpCalls[0]![1]).toContain('{"op":"pick","i":2,"x":1100,"y":1860}');
   });
 
-  it("an unreachable browser triggers one connect --auto, then the pick retries", async () => {
+  it("a pick whose connection dropped reconnects once and retries", async () => {
     const data = { i: 2, selector: "#a", kind: "id", matchCount: 1, tag: "div", rect: { x: 0, y: 0, w: 1, h: 1 }, verified: false, adjusted: false };
     seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut(data));
     seeApi.connect = async () => {
@@ -263,7 +296,8 @@ describe("POST /my/api/see/pick", () => {
       return true;
     };
     expect(await (await post(pick, { i: 2 })).json()).toEqual({ success: true, data });
-    expect(connectCalls).toBe(1);
+    // One connect before the pick, one after it found the browser unreachable.
+    expect(connectCalls).toBe(2);
   });
 
   it("a Parent/Child step sends only the index", async () => {

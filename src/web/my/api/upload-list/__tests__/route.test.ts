@@ -42,6 +42,13 @@ describe("GET /my/api/upload-list", () => {
     expect(d.files[0].url).toBe("/my/api/upload-list/a.png");
     expect(typeof d.files[0].mtime).toBe("number");
   });
+
+  it("lists only images (any extension case), never other files", async () => {
+    mkdirSync(dir, { recursive: true });
+    for (const name of ["a.PNG", "b.jpeg", "notes.txt", "report.pdf", "noext"]) writeFileSync(join(dir, name), "x");
+    const d = await (await GET(new Request("http://localhost/my/api/upload-list"))).json();
+    expect(d.files.map((f: { name: string }) => f.name).sort()).toEqual(["a.PNG", "b.jpeg"]);
+  });
 });
 
 describe("uploads never follow symlinks (dir lives in shared /tmp)", () => {

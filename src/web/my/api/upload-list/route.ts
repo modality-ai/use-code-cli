@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { uploadsDir } from "../../../../lib/uploads";
+import { extname, join } from "node:path";
+import { IMAGE_EXTS, uploadsDir } from "../../../../lib/uploads";
 
 export async function GET(request: Request): Promise<Response> {
   try {
@@ -8,6 +8,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!existsSync(dir)) return Response.json({ success: true, files: [] });
     const names = readdirSync(dir);
     const files = names
+      .filter((name) => IMAGE_EXTS.has(extname(name).toLowerCase()))
       .map((name) => {
         try {
           const st = lstatSync(join(dir, name));

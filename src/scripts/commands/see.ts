@@ -9,7 +9,7 @@ import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
 import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
 import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
-import { ensureUploadsDir, uploadsDir } from "../../lib/uploads";
+import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
   target: z.string().optional().describe("CSS selector (or @ref) of one element to capture; same as --selector"),
@@ -69,8 +69,6 @@ export interface SeeDeps {
   platform?: () => string;
 }
 
-/** Same set the upload-list route serves. */
-const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and retry.`;
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
 /**

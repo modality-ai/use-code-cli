@@ -8,6 +8,9 @@ import { dirname, resolve, sep } from "node:path";
  */
 const DEFAULT_UPLOADS_DIR = "/tmp/.use-code-cli/uploads";
 
+/** The image types the uploads page lists and `see --file` accepts. */
+export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
 export function uploadsDir(): string {
   return process.env.USE_CODE_CLI_UPLOADS_DIR || DEFAULT_UPLOADS_DIR;
 }

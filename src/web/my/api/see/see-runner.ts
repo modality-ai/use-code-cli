@@ -113,13 +113,35 @@ function connectOnce(): Promise<boolean> {
 }
 
 /**
- * Run a browser operation; when it fails as `unreachable`, try
- * `use-cdp-cli connect --auto` once and retry. Only a failure that survives the
- * reconnect reaches the caller (and the picker's "Can't reach the browser.").
+ * Whether this server has a confirmed browser connection. Until it does, every
+ * browser operation waits for one shared connect first: the picker fires several
+ * requests at once, and each unconnected `use-cdp-cli` command attaches to Chrome
+ * on its own, so each one could show Chrome's "Allow" dialog again.
+ */
+let connected = false;
+
+/** Forget the connection, so the next operation connects first (tests only). */
+export function resetBrowserConnectionForTests(): void {
+  connected = false;
+}
+
+/**
+ * Run a browser operation once the browser is connected. The first operation
+ * (and any that arrive with it) waits for one `use-cdp-cli connect --auto`; a
+ * failed connect is not repeated for that operation, so it never asks twice.
+ * Once connected, an operation that fails as `unreachable` reconnects once and
+ * retries. Only a failure that survives that reaches the caller (and the
+ * picker's "Can't reach the browser.").
  */
 export async function withReconnect<T extends { success: boolean; code?: string }>(op: () => Promise<T>): Promise<T> {
+  if (!connected) {
+    connected = await connectOnce();
+    // Not connected: run it anyway so its own error reaches the picker.
+    if (!connected) return op();
+  }
   const first = await op();
   if (first.success || first.code !== "unreachable") return first;
-  if (!(await connectOnce())) return first;
-  return op();
+  // The connection dropped: reconnect once (shared with any other failing request).
+  connected = await connectOnce();
+  return connected ? op() : first;
 }
