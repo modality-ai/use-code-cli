@@ -15,7 +15,7 @@ afterEach(() => cleanup());
 
 describe("ProjectsApp schedule picker", () => {
   it("shows a picker heading, back link, filter, and per-card add links", () => {
-    const result = render(<ProjectsApp initial={projects} fromScheduleAdd />);
+    const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
     const container = result.container as HTMLElement;
     expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
     expect(query(container, 'a[href="/my/schedule"]')).not.toBeNull();
@@ -36,7 +36,7 @@ describe("ProjectsApp schedule picker", () => {
   });
 
   it("filters the long project list by path", async () => {
-    const result = render(<ProjectsApp initial={projects} fromScheduleAdd />);
+    const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
     const container = result.container as HTMLElement;
     const filter = query(container, "#project-filter") as HTMLInputElement;
     const EventCtor = (filter.ownerDocument.defaultView as any)?.Event ?? Event;
@@ -78,7 +78,7 @@ describe("ProjectsApp schedule picker", () => {
     const result = render(
       <ProjectsApp
         initial={[{ dir: "-w-alpha", cwd: "/w/alpha", sessions: 1, active: 0, scheduleCount: 1 }]}
-        fromScheduleAdd
+        mode="schedule-add"
       />,
     );
     const container = result.container as HTMLElement;
@@ -95,5 +95,47 @@ describe("ProjectsApp schedule picker", () => {
     expect(query(container, 'a[href="/my/schedule"]')).toBeNull();
     expect(query(container, "#project-filter")).toBeNull();
     expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(0);
+  });
+});
+
+describe("ProjectsApp session-create picker", () => {
+  it("shows the session-create copy, back link, filter, and per-card pills", () => {
+    const result = render(<ProjectsApp initial={projects} mode="session-create" />);
+    const container = result.container as HTMLElement;
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new session");
+    expect(query(container, 'a[href="/my/sessions"]')?.textContent).toBe("← Back to sessions");
+    expect(container.textContent).toContain("Pick a project, then start a session in it.");
+    expect(query(container, "#project-filter")).not.toBeNull();
+
+    const links = [...container.querySelectorAll('a[href^="/my/sessions/new?project="]')] as HTMLAnchorElement[];
+    expect(links.length).toBe(2);
+    expect(links[0]!.getAttribute("href")).toBe("/my/sessions/new?project=%2Fw%2Falpha%2Frepo");
+    expect(links[1]!.getAttribute("href")).toBe("/my/sessions/new?project=%2Fw%2Fbeta%2Frepo");
+    for (const link of links) {
+      expect(link.textContent?.trim()).toBe("New session →");
+      expect(link.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+      // Same pill treatment as the schedule picker.
+      expect(link.className).toContain("rounded-pill");
+      expect(link.className).toContain("border-teal-line");
+      expect(link.className).toContain("bg-teal-soft");
+    }
+    // Schedule pills are not shown in session-create mode.
+    expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(0);
+  });
+
+  it("keeps the schedule-add picker unchanged (legacy boolean prop)", () => {
+    const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
+    const container = result.container as HTMLElement;
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
+    expect(query(container, 'a[href="/my/schedule"]')).not.toBeNull();
+    expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(2);
+    expect(container.querySelectorAll('a[href^="/my/sessions/new?project="]').length).toBe(0);
+  });
+
+  it("accepts mode='schedule-add' the same as the boolean prop", () => {
+    const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
+    const container = result.container as HTMLElement;
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
+    expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(2);
   });
 });

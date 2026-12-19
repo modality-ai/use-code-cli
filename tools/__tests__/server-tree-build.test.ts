@@ -243,7 +243,7 @@ describe("server-tree routes in the client graph", () => {
     expect(route.clientClosure).not.toContain("src/web/my/see-desktop/page.tsx");
   });
 
-  test("A3: the 12 loadData client routes are exactly as before /my/addon moved (snapshot taken before)", () => {
+  test("A3: the loadData client routes are exactly as before /my/addon moved (snapshot taken before; + /my/sessions/new)", () => {
     const now = Object.fromEntries(
       realGraph()
         .routes.filter((r) => !r.serverTree)
@@ -259,6 +259,7 @@ describe("server-tree routes in the client graph", () => {
       "my/schedule/add": { rootEntry: "src/web/my/schedule/add/ScheduleAddPage.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/session/[name]": { rootEntry: "src/web/my/session/[name]/SessionView.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/sessions": { rootEntry: "src/web/my/sessions/SessionsApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
+      "my/sessions/new": { rootEntry: "src/web/my/sessions/new/CreateSessionPage.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/terminal/[jobId]": { rootEntry: "src/web/my/terminal/[jobId]/TerminalApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "my/tunnel": { rootEntry: "src/web/my/tunnel/TunnelApp.client.tsx", entrySource: "derived", layouts: ["src/web/my/layout.tsx"] },
       "passkey": { rootEntry: "src/web/passkey/PasskeyApp.client.tsx", entrySource: "derived", layouts: [] },

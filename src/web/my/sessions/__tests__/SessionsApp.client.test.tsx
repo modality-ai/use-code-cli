@@ -76,6 +76,39 @@ describe("SessionsApp client", () => {
     expect(container.textContent).toContain("No active sessions");
   });
 
+  it("renders the create-session icon beside the breadcrumb, outside the nav", () => {
+    const { container } = render(<SessionsApp initial={[]} />);
+    const nav = container.querySelector('nav[aria-label="Breadcrumb"]')!;
+    const icon = container.querySelector('a[aria-label="Create session"]') as HTMLAnchorElement | null;
+    expect(icon).not.toBeNull();
+    expect(icon!.getAttribute("href")).toBe("/my/projects?from=session-create");
+    expect(icon!.getAttribute("title")).toBe("Create session");
+    expect(nav.contains(icon)).toBe(false);
+    expect(icon!.querySelector("svg")).not.toBeNull();
+    expect(icon!.className).toContain("h-11 w-11");
+  });
+
+  it("keeps the create-session icon in the error state", async () => {
+    const { container } = render(<SessionsApp initial={[]} />);
+    await act();
+    await pushUntilText(container, () => sse.current().pushRaw("data: not json\n\n"), "Error:");
+    expect(container.querySelector('a[aria-label="Create session"]')).not.toBeNull();
+  });
+
+  it("renders a Create a session button in the empty state", () => {
+    const { container } = render(<SessionsApp initial={[]} />);
+    const button = container.querySelector('a[href="/my/projects?from=session-create"]:not([aria-label])') as HTMLAnchorElement | null;
+    expect(button).not.toBeNull();
+    expect(button!.textContent).toContain("Create a session");
+    expect(button!.className).toContain("rounded-pill");
+    expect(button!.className).toContain("h-11");
+    expect(button!.querySelector("svg")).not.toBeNull();
+    // The primary pill is not shown once sessions exist.
+    cleanup();
+    const list = render(<SessionsApp initial={[{ name: "alpha", sessionId: "sid-1" }]} />);
+    expect((list.container as HTMLElement).querySelector('a[href="/my/projects?from=session-create"]:not([aria-label])')).toBeNull();
+  });
+
   it("renders the breadcrumb with session rows", () => {
     const { container } = render(<SessionsApp initial={[
       { name: "alpha", sessionId: "sid-1", status: "busy" },

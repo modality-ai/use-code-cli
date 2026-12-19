@@ -65,6 +65,11 @@ const PixelsArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Self-check for --color: add a patch of that color where it is known to be, and check that it is found. Use it before trusting a search that found nothing"),
+  exact: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Also save every pixel exactly to a .pixt file beside the image, and check it by reading it back. Off by default: --json carries the exact text either way, and the file is large on image-heavy pages"),
   ocr: z
     .boolean()
     .optional()
@@ -251,7 +256,7 @@ function renderReport(data: PixelsData, colorPicture: string | null): string {
     }
   } else {
     // The default report is the picture: one header line, the picture itself
-    // (unindented, so its columns line up), and where every pixel is kept.
+    // (unindented, so its columns line up), and with --exact where every pixel is kept.
     // The measured details are in --json.
     // With OCR, the header says so on the first line, so no reader takes a
     // misread for the image's real text.
@@ -318,7 +323,9 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
     }
   }
 
-  const exactFile = exact === null ? null : saveExact(file.path, exact, raster);
+  // The exact text is already verified above; saving it is opt-in because the
+  // file is large on image-heavy pages and nothing reads it back later.
+  const exactFile = exact === null || !args.exact ? null : saveExact(file.path, exact, raster);
 
   // The text and the layout are what a reader who cannot see the image needs.
   let text: PixelsData["text"] = null;
@@ -392,15 +399,16 @@ export const pixelsCommand: CLICommand<PixelsDeps, PixelsArgs, any> = {
   name: "pixels",
   aliases: ["pix"],
   description:
-    "Show an image as text, for anyone who cannot see it. By default it prints a text picture of the image (boxes and lines drawn, backgrounds shaded) and saves every pixel exactly to a .pixt file next to the image, checked by reading it back. --json adds the details: each box and line with its exact color, position and corner roundness, and the main colors. --color finds one color and shows where it is. --ocr also reads the words in the image and writes them into the picture; it is off by default because text recognition can confuse letters and icons that look alike. --explain asks a Claude session to describe the image. --calibrate and --control are self-checks, so a search that finds nothing is never trusted without proof",
+    "Show an image as text, for anyone who cannot see it. By default it prints a text picture of the image (boxes and lines drawn, backgrounds shaded). --exact also saves every pixel exactly to a .pixt file next to the image, checked by reading it back. --json adds the details (every pixel exactly, too): each box and line with its exact color, position and corner roundness, and the main colors. --color finds one color and shows where it is. --ocr also reads the words in the image and writes them into the picture; it is off by default because text recognition can confuse letters and icons that look alike. --explain asks a Claude session to describe the image. --calibrate and --control are self-checks, so a search that finds nothing is never trusted without proof",
   inputSchema: PixelsArgsSchema,
   execute: (args) => pixels(args as PixelsArgs),
   create: (deps) => (args) => pixels(args as PixelsArgs, deps),
   positionalKeys: ["target"],
-  usage: ["use-code-cli pixels <image-path> [--ocr] [--explain] [--color r,g,b] [--tolerance n] [--grid 6x12] [--json] [--calibrate] [--control]"],
+  usage: ["use-code-cli pixels <image-path> [--exact] [--ocr] [--explain] [--color r,g,b] [--tolerance n] [--grid 6x12] [--json] [--calibrate] [--control]"],
   examples: [
     "use-code-cli pixels /tmp/.use-code-cli/uploads/see-123.png",
     "use-code-cli pix shot.png --ocr",
+    "use-code-cli pixels shot.png --exact",
     "use-code-cli pix shot.jpg --width 80",
     "use-code-cli pixels shot.png --color 255,0,0 --tolerance 20",
     "use-code-cli pixels shot.png --color '#0a84ff' --grid 4x8 --json",

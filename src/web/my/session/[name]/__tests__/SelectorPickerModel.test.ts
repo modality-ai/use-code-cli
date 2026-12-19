@@ -41,6 +41,7 @@ import {
   ancestry,
   appendNote,
   appendText,
+  runLine,
   chainAt,
   classify,
   contentOnlyNotice,
@@ -252,6 +253,17 @@ describe("append strings", () => {
   it("@ref keeps its own comment even when unreachable", () => expect(line("@e12", { unreachable: true })).toBe("`!use-code-cli see '@e12'  # content only: no size check`"));
   it("typed CSS, browser unreachable (P2+P7)", () =>
     expect(line('[data-testid="send"]', { unreachable: true })).toBe(`\`!use-code-cli see '[data-testid="send"]'  # not checked: browser unreachable\``));
+  it("runLine is the runnable command: no ! marker, no backticks", () => {
+    expect(runLine("#a")).toBe("use-code-cli see '#a'");
+    expect(runLine("  #a  ")).toBe("use-code-cli see '#a'");
+    // The same selector, note and page context as commandLine, minus the wrapper.
+    const note = appendNote({ selector: "#x", matchCount: 3 });
+    const ctx = { pageUrl: "https://example.com/app", pageRequest: { method: "GET", target: "https://example.com/app" } };
+    expect(commandLine("#x", note, ctx)).toBe("`!" + runLine("#x", note, ctx) + "`");
+    expect(runLine("#x", note, ctx)).toBe(
+      "use-code-cli see '#x'  # matches 3 elements; first is used · at https://example.com/app · GET https://example.com/app",
+    );
+  });
   it("quotes single quotes POSIX-style, like see", () => {
     expect(shellQuote("a[title='x']")).toBe(`'a[title='\\''x'\\'']'`);
     expect(commandLine("  #a  ")).toBe("`!use-code-cli see '#a'`");
@@ -950,6 +962,23 @@ describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => 
   it("commandLine emits no # comment segment for no-capture and no note", () => {
     expect(commandLine("#x", { kind: "none" }, null)).toBe("`!use-code-cli see '#x'`");
     expect(commandLine("#x", { kind: "none" }, {})).toBe("`!use-code-cli see '#x'`");
+  });
+
+  it("the capture's tab rides in the command as --tab N, before the # comment", () => {
+    expect(commandLine("#btn", { kind: "none" }, { tab: 2 })).toBe("`!use-code-cli see --tab 2 '#btn'`");
+    expect(commandLine("#btn", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/a", tab: 2 }))
+      .toBe("`!use-code-cli see --tab 2 '#btn'  # matches 3 elements; first is used · at https://example.com/a`");
+    // Copy command gets the same flag, without the wrapper.
+    expect(runLine("#btn", { kind: "none" }, { tab: 3 })).toBe("use-code-cli see --tab 3 '#btn'");
+  });
+
+  it("no known tab emits no --tab (never guessed)", () => {
+    for (const tab of [undefined, null]) {
+      expect(commandLine("#btn", { kind: "none" }, { pageUrl: "https://example.com/a", tab })).toBe(
+        "`!use-code-cli see '#btn'  # at https://example.com/a`",
+      );
+    }
+    expect(commandLine("#btn")).toBe("`!use-code-cli see '#btn'`");
   });
 
   it("commandLine sanitizes backticks/control chars in context (no comment/command injection)", () => {

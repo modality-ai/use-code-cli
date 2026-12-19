@@ -121,20 +121,24 @@ describe("POST /my/api/see/pick-capture", () => {
   const nodes = [[0, 0, 0, 1280, 2000, -1], [1, 0, 0, 1280, 2000, 0], [2, 1028, 1840, 228, 56, 1]];
 
   it("returns {capture, nodes, scrollAfter} in the spec shape", async () => {
-    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }));
     seeApi.see = seeWith({ success: true, path: shotFile });
     const json = await (await post(pickCapture, { mode: "page" })).json();
     expect(json.success).toBe(true);
-    expect(Object.keys(json.data).sort()).toEqual(["capture", "nodes", "scrollAfter"]);
+    // `tab` is present only when the tab list was readable (here it was).
+    expect(Object.keys(json.data).sort()).toEqual(["capture", "nodes", "scrollAfter", "tab"]);
     expect(json.data.nodes).toEqual(nodes);
     expect(json.data.scrollAfter).toEqual({ x: 0, y: 1150 });
     expect(json.data.capture).toMatchObject({ mode: "page", ...meta });
     expect(json.data.capture.url).toStartWith("/my/api/upload-list/see-");
-    expect(cdpCalls.map((c) => c[0])).toEqual(["eval", "eval"]);
+    // The best-effort tab read comes first; the capture itself is the two evals.
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
+    expect(json.data.tab).toBe(2);
   });
 
   it("an unreachable browser fails before any screenshot, after one connect and no second", async () => {
-    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }));
+    // The tab read fails first (ignored, it is best effort); the dump decides.
+    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), JSON.stringify({ success: false, error: "No browser connected" }));
     const json = await (await post(pickCapture, {})).json();
     expect(json).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
     // One automatic connect was tried; a failed one is not repeated, so Chrome asks once.
@@ -147,7 +151,7 @@ describe("POST /my/api/see/pick-capture", () => {
     const run = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
     seeApi.cdp = (args) => {
       order.push("cdp");
-      return run(args);
+      return args[0] === "tab" ? Promise.resolve({ stdout: JSON.stringify({ success: true, result: "* 2. A" }), stderr: "" }) : run(args);
     };
     seeApi.see = seeWith({ success: true, path: shotFile });
     seeApi.connect = async () => {
@@ -160,7 +164,7 @@ describe("POST /my/api/see/pick-capture", () => {
     expect(order[0]).toBe("connect");
     expect(connectCalls).toBe(1);
     // Connected now: the next action does not connect again.
-    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
     expect(connectCalls).toBe(1);
   });
@@ -172,9 +176,17 @@ describe("POST /my/api/see/pick-capture", () => {
       connectCalls++;
       return true;
     };
-    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
-    seeApi.cdp = cdp(JSON.stringify({ success: false, error: "No browser connected" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    // The tab read succeeds, then the dump is the action that drops: one reconnect,
+    // then the whole operation retried from the start (tab read, dump, scroll).
+    seeApi.cdp = cdp(
+      JSON.stringify({ success: true, result: "* 2. A" }),
+      JSON.stringify({ success: false, error: "No browser connected" }),
+      JSON.stringify({ success: true, result: "* 2. A" }),
+      evalOut({ ...meta, nodes }),
+      evalOut({ x: 0, y: 0 }),
+    );
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
     // One connect before the first action, one after the drop.
     expect(connectCalls).toBe(2);
@@ -232,10 +244,10 @@ describe("POST /my/api/see/pick-capture", () => {
       expect([JSON.stringify(tab), (await post(pickCapture, { tab })).status]).toEqual([JSON.stringify(tab), 400]);
     }
     expect(cdpCalls).toEqual([]);
-    seeApi.cdp = cdp(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
     seeApi.see = seeWith({ success: true, path: shotFile });
     expect((await (await post(pickCapture, { tab: null })).json()).success).toBe(true);
-    expect(cdpCalls.map((c) => c[0])).toEqual(["eval", "eval"]);
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
   });
 });
 

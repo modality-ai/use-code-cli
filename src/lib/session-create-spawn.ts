@@ -1,12 +1,16 @@
 import { resolveProjectAgentBin } from "./agent-bin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
+import { spawnPty } from "./pty";
+import { unquoteAgentBin } from "./agent-command";
 
 interface BuildSpawnCommandInput {
   name: string;
   id: string;
   claudeBin: string;
   resume?: boolean;
+  /** Extra command-line words (e.g. `James --model opus`), appended last. */
+  args?: string;
 }
 
 interface ProjectRunResponse {
@@ -21,6 +25,10 @@ export interface SpawnSessionInput {
   name: string;
   id: string;
   resume?: boolean;
+  /** Per-session agent binary override; default: project config → GLOBAL_AGENT_BIN → which claude. */
+  agentBin?: string;
+  /** Extra command-line words for the agent, e.g. `James` (a prompt) or `--model opus`. */
+  args?: string;
   which?: (bin: string) => string | null;
   projectRun?: (args: ProjectRunArgs) => Promise<ProjectRunResponse>;
 }
@@ -36,22 +44,100 @@ export interface SpawnSessionResult {
 
 const SAFE_COMMAND_WORD_RE = /^[A-Za-z0-9_./][A-Za-z0-9_@%+=:,./-]*$/;
 
-export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
-  const quote = (value: string): string =>
-    "'" + String(value).replace(/'/g, "'\\''") + "'";
-  const bin = String(input.claudeBin);
+const quote = (value: string): string =>
+  "'" + String(value).replace(/'/g, "'\\''") + "'";
+
+/** The executable as one shell word: bare when safe, else single-quoted. */
+function shellCommandWord(bin: string): string {
   // Bash skips alias/function expansion for a quoted command word; keep safe command words bare.
-  const commandWord = SAFE_COMMAND_WORD_RE.test(bin) ? bin : quote(input.claudeBin);
+  return SAFE_COMMAND_WORD_RE.test(bin) ? bin : quote(bin);
+}
+
+export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
+  const commandWord = shellCommandWord(String(input.claudeBin));
   const sessionIdFlag = input.resume ? "" : ` --session-id ${quote(input.id)}`;
   const resumeFlag = input.resume ? ` --resume ${quote(input.id)}` : "";
   // No --bg: the session must run in the foreground PTY so the job stays live
   // (visible in `ps`, attachable, and linked to its session pid).
-  return `${commandWord} --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}`;
+  // The managed flags come first so args (e.g. a prompt such as `James`, or a
+  // later --model) can override defaults; claude takes the last value it sees.
+  const extraArgs = String(input.args ?? "").trim();
+  return `${commandWord} --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}${extraArgs ? ` ${extraArgs}` : ""}`;
+}
+
+export interface RunAgentHelpInput {
+  /** Agent binary; may be quoted when its path contains spaces. */
+  bin: string;
+  cwd?: string;
+  timeoutMs?: number;
+  /** Injectable for tests. */
+  spawnImpl?: typeof spawnPty;
+}
+
+export interface RunAgentHelpResult {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+}
+
+const HELP_TIMEOUT_MS = 5000;
+const HELP_MAX_OUTPUT = 20000;
+
+/**
+ * Run `<bin> --help` inside the same PTY machinery as a session (spawnPty),
+ * collecting its output. A PTY matters here: many CLIs only print their full
+ * help (colors, wrapped sections) when stdout is a terminal.
+ *
+ * No job is registered: this is a one-shot read that never appears in
+ * `use-code-cli ps`. On timeout the process group is killed and whatever was
+ * captured so far is returned.
+ */
+export async function runAgentHelp(input: RunAgentHelpInput): Promise<RunAgentHelpResult> {
+  const executable = unquoteAgentBin(input.bin);
+  const cwd = input.cwd || process.cwd();
+  const timeoutMs = input.timeoutMs ?? HELP_TIMEOUT_MS;
+  const spawn = input.spawnImpl ?? spawnPty;
+
+  const chunks: Uint8Array[] = [];
+  const proc = spawn(`${shellCommandWord(executable)} --help`, cwd, (data) => {
+    chunks.push(data);
+  });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = await new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(true), timeoutMs);
+    void proc.exited.then(() => resolve(false), () => resolve(false));
+  });
+  clearTimeout(timer);
+
+  if (timedOut) {
+    try { process.kill(-proc.pid, "SIGKILL"); } catch {
+      try { proc.kill(); } catch { /* already gone */ }
+    }
+    // Bounded: a child that ignores the kill must not hold the request open.
+    await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(1000)]);
+  }
+
+  const output = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString().slice(0, HELP_MAX_OUTPUT);
+  return { code: timedOut ? null : (proc.exitCode ?? null), output, timedOut };
+}
+
+/**
+ * Shell exit codes that mean the bin never ran (127: not found, 126: not
+ * executable): its "help" output is only the shell's error, never the agent's.
+ */
+export function agentHelpFailure(bin: string, result: RunAgentHelpResult): string | null {
+  if (result.code === 127) return `\`${bin}\` was not found (exit 127).`;
+  if (result.code === 126) return `\`${bin}\` is not executable (exit 126).`;
+  return null;
 }
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {
   const which = input.which ?? ((bin: string) => Bun.which(bin) ?? null);
-  const claudeBin = resolveProjectAgentBin(encodeProjectDir(input.projectTarget), which);
+  // The bin may arrive quoted (a path with spaces); buildSpawnCommand quotes it itself.
+  const claudeBin = unquoteAgentBin(
+    input.agentBin?.trim() || resolveProjectAgentBin(encodeProjectDir(input.projectTarget), which),
+  );
   if (!claudeBin) {
     return { success: false, message: "claude binary not found on PATH" };
   }
@@ -61,6 +147,7 @@ export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessi
     id: input.id,
     claudeBin,
     resume: input.resume,
+    args: input.args,
   });
 
   const runner = input.projectRun ?? runProjectCommand;

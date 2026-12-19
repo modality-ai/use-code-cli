@@ -706,7 +706,9 @@ describe("pickCapture / pickElement", () => {
     const order: string[] = [];
     const r = runner(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }));
     const see: SeeRunner = async (args) => (order.push(`see:${JSON.stringify(args)}`), shot(args));
-    const wrapped: CdpRunner = async (args) => (order.push(`eval:${JSON.parse(/\{"op":"(\w+)"/.exec(args[1]!)![0] + "}").op}`), r(args));
+    // The no-pin capture reads the tab list once (best effort); it is not part of the capture order.
+    const wrapped: CdpRunner = async (args) =>
+      args[0] === "tab" ? { stdout: JSON.stringify({ success: true, result: "* 2. A" }), stderr: "" } : (order.push(`eval:${JSON.parse(/\{"op":"(\w+)"/.exec(args[1]!)![0] + "}").op}`), r(args));
     const out = await pickCapture("full", wrapped, see);
     expect(order).toEqual(["eval:dump", 'see:{"full":true}', "eval:scroll"]);
     if (!out.success) throw new Error(out.error);
@@ -719,7 +721,8 @@ describe("pickCapture / pickElement", () => {
 
   it("passes see's jpegQuality into capture only when the JPEG retry was used", async () => {
     const jpeg: SeeRunner = async () => ({ success: true, data: { path: "/u/see-2.jpg", url: "/my/api/upload-list/see-2.jpg", marker: "[image: /u/see-2.jpg]", mode: "full", jpegQuality: 60 } });
-    const out = await pickCapture("full", runner(evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1200 })), jpeg);
+    const r = runner(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1200 }));
+    const out = await pickCapture("full", r, jpeg);
     if (!out.success) throw new Error(out.error);
     expect(out.data.capture.jpegQuality).toBe(60);
     // The PNG path (see test above) asserts the capture with toEqual, so the key is absent there.
@@ -727,10 +730,11 @@ describe("pickCapture / pickElement", () => {
 
   it("passes see's verbatim message and code through; a dump failure stops before the screenshot", async () => {
     const failing: SeeRunner = async () => ({ success: false, message: "Image is 12.0 MB; the limit is 10 MB.", code: "too-large" });
-    expect(await pickCapture("full", runner(evalOut({ ...meta, nodes })), failing)).toEqual({ success: false, error: "Image is 12.0 MB; the limit is 10 MB.", code: "too-large" });
+    expect(await pickCapture("full", runner(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes })), failing)).toEqual({ success: false, error: "Image is 12.0 MB; the limit is 10 MB.", code: "too-large" });
     let shots = 0;
     const counted: SeeRunner = async (a) => (shots++, shot(a));
-    expect(await pickCapture("page", runner(new Error("x")), counted)).toEqual({ success: false, error: "use-cdp-cli not found on PATH.", code: "unreachable" });
+    // Two throws: the best-effort tab read (ignored) and then the dump, which decides.
+    expect(await pickCapture("page", runner(new Error("x"), new Error("x")), counted)).toEqual({ success: false, error: "use-cdp-cli not found on PATH.", code: "unreachable" });
     expect(shots).toBe(0);
   });
 
@@ -863,15 +867,27 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
     expect(await pickCapture("page", r, shot, { index: 3, titleFragment: "B" })).toEqual({ success: false, error: "No page found", code: "no-page" });
   });
 
-  it("pickCapture with NO pin is unchanged: no tab calls at all", async () => {
+  it("pickCapture with NO pin: one best-effort tab read, reported as the capture's tab", async () => {
     const calls: string[][] = [];
     const r = (async (args: string[]) => {
       calls.push(args);
+      if (args[0] === "tab") return { stdout: JSON.stringify({ success: true, result: "* 2. A\n  3. B" }), stderr: "" };
       return { stdout: args[0] === "eval" ? evalOut({ ...meta, nodes }) : evalOut({ x: 0, y: 0 }), stderr: "" };
     }) as CdpRunner;
     const out = await pickCapture("page", r, shot);
+    expect(out.success && out.data.tab).toBe(2);
+    // The list is read, never switched: no select-page without a pin.
+    expect(calls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
+  });
+
+  it("pickCapture with NO pin and an unreadable list: no tab key at all (never invented)", async () => {
+    const r = (async (args: string[]) => ({
+      stdout: args[0] === "tab" ? JSON.stringify({ success: false, error: "No browser connected" }) : args[0] === "eval" ? evalOut({ ...meta, nodes }) : evalOut({ x: 0, y: 0 }),
+      stderr: "",
+    })) as CdpRunner;
+    const out = await pickCapture("page", r, shot);
     expect(out.success).toBe(true);
-    expect(calls.every((c) => c[0] === "eval")).toBe(true);
+    expect(out.success && Object.hasOwn(out.data, "tab")).toBe(false);
   });
 });
 

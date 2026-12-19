@@ -628,6 +628,32 @@ describe("Add to message: exact append strings", () => {
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
   });
 
+  it("the capture's tab is appended as --tab N, so the command targets the same tab", async () => {
+    // The mount's tab list says tab 2 is focused, and the capture came from it.
+    routes["/my/api/see/tabs"] = () => ({ success: true, data: { tabs: [{ index: 2, titleFragment: "my/session/abc", focused: true }, { index: 3, titleFragment: "Example", focused: false }], focused: 2, focusedUrl: "http://localhost:3000/my/session/abc" } });
+    const original = routes["/my/api/see/pick-capture"]!;
+    routes["/my/api/see/pick-capture"] = () => {
+      const r = original({ mode: "page" }) as any;
+      return { ...r, data: { ...r.data, capture: { ...r.data.capture, pageUrl: "http://localhost:3000/my/session/abc" } } };
+    };
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see --tab 2 '[data-testid=\"send\"] > span'  # at http://localhost:3000/my/session/abc`", "selector");
+  });
+
+  it("Add to message carries --tab from the capture itself, even when the tab list never loaded", async () => {
+    // The peer's case: /tabs is unreachable, so no pin, no focused URL, no rows.
+    routes["/my/api/see/tabs"] = () => ({ success: false, code: "unreachable", error: "No browser connected" });
+    routes["/my/api/see/pick-capture"] = () => ({ ...(pickCapture() as any), data: { ...(pickCapture() as any).data, tab: 3 } });
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see --tab 3 '[data-testid=\"send\"] > span'`", "selector");
+  });
+
   it("an ambiguous pick shows S5 and appends the P6 comment with the pick-time N", async () => {
     const p = await open();
     routes["/my/api/see/pick"] = () => ({ success: true, data: { i: 6, selector: "nav a", kind: "ambiguous", matchCount: 3, tag: "a", rect: { x: 1008, y: 12, w: 116, h: 40 }, verified: true, adjusted: false } });
@@ -701,6 +727,34 @@ describe("Add to message: exact append strings", () => {
     await act(async () => { p.button("Add to message")!.click(); });
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
     expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+  });
+
+  it("Copy command copies the runnable line, without ! or backticks", async () => {
+    const written: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => { written.push(text); } },
+    });
+    const p = await open();
+    await p.type("@e12");
+    await act(() => { p.button("Copy command")!.click(); });
+    expect(written).toEqual(["use-code-cli see '@e12'  # content only: no size check"]);
+    // Add to message keeps the chat-ready form.
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+  });
+
+  it("says so when the clipboard write fails", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => { throw new Error("denied"); } },
+    });
+    const p = await open();
+    await p.type("@e12");
+    await act(() => { p.button("Copy command")!.click(); });
+    // The alert is announced on a 30ms timer, outside act.
+    await settle();
+    expect(document.body.textContent).toContain("Copy failed");
   });
 
   it("blocks a leading - with see's wording", async () => {

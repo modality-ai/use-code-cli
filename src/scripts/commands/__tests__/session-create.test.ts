@@ -1,7 +1,24 @@
 import { describe, expect, it } from "bun:test";
 import { encodeProjectDir } from "../../../lib/sessions";
+import { defaultSessionName } from "../../../lib/session-create";
 import { sessionCreateCommand } from "../session-create";
 import type { SessionInfo } from "../../../lib/sessions";
+
+describe("defaultSessionName", () => {
+  // Tests run in UTC; the clock is always a parameter.
+  const now = new Date("2026-12-19T21:52:00Z");
+
+  it("is <project basename>-<MMDD-HHmm>", () => {
+    expect(defaultSessionName("/Volumes/GoldenSnake/git/use-code-cli", now)).toBe("use-code-cli-1219-2152");
+    expect(defaultSessionName("/repo/with-trailing/", now)).toBe("with-trailing-1219-2152");
+  });
+
+  it("appends -2, -3… while the name is taken", () => {
+    expect(defaultSessionName("/repo/app", now, ["app-1219-2152"])).toBe("app-1219-2152-2");
+    expect(defaultSessionName("/repo/app", now, ["app-1219-2152", "app-1219-2152-2"])).toBe("app-1219-2152-3");
+    expect(defaultSessionName("/repo/app", now, ["other-1219-2152"])).toBe("app-1219-2152");
+  });
+});
 
 describe("sessionCreate", () => {
   const cwd = process.cwd();
@@ -12,10 +29,220 @@ describe("sessionCreate", () => {
     readSessions: async () => [] as SessionInfo[],
   };
 
-  it("missing name fails", async () => {
-    const res = await sessionCreateCommand.create!({})({});
+  it("blank name gets the default <base>-<MMDD-HHmm>", async () => {
+    let spawnInput: { name: string } | undefined;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      now: () => new Date("2026-12-19T21:52:00Z"),
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async (input) => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: input.expectedName, cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({});
+    expect(res.success).toBe(true);
+    const expected = defaultSessionName(cwd, new Date("2026-12-19T21:52:00Z"));
+    expect(spawnInput!.name).toBe(expected);
+  });
+
+  it("a blank name that collides gets -2", async () => {
+    const taken = defaultSessionName(cwd, new Date("2026-12-19T21:52:00Z"));
+    const existing = { pid: 1, sessionId: "old", name: taken, cwd, online: false, status: "offline", updatedAt: 1 } as SessionInfo;
+    let spawnInput: { name: string } | undefined;
+    await sessionCreateCommand.create!({
+      ...depsBase,
+      readSessions: async () => [existing],
+      now: () => new Date("2026-12-19T21:52:00Z"),
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async (input) => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: input.expectedName, cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({});
+    expect(spawnInput!.name).toBe(`${taken}-2`);
+  });
+
+  it("passes agentBin to spawnSession", async () => {
+    let spawnInput: { agentBin?: string } | undefined;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async () => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({ name: "demo", agentBin: " /opt/bin/claude " });
+    expect(res.success).toBe(true);
+    expect(spawnInput!.agentBin).toBe("/opt/bin/claude");
+  });
+
+  it("treats a blank agentBin as not given", async () => {
+    let spawnInput: Record<string, unknown> | undefined;
+    await sessionCreateCommand.create!({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input as unknown as Record<string, unknown>;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async () => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({ name: "demo", agentBin: "   " });
+    expect(spawnInput && Object.hasOwn(spawnInput, "agentBin")).toBe(false);
+  });
+
+  it("rejects an agentBin that carries extra arguments", async () => {
+    let spawned = false;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      spawnSession: async () => {
+        spawned = true;
+        return { success: true, logPath: "/tmp/log" };
+      },
+    })({ name: "demo", agentBin: "claude --model opus" });
     expect(res.success).toBe(false);
-    expect(res.message).toContain("--name");
+    expect(res.message).toContain("--args");
+    expect(res.data.statusCode).toBe(400);
+    expect(spawned).toBe(false);
+  });
+
+  it("accepts a quoted agentBin path with spaces", async () => {
+    let spawnInput: { agentBin?: string } | undefined;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async () => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({ name: "demo", agentBin: "'/w/my tools/claude'" });
+    expect(res.success).toBe(true);
+    expect(spawnInput!.agentBin).toBe("'/w/my tools/claude'");
+  });
+
+  it("passes trimmed args to spawnSession", async () => {
+    let spawnInput: { args?: string } | undefined;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async () => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({ name: "demo", args: "  James --model opus  " });
+    expect(res.success).toBe(true);
+    expect(spawnInput!.args).toBe("James --model opus");
+  });
+
+  it("omits blank args", async () => {
+    let spawnInput: Record<string, unknown> | undefined;
+    await sessionCreateCommand.create!({
+      ...depsBase,
+      uuid: () => "gen-id",
+      spawnSession: async (input) => {
+        spawnInput = input as unknown as Record<string, unknown>;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      waitForSpawnedSession: async () => ({
+        success: true,
+        session: { pid: 7, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo,
+        logPath: "/tmp/log",
+      }),
+    })({ name: "demo", args: "   " });
+    expect(spawnInput && Object.hasOwn(spawnInput, "args")).toBe(false);
+  });
+
+  it("agentHelp runs --help in a PTY and creates no session", async () => {
+    const seen: string[] = [];
+    let spawned = false;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      spawnSession: async () => {
+        spawned = true;
+        return { success: true, logPath: "/tmp/log" };
+      },
+      runAgentHelp: async (input) => {
+        seen.push(input.bin);
+        return { code: 0, output: "Usage: claude [options] [prompt]", timedOut: false };
+      },
+    })({ agentBin: "/opt/bin/claude", agentHelp: true });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("Usage: claude");
+    expect(seen).toEqual(["/opt/bin/claude"]);
+    expect(spawned).toBe(false);
+  });
+
+  it("agentHelp rejects a bin carrying extra arguments", async () => {
+    let ran = false;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      runAgentHelp: async () => {
+        ran = true;
+        return { code: 0, output: "", timedOut: false };
+      },
+    })({ agentBin: "claude --model opus", agentHelp: true });
+    expect(res.success).toBe(false);
+    expect(res.message).toContain("--args");
+    expect(ran).toBe(false);
+  });
+
+  it("agentHelp reports a timeout as a 504", async () => {
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      runAgentHelp: async () => ({ code: null, output: "partial", timedOut: true }),
+    })({ agentBin: "/opt/bin/claude", agentHelp: true });
+    expect(res.success).toBe(false);
+    expect(res.data.statusCode).toBe(504);
+  });
+
+  it("agentHelp fails when the shell cannot find the bin", async () => {
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      runAgentHelp: async () => ({ code: 127, output: "bash: nope: command not found", timedOut: false }),
+    })({ agentBin: "nope", agentHelp: true });
+    expect(res.success).toBe(false);
+    expect(res.message).toContain("not found");
+  });
+
+  it("agentHelp looks the project up like a create does (positional target included)", async () => {
+    const targets: (string | undefined)[] = [];
+    await sessionCreateCommand.create!({
+      ...depsBase,
+      resolveProject: (async (target?: string) => {
+        targets.push(target);
+        return { ok: false, message: "No project matches" };
+      }) as never,
+      runAgentHelp: async () => ({ code: 0, output: "", timedOut: false }),
+    })({ target: "my-project", agentHelp: true });
+    expect(targets).toEqual(["my-project"]);
   });
 
   it("invalid timeout fails", async () => {
@@ -207,6 +434,7 @@ describe("sessionCreate", () => {
     expect(res.success).toBe(false);
     expect(res.message).toContain("did not become live");
     expect(res.data.statusCode).toBe(500);
+    expect(res.data.online).toBe(false);
     expect(res.data.logPath).toBe("/tmp/log");
   });
 

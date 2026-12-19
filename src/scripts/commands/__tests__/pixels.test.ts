@@ -96,8 +96,18 @@ describe("pixels: core reader", () => {
     expect(String(logSpy.mock.calls.at(-1)![0])).not.toContain("PIXT1");
   });
 
-  it("saves the exact block beside the image, off stdout, and the saved file decodes back with 0 differing pixels", async () => {
+  it("saves no exact file by default: the exact text is in the output, the disk copy is not written", async () => {
     const r = await run({ target: imagePath });
+    expect(r.success).toBe(true);
+    expect(r.data.exact).not.toBeNull();
+    expect(r.data.exactFile).toBeNull();
+    expect(existsSync(join(dir, "shot.pixt"))).toBe(false);
+    const printed = String(logSpy.mock.calls.at(-1)![0]);
+    expect(printed).not.toContain("every pixel, saved exactly:");
+  });
+
+  it("--exact saves the exact block beside the image, off stdout, and the saved file decodes back with 0 differing pixels", async () => {
+    const r = await run({ target: imagePath, exact: true });
     const saved = join(dir, "shot.pixt");
     expect(r.data.exactFile.path).toBe(saved);
     expect(r.data.exactFile.different).toBe(0);
@@ -122,7 +132,7 @@ describe("pixels: core reader", () => {
     writeFileSync(lockedImage, readFileSync(imagePath));
     chmodSync(locked, 0o500);
     try {
-      const r = await run({ target: lockedImage });
+      const r = await run({ target: lockedImage, exact: true });
       expect(r.success).toBe(true);
       expect(r.data.exactFile.different).toBeNull();
       expect(existsSync(join(locked, "shot.pixt"))).toBe(false);
@@ -195,7 +205,7 @@ describe("pixels: core reader", () => {
   });
 
   it("the picture is the image as text, in place of the luminance map", async () => {
-    const r = await run({ target: imagePath, ocr: true }, { readText: async () => ({ ok: true, lines: [{ text: "Hi", confidence: 1, box: { x0: 20, y0: 18, x1: 30, y1: 26 } }] }) });
+    const r = await run({ target: imagePath, exact: true, ocr: true }, { readText: async () => ({ ok: true, lines: [{ text: "Hi", confidence: 1, box: { x0: 20, y0: 18, x1: 30, y1: 26 } }] }) });
     const printed = String(logSpy.mock.calls.at(-1)![0]).split("\n");
     // One header line, the picture itself unindented, then where every pixel is kept.
     expect(printed[0]).toBe(`${imagePath} (40x30 px; the words were read by text recognition and may be wrong where letters or icons look alike)`);

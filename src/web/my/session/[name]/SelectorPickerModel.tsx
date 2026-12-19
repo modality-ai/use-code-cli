@@ -456,19 +456,51 @@ export function pageContextSegment(input: { pageUrl?: string | null; pageRequest
   return req ? `at ${url} · ${req}` : `at ${url}`;
 }
 
-/** The exact line Add to message appends (spec §1a, flow §4): `!use-code-cli see '<sel>'  # note`. Two spaces before "#". */
-export function commandLine(
-  selector: string,
-  note: AppendNote = { kind: "none" },
-  context?: { pageUrl?: string | null; pageRequest?: PageRequestContext | null } | null,
-): string {
-  const base = `!use-code-cli see ${shellQuote(selector.trim())}`;
+/** Capture context a command can carry: the page it came from, its request, and its browser tab. */
+export interface CommandContext {
+  pageUrl?: string | null;
+  pageRequest?: PageRequestContext | null;
+  /** The browser tab the capture came from: `see --tab N` targets it again instead of whichever tab is focused. */
+  tab?: number | null;
+}
+
+/**
+ * The command text shared by Add to message and Copy command:
+ * `use-code-cli see [--tab N] '<sel>'  # note`. Two spaces before "#".
+ */
+function commandText(selector: string, note: AppendNote, context?: CommandContext | null): string {
+  const tab = typeof context?.tab === "number" ? ` --tab ${context.tab}` : "";
+  const base = `use-code-cli see${tab} ${shellQuote(selector.trim())}`;
   const noteText = note.kind === "none" ? "" : note.kind === "multi" ? `matches ${note.count} elements; first is used` : NOTE_TEXT[note.kind];
   const page = context ? pageContextSegment(context) : "";
   const parts = [noteText, page].filter(Boolean);
   const comment = parts.length > 0 ? `  # ${parts.join(" · ")}` : "";
+  return base + comment;
+}
+
+/**
+ * The exact line Add to message appends (spec §1a, flow §4): `!use-code-cli see '<sel>'  # note`.
+ * The leading `!` is the chat's run-this-command marker; it is not shell syntax.
+ */
+export function commandLine(
+  selector: string,
+  note: AppendNote = { kind: "none" },
+  context?: CommandContext | null,
+): string {
   // Claude Code command syntax: the whole line, comment included, inside one backtick span.
-  return "`" + base + comment + "`";
+  return "`!" + commandText(selector, note, context) + "`";
+}
+
+/**
+ * The exact text Copy command puts on the clipboard: the same command without
+ * the `!` marker and without the backtick span, so it runs as-is in a shell.
+ */
+export function runLine(
+  selector: string,
+  note: AppendNote = { kind: "none" },
+  context?: CommandContext | null,
+): string {
+  return commandText(selector, note, context);
 }
 
 /**

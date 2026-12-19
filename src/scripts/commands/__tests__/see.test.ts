@@ -122,6 +122,43 @@ describe("see: screenshot modes", () => {
     expect(r.data.pixels).toEqual({ width: 1846, height: 8932 });
   });
 
+  it("--pixels prints the text rendering of the saved image after the marker", async () => {
+    const { screenshot } = shooter();
+    const rendered: string[] = [];
+    const r = await run(
+      { pixels: true },
+      {
+        screenshot,
+        printPixels: async (imagePath: string) => {
+          rendered.push(imagePath);
+          return { success: true };
+        },
+      }
+    );
+    expect(r.success).toBe(true);
+    expect(rendered).toEqual([r.data.path]);
+    // The marker stays the first line, so a pipe still sees it first.
+    expect(logSpy.mock.calls[0]?.[0]).toContain(`[image: ${r.data.path}]`);
+  });
+
+  it("--pixels reports a render failure without failing the capture", async () => {
+    const { screenshot } = shooter();
+    const r = await run(
+      { pixels: true },
+      { screenshot, printPixels: async () => ({ success: false, message: "not an image" }) }
+    );
+    expect(r.success).toBe(true);
+    const printed = logSpy.mock.calls.map((call: unknown[]) => String(call[0])).join("\n");
+    expect(printed).toContain("pixels could not read the image: not an image");
+  });
+
+  it("does not render pixels unless --pixels was given", async () => {
+    const { screenshot } = shooter();
+    let calls = 0;
+    await run({}, { screenshot, printPixels: async () => { calls += 1; return { success: true }; } });
+    expect(calls).toBe(0);
+  });
+
   it("--full passes the full-page flag through", async () => {
     const { calls, screenshot } = shooter();
     const r = await run({ full: true }, { screenshot, pageUrl: async () => null });
@@ -300,6 +337,87 @@ describe("see: screenshot modes", () => {
     const b = await run({}, { screenshot });
     expect(a.data.path).not.toBe(b.data.path);
     expect(uploadsFiles().length).toBe(2);
+  });
+});
+
+describe("see: --tab (paired with the SelectorPicker's tab chip)", () => {
+  // The real `tab --json` shape, parsed by see-pick's listTabs: index + fragment.
+  const rows = [
+    { index: 1, titleFragment: "New", focused: true },
+    { index: 2, titleFragment: "my/session/abc", focused: false },
+  ];
+  it("switches to the tab first, then captures: list -> select -> screenshot", async () => {
+    const order: string[] = [];
+    const { calls, screenshot } = shooter();
+    const r = await run({ tab: "2", selector: "#app" }, {
+      screenshot: async (o) => { order.push("shot"); return screenshot(o); },
+      listTabs: async () => { order.push("list"); return { success: true, value: rows }; },
+      selectTab: async (n) => { order.push(`select ${n}`); return { success: true }; },
+    });
+    expect(r.success).toBe(true);
+    expect(order).toEqual(["list", "select 2", "shot"]);
+    expect(calls[0]?.selector).toBe("#app");
+  });
+
+  it("a tab that is not open is not-found with the open indexes, before any switch or capture", async () => {
+    const switched: number[] = [];
+    const { calls, screenshot } = shooter();
+    const r = await run({ tab: "9" }, {
+      screenshot,
+      listTabs: async () => ({ success: true, value: rows }),
+      selectTab: async (n) => { switched.push(n); return { success: true }; },
+    });
+    expect([r.success, r.code]).toEqual([false, "not-found"]);
+    expect(r.message).toContain("No browser tab 9. Open tabs: 1, 2.");
+    expect(switched).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("a failed switch is reported with the nested CLI error and no capture runs", async () => {
+    const { calls, screenshot } = shooter();
+    const r = await run({ tab: "2" }, {
+      screenshot,
+      listTabs: async () => ({ success: true, value: rows }),
+      selectTab: async () => ({ success: false, error: "No page found", code: "switch-failed" }),
+    });
+    expect([r.success, r.code]).toEqual([false, "unreachable"]);
+    expect(r.message).toContain("No page found");
+    expect(calls).toEqual([]);
+  });
+
+  it("an unreachable browser fails honestly instead of capturing the wrong tab", async () => {
+    const { calls, screenshot } = shooter();
+    const r = await run({ tab: "2" }, {
+      screenshot,
+      listTabs: async () => ({ success: false, error: "No browser connected", code: "unreachable" }),
+    });
+    expect([r.success, r.code]).toEqual([false, "unreachable"]);
+    expect(r.message).toContain("No browser connected");
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects a bad number, and refuses --file and desktop captures", async () => {
+    const { calls, screenshot } = shooter();
+    const listed: SeeDeps = { listTabs: async () => ({ success: true, value: rows }) };
+    for (const tab of ["", "x", "1.5", "-1"]) {
+      const r = await run({ tab }, { screenshot, ...listed });
+      expect([tab, r.success, r.code]).toEqual([tab, false, "invalid-args"]);
+    }
+    expect((await run({ tab: "2", file: tempShot }, { screenshot, ...listed })).code).toBe("invalid-args");
+    expect((await run({ tab: "2", desktop: true }, { screenshot, ...listed })).code).toBe("invalid-args");
+    expect(calls).toEqual([]);
+  });
+
+  it("no --tab: no tab calls at all (the focused tab, unchanged)", async () => {
+    let tabCalls = 0;
+    const { screenshot } = shooter();
+    const r = await run({}, {
+      screenshot,
+      listTabs: async () => { tabCalls++; return { success: true, value: rows }; },
+      selectTab: async () => { tabCalls++; return { success: true }; },
+    });
+    expect(r.success).toBe(true);
+    expect(tabCalls).toBe(0);
   });
 });
 

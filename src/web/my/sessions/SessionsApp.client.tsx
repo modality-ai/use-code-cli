@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import IconLink from "../../../lib/ui/atoms/IconLink";
+import { ChatPlusIcon } from "../../../lib/ui/icons";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
 import { classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";
@@ -86,21 +88,26 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
   };
 
   const rows = Array.isArray(sessions) ? sessions : [];
+  // The icon sits BESIDE the breadcrumb, not inside it: inside the wrapping
+  // row with ml-auto it fell onto its own line at 360px.
   const breadcrumb = (
-    <Breadcrumb
-      className="flex items-center gap-2 mb-4"
-      currentClassName="text-2xl font-semibold font-display"
-      items={[
-        { label: "Home", href: "/" },
-        { label: "Sessions" },
-      ]}
-    >
-      {!error && lastUpdated > 0 && (
-        <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
-          Live · updated {new Date(lastUpdated).toLocaleTimeString()}
-        </span>
-      )}
-    </Breadcrumb>
+    <div className="mb-4 flex items-start gap-2">
+      <Breadcrumb
+        className="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-2"
+        currentClassName="text-2xl font-semibold font-display"
+        items={[
+          { label: "Home", href: "/" },
+          { label: "Sessions" },
+        ]}
+      >
+        {!error && lastUpdated > 0 && (
+          <span className="text-xs text-text-muted font-mono tabular-nums min-w-36 inline-block text-left">
+            Live · updated {new Date(lastUpdated).toLocaleTimeString()}
+          </span>
+        )}
+      </Breadcrumb>
+      <IconLink href="/my/projects?from=session-create" label="Create session" icon={<ChatPlusIcon />} />
+    </div>
   );
   if (error) {
     return (
@@ -115,6 +122,13 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
       <div>
         {breadcrumb}
         <p className="text-text-muted">No active sessions.</p>
+        <a
+          href="/my/projects?from=session-create"
+          className="mt-3 inline-flex h-11 items-center gap-2 rounded-pill border border-teal-line bg-teal-soft px-4 text-sm font-medium text-accent-collaboration hover:border-accent-collaboration hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          <ChatPlusIcon className="h-4 w-4 shrink-0" />
+          Create a session
+        </a>
       </div>
     );
   }

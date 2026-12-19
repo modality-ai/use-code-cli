@@ -87,6 +87,17 @@ describe("ProjectExec header", () => {
     expect(link.querySelectorAll("svg path").length).toBeGreaterThan(2);
   });
 
+  it("renders a Create session link after the schedule link", () => {
+    render(React.createElement(ProjectExec, { name: "foo" }));
+    const link = screen().getByLabelText("Create session");
+    expect(link.getAttribute("href")).toBe("/my/sessions/new?project=foo");
+    expect(link.getAttribute("title")).toBe("Create session");
+    expect(link.querySelector("svg")).not.toBeNull();
+    // Order: config, schedule, create session.
+    const labels = [...document.querySelectorAll("a[aria-label]")].map((a) => a.getAttribute("aria-label"));
+    expect(labels).toEqual(["Project config", "Add schedule item", "Create session"]);
+  });
+
   it("keeps the title compact on mobile with a full-title tooltip", () => {
     const result = render(React.createElement(ProjectExec, { name: "foo" }));
     const heading = result.container.querySelector("h1") as HTMLHeadingElement;

@@ -8,8 +8,9 @@ import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
 import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
-import { defaultCdpRunner, focusedTabUrl, isShadowSelector, resolveShadow } from "../../lib/see-pick";
+import { defaultCdpRunner, focusedTabUrl, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
 import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
+import { pixelsCommand } from "./pixels";
 
 const SeeArgsSchema = z.object({
   target: z.string().optional().describe("CSS selector (or @ref) of one element to capture; same as --selector"),
@@ -21,7 +22,9 @@ const SeeArgsSchema = z.object({
   ),
   region: z.string().optional().describe("Capture only the screen rectangle x,y,w,h in points, e.g. 0,0,800,600 (implies --desktop); relative to the captured display (the main one unless --display)"),
   display: z.string().optional().describe("Which display to capture (1 = main, the default; 2 = secondary, …; screencapture -D) (implies --desktop)"),
+  tab: z.string().optional().describe("Switch to browser tab N (1, 2, … as `use-cdp-cli tab` lists them) before capturing; the SelectorPicker's tab chip writes it into the command it appends"),
   quiet: z.boolean().optional().default(false).describe("Print only the [image: <path>] marker, without the verification prompt"),
+  pixels: z.boolean().optional().default(false).describe("Also print the image as text (the `pixels` command): boxes, lines, colours, so the capture can be read without seeing it"),
   // `--no-prompt` sets this false (the CLI kit maps --no-<key> to key=false).
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
 });
@@ -67,6 +70,12 @@ export interface SeeDeps {
   desktopJpeg?: (src: string, dest: string, quality: number) => Promise<ScreenshotResult>;
   /** process.platform; desktop capture is macOS only. */
   platform?: () => string;
+  /** --tab N: the fresh tab list, so a tab that no longer exists is refused with the real indexes. */
+  listTabs?: () => Promise<{ success: true; value: TabRow[] } | { success: false; error: string; code: string }>;
+  /** --pixels: render an image as text; defaults to the real `pixels` command. */
+  printPixels?: (path: string) => Promise<{ success: boolean; message?: string }>;
+  /** --tab N: make Chrome show tab N (moves the user's real browser focus). */
+  selectTab?: (index: number) => Promise<{ success: true } | { success: false; error: string; code: string }>;
 }
 
 const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and retry.`;
@@ -311,6 +320,17 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   if (args.file !== undefined && (full || rawSelector !== undefined)) {
     return fail("--file attaches an existing image; it cannot be combined with --full or a selector.", "invalid-args");
   }
+  // --tab switches the browser before capturing: it is meaningless for an attached
+  // file and for desktop capture (screencapture), so the pair is refused, not ignored.
+  let tabIndex: number | undefined;
+  if (args.tab !== undefined) {
+    if (args.file !== undefined) return fail("--tab switches the browser; it cannot be combined with --file.", "invalid-args");
+    if (desktop) return fail("--tab switches the browser; it cannot be combined with --desktop/--region/--display.", "invalid-args");
+    // Digits only: Number("") is 0 and Number("1e3") is 1000, neither of which is a tab the user named.
+    const text = args.tab.trim();
+    if (!/^\d+$/.test(text) || Number(text) < 1) return fail(`Invalid --tab "${args.tab}": use the tab number \`${CDP_BIN} tab\` lists (1, 2, …).`, "invalid-args");
+    tabIndex = Number(text);
+  }
   const selector = rawSelector?.trim();
   if (rawSelector !== undefined && !selector) return fail("The selector is empty; pass a CSS selector or @ref.", "invalid-args");
   // A leading dash would be parsed by use-cdp-cli as an option, not a selector.
@@ -347,6 +367,19 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   } else {
     if (selector) mode = "element";
     else mode = full ? "full" : "page";
+    // --tab N: switch first, then capture whatever is now focused. The list is
+    // re-read so a closed tab is an honest error naming the open ones, and the
+    // switch's nested error (outer success, inner "No page found") is never trusted.
+    if (tabIndex !== undefined) {
+      const tabs = await (deps?.listTabs ?? (() => listTabs(defaultCdpRunner)))();
+      if (!tabs.success) return fail(`Cannot list browser tabs: ${tabs.error}`, "unreachable");
+      if (!tabs.value.some((t) => t.index === tabIndex)) {
+        const open = tabs.value.map((t) => t.index).join(", ") || "none";
+        return fail(`No browser tab ${tabIndex}. Open tabs: ${open}.`, "not-found");
+      }
+      const switched = await (deps?.selectTab ?? ((index: number) => selectTab(defaultCdpRunner, index)))(tabIndex);
+      if (!switched.success) return fail(`Cannot switch to browser tab ${tabIndex}: ${switched.error}`, "unreachable");
+    }
     // §3f.9.4: a >>> path is pre-resolved so a closed root or a missing host is an
     // honest error BEFORE any capture, and the host is never what gets captured
     // (the capture below is not measurable until use-cdp-cli learns >>> itself).
@@ -442,12 +475,27 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   // Line 1 is always the bare marker (pipe-safe); the prompt follows a blank line.
   const quiet = args.quiet === true || args.prompt === false;
   console.log(quiet ? marker : `${marker}\n\n${prompt}`);
+  // --pixels prints the text rendering after the marker, so the marker line stays
+  // first and pipe-safe. A failure here is reported but does not fail `see`:
+  // the image itself is already saved and printed.
+  if (args.pixels === true) {
+    // Reuses the pixels command itself, so `see --pixels` and `pixels` never drift.
+    const render =
+      deps?.printPixels ??
+      (async (imagePath: string) => (await pixelsCommand.execute!({ target: imagePath })) as { success: boolean; message?: string });
+    try {
+      const rendered = await render(path);
+      if (!rendered.success) console.log(`(pixels could not read the image: ${rendered.message ?? "unknown error"})`);
+    } catch (err) {
+      console.log(`(pixels could not read the image: ${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
   return { success: true, message: "", data };
 }
 
 export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
   name: "see",
-  description: "Take a screenshot of the connected browser (via use-cdp-cli), of the macOS desktop (--desktop / --region; needs Screen Recording permission and captures everything on screen), or attach an image file, saved to uploads and printed as an [image: <path>] marker followed by a visual-verify prompt (--quiet for the marker alone)",
+  description: "Take a screenshot of the connected browser (via use-cdp-cli), of the macOS desktop (--desktop / --region; needs Screen Recording permission and captures everything on screen), or attach an image file, saved to uploads and printed as an [image: <path>] marker followed by a visual-verify prompt (--quiet for the marker alone); --pixels also prints the image as text",
   inputSchema: SeeArgsSchema,
   execute: (args) => see(args as SeeArgs),
   create: (deps) => (args) => see(args as SeeArgs, deps),
@@ -459,8 +507,10 @@ export const seeCommand: CLICommand<SeeDeps, SeeArgs, any> = {
     "use-code-cli see --full",
     "use-code-cli see --file ./mockup.png",
     "use-code-cli see --desktop",
+    "use-code-cli see --tab 2 '#app header'",
     "use-code-cli see --region 0,0,800,600 --quiet",
     "use-code-cli see --display 2",
     "use-code-cli see --quiet",
+    "use-code-cli see --pixels",
   ],
 };

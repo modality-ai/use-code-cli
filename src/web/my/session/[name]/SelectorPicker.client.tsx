@@ -14,6 +14,7 @@ import {
   chainAt,
   classify,
   commandLine,
+  runLine,
   contentOnlyNotice,
   kindBadgeLabel,
   jpegCaption,
@@ -1047,6 +1048,10 @@ export default function SelectorPicker({
   // The pin the loaded capture was made from (index + fragment), for the T4
   // banner. Without a pin the capture's tab is derived from its pageUrl.
   const [capturePin, setCapturePin] = useState<TabPin | null>(null);
+  // The tab the server says the capture really came from (the pin, else the
+  // focused tab it read). Beats both derivations above, so `--tab N` is right
+  // even when the tab list was never loaded in this view.
+  const [captureTabIndex, setCaptureTabIndex] = useState<number | null>(null);
   const tabTriggerRef = useRef<HTMLButtonElement>(null);
   // §3d: the previewed row, coalesced to one update per animation frame.
   const [previewI, setPreviewI] = useState<number | null>(null);
@@ -1413,6 +1418,7 @@ export default function SelectorPicker({
     // The capture's tab identity is derived at render time (captureTab below):
     // the pin that made it, else its pageUrl matched to the list.
     setCapturePin(tabPin);
+    setCaptureTabIndex(r.data.tab ?? null);
     setTabStale(false);
     announce(isOld ? PAGE_CHANGED_ANNOUNCE : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
   };
@@ -2066,8 +2072,20 @@ export default function SelectorPicker({
   const noteCount = kind !== "ref";
   const verdict = result ? verdictOf(result.data) : null;
 
-  const pageCtx = capture?.pageUrl
-    ? { pageUrl: capture.pageUrl, pageRequest: fromPick ? picked!.result.pageRequest ?? null : null }
+  // The capture's tab (derived below, never the current pin: that one may have
+  // changed since) rides in the command as `--tab N`, so running it targets the
+  // same tab the image came from. Unknown tab => no flag, never a guess.
+  const captureTabForCommand = capture
+    ? captureTabIndex ?? (capturePin ? capturePin.index : capturedTabIndex(tabRows, capture.pageUrl, focusedUrl))
+    : null;
+  // A capture without a known URL still carries its tab, so the context exists
+  // whenever a capture does; the # comment itself stays URL-gated in the model.
+  const pageCtx = capture
+    ? {
+        pageUrl: capture.pageUrl,
+        pageRequest: fromPick ? picked!.result.pageRequest ?? null : null,
+        tab: captureTabForCommand,
+      }
     : null;
   const lineFor = (addAnyway = false) =>
     commandLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }), pageCtx);
@@ -2206,7 +2224,10 @@ export default function SelectorPicker({
   const copyCommand = async () => {
     if (!sel || problem) return;
     try {
-      await navigator.clipboard.writeText(lineFor());
+      // Copy is for running, not for pasting into the message: no `!`, no backticks.
+      await navigator.clipboard.writeText(
+        runLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked }), pageCtx),
+      );
       announce("Copied command.");
     } catch {
       shout("Copy failed: the browser blocked clipboard access.");
@@ -2406,12 +2427,12 @@ export default function SelectorPicker({
   // §4 T4: the tab the loaded capture came from, derived (never stored) so it
   // follows the list whenever it arrives: the capture's pin, else its pageUrl.
   const captureTab = capture
-    ? capturePin
-      ? tabRows.find((t) => t.index === capturePin.index) ?? { index: capturePin.index, titleFragment: capturePin.titleFragment, focused: false }
-      : (() => {
-          const i = capturedTabIndex(tabRows, capture.pageUrl, focusedUrl);
-          return i === null ? null : tabRows.find((t) => t.index === i) ?? null;
-        })()
+    ? (() => {
+        const i = captureTabForCommand;
+        if (i === null) return null;
+        if (capturePin?.index === i) return tabRows.find((t) => t.index === i) ?? { index: i, titleFragment: capturePin.titleFragment, focused: false };
+        return tabRows.find((t) => t.index === i) ?? null;
+      })()
     : null;
   const nowTab = tabPin?.index ?? tabRows.find((r) => r.focused)?.index ?? null;
   const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;

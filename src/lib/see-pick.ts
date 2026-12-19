@@ -717,6 +717,8 @@ export interface PickCapture {
   nodes: PickNode[];
   /** Scroll read right after the screenshot; differs from capture.scroll when the page moved (V4). */
   scrollAfter: { x: number; y: number };
+  /** The browser tab this capture came from (the pin, else the focused tab); absent when the list could not be read. */
+  tab?: number;
 }
 
 type PickCaptureOutcome = { success: true; data: PickCapture } | { success: false; error: string; code: string };
@@ -730,9 +732,13 @@ type PickCaptureOutcome = { success: true; data: PickCapture } | { success: fals
  * pin's title fragment re-verified, then Chrome is switched to that tab. A pin
  * that no longer matches refuses with `tab-gone`; a bad page id (nested
  * `Error: No page found` under outer success) refuses with `no-page`. No pin
- * skips all of this: the focused tab, byte for byte as before.
+ * captures the focused tab; its index is read best effort for `tab` only.
  */
 export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: SeeRunner, pin?: TabPin | null): Promise<PickCaptureOutcome> {
+  // The tab the capture really comes from: the pin when one was switched to,
+  // else the focused tab named by the list read here. Reported with the
+  // capture so the appended command can carry `--tab N`; never invented.
+  let capturedTab: number | null = null;
   if (pin) {
     const tabs = await listTabs(run);
     if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
@@ -741,6 +747,11 @@ export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: Se
     }
     const switched = await selectTab(run, pin.index);
     if (!switched.success) return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
+    capturedTab = pin.index;
+  } else {
+    // Best effort: a missing list only means the tab is unknown (the capture itself is unchanged).
+    const tabs = await listTabs(run);
+    if (tabs.success) capturedTab = focusedTabIndex(tabs.value);
   }
   const dump = await evalInPage<PageDump>(run, { op: "dump" });
   if (!dump.success) return dump;
@@ -753,7 +764,7 @@ export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: Se
   const quality = typeof jpegQuality === "number" ? { jpegQuality } : {};
   return {
     success: true,
-    data: { capture: { path, url, marker, mode, ...quality, ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter: after.value },
+    data: { capture: { path, url, marker, mode, ...quality, ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter: after.value, ...(capturedTab === null ? {} : { tab: capturedTab }) },
   };
 }
 
