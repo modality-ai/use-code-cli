@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { layoutFilesFor, pageTitle, routeSegment, relDirFromFilePath } from "../server";
+import { routeSegment } from "../../lib/web/web-routes";
+import { layoutFilesFor, pageTitle, relDirFromFilePath } from "../server";
 
 describe("routeSegment", () => {
   it("converts bracketed dir names to colon params", () => {

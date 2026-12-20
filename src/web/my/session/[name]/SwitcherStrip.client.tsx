@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { recognizePoSession } from "../../../../lib/po-session";
 import Avatar from "./Avatar.client";
 import {
   displayName,
@@ -9,7 +10,6 @@ import {
   middleTruncate,
   needsYou,
   placeholderCount,
-  poKey,
   sessionHref,
   sessionKey,
   sessionLabel,
@@ -90,7 +90,7 @@ function SessionChip({
   onSelect?: () => void;
   /** Plain click would re-enter the page already shown: cancel it instead. */
   same?: boolean;
-  /** This session is the project's PO (resolved once per list by poKey). */
+  /** This session is the project's PO (resolved once per list by recognizePoSession). */
   po?: boolean;
 }) {
   const waiting = needsYou(s);
@@ -265,7 +265,7 @@ export default function SwitcherStrip({
   const others = list.filter((s) => !isCurrent(s, cur));
   const needOthers = others.filter(needsYou).length;
   // One PO per project, resolved over the whole list (never per chip).
-  const poSessionKey = poKey(list, projectPo);
+  const poSession = recognizePoSession(list, projectPo);
 
   return (
     <nav
@@ -289,7 +289,7 @@ export default function SwitcherStrip({
               s={s}
               current={i === index}
               now={now}
-              po={poSessionKey === sessionKey(s, i)}
+              po={s === poSession}
               same={isSameSession(s, cur, here)}
               onSelect={() => setPendingKey(sessionKey(s, i))}
             />

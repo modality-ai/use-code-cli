@@ -3,7 +3,7 @@ import { cleanup } from "@testing-library/react";
 import React from "react";
 import { render, act } from "reshow-unit";
 import ChatInput from "../ChatInput.client";
-import { nodes } from "./selector-picker-fixture";
+import { nodes, pickBlock } from "./selector-picker-fixture";
 
 afterEach(() => cleanup());
 
@@ -132,7 +132,7 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     await typeSelector("@e12");
     await act(async () => { addButton().click(); });
     await settle();
-    expect(chatRef.current!.value).toBe("Existing draft\n`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(chatRef.current!.value).toBe("Existing draft\n" + pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }));
     // Appended at the end, not replaced: the draft is still the prefix.
     expect(chatRef.current!.value.startsWith("Existing draft")).toBe(true);
   });

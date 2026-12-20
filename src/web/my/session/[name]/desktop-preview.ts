@@ -274,6 +274,65 @@ export function nudgeRegion(r: Region, bounds: Region, key: string, resize: bool
   };
 }
 
+/** The 8 resize handles, clockwise from the top-left. */
+export const HANDLES = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+export type Handle = (typeof HANDLES)[number];
+export type Size = { width: number; height: number };
+
+/** The handle's edges, in order: [left, right] and [top, bottom]. */
+const handleEdges = (handle: Handle) => ({
+  left: handle.includes("w"),
+  right: handle.includes("e"),
+  top: handle.includes("n"),
+  bottom: handle.includes("s"),
+});
+
+/**
+ * Shift a region by (dx, dy) region units, kept inside `bounds`: it stops at
+ * each edge and its size never changes. Rounded to whole region units.
+ */
+export function moveRegion(r: Region, dx: number, dy: number, bounds: Region): Region {
+  return {
+    ...r,
+    x: Math.round(clamp(r.x + dx, bounds.x, bounds.x + bounds.width - r.width)),
+    y: Math.round(clamp(r.y + dy, bounds.y, bounds.y + bounds.height - r.height)),
+  };
+}
+
+/**
+ * Drag one handle by (dx, dy): only the edges that handle owns move, so the
+ * opposite edges stay fixed. The box is rounded to whole region units, never
+ * shrinks below `min`, never leaves `bounds`, and never flips - a corner
+ * dragged past its opposite stops at the minimum instead of mirroring.
+ */
+export function resizeRegion(r: Region, handle: Handle, dx: number, dy: number, bounds: Region, min: Size): Region {
+  const e = handleEdges(handle);
+  const maxRight = bounds.x + bounds.width;
+  const maxBottom = bounds.y + bounds.height;
+  // Each edge from its own side, so the opposite edge is literally untouched.
+  let x = r.x;
+  let y = r.y;
+  let width = r.width;
+  let height = r.height;
+  if (e.left) {
+    const right = r.x + r.width;
+    x = Math.round(clamp(r.x + dx, bounds.x, right - min.width));
+    width = right - x;
+  }
+  if (e.right) {
+    width = Math.round(clamp(r.width + dx, min.width, maxRight - r.x));
+  }
+  if (e.top) {
+    const bottom = r.y + r.height;
+    y = Math.round(clamp(r.y + dy, bounds.y, bottom - min.height));
+    height = bottom - y;
+  }
+  if (e.bottom) {
+    height = Math.round(clamp(r.height + dy, min.height, maxBottom - r.y));
+  }
+  return { x, y, width, height };
+}
+
 /** The starting keyboard selection: the middle half of the captured region. */
 export function centeredRegion(bounds: Region): Region {
   const width = Math.max(1, Math.round(bounds.width / 2));
@@ -294,16 +353,41 @@ export function regionLabel(r: Region | null): string {
 /** "x,y,w,h", the form both `--region` and the route's ?region= take. */
 export const regionArg = (r: Region) => `${r.x},${r.y},${r.width},${r.height}`;
 
-/**
- * The command line Add to message appends (plan §3.5): what reproduces this
- * capture from the CLI. The display is always named, and the region is
- * relative to it, as --display takes it.
- */
-export function desktopCommandLine(region: Region | null, display: number, space: number | null = null): string {
-  const parts = ["!use-code-cli see --desktop", `--display ${display}`];
+/** `use-code-cli see --desktop --display N [--region x,y,w,h]`: what reproduces a display capture from the CLI. */
+export function desktopSeeCommand(region: Region | null, display: number): string {
+  const parts = ["use-code-cli see --desktop", `--display ${display}`];
   if (region) parts.push(`--region ${regionArg(region)}`);
-  // The CLI never switches Spaces: the comment records where this capture came from.
-  return parts.join(" ") + (space !== null ? `  # space ${space}` : "");
+  return parts.join(" ");
+}
+
+/** "- Where: display N[, space S][, window: App]". */
+const whereLine = (display: number, space: number | null, app?: string) =>
+  `- Where: display ${display}${space !== null ? `, space ${space}` : ""}${app !== undefined ? `, window: ${app || "unnamed"}` : ""}`;
+
+/**
+ * The block Add to message appends for a display capture (plan §3.5):
+ * labeled lines in the selector picker's style, no backticks and no leading
+ * `!`. The Screenshot line only when the picture attached. The region in the
+ * command is relative to the display, as --display takes it. The CLI never
+ * switches Spaces, so a capture from another Space says so on its run line
+ * and the Where line records the Space.
+ *
+ *   Desktop capture (from the desktop preview):
+ *   - Screenshot: [image: <path>]
+ *   - Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1 --region x,y,w,h
+ *   - Where: display 1
+ */
+export function desktopMessage(region: Region | null, display: number, space: number | null = null, imagePath: string | null = null): string {
+  const run = desktopSeeCommand(region, display);
+  const lines = ["Desktop capture (from the desktop preview):"];
+  if (imagePath) lines.push(`- Screenshot: [image: ${imagePath}]`);
+  if (space !== null) {
+    lines.push(`- Re-capture: the CLI captures whichever space is showing and never switches spaces; to capture display ${display} as it is now, run: ${run}`);
+  } else {
+    lines.push(`- Re-capture: to take this picture${imagePath ? " again" : ""}, run: ${run}`);
+  }
+  lines.push(whereLine(display, space));
+  return lines.join("\n");
 }
 
 /** The stream URL for a display and a region relative to it. */
@@ -483,6 +567,16 @@ export function parseSpaceWindowsReply(reply: unknown): { success: true; windows
   };
 }
 
-/** The Add line for a window capture: the CLI cannot reproduce it, so the comment says what it was. */
-export const desktopWindowLine = (display: number, space: number, app: string) =>
-  `!use-code-cli see --desktop --display ${display}  # space ${space}, window: ${app || "unnamed"}`;
+/**
+ * The block Add to message appends for a window picked on another Space: the
+ * CLI cannot re-capture one window or switch Spaces, so the Where line says
+ * what it was and the Note gives the nearest command (the whole display, as it
+ * is now) with the command last, so nothing trails it.
+ */
+export function desktopWindowMessage(display: number, space: number, app: string, imagePath: string | null = null): string {
+  const lines = ["Window capture (from the desktop preview):"];
+  if (imagePath) lines.push(`- Screenshot: [image: ${imagePath}]`);
+  lines.push(whereLine(display, space, app));
+  lines.push(`- Note: the CLI cannot re-capture a single window or switch spaces; for the whole display as it is now, run: ${desktopSeeCommand(null, display)}`);
+  return lines.join("\n");
+}

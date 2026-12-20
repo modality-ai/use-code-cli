@@ -13,7 +13,7 @@ import {
   capMoreText,
   chainAt,
   classify,
-  commandLine,
+  pickMessage,
   runLine,
   contentOnlyNotice,
   kindBadgeLabel,
@@ -73,8 +73,8 @@ import {
   type ErrorView,
   type Rect,
   CONTEXT_ATTACH_FAILED,
-  contextAppend,
   contextPlan,
+  editChip,
   railOverflow,
   type RailOverflow,
   tabChipLabel,
@@ -91,6 +91,7 @@ import {
   TAB_SWITCH_SIDE_EFFECT,
   TABS_LOADING_TEXT,
 } from "./SelectorPickerModel";
+import type { AppendNote } from "./SelectorPickerModel";
 import { contextImageApi, isAbortError, newContextId } from "./context-image";
 import { connectSseStream } from "../../sse-stream";
 import {
@@ -104,7 +105,7 @@ import {
   captureMenu,
   desktopCaptureBody,
   desktopErrorView,
-  desktopCommandLine,
+  desktopMessage,
   desktopEventEndsStream,
   desktopHttpError,
   desktopGeometryText,
@@ -125,7 +126,7 @@ import {
   regionLabel,
   spaceRecaptureLabel,
   spaceShotNote,
-  desktopWindowLine,
+  desktopWindowMessage,
   parseSpaceWindowsReply,
   spaceWindowsEmpty,
   spaceWindowsHeading,
@@ -139,6 +140,8 @@ import {
   type SpaceSources,
 } from "./desktop-preview";
 import { MAIN_DISPLAY, type Region } from "../../../../lib/desktop-capture";
+import CaptureEditor, { type CaptureSave } from "./CaptureEditor.client";
+import { editedLine, editLimit, markCount, type EditMarks } from "./capture-edit-model";
 import { RegionLine, RegionSelection } from "../../../../lib/ui/organisms/DesktopRegionSelect";
 import { useRegionDrag } from "../../../../lib/ui/organisms/useRegionDrag";
 
@@ -186,6 +189,22 @@ function writeRecent(selector: string) {
     storage()?.setItem(RECENT_KEY, selector);
   } catch {
     // private mode: Recent just stays empty
+  }
+}
+
+const EDIT_KEY = "use-code-cli:selector-picker:edit";
+function readEdit(): boolean {
+  try {
+    return storage()?.getItem(EDIT_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+function writeEdit(on: boolean) {
+  try {
+    storage()?.setItem(EDIT_KEY, on ? "on" : "off");
+  } catch {
+    // private mode: the choice lasts until the picker closes
   }
 }
 
@@ -242,7 +261,8 @@ type Ctl = {
   short?: string;
   /** An explicit accessible name in both branches (a glyph, or a re-worded action). */
   aria?: string;
-  onClick: () => void;
+  /** A checkbox control toggles instead of clicking. */
+  onClick?: () => void;
   disabled?: boolean;
   /** Clear stays in the tab order while unusable: aria-disabled, not disabled (§3e). */
   soft?: boolean;
@@ -254,6 +274,10 @@ type Ctl = {
   cls?: string;
   /** Extra classes on the desktop branch only (today's exact sizes). */
   deskCls?: string;
+  /** A checkbox control (the Edit chip): checked state and the toggle handler. */
+  checkbox?: boolean;
+  checked?: boolean;
+  onToggle?: () => void;
   /** A `data-` hook, stamped by whichever branch renders. */
   data?: string;
 };
@@ -267,6 +291,21 @@ type RailGroupDef = { id: string; label: string; items: RailItem[] };
 /** One descriptor, rendered for the branch that asked for it. */
 function CtlBtn({ c, mobile }: { c: Ctl; mobile?: boolean }) {
   const short = mobile ? c.short : undefined;
+  if (c.checkbox) {
+    return (
+      <label className={(mobile ? "" : (c.deskCls ?? "")) + " inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-surface px-2.5 text-sm text-text-primary has-checked:border-accent-collaboration"} data-picker-edit-chip={c.id}>
+        <input
+          type="checkbox"
+          checked={!!c.checked}
+          onChange={() => c.onToggle?.()}
+          disabled={c.disabled}
+          className="h-4 w-4 accent-accent-collaboration"
+          data-picker-edit=""
+        />
+        {short ?? c.label}
+      </label>
+    );
+  }
   return (
     <button
       type="button"
@@ -964,6 +1003,7 @@ export default function SelectorPicker({
   onClose,
   onAppend,
   liveCountDebounceMs = LIVE_COUNT_DEBOUNCE_MS,
+  onReady,
 }: {
   /** Esc / ✕ / backdrop: close without appending (focus returns to 🎯). */
   onClose: () => void;
@@ -974,6 +1014,12 @@ export default function SelectorPicker({
   onAppend: (text: string, what: "selector" | "image", notice?: string) => void;
   /** §3a.1 D2: idle delay before the live count probe. Tests shorten it; 400ms in the app. */
   liveCountDebounceMs?: number;
+  /**
+   * E5c: hands the picker's own reset to the caller. Clear is not reachable while the
+   * editor is open (the editor owns the screen), but a programmatic clear still
+   * discards the editor without a confirm and resets everything.
+   */
+  onReady?: (api: { clearAll: () => void }) => void;
 }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [scan, setScan] = useState<Scan>({ status: "scanning" });
@@ -999,7 +1045,16 @@ export default function SelectorPicker({
   const [attaching, setAttaching] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState<CaptureKind | null>(null);
-  const [result, setResult] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string } | null>(null);
+  const [result, setResult] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string; caption?: string } | null>(null);
+  // §3h: the sticky Edit chip and what the editor is working on.
+  const [editOn, setEditOn] = useState(readEdit);
+  const editOnRef = useRef(editOn);
+  editOnRef.current = editOn;
+  const [editing, setEditing] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string } | null>(null);
+  const [editedMarks, setEditedMarks] = useState<EditMarks>({ marks: [] });
+  // §3c/D8: for a shown result that came from the editor, the ORIGINAL capture
+  // and the marks, so Edit again reopens on the original, not the flattened upload.
+  const [editSource, setEditSource] = useState<{ data: CaptureData; marks: EditMarks } | null>(null);
   const [captureError, setCaptureError] = useState<ErrorView | null>(null);
   const [aim, setAim] = useState<{ x: number; y: number } | null>(null);
   const [view, setView] = useState({ w: 0, h: 0, nw: 0, nh: 0 });
@@ -1121,6 +1176,19 @@ export default function SelectorPicker({
   const touch = useRef<{ id: number; sx: number; sy: number; x: number; y: number; holding: boolean; moved: boolean; panning: boolean; sl: number; st: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // The keydown effect is mounted once; it reads the open editor from here.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  // The open editor's requestCancel, so a backdrop press or the X runs its
+  // discard prompt instead of closing the dialog and dropping the marks.
+  const editorCancelRef = useRef<(() => void) | null>(null);
+  /** Leave the editor and drop its working marks. */
+  const closeEditor = () => {
+    setEditing(null);
+    setEditedMarks({ marks: [] });
+  };
+  /** The backdrop and the X: the open editor's discard prompt, else close the dialog. */
+  const requestClose = () => (editing && editorCancelRef.current ? editorCancelRef.current() : onClose());
 
   // ---- Desktop source (Phase B, read-only) ----------------------------------
   // The stream opens only while the Desktop tab is shown AND mounted, so the
@@ -1300,15 +1368,14 @@ export default function SelectorPicker({
     const region = deskRegionRef.current;
     const display = deskDisplayRef.current;
     const space = deskSpaceRef.current;
-    const line = desktopCommandLine(region, display, space);
     // Another Space: Add attaches the window picked there (captured without
-    // switching). Without one, the line goes alone with the reason: the
+    // switching). Without one, the block goes alone with the reason: the
     // capture's own error, or that no window was picked yet (not a failure).
     if (space !== null) {
       if (deskShot?.status === "captured" && deskShot.space === space && deskShot.display === display) {
-        onAppend(contextAppend(deskShot.path, desktopWindowLine(deskShot.display, space, deskShot.app)), "image");
+        onAppend(desktopWindowMessage(deskShot.display, space, deskShot.app, deskShot.path), "image");
       } else {
-        onAppend(line, "selector", deskShot?.status === "failed" ? deskShot.error : DESKTOP_PICK_WINDOW);
+        onAppend(desktopMessage(region, display, space), "selector", deskShot?.status === "failed" ? deskShot.error : DESKTOP_PICK_WINDOW);
       }
       return;
     }
@@ -1316,8 +1383,8 @@ export default function SelectorPicker({
     const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/capture", desktopCaptureBody(region, display));
     setAttaching(false);
     if (!mounted.current) return;
-    if (r.success) onAppend(contextAppend(r.data.path, line), "image");
-    else onAppend(line, "selector", DESKTOP_ATTACH_FAILED);
+    if (r.success) onAppend(desktopMessage(region, display, null, r.data.path), "image");
+    else onAppend(desktopMessage(region, display), "selector", DESKTOP_ATTACH_FAILED);
   };
 
   const ready = scan.status === "ready" ? scan.data : null;
@@ -1468,6 +1535,9 @@ export default function SelectorPicker({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.isComposing) return;
+        // The editor, while it is open, owns Esc: it deselects a mark, or asks
+        // before discarding the marks. Closing here would drop them silently.
+        if (editingRef.current) return;
         // P3: Esc always closes, even with a locked pick. No two-stage Esc.
         event.preventDefault();
         onCloseRef.current();
@@ -1763,6 +1833,9 @@ export default function SelectorPicker({
   };
 
   const switchTab = (next: "page" | "list" | "desktop", focusList = false) => {
+    // While the editor is open the tabs are gone: the arrow keys and any other
+    // caller must not switch either.
+    if (editing) return;
     setTab(next);
     if (next === "list" && focusList) focusListNext.current = true;
     if (next === "page") revealPick.current = !!picked;
@@ -1788,11 +1861,19 @@ export default function SelectorPicker({
     setPickError(null);
     setResult(null);
     setCaptureError(null);
+    // E5: closing the editor discards its marks without a confirm; its own
+    // unmount cleanup aborts the Done upload and cancels the id.
+    closeEditor();
+    setEditSource(null);
     previewNext.current = null;
     setPreviewI(null);
     setClearSeq((n) => n + 1);
     announce("Cleared. Pick an element or type a selector.");
   };
+  // E5c: the programmatic path stays available while the editor owns the screen.
+  useEffect(() => {
+    onReady?.({ clearAll });
+  });
   // After the reset has rendered (and the list has reset itself), focus the current tab's pick surface.
   useEffect(() => {
     if (clearSeq) (tab === "list" ? listRef.current : regionRef.current)?.focus();
@@ -2079,16 +2160,21 @@ export default function SelectorPicker({
     ? captureTabIndex ?? (capturePin ? capturePin.index : capturedTabIndex(tabRows, capture.pageUrl, focusedUrl))
     : null;
   // A capture without a known URL still carries its tab, so the context exists
-  // whenever a capture does; the # comment itself stays URL-gated in the model.
+  // whenever a capture does; the Page line itself stays URL-gated in the model.
   const pageCtx = capture
     ? {
         pageUrl: capture.pageUrl,
         pageRequest: fromPick ? picked!.result.pageRequest ?? null : null,
         tab: captureTabForCommand,
+        source: capture.source ?? null,
       }
     : null;
+  // A block builder, not a finished string: the screenshot line goes in only
+  // once the context image has actually uploaded.
+  type PickBlock = (imagePath: string | null) => string;
+  const blockFor = (note: AppendNote): PickBlock => (imagePath) => pickMessage(sel, note, pageCtx, imagePath);
   const lineFor = (addAnyway = false) =>
-    commandLine(sel, appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }), pageCtx);
+    blockFor(appendNote({ selector: sel, matchCount: knownCount, unreachable: typedUnchecked, addAnyway }));
 
   /**
    * §1b: with a capture loaded and the opt-out on, the selector line goes out with
@@ -2096,10 +2182,10 @@ export default function SelectorPicker({
    * boxed and labelled; a typed one gets the unannotated view. Draw or upload
    * failure appends the line alone and says so.
    */
-  const appendLine = async (line: string) => {
+  const appendLine = async (block: PickBlock) => {
     writeRecent(sel);
     if (!capture || !attachContext) {
-      onAppend(line, "selector");
+      onAppend(block(null), "selector");
       return;
     }
     const target = fromPick ? { rect: picked!.result.rect, selector: sel } : null;
@@ -2132,12 +2218,12 @@ export default function SelectorPicker({
       return;
     }
     if (imagePath) {
-      onAppend(contextAppend(imagePath, line), "selector");
+      onAppend(block(imagePath), "selector");
       return;
     }
-    // A real failure appends the line alone, so this id is never referenced either.
+    // A real failure appends the block without its Screenshot line, so this id is never referenced either.
     contextImageApi.cancel(flight.id);
-    onAppend(line, "selector", CONTEXT_ATTACH_FAILED);
+    onAppend(block(null), "selector", CONTEXT_ATTACH_FAILED);
   };
   const toggleAttach = (on: boolean) => {
     setAttachContext(on);
@@ -2150,7 +2236,10 @@ export default function SelectorPicker({
       if (verdict?.kind === "mismatch") return; // S7m: the capture is void
       // The URL comes from the capture that produced this image (result.data),
       // never from the earlier selector scan's capture. No URL -> marker alone.
-      onAppend(markerLine(result.data.marker, { mode: result.data.mode, pageUrl: result.data.pageUrl }), "image");
+      // §5: an edited capture carries the "Marked up by the user" line after it.
+      const marker = markerLine(result.data.marker, { mode: result.data.mode, pageUrl: result.data.pageUrl, source: result.data.source });
+      const edited = editSource ? editedLine(editSource.marks) : "";
+      onAppend(edited ? `${marker}\n${edited}` : marker, "image");
       return;
     }
     const issue = selectorProblem(sel);
@@ -2174,13 +2263,13 @@ export default function SelectorPicker({
           return; // S6: append blocked, Add anyway offered
         }
         if (r.data.count > 1) announce(`Matches ${r.data.count} elements, all boxed on the screenshot; capture takes the first.`);
-        void appendLine(commandLine(sel, appendNote({ selector: sel, matchCount: r.data.count }), pageCtx));
+        void appendLine(blockFor(appendNote({ selector: sel, matchCount: r.data.count })));
         return;
       }
       if (r.code === "unreachable") {
         // The browser dropped since the scan: append, honestly marked (P2+P7).
         setBrowserDown(true);
-        void appendLine(commandLine(sel, appendNote({ selector: sel, unreachable: true }), pageCtx));
+        void appendLine(blockFor(appendNote({ selector: sel, unreachable: true })));
         return;
       }
       setFieldError(r.error);
@@ -2197,6 +2286,12 @@ export default function SelectorPicker({
   };
 
   // ---- Capture (S7 / S7m / S7c / S6 / S8x) --------------------------------------
+  // §3d: open the editor on a capture and its marks (a fresh result starts empty).
+  const openEditor = (src: { data: CaptureData; marks: EditMarks }) => {
+    setEditedMarks(src.marks);
+    setEditing({ data: src.data, kind: result?.kind ?? "page", ...(result?.selector ? { selector: result.selector } : {}) });
+  };
+
   const runCapture = async (k: CaptureKind) => {
     if (k === "element" && (!sel || problem)) return;
     setCapturing(k);
@@ -2215,8 +2310,25 @@ export default function SelectorPicker({
       shout(v.title);
       return;
     }
-    setResult({ data: r.data, kind: k, ...(k === "element" ? { selector: sel } : {}) });
+    const captured = { data: r.data, kind: k, ...(k === "element" ? { selector: sel } : {}) };
+    setResult(captured);
+    // A fresh capture is not edited: the badge and Edit again go away with it.
+    setEditSource(null);
     const v = verdictOf(r.data);
+    // §3h: with Edit on, a usable capture opens the editor instead of staying a
+    // result. A void capture (mismatch) is never edited, and a refused one
+    // stays a plain result with the E7 notice.
+    if (editOnRef.current && v.kind !== "mismatch") {
+      const limit = editLimit(r.data.pixels ?? { width: 0, height: 0 }, r.data.mode);
+      if (limit.kind !== "refuse") {
+        setEditedMarks({ marks: [] });
+        setEditing(captured);
+        return;
+      }
+      // E7: the notice is the last word; the capture stays a plain result.
+      shout("Too large to edit; showing the capture instead.");
+      return;
+    }
     if (v.kind === "mismatch") shout("Mismatch, capture void.");
     else announce(v.kind === "match" ? "Measurable capture, match." : v.kind === "content" ? "Content only capture." : "Page capture, no size check.");
   };
@@ -2460,7 +2572,7 @@ export default function SelectorPicker({
         ? { long: "Hold and drag to aim. Lift to pick. Tap picks directly.", short: "Hold and drag to aim." }
         : { long: "Point at an element and click to pick it. Alt+scroll or ↑/↓ to pick the parent or child.", short: "Click an element to pick it." };
   const hint = desktop ? hints.long : hints.short;
-  const canClear = !!picked || field !== "" || !!result || !!captureError || !!pickMiss || !!pickError || !!fieldError;
+  const canClear = !editing && (!!picked || field !== "" || !!result || !!captureError || !!pickMiss || !!pickError || !!fieldError);
   const atTop = picked ? picked.path[0]?.i === picked.result.i : true;
   const atBottom = picked ? picked.path[picked.path.length - 1]?.i === picked.result.i : true;
 
@@ -2485,6 +2597,8 @@ export default function SelectorPicker({
       data: "data-picker-clear",
       cls: " aria-disabled:cursor-not-allowed aria-disabled:opacity-45",
       deskCls: " mr-auto",
+      // E5c: while the editor is open it owns the screen: Clear is not reachable.
+      visible: !editing,
       onClick: () => {
         if (canClear) clearAll();
       },
@@ -2498,6 +2612,18 @@ export default function SelectorPicker({
       visible: !!result && verdict?.kind === "mismatch",
       onClick: () => void appendLine(lineFor()),
       disabled: !sel || !!problem || noMatch || attaching,
+    },
+    {
+      ...editChip(editOn),
+      short: "Edit",
+      data: "data-picker-edit-ctl",
+      onToggle: () => {
+        const next = !editOn;
+        setEditOn(next);
+        writeEdit(next);
+        announce(next ? "Edit on: captures open the editor." : "Edit off.");
+      },
+      disabled: capturing !== null,
     },
     {
       id: "capturePage",
@@ -2540,7 +2666,7 @@ export default function SelectorPicker({
   // disabled when there is no capture yet (OQ-M1). An empty group draws no divider.
   const railGroups: RailGroupDef[] = [
     { id: "refine", label: "Refine", items: ctls("parent", "child") },
-    { id: "capture", label: "Capture", items: ctls("captureElement", "capturePage", "captureFull", "addAnyway", "recapture", "addCommand") },
+    { id: "capture", label: "Capture", items: ctls("editCapture", "captureElement", "capturePage", "captureFull", "addAnyway", "recapture", "addCommand") },
     {
       id: "view",
       label: "View",
@@ -2557,9 +2683,12 @@ export default function SelectorPicker({
     { id: "session", label: "Session", items: ctls("copy", "clear") },
   ].filter((g) => g.items.length > 0);
 
-  const container = desktop
-    ? "fixed top-[5dvh] left-1/2 z-50 flex max-h-[90dvh] w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md"
-    : "fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-[20px] border-t border-border bg-surface text-text-primary shadow-md";
+  // §3h: while the editor is open it owns the screen, so the shell gets a
+  // DEFINITE height (not just a max) and the stage inside can fill it.
+  const container = (desktop
+    ? "fixed top-[5dvh] left-1/2 z-50 flex w-[min(1024px,calc(100vw-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-surface text-text-primary shadow-md "
+    : "fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-[20px] border-t border-border bg-surface text-text-primary shadow-md ")
+    + (editing ? (desktop ? "h-[90dvh]" : "h-[92dvh]") : (desktop ? "max-h-[90dvh]" : "max-h-[92dvh]"));
 
   // Plan §3.7: the Desktop tab's own control bar takes the action bar's slot -
   // a sticky footer inside the dialog (>=1024px), and on the sheet the bottom
@@ -2767,7 +2896,7 @@ export default function SelectorPicker({
     )}
     {desktop ? (
       <div className="flex flex-wrap justify-end gap-2">
-        {ctls("clear", "copy", "recapture", "addCommand", "capturePage", "captureFull", "captureElement", "addAnyway").map((c) => (
+        {ctls("editCapture", "clear", "copy", "recapture", "addCommand", "capturePage", "captureFull", "captureElement", "addAnyway").map((c) => (
           <CtlBtn key={c.id} c={c} />
         ))}
         {/* §1b opt-out, left of the append action: off = the selector line alone. */}
@@ -2840,7 +2969,12 @@ export default function SelectorPicker({
 
   return (
     <>
-      <div aria-hidden="true" data-picker-backdrop="" className="fixed inset-0 z-40 bg-black/40" onMouseDown={onClose} />
+      <div
+        aria-hidden="true"
+        data-picker-backdrop=""
+        className="fixed inset-0 z-40 bg-black/40"
+        onMouseDown={requestClose}
+      />
       <div
         ref={dialogRef}
         id="selector-picker"
@@ -2861,6 +2995,8 @@ export default function SelectorPicker({
           <h2 id="selector-picker-title" className="font-display text-lg font-semibold">
             Capture
           </h2>
+          {/* Editing: the header is "Capture" and the close X only - no tab switching. */}
+          {!editing && (
           <div
             role="tablist"
             aria-label="Capture source"
@@ -2901,6 +3037,7 @@ export default function SelectorPicker({
               </button>
             ))}
           </div>
+          )}
         </div>
 
         {/* §3i.2.7: on short sheets the body must scroll, not clip - min-h-0 lets it
@@ -2909,7 +3046,7 @@ export default function SelectorPicker({
           {/* The selector field, its notes and the browser scan's error belong to
               the browser capture: the Desktop tab (screencapture) has no selector,
               and its own panel reports its own errors. All of it returns on page/list. */}
-          {tab !== "desktop" && (
+          {tab !== "desktop" && !editing && (
           <>
           {/* Selector field (A4): typed, pasted, picked or Recent. */}
           <label htmlFor="selector-picker-field" className="text-xs font-semibold text-text-muted">
@@ -3018,7 +3155,7 @@ export default function SelectorPicker({
           )}
 
           {/* The view bar holds only browser-capture controls, so the Desktop tab has none. */}
-          {tab !== "desktop" && (
+          {tab !== "desktop" && !editing && (
           <div className="flex flex-wrap items-center gap-2" data-picker-view-bar="">
             {/* §2a/§2b: the tab chip sits left of freshness on BOTH branches (it
                 is context FOR the capture, so it never goes in the rail). The
@@ -3082,7 +3219,7 @@ export default function SelectorPicker({
             )}
           </div>
           )}
-          {capture && tab === "page" && pageCutOff(capture) && (
+          {capture && tab === "page" && !editing && pageCutOff(capture) && (
             <div data-cut-off="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
               <span>{CUT_OFF_TEXT}</span>
               {/* OQ-16: "Scan", not "Capture" (the footer's Capture buttons take see
@@ -3103,7 +3240,35 @@ export default function SelectorPicker({
           {/* The screenshot: pointer-first pick surface (role=application, spec §8).
               Shown on the page tab only, but kept mounted on the others so the
               capture, pick and zoom survive a trip to List or Desktop. */}
-          {scan.status !== "error" && (
+          {// §3h: the editor takes the preview's place while it is open (it wins over the result).
+          editing ? (
+            <div className="flex min-h-0 flex-auto flex-col" data-picker-editor="">
+              <CaptureEditor
+                cancelRef={editorCancelRef}
+                original={editing.data}
+                marks={editedMarks}
+                onMarksChange={setEditedMarks}
+                onCancel={() => {
+                  closeEditor();
+                  announce("Editing cancelled; the capture is unchanged.");
+                }}
+                onDone={(saved: CaptureSave) => {
+                  const source = editing;
+                  closeEditor();
+                  // Done with no marks kept the original: it is not an edited capture.
+                  setEditSource(source && !saved.unchanged ? { data: source.data, marks: saved.marks } : null);
+                  // §3c: swap the shown capture, keeping the payload size suffix.
+                  setResult((r) =>
+                    r ? { ...r, data: { ...r.data, path: saved.path, url: saved.url, marker: saved.marker }, caption: saved.caption ?? r.caption } : r,
+                  );
+                  announce("Edits saved.");
+                }}
+                announce={announce}
+                shout={shout}
+              />
+            </div>
+          ) : (
+          scan.status !== "error" && (
             <div
               className={(tab === "page" ? "flex" : "hidden") + " relative min-h-40 flex-auto flex-col"}
               data-picker-frame=""
@@ -3218,7 +3383,7 @@ export default function SelectorPicker({
             </div>
             {pageChanged && <PageChangedNote className="absolute inset-x-2.5 top-2.5" onRescan={() => void rescan()} />}
             </div>
-          )}
+          ))}
 
           {tab === "list" && scan.status !== "error" && (
             <div
@@ -3511,7 +3676,7 @@ export default function SelectorPicker({
             </div>
           )}
 
-          {tab !== "desktop" && result && verdict && (
+          {tab !== "desktop" && !editing && result && verdict && (
             <div data-state={verdict.kind === "match" ? "S7" : verdict.kind === "mismatch" ? "S7m" : "S7c"} className="grid grid-cols-[120px_1fr] gap-3 rounded-lg border border-border p-2.5">
               <img src={result.data.url} alt="Capture result" className="max-h-24 w-full rounded-md border border-border object-contain" />
               <div className="flex min-w-0 flex-col gap-1.5 text-xs">
@@ -3525,13 +3690,42 @@ export default function SelectorPicker({
                   )}
                   {verdict.kind === "content" && <span className="text-text-muted">Content only · no size check</span>}
                   {verdict.kind === "page" && <span className="text-text-muted">{result.kind === "full" ? "Full page" : "Page"} capture · no size check</span>}
+                  {editSource && (() => {
+                    // §9: the badge carries the mark count - "✎ EDITED · 2 marks".
+                    const n = markCount(editSource.marks);
+                    const unit = n === 1 ? "mark" : "marks";
+                    return (
+                      <span data-picker-edited="" aria-label={`edited, ${n} ${unit}`} className="rounded-sm border border-accent-collaboration bg-teal-soft px-1.5 py-0.5 font-code font-semibold">
+                        ✎ EDITED · {n} {unit}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="truncate rounded-sm bg-shell px-1.5 py-0.5 font-code" title={result.data.marker}>
                   {result.data.marker}
                 </div>
+                {result.caption && (
+                  <div data-picker-edit-caption="" className="text-text-muted">
+                    {result.caption}
+                  </div>
+                )}
                 {verdict.kind !== "mismatch" && jpegCaption(result.data) && (
                   <div data-picker-jpeg="" className="text-text-muted">
                     {jpegCaption(result.data)}
+                  </div>
+                )}
+                {/* §3d/D11: every live result can be edited; an edited one reopens on
+                    the original with its marks (Edit again), a plain one starts empty. */}
+                {verdict.kind !== "mismatch" && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditor(editSource ?? { data: result.data, marks: { marks: [] } })}
+                      className="min-h-11 cursor-pointer rounded-lg border border-border px-2.5 text-sm text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
+                      {...(editSource ? { "data-picker-edit-again": "" } : { "data-picker-edit-image": "" })}
+                    >
+                      {editSource ? "Edit again" : "Edit image"}
+                    </button>
                   </div>
                 )}
                 {(verdict.kind === "match" || verdict.kind === "mismatch") && (
@@ -3549,16 +3743,16 @@ export default function SelectorPicker({
           )}
           {/* L1 (v3.3): refine row + selected card + actions stay visible in one
               sticky block while the screenshot scrolls under them. */}
-          {desktop && (tab === "desktop" ? deskBar : actionBar)}
+          {desktop && !editing && (tab === "desktop" ? deskBar : actionBar)}
         </div>
 
-        {!desktop && (tab === "desktop" ? deskBar : actionBar)}
+        {!desktop && !editing && (tab === "desktop" ? deskBar : actionBar)}
 
         {/* Last in DOM so Tab reaches it last (flow §4); shown top-right. */}
         <button
           type="button"
           aria-label="Close"
-          onClick={onClose}
+          onClick={requestClose}
           className={"absolute right-3 h-11 w-11 cursor-pointer rounded-lg border border-border text-text-muted hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " + (desktop ? "top-1.5" : "top-4")}
         >
           ✕

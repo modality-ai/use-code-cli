@@ -355,7 +355,7 @@ export function selectorProblem(selector: string): string | null {
   const s = selector.trim();
   if (!s) return "Enter a CSS selector or @ref.";
   if (s.startsWith("-")) return `Invalid selector "${s}": it must not start with "-".`;
-  // The appended line is one backtick span (commandLine); a backtick inside would end it early.
+  // A backtick in the added text would open a Markdown code span in the chat and garble the run command.
   if (s.includes("`")) return "Selector contains a backtick, which breaks the added command. Rename or adjust the attribute.";
   // Picked selectors come from the page (data-testid / id text) and skip the input's newline stripping;
   // a line break would split the appended one-line command.
@@ -388,7 +388,7 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-type AppendNote =
+export type AppendNote =
   | { kind: "none" }
   | { kind: "multi"; count: number }
   | { kind: "ref" }
@@ -462,38 +462,109 @@ export interface CommandContext {
   pageRequest?: PageRequestContext | null;
   /** The browser tab the capture came from: `see --tab N` targets it again instead of whichever tab is focused. */
   tab?: number | null;
+  /** The folder that renders the page, when the server matched it to one of this app's routes. */
+  source?: string | null;
+}
+
+/** `use-code-cli see [--tab N] '<sel>'`: the runnable part shared by Copy command and Add to message. */
+function seeCommand(selector: string, context?: CommandContext | null): string {
+  const tab = typeof context?.tab === "number" ? ` --tab ${context.tab}` : "";
+  return `use-code-cli see${tab} ${shellQuote(selector.trim())}`;
 }
 
 /**
- * The command text shared by Add to message and Copy command:
+ * The command text Copy command puts on the clipboard:
  * `use-code-cli see [--tab N] '<sel>'  # note`. Two spaces before "#".
  */
 function commandText(selector: string, note: AppendNote, context?: CommandContext | null): string {
-  const tab = typeof context?.tab === "number" ? ` --tab ${context.tab}` : "";
-  const base = `use-code-cli see${tab} ${shellQuote(selector.trim())}`;
-  const noteText = note.kind === "none" ? "" : note.kind === "multi" ? `matches ${note.count} elements; first is used` : NOTE_TEXT[note.kind];
+  const base = seeCommand(selector, context);
+  const noteText = noteWords(note, NOTE_TEXT);
   const page = context ? pageContextSegment(context) : "";
   const parts = [noteText, page].filter(Boolean);
   const comment = parts.length > 0 ? `  # ${parts.join(" · ")}` : "";
   return base + comment;
 }
 
+/** The same notes as NOTE_TEXT, worded to sit in parentheses at the end of a sentence. */
+const NOTE_WORDS = {
+  ref: "content only, no size check",
+  shadow: "content only, no size check, shadow DOM",
+  "no-match": "no match when added",
+  unreachable: "not checked, browser unreachable",
+} as const;
+
+/** A note's text from one wording table: NOTE_TEXT for a `#` comment, NOTE_WORDS for parentheses. */
+function noteWords(note: AppendNote, words: typeof NOTE_TEXT | typeof NOTE_WORDS = NOTE_WORDS): string {
+  if (note.kind === "none") return "";
+  if (note.kind === "multi") return `matches ${note.count} elements; first is used`;
+  return words[note.kind];
+}
+
+/** First line of every selector-picker block, so the agent knows what the lines below are. */
+export const PICK_HEADER = "Picked element (from the selector picker):";
+
 /**
- * The exact line Add to message appends (spec §1a, flow §4): `!use-code-cli see '<sel>'  # note`.
- * The leading `!` is the chat's run-this-command marker; it is not shell syntax.
+ * "- Page: <url> (browser tab N)", plus the element's request when it yielded one.
+ * No URL => no line (never invented); no tab => no "(browser tab N)".
  */
-export function commandLine(
-  selector: string,
-  note: AppendNote = { kind: "none" },
-  context?: CommandContext | null,
-): string {
-  // Claude Code command syntax: the whole line, comment included, inside one backtick span.
-  return "`!" + commandText(selector, note, context) + "`";
+export function pageLine(input: { pageUrl?: string | null; pageRequest?: PageRequestContext | null; tab?: number | null }): string {
+  const url = sanitizePageUrl(input.pageUrl);
+  if (!url) return "";
+  const tab = typeof input.tab === "number" ? ` (browser tab ${input.tab})` : "";
+  const req = formatPageRequest(input.pageRequest);
+  return `- Page: ${url}${tab}${req ? `, request: ${req}` : ""}`;
 }
 
 /**
- * The exact text Copy command puts on the clipboard: the same command without
- * the `!` marker and without the backtick span, so it runs as-is in a shell.
+ * The block Add to message appends for a selector (spec §1a, flow §4): labeled
+ * lines that say what each part is and why to run the command. No backticks and
+ * no leading `!`: a mid-message `!` runs nothing and a backtick span reads as a
+ * quoted example. Lines whose data is missing are left out.
+ *
+ *   Picked element (from the selector picker):
+ *   - Screenshot: [image: <path>]
+ *   - Close-up: the screenshot is the whole page. For a close-up of just this element, run: use-code-cli see --tab N '<sel>'
+ *   - Page: <url> (browser tab N)
+ *   - Source: <folder that renders the page>/
+ */
+export function pickMessage(
+  selector: string,
+  note: AppendNote = { kind: "none" },
+  context?: CommandContext | null,
+  imagePath?: string | null,
+): string {
+  const run = seeCommand(selector, context);
+  const words = noteWords(note);
+  const tail = words ? ` (${words})` : "";
+  const lines = [PICK_HEADER];
+  if (imagePath) {
+    lines.push(`- Screenshot: [image: ${imagePath}]`);
+    lines.push(`- Close-up: the screenshot is the whole page. For a close-up of just this element, run: ${run}${tail}`);
+  } else {
+    lines.push(`- Close-up: for a picture of just this element, run: ${run}${tail}`);
+  }
+  const page = context ? pageLine(context) : "";
+  if (page) {
+    lines.push(page);
+    const source = sourceLine(context?.source);
+    if (source) lines.push(source);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * "- Source: <folder>/": the folder that renders the page, so the agent can
+ * open the code. The server sends it only for this app's own pages that match
+ * a route; it is shown only under a Page line. Missing => no line.
+ */
+export function sourceLine(source: string | null | undefined): string {
+  const folder = sanitizeContextText(source ?? "");
+  return folder ? `- Source: ${folder}` : "";
+}
+
+/**
+ * The exact text Copy command puts on the clipboard: a plain shell command
+ * with its notes in a `#` comment, so it runs as-is in a terminal.
  */
 export function runLine(
   selector: string,
@@ -503,26 +574,40 @@ export function runLine(
   return commandText(selector, note, context);
 }
 
+const CAPTURE_HEADER: Record<CaptureData["mode"], string> = {
+  element: "Element capture (from the selector picker):",
+  page: "Page capture (from the selector picker):",
+  full: "Full-page capture (from the selector picker):",
+  file: "Image file (from the selector picker):",
+};
+
 /**
- * The line Add to message appends for an image capture: the verbatim marker,
- * plus the page context for page/full/file captures. An element capture adds
- * `see --file` on the next line: an agent that cannot see images needs a
- * command to run to get the prompt that explains how to read the pixels.
- * No URL known => marker alone, never an invented one.
- * Same `  # at <url>` shape as commandLine, from the same helpers.
+ * The block Add to message appends for an image capture, in the same labeled
+ * form as pickMessage. An element capture adds a "Reading the image" line with
+ * `see --file`: an agent that cannot see images needs a command to run to get
+ * the prompt that explains how to read the pixels. It has no Page line: the
+ * image is the element, not the page. Page/full/file captures add the Page
+ * line when the URL is known, never an invented one. No input => marker alone.
  */
-export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null } | null): string {
-  if (!input) return marker;
+export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null; source?: string | null } | null): string {
+  if (!input?.mode) return marker;
+  const lines = [CAPTURE_HEADER[input.mode], `- ${input.mode === "file" ? "Image" : "Screenshot"}: ${marker}`];
   if (input.mode === "element") {
     const path = /^\[image: (.+)\]$/.exec(marker)?.[1];
-    return path ? `${marker}\n${fileCommandLine(path)}` : marker;
+    if (path) lines.push(`- Reading the image: if you cannot see images, run: ${fileCommandLine(path)}`);
+  } else {
+    const page = pageLine({ pageUrl: input.pageUrl });
+    if (page) {
+      lines.push(page);
+      const source = sourceLine(input.source);
+      if (source) lines.push(source);
+    }
   }
-  const page = pageContextSegment({ pageUrl: input.pageUrl });
-  return page ? `${marker}  # ${page}` : marker;
+  return lines.join("\n");
 }
 
 /** The element image's marker has no command of its own; this one prints see's prompt. */
-export const fileCommandLine = (path: string) => `!use-code-cli see --file ${shellQuote(path)}`;
+const fileCommandLine = (path: string) => `use-code-cli see --file ${shellQuote(path)}`;
 
 /**
  * Which comment a selector line carries. @ref -> content only; unreachable
@@ -563,6 +648,8 @@ export interface CaptureData {
   pixels?: { width: number; height: number };
   /** The captured page URL, when the capture could read it (location.href). */
   pageUrl?: string;
+  /** The folder that renders pageUrl, when it is this app's own page. */
+  source?: string;
   /** Set only when see re-captured an over-limit PNG as JPEG (OQ-17). */
   jpegQuality?: number;
 }
@@ -995,11 +1082,6 @@ export function contextPlan(cap: CaptureMeta, image: { w: number; h: number }, t
   return { src, out, box, label: box ? contextLabel(target.selector) : null };
 }
 
-/** The single appendText payload: the marker line first (the agent sees the picture, then the command), else the line alone. */
-export function contextAppend(imagePath: string | null, line: string): string {
-  return imagePath ? `[image: ${imagePath}]\n${line}` : line;
-}
-
 /** Which side of the mobile rail still hides content (§3g, mobile toolbar §4a). */
 export type RailOverflow = "none" | "start" | "end" | "both";
 
@@ -1078,4 +1160,15 @@ export function tabSelectedAnnouncement(row: TabRow): string {
 /** §7 open announcement. */
 export function tabsAnnouncement(count: number): string {
   return `${count} browser tab${count === 1 ? "" : "s"}.`;
+}
+
+// ---- the Edit chip (§3h): captures go to the editor instead of a result
+
+/**
+ * The sticky "Edit" checkbox that leads the Capture group: when it is on, a
+ * successful capture opens the editor instead of only the result card. It is a
+ * toggle of intent, not a state of the capture, so it never reflects a result.
+ */
+export function editChip(checked: boolean): { id: "editCapture"; label: string; checkbox: true; checked: boolean } {
+  return { id: "editCapture", label: "Edit", checkbox: true, checked };
 }

@@ -213,7 +213,14 @@ use-code-cli model <session> default         # back to the session default
 List the prompts sessions received, or search only prompts — assistant replies and tool output are never matched.
 
 ```bash
-use-code-cli prompts [target] [search] [--search <text>] [--filter-name <names>] [--filter-status <statuses>] [--limit <n>]
+use-code-cli prompts [target] [search] [--search <text>] [--filter-name <names>] [--filter-status <statuses>] [--since <time>] [--until <time>] [--limit <n>] [--show <line>] [--add <text>]
+```
+
+`--since` / `--until` narrow the list to a time window, accepting an age (`30m`, `2h`, `7d`), a date (`2026-12-20`), or a time (`08:15`). A bare date means the whole day: `--since D` starts at that day's midnight and `--until D` runs to its very end, so `--since D1 --until D2` covers both days in full. Give an explicit time (`"2026-12-19 12:00"`) to be exact. Pair a window with `--show <line>` to read one prompt whole.
+
+```bash
+use-code-cli prompts --since 2h
+use-code-cli prompts --since 08:00 --until 09:00 --show 61
 ```
 
 ---

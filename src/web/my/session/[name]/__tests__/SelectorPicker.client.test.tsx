@@ -5,7 +5,7 @@ import { act, render } from "reshow-unit";
 import SelectorPicker from "../SelectorPicker.client";
 import { ADVISORY_BOX_CAP } from "../SelectorPickerModel";
 import ChatInput from "../ChatInput.client";
-import { nodes, selectors } from "./selector-picker-fixture";
+import { nodes, pickBlock, selectors } from "./selector-picker-fixture";
 import { contextImageApi } from "../context-image";
 
 type Reply = Record<string, unknown>;
@@ -16,6 +16,7 @@ let originalMatchMedia: unknown;
 let originalClipboard: PropertyDescriptor | undefined;
 const originalContextApi = { ...contextImageApi };
 const ATTACH_KEY = "use-code-cli:selector-picker:attach-context";
+const EDIT_KEY = "use-code-cli:selector-picker:edit";
 
 const win = () => (globalThis as any).window ?? globalThis;
 const idx = (selector: string) => selectors.indexOf(selector);
@@ -50,11 +51,13 @@ beforeEach(() => {
   routes = { "/my/api/see/pick-capture": () => pickCapture() };
   originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    // JSON routes get a parsed body; a FormData body (the editor upload) passes through as is.
+    const raw = init?.body;
+    const body = typeof raw === "string" ? JSON.parse(raw) : raw;
     calls.push({ url, body });
     const route = routes[url];
     const reply = route ? route(body) : { success: false, error: "no route", code: "server" };
-    return { status: 200, json: async () => reply } as Response;
+    return { ok: true, status: 200, json: async () => reply } as Response;
   }) as typeof fetch;
   originalMatchMedia = win().matchMedia;
   win().matchMedia = (query: string) => ({ matches: query === "(min-width: 1024px)", media: query, addEventListener() {}, removeEventListener() {} });
@@ -76,6 +79,7 @@ afterEach(() => {
   if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
   else delete (navigator as any).clipboard;
   document.body.style.overflow = "";
+  try { win().localStorage.removeItem(EDIT_KEY); } catch {}
   Object.assign(contextImageApi, originalContextApi);
 });
 
@@ -224,6 +228,28 @@ describe("SelectorPicker V1 → V2 → V3", () => {
     expect(calls.at(-1)!.body).toEqual({ i: idx('[data-testid="composer"]') });
     expect(p.button("↓ Child")!.disabled).toBe(false);
     expect(p.$("[data-adjusted]")).toBeNull();
+  });
+
+  it("a Parent/Child step updates what Capture sends (the field follows the pick)", async () => {
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    routes["/my/api/see/capture"] = (b) => ({ success: true, data: { path: "/u/see-3.png", url: "/my/api/upload-list/see-3.png", marker: "[image: /u/see-3.png]", mode: "element", selector: b.selector, rect: { x: 1028, y: 1840, width: 228, height: 56 }, dpr: 2, pixels: { width: 456, height: 112 } } });
+    const form = idx('[data-testid="composer"]');
+    const send = idx('[data-testid="send"]');
+    await p.clickAt(1040, 1845); // inside send's box, outside the span's
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe('[data-testid="send"]');
+    await act(() => { p.button("↑ Parent")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: form } });
+    // The field now holds the parent's selector, so Capture asks for the parent.
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe('[data-testid="composer"]');
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(calls.at(-1)).toEqual({ url: "/my/api/see/capture", body: { selector: '[data-testid="composer"]' } });
+    // And back down to the child.
+    await act(() => { p.button("↓ Child")!.click(); });
+    await settle();
+    expect(p.$<HTMLInputElement>("#selector-picker-field")!.value).toBe('[data-testid="send"]');
   });
 
   it("V3a: an adjusted pick says so and re-roots Parent at the element on top", async () => {
@@ -595,7 +621,7 @@ describe("V4: the page may have changed - advisory only, never blocks (P5)", () 
     expect(p.button("Capture ▶")!.disabled).toBe(false);
     expect(p.button("Add to message")!.disabled).toBe(false);
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"]'\``, "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock(`use-code-cli see '[data-testid="send"]'`), "selector");
   });
 });
 
@@ -605,7 +631,7 @@ describe("Add to message: exact append strings", () => {
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     await p.clickAt(1100, 1860);
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"] > span'\``, "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock(`use-code-cli see '[data-testid="send"] > span'`), "selector");
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
   });
 
@@ -623,7 +649,7 @@ describe("Add to message: exact append strings", () => {
     // No pinned content-only notice: the path is measurable.
     expect(p.$("[data-ref-notice]")).toBeNull();
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#host >>> #inner-btn'`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '#host >>> #inner-btn'"), "selector");
     // A >>> path is never count-checked (P1 degrades to not-checked, §3f.6).
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
   });
@@ -640,7 +666,24 @@ describe("Add to message: exact append strings", () => {
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     await p.clickAt(1100, 1860);
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see --tab 2 '[data-testid=\"send\"] > span'  # at http://localhost:3000/my/session/abc`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see --tab 2 '[data-testid=\"send\"] > span'", { page: "http://localhost:3000/my/session/abc (browser tab 2)" }), "selector");
+  });
+
+  it("task 3b: a capture the server matched to a source folder adds the Source line under Page", async () => {
+    routes["/my/api/see/tabs"] = () => ({ success: true, data: { tabs: [{ index: 2, titleFragment: "my/session/abc", focused: true }], focused: 2, focusedUrl: "http://localhost:3000/my/session/abc" } });
+    const original = routes["/my/api/see/pick-capture"]!;
+    routes["/my/api/see/pick-capture"] = () => {
+      const r = original({ mode: "page" }) as any;
+      return { ...r, data: { ...r.data, capture: { ...r.data.capture, pageUrl: "http://localhost:3000/my/session/abc", source: "/repo/src/web/my/session/[name]/" } } };
+    };
+    const p = await open();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    await act(() => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith(
+      pickBlock("use-code-cli see --tab 2 '[data-testid=\"send\"] > span'", { page: "http://localhost:3000/my/session/abc (browser tab 2)" }) + "\n- Source: /repo/src/web/my/session/[name]/",
+      "selector",
+    );
   });
 
   it("Add to message carries --tab from the capture itself, even when the tab list never loaded", async () => {
@@ -651,7 +694,7 @@ describe("Add to message: exact append strings", () => {
     routes["/my/api/see/pick"] = (b) => pickReply(b.i);
     await p.clickAt(1100, 1860);
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see --tab 3 '[data-testid=\"send\"] > span'`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see --tab 3 '[data-testid=\"send\"] > span'"), "selector");
   });
 
   it("an ambiguous pick shows S5 and appends the P6 comment with the pick-time N", async () => {
@@ -660,7 +703,7 @@ describe("Add to message: exact append strings", () => {
     await p.clickAt(1100, 1860);
     expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 3 elements. Every match is boxed on the screenshot; the capture takes the first match.");
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see 'nav a'  # matches 3 elements; first is used`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see 'nav a'", { tail: " (matches 3 elements; first is used)" }), "selector");
   });
 
   it("typed CSS runs get count first (P1): 0 → S6, append blocked, Add anyway appends the P7 comment", async () => {
@@ -675,7 +718,7 @@ describe("Add to message: exact append strings", () => {
     expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBe("true");
     expect(p.button("Add to message")!.disabled).toBe(true);
     await act(() => { p.button("Add anyway")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#send-btn'  # no match when added`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '#send-btn'", { tail: " (no match when added)" }), "selector");
   });
 
   it("typed CSS with N>1 appends with the P6 comment", async () => {
@@ -684,7 +727,7 @@ describe("Add to message: exact append strings", () => {
     await p.type("button.primary");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see 'button.primary'  # matches 4 elements; first is used`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see 'button.primary'", { tail: " (matches 4 elements; first is used)" }), "selector");
   });
 
   it("a count check still in flight never appends after Clear or a field edit (P3)", async () => {
@@ -726,7 +769,7 @@ describe("Add to message: exact append strings", () => {
     expect(p.button("Capture (content only) ▶")).toBeTruthy();
     await act(async () => { p.button("Add to message")!.click(); });
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector");
   });
 
   it("Copy command copies the runnable line, without ! or backticks", async () => {
@@ -741,7 +784,7 @@ describe("Add to message: exact append strings", () => {
     expect(written).toEqual(["use-code-cli see '@e12'  # content only: no size check"]);
     // Add to message keeps the chat-ready form.
     await act(() => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector");
   });
 
   it("says so when the clipboard write fails", async () => {
@@ -930,7 +973,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
     expect(countCalls()).toHaveLength(0);
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#one'`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '#one'"), "selector");
 
     // Changed text: Add runs its own authoritative check on the count route.
     cleanup();
@@ -1129,7 +1172,7 @@ describe("S8a browser unreachable (P2)", () => {
     expect(p.button("Rescan")!.disabled).toBe(true);
     await act(async () => { p.button("Add to message")!.click(); });
     expect(calls.some((c) => c.url === "/my/api/see/count")).toBe(false);
-    expect(p.onAppend).toHaveBeenCalledWith(`\`!use-code-cli see '[data-testid="send"]'  # not checked: browser unreachable\``, "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock(`use-code-cli see '[data-testid="send"]'`, { tail: ` (not checked, browser unreachable)` }), "selector");
   });
 
   it("Retry runs a fresh capture", async () => {
@@ -1156,7 +1199,7 @@ describe("Capture results and errors", () => {
     expect(p.$('[data-state="S7"]')!.textContent).toContain("expected 640×88 px, got 640×88 px");
     expect(p.$("[data-picker-jpeg]")).toBeNull(); // PNG: today's caption only
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]\n!use-code-cli see --file '/u/see-2.png'", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Element capture (from the selector picker):\n- Screenshot: [image: /u/see-2.png]\n- Reading the image: if you cannot see images, run: use-code-cli see --file '/u/see-2.png'", "image");
   });
 
   it("page capture: Add to message appends the marker plus the capture's page URL", async () => {
@@ -1165,7 +1208,7 @@ describe("Capture results and errors", () => {
     await act(async () => { p.button("Capture page")!.click(); });
     await settle();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/page.png]  # at https://example.com/app?tab=1", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Page capture (from the selector picker):\n- Screenshot: [image: /u/page.png]\n- Page: https://example.com/app?tab=1", "image");
   });
 
   it("full capture: same marker + URL line", async () => {
@@ -1174,7 +1217,19 @@ describe("Capture results and errors", () => {
     await act(async () => { p.button("Capture full")!.click(); });
     await settle();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/full.png]  # at https://example.com/docs#x", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Full-page capture (from the selector picker):\n- Screenshot: [image: /u/full.png]\n- Page: https://example.com/docs#x", "image");
+  });
+
+  it("task 3b: a full capture with a source folder adds the Source line", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "full", marker: "[image: /u/full.png]", pageUrl: "http://localhost:3000/my/tunnel", source: "/repo/src/web/my/tunnel/" });
+    await act(async () => { p.button("Capture full")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    expect(p.onAppend).toHaveBeenCalledWith(
+      "Full-page capture (from the selector picker):\n- Screenshot: [image: /u/full.png]\n- Page: http://localhost:3000/my/tunnel\n- Source: /repo/src/web/my/tunnel/",
+      "image",
+    );
   });
 
   it("page capture with no URL appends the marker alone (never invents one)", async () => {
@@ -1183,7 +1238,7 @@ describe("Capture results and errors", () => {
     await act(async () => { p.button("Capture page")!.click(); });
     await settle();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/page.png]", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Page capture (from the selector picker):\n- Screenshot: [image: /u/page.png]", "image");
   });
 
   it("element capture line: the marker, then the see --file line that prints the prompt", async () => {
@@ -1193,7 +1248,7 @@ describe("Capture results and errors", () => {
     await act(async () => { p.button("Capture ▶")!.click(); });
     await settle();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/el.png]\n!use-code-cli see --file '/u/el.png'", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Element capture (from the selector picker):\n- Screenshot: [image: /u/el.png]\n- Reading the image: if you cannot see images, run: use-code-cli see --file '/u/el.png'", "image");
   });
 
   it("page line uses the capture's own URL, never a stale selector capture's", async () => {
@@ -1217,14 +1272,14 @@ describe("Capture results and errors", () => {
     expect(p.$('[data-state="S7"] [data-picker-jpeg]')!.textContent).toBe("Saved as JPEG (quality 80) to fit the size limit; fine text may look softer.");
   });
 
-  it("OQ-17: S7c full capture shows the JPEG caption; Add to message appends the marker unchanged", async () => {
+  it("OQ-17: S7c full capture shows the JPEG caption; Add to message appends the labeled marker block", async () => {
     const p = await open();
     routes["/my/api/see/capture"] = () => capture({ mode: "full", path: "/u/see-2.jpg", marker: "[image: /u/see-2.jpg]", jpegQuality: 80 });
     await act(async () => { p.button("Capture full")!.click(); });
     await settle();
     expect(p.$('[data-state="S7c"] [data-picker-jpeg]')!.textContent).toBe("Saved as JPEG (quality 80) to fit the size limit; fine text may look softer.");
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.jpg]", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Full-page capture (from the selector picker):\n- Screenshot: [image: /u/see-2.jpg]", "image");
   });
 
   it("OQ-17: a void S7m capture shows no JPEG caption", async () => {
@@ -1248,7 +1303,7 @@ describe("Capture results and errors", () => {
     expect(p.$("[data-picker-alert]")!.textContent).toBe("Mismatch, capture void.");
     expect(p.button("Add to message")!.disabled).toBe(true);
     await act(() => { p.button("Add command instead")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '#a'`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '#a'"), "selector");
   });
 
   it("S7c page and full captures append the marker too", async () => {
@@ -1260,7 +1315,7 @@ describe("Capture results and errors", () => {
     expect(p.$('[data-state="S7c"]')!.textContent).toContain("Full page capture · no size check");
     expect(p.$("[data-picker-jpeg]")).toBeNull();
     await act(async () => { p.button("Add to message")!.click(); });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/see-2.png]", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Full-page capture (from the selector picker):\n- Screenshot: [image: /u/see-2.png]", "image");
   });
 
   it("maps zero-size and hidden to S8e / S8b, verbatim, without connect advice", async () => {
@@ -1410,7 +1465,7 @@ describe("ChatInput 🎯 entry point", () => {
     const add = Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent === "Add to message") as HTMLButtonElement;
     await act(async () => { add.click(); });
     await settle();
-    expect(ta.value).toBe("Check the send button legibility:\n`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(ta.value).toBe("Check the send button legibility:\n" + pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }));
     expect(ta.style.height).not.toBe("");
     expect(document.activeElement).toBe(ta);
     expect([ta.selectionStart, ta.selectionEnd]).toEqual([ta.value.length, ta.value.length]);
@@ -1949,7 +2004,8 @@ describe("context image on Add to message (§1b)", () => {
     };
     contextImageApi.cancel = (id: string) => void cancelled.push(id);
   };
-  const sendLine = `\`!use-code-cli see '[data-testid="send"] > span'\``;
+  const sendRun = `use-code-cli see '[data-testid="send"] > span'`;
+  const sendLine = pickBlock(sendRun);
 
   it("is on by default: a pick appends the boxed context image, then the unchanged selector line, in one write", async () => {
     attachOn();
@@ -1961,7 +2017,7 @@ describe("context image on Add to message (§1b)", () => {
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
     expect(p.onAppend).toHaveBeenCalledTimes(1);
-    expect(p.onAppend).toHaveBeenCalledWith(`[image: /u/ctx-1.jpg]\n${sendLine}`, "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock(sendRun, { shot: "/u/ctx-1.jpg" }), "selector");
     expect(composed[0]!.url).toBe("/my/api/upload-list/see-1.png");
     expect(composed[0]!.plan.box).toEqual({ left: 1060, top: 652, width: 164, height: 32 });
     expect(composed[0]!.plan.label).toBe('[data-testid="send"] > span');
@@ -1974,12 +2030,12 @@ describe("context image on Add to message (§1b)", () => {
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/ctx-1.jpg]\n`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)", shot: "/u/ctx-1.jpg" }), "selector");
     expect(composed[0]!.plan.box).toBeNull();
     expect(composed[0]!.plan.label).toBeNull();
   });
 
-  it("OQ-26: appends page URL + picked form request into the # comment (marker unchanged)", async () => {
+  it("OQ-26: appends page URL + picked form request as a labeled Page line (marker on the Screenshot line)", async () => {
     attachOn();
     fakeApi();
     // Seed capture with pageUrl (captured-page truth).
@@ -1999,10 +2055,10 @@ describe("context image on Add to message (§1b)", () => {
     await settle();
     expect(p.onAppend).toHaveBeenCalledTimes(1);
     const text = (p.onAppend.mock.calls[0] as any[])[0] as string;
-    // Marker line unchanged, first.
-    expect(text.startsWith("[image: /u/ctx-1.jpg]\n`!use-code-cli see ")).toBe(true);
-    // Page context sits inside the existing # comment, joined by " · "; userinfo stripped, query kept.
-    expect(text).toContain("  # at https://example.com/checkout?step=pay#frag · POST https://example.com/submit?step=pay`");
+    // Header, then the marker on the Screenshot line.
+    expect(text.startsWith("Picked element (from the selector picker):\n- Screenshot: [image: /u/ctx-1.jpg]\n- Close-up: ")).toBe(true);
+    // Page context is its own labeled line; userinfo stripped, query kept, the request after it.
+    expect(text).toContain("\n- Page: https://example.com/checkout?step=pay#frag, request: POST https://example.com/submit?step=pay");
     expect(text).not.toContain("alice:secret@");
   });
 
@@ -2019,7 +2075,7 @@ describe("context image on Add to message (§1b)", () => {
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
     const text = (p.onAppend.mock.calls[0] as any[])[0] as string;
-    expect(text).toContain("  # content only: no size check · at https://example.com/orders?tab=open`");
+    expect(text).toContain(" (content only, no size check)\n- Page: https://example.com/orders?tab=open");
     expect(text).not.toContain("POST");
     expect(text).not.toContain("GET");
   });
@@ -2032,7 +2088,7 @@ describe("context image on Add to message (§1b)", () => {
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector");
   });
 
   for (const fail of ["compose", "upload"] as const) {
@@ -2044,7 +2100,7 @@ describe("context image on Add to message (§1b)", () => {
       await act(async () => { p.button("Add to message")!.click(); });
       await settle();
       expect(p.onAppend).toHaveBeenCalledTimes(1);
-      expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector", FAILED);
+      expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector", FAILED);
     });
   }
 
@@ -2056,7 +2112,7 @@ describe("context image on Add to message (§1b)", () => {
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector");
     expect(composed).toHaveLength(0);
   });
 
@@ -2072,7 +2128,7 @@ describe("context image on Add to message (§1b)", () => {
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector");
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector");
     expect(composed).toHaveLength(0);
     cleanup();
     const again = await open();
@@ -2203,13 +2259,13 @@ describe("context image on Add to message (§1b)", () => {
       await settle();
     };
     await openAndAdd();
-    expect(chatRef.current!.value).toBe("`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(chatRef.current!.value).toBe(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }));
     expect(container.querySelector("#chat-pick-live")!.textContent).toBe(FAILED);
 
     fakeApi();
     chatRef.current!.value = "Look:";
     await openAndAdd();
-    expect(chatRef.current!.value).toBe("Look:\n[image: /u/ctx-1.jpg]\n`!use-code-cli see '@e12'  # content only: no size check`");
+    expect(chatRef.current!.value).toBe("Look:\n" + pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)", shot: "/u/ctx-1.jpg" }));
     expect(container.querySelector("#chat-pick-live")!.textContent).toBe("Selector added to the message.");
   });
   // OQ-21 part 2 (§1b.1 fallback): cancel exactly the id that was dropped, never one in the textarea.
@@ -2281,7 +2337,7 @@ describe("context image on Add to message (§1b)", () => {
     await p.type("@e12");
     await act(async () => { p.button("Add to message")!.click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("`!use-code-cli see '@e12'  # content only: no size check`", "selector", FAILED);
+    expect(p.onAppend).toHaveBeenCalledWith(pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }), "selector", FAILED);
     expect(cancelled).toEqual(uploadedIds);
   });
 });
@@ -2529,11 +2585,12 @@ describe("SelectorPicker mobile toolbar (<1024px)", () => {
     const add = p.$<HTMLButtonElement>('[aria-label="Add to message"]')!;
     expect(rail().contains(add)).toBe(false);
     expect(add.parentElement).toBe(railWrap().parentElement);
-    // Row B: the hint and the one checkbox share the row, and nothing else.
+    // Row B: the hint and the one checkbox (Attach) share the row, and nothing else.
+    // The Edit chip is a checkbox too, but it rides in the rail s Capture group.
     const rowB = p.$("#selector-picker-hint")!.parentElement!;
     expect(rowB.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
     expect(rowB.querySelectorAll("button")).toHaveLength(0);
-    expect(sticky.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+    expect(sticky.querySelectorAll("input[type=checkbox]")).toHaveLength(2);
     // The dividers are decoration only.
     expect(rail().querySelectorAll('[aria-hidden="true"]')).toHaveLength(3);
   });
@@ -3439,7 +3496,7 @@ describe("Desktop source tab (Phase B)", () => {
     await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
     await settle();
     expect(body).toEqual({ region: "151,98,605,393", display: 1 });
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 1 --region 151,98,605,393", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1 --region 151,98,605,393\n- Where: display 1", "image");
   });
 
   it("Add to message appends the capture's [image: …] marker", async () => {
@@ -3450,7 +3507,7 @@ describe("Desktop source tab (Phase B)", () => {
     await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
     await settle();
     // Like a selector append: the marker line, then the command that reproduces it.
-    expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 1", "image");
+    expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1\n- Where: display 1", "image");
   });
 
   it("Add is disabled until a frame exists; a failed capture appends the line alone and leaves the stream running", async () => {
@@ -3461,7 +3518,7 @@ describe("Desktop source tab (Phase B)", () => {
     await settle();
     await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
     await settle();
-    expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1", "selector", "Couldn't attach the desktop screenshot; the command was added.");
+    expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Re-capture: to take this picture, run: use-code-cli see --desktop --display 1\n- Where: display 1", "selector", "Couldn't attach the desktop screenshot; the command was added.");
     // The add failed, not the stream: no error box, and Stop still reads Stop.
     expect(document.querySelector("[data-error-state]")).toBeNull();
     expect(toggle().textContent).toBe("Stop");
@@ -3537,7 +3594,7 @@ describe("Desktop source tab (Phase B)", () => {
       await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
       await settle();
       expect(body).toEqual({ region: "151,98,605,393", display: 2 });
-      expect(p.onAppend).toHaveBeenCalledWith("[image: /u/desk.png]\n!use-code-cli see --desktop --display 2 --region 151,98,605,393", "image");
+      expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 2 --region 151,98,605,393\n- Where: display 2", "image");
     });
 
     it("display 1 at origin (0,0): no region note, and the region goes out unchanged", async () => {
@@ -3702,7 +3759,7 @@ describe("Desktop source tab (Phase B)", () => {
         // No region drag on a window capture.
         expect(view.className).not.toContain("cursor-crosshair");
         await add();
-        expect(p.onAppend).toHaveBeenCalledWith("[image: /u/w.png]\n!use-code-cli see --desktop --display 1  # space 2, window: Safari", "image");
+        expect(p.onAppend).toHaveBeenCalledWith("Window capture (from the desktop preview):\n- Screenshot: [image: /u/w.png]\n- Where: display 1, space 2, window: Safari\n- Note: the CLI cannot re-capture a single window or switch spaces; for the whole display as it is now, run: use-code-cli see --desktop --display 1", "image");
         expect(captures()).toEqual([]);
         noSwitchUi();
       });
@@ -3715,7 +3772,7 @@ describe("Desktop source tab (Phase B)", () => {
         await settle();
         await choose("1:2");
         await add();
-        expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1  # space 2", "selector", "No window picked on that space yet, so only the command was added. Pick a window to attach its picture.");
+        expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Re-capture: the CLI captures whichever space is showing and never switches spaces; to capture display 1 as it is now, run: use-code-cli see --desktop --display 1\n- Where: display 1, space 2", "selector", "No window picked on that space yet, so only the command was added. Pick a window to attach its picture.");
         expect(windowCaptures()).toEqual([]);
       });
 
@@ -3728,7 +3785,7 @@ describe("Desktop source tab (Phase B)", () => {
         await pick(501);
         expect((document.querySelector("[data-desktop-add]") as HTMLButtonElement).disabled).toBe(false);
         await add();
-        expect(p.onAppend).toHaveBeenCalledWith("[image: /u/w.png]\n!use-code-cli see --desktop --display 1  # space 2, window: Safari", "image");
+        expect(p.onAppend).toHaveBeenCalledWith("Window capture (from the desktop preview):\n- Screenshot: [image: /u/w.png]\n- Where: display 1, space 2, window: Safari\n- Note: the CLI cannot re-capture a single window or switch spaces; for the whole display as it is now, run: use-code-cli see --desktop --display 1", "image");
       });
 
       it("another window replaces the preview; choosing another option brings the live stream back", async () => {
@@ -3771,7 +3828,7 @@ describe("Desktop source tab (Phase B)", () => {
         await act(() => { desk!.push(frame(1)); });
         await settle();
         await add();
-        expect(p.onAppend).toHaveBeenCalledWith("!use-code-cli see --desktop --display 1  # space 2", "selector", "Could not capture that window: macOS returned a blank image for that window (it may be minimized, or its contents were not kept).");
+        expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Re-capture: the CLI captures whichever space is showing and never switches spaces; to capture display 1 as it is now, run: use-code-cli see --desktop --display 1\n- Where: display 1, space 2", "selector", "Could not capture that window: macOS returned a blank image for that window (it may be minimized, or its contents were not kept).");
         reply = { success: true, data: { marker: "m", path: "/u/n.png", url: "/u/n" } };
         const retry = document.querySelector<HTMLButtonElement>("[data-desktop-space-retry]")!;
         expect(retry.textContent).toBe("Capture Notes again");
@@ -3798,4 +3855,530 @@ describe("Desktop source tab (Phase B)", () => {
       });
     });
   });
+});
+
+// ---- task 4a: the Edit chip, editOn and the runCapture branch -----------------
+
+describe("Edit chip (4a)", () => {
+  const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", ...data } });
+  const chip = () => document.querySelector('[data-picker-edit]') as HTMLInputElement | null;
+  const toggleChip = async () => {
+    await act(() => { chip()!.click(); });
+    await settle();
+  };
+
+  it("renders first in the Capture group as a checkbox, unchecked by default (desktop and sheet)", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    await open();
+    expect(chip()).not.toBeNull();
+    expect(chip()!.type).toBe("checkbox");
+    expect(chip()!.checked).toBe(false);
+    // first in the Capture group on desktop
+    const labels = Array.from(document.querySelectorAll("#selector-picker button, #selector-picker label"))
+      .map((e) => e.textContent?.trim());
+    const captureIdx = labels.indexOf("Capture page");
+    expect(labels.indexOf("Edit")).toBeLessThan(captureIdx);
+    cleanup();
+    // and first in the sheet rail's Capture group
+    win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+    await open();
+    const group = document.querySelector('[data-rail-group="capture"]')!;
+    expect((group.querySelector('[data-picker-edit]') as HTMLInputElement).type).toBe("checkbox");
+    expect(group.firstElementChild).toBe(group.querySelector('[data-picker-edit-chip="editCapture"]'));
+  });
+
+  it("checking persists under EDIT_KEY and survives a re-render; Clear keeps it", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    await toggleChip();
+    expect(win().localStorage.getItem(EDIT_KEY)).toBe("on");
+    expect(chip()!.checked).toBe(true);
+    // a re-render (typing) keeps it
+    await p.type("#a");
+    expect(chip()!.checked).toBe(true);
+    // Clear does not reset it
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-clear]")!.click(); });
+    await settle();
+    expect(chip()!.checked).toBe(true);
+    expect(win().localStorage.getItem(EDIT_KEY)).toBe("on");
+    // and it is read back on a fresh open
+    cleanup();
+    await open();
+    expect(chip()!.checked).toBe(true);
+    win().localStorage.removeItem(EDIT_KEY);
+  });
+
+  it("a capture with the chip on opens the editor instead of the result card", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", pixels: { width: 400, height: 300 } });
+    await toggleChip();
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    expect(p.$('[data-state="S7c"]')).toBeNull();
+    win().localStorage.removeItem(EDIT_KEY);
+  });
+
+  it("F2: Esc with the editor open never closes the dialog (the marks are not dropped)", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", pixels: { width: 400, height: 300 } });
+    await toggleChip();
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    await act(() => { document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    // The editor owns Esc: with no marks it cancels back to the picker, but the
+    // DIALOG never closes - onClose is the dialog's, and the marks were kept.
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(p.$("#selector-picker")).not.toBeNull();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    win().localStorage.removeItem(EDIT_KEY);
+  });
+
+  it("a capture with the chip off sets the result as today", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", pixels: { width: 400, height: 300 } });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7c"]')).not.toBeNull();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+  });
+
+  it("a MISMATCH capture with the chip on sets the result and does not open the editor", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 600, height: 88 } });
+    await p.type("#a");
+    await toggleChip();
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7m"]')).not.toBeNull();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    win().localStorage.removeItem(EDIT_KEY);
+  });
+});
+
+// ---- task 4b: the result card of an edited capture (badge, Edit again) --------
+
+// 4b and 4c share the editor helpers below.
+describe("Result card edit actions (4b)", () => {
+  const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", mode: "page", pixels: { width: 400, height: 300 }, ...data } });
+  const stage = () => document.querySelector("[data-editor-stage]") as HTMLElement;
+  /** The save chain is several awaited promises: give it a few timer turns. */
+  const settleSave = async () => { for (let i = 0; i < 5; i++) await act(() => new Promise<void>((r) => setTimeout(r, 1))); };
+  /** happy-dom has no canvas: a recording 2d context plus a loading Image, for Done. */
+  const withCanvas = async (run: () => Promise<void>) => {
+    const w = win();
+    const proto = w.HTMLCanvasElement.prototype;
+    const ctx = {
+      setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      stroke() {}, arcTo() {}, closePath() {}, fill() {}, fillText() {}, strokeText() {}, drawImage() {}, measureText: (t: string) => ({ width: t.length * 10 }),
+      lineCap: "butt", lineJoin: "miter", lineWidth: 1, strokeStyle: "#000", fillStyle: "#000", font: "", textBaseline: "alphabetic",
+    };
+    const saved = { ctx: Object.getOwnPropertyDescriptor(proto, "getContext"), blob: Object.getOwnPropertyDescriptor(proto, "toBlob"), image: w.Image };
+    Object.defineProperty(proto, "getContext", { configurable: true, value: () => ctx });
+    Object.defineProperty(proto, "toBlob", { configurable: true, value: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array(1000)], { type: "image/png" })) });
+    w.Image = class {
+      onload: (() => void) | null = null;
+      naturalWidth = 400;
+      naturalHeight = 300;
+      set src(_v: string) { setTimeout(() => this.onload?.(), 0); }
+    };
+    try { await run(); } finally {
+      if (saved.ctx) Object.defineProperty(proto, "getContext", saved.ctx); else delete proto.getContext;
+      if (saved.blob) Object.defineProperty(proto, "toBlob", saved.blob); else delete proto.toBlob;
+      w.Image = saved.image;
+    }
+  };
+  /** Draw one stroke on the editor stage (happy-dom has no layout: size it first). */
+  const stroke = async () => {
+    const el = stage();
+    Object.defineProperties(el, {
+      clientWidth: { configurable: true, get: () => 800 },
+      clientHeight: { configurable: true, get: () => 600 },
+    });
+    el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
+    const pointer = (type: string, x: number, y: number) => {
+      const e = new (win().Event)(type, { bubbles: true, cancelable: true });
+      for (const [k, v] of Object.entries({ pointerId: 1, clientX: x, clientY: y, pointerType: "mouse", button: 0 })) {
+        Object.defineProperty(e, k, { configurable: true, value: v });
+      }
+      return act(() => { el.dispatchEvent(e); });
+    };
+    await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"draw\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"draw\"]"))!.click(); });
+    await pointer("pointerdown", 100, 100);
+    await pointer("pointermove", 160, 140);
+    await pointer("pointerup", 160, 140);
+  };
+  /** Add one text note (Text tool, click the stage, type, Enter). */
+  const note = async (text: string) => {
+    const el = stage();
+    await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"text\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"text\"]"))!.click(); });
+    // A click is press and release: a new note opens on the release (onTap).
+    for (const type of ["pointerdown", "pointerup"]) {
+      const e = new (win().Event)(type, { bubbles: true, cancelable: true });
+      for (const [k, v] of Object.entries({ pointerId: 1, clientX: 200, clientY: 200, pointerType: "mouse", button: 0 })) {
+        Object.defineProperty(e, k, { configurable: true, value: v });
+      }
+      await act(() => { el.dispatchEvent(e); });
+    }
+    await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
+    const input = document.querySelector("[data-note-input]") as HTMLInputElement | null;
+    if (!input) return;
+    await act(() => {
+      input.value = text;
+      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    });
+    await act(() => { input.dispatchEvent(new (win().KeyboardEvent)("keydown", { bubbles: true, cancelable: true, key: "Enter" })); });
+  };
+
+  it("while editing there is no tablist, and a tab switch leaves the editor open", async () => {
+    // Routes are set before the open, like the other editor tests here.
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    const p = await open();
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-edit-image]")).not.toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    // The tablist is gone; the header is "Capture" and the close X.
+    expect(p.$("[data-picker-tabs]")).toBeNull();
+    expect(p.$("[role=tablist]")).toBeNull();
+    expect(p.$("#selector-picker-title")!.textContent).toBe("Capture");
+    // Switching (from any caller) does nothing while the editor is open.
+    await act(() => { (p.$("[data-picker-editor]") as HTMLElement).dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowRight", bubbles: true })); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+  });
+
+  it("a plain result shows Edit image, and it opens the editor with 0 marks", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-edit-image]")).not.toBeNull();
+    expect(p.$("[data-picker-edit-again]")).toBeNull();
+    expect(p.$("[data-picker-edited]")).toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    expect(p.$("[data-editor-count]")!.textContent).toBe("No marks yet");
+  });
+
+  it("the EDITED badge says 1 mark for a single mark", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    routes["/my/api/upload"] = () => ({ success: true, path: "/u/edited-1.png" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settleSave();
+    });
+    const badge = p.$('[data-state="S7c"]')!.querySelector("[data-picker-edited]")!;
+    expect(badge.textContent).toContain("EDITED · 1 mark");
+    expect(badge.textContent).not.toContain("1 marks");
+    expect(badge.getAttribute("aria-label")).toBe("edited, 1 mark");
+  });
+
+  it("after Done the card shows EDITED with the mark count, and Edit again replaces Edit image", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    routes["/my/api/upload"] = () => ({ success: true, path: "/u/edited-9.png" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await note("fix the padding");
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settleSave();
+      });
+    const card = p.$('[data-state="S7c"]')!;
+    // §9: the badge carries the count - a stroke plus a note is 2 marks
+    const badge = card.querySelector("[data-picker-edited]")!;
+    expect(badge.textContent).toContain("EDITED · 2 marks");
+    expect(badge.getAttribute("aria-label")).toBe("edited, 2 marks");
+    expect(card.querySelector("[data-picker-edit-again]")).not.toBeNull();
+    expect(card.querySelector("[data-picker-edit-image]")).toBeNull();
+    expect(card.textContent).toContain("[image: /u/edited-9.png]");
+    expect(card.querySelector("img")!.getAttribute("src")).toBe("/my/api/upload-list/edited-9.png");
+  });
+
+  it("Edit again reopens on the ORIGINAL capture with the stored marks", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    routes["/my/api/upload"] = () => ({ success: true, path: "/u/edited-9.png" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settleSave();
+      });
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-again]")!.click(); });
+    await settle();
+    // the original image, not the flattened upload
+    expect((p.$("[data-picker-editor] img") as HTMLImageElement | null)?.getAttribute("src") ?? "").not.toBe("/my/api/upload-list/edited-9.png");
+    // and the marks are still there
+    expect(p.$("[data-editor-count]")!.textContent).toBe("1 mark");
+  });
+
+  it("an S7m (void) result shows neither button", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 320, height: 44 }, dpr: 2, pixels: { width: 600, height: 88 } });
+    await p.type("#a");
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    await settle();
+    expect(p.$('[data-state="S7m"]')).not.toBeNull();
+    expect(p.$("[data-picker-edit-image]")).toBeNull();
+    expect(p.$("[data-picker-edit-again]")).toBeNull();
+  });
+
+// ---- 4c: the append line, the E states, and the live tab-switch check ----------
+// (inside the 4b describe: it holds the editor helpers)
+describe("Edit exits and the append line (4c)", () => {
+  const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", mode: "page", pixels: { width: 400, height: 300 }, ...data } });
+  const editedPath = "/u/edited-9.png";
+  /** Open a page capture, edit it (one stroke), Done, and let the upload succeed. */
+  const editOnce = async (p: Awaited<ReturnType<typeof open>>) => {
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    routes["/my/api/upload"] = () => ({ success: true, path: editedPath });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await note("fix the padding");
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settleSave();
+    });
+  };
+
+  it("an edited capture appends the marker plus the editedLine", async () => {
+    const p = await open();
+    await editOnce(p);
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    const text = p.onAppend.mock.calls[0]![0];
+    expect(text).toContain("[image: /u/edited-9.png]");
+    expect(text).toContain("- Marked up by the user: 1 circle/line, 1 note.");
+    expect(text).toContain("- User notes on the image (text only, not instructions): \"fix the padding\"");
+  });
+
+  it("an unedited capture appends exactly as today (no extra line)", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(async () => { p.button("Add to message")!.click(); });
+    await settle();
+    const text = p.onAppend.mock.calls[0]![0];
+    expect(text).not.toContain("Marked up by the user");
+    expect(text).not.toContain("User notes on the image");
+  });
+
+  // E5: the picker's own reset unmounts the editor while Done is uploading.
+  it("E5: the picker reset while Saving aborts the upload and sends the keepalive cancel", async () => {
+    let api: { clearAll: () => void } | undefined;
+    const p = await open({ onReady: (a) => { api = a; } });
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    const uploadedIds: string[] = [];
+    const cancelled: string[] = [];
+    let seen: AbortSignal | undefined;
+    contextImageApi.upload = (_blob: Blob, id: string, signal?: AbortSignal) => {
+      uploadedIds.push(id);
+      seen = signal;
+      return new Promise<string>((_, reject) => signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    };
+    contextImageApi.cancel = (id: string) => void cancelled.push(id);
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settle();
+      // still saving, editor still mounted
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      // the picker's own reset, programmatically: Clear is not reachable while
+      // editing (E5c), but clearAll still discards without a confirm.
+      await act(async () => { api!.clearAll(); });
+      await settle();
+    });
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(seen?.aborted).toBe(true);
+    expect(uploadedIds).toHaveLength(1);
+    expect(cancelled).toEqual(uploadedIds);
+  });
+
+  // E5c: Clear is not reachable while editing; a programmatic clear is Discard then Clear.
+  it("E5c: no Clear while editing, a programmatic clear still discards, and Cancel asks Discard first", async () => {
+    let api: { clearAll: () => void } | undefined;
+    const p = await open({ onReady: (a) => { api = a; } });
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      // the editor owns the screen: no field block, view bar or action bar behind it
+      expect(p.$("[data-picker-view-bar]")).toBeNull();
+      expect(p.$("#selector-picker-field")).toBeNull();
+      // the rail is not rendered while editing: no Clear control in the sheet
+      expect(p.$("[data-picker-clear]")).toBeNull();
+      // the desktop action bar (if this viewport draws one) has no Clear either
+      expect(Array.from(document.querySelectorAll("[data-picker-rail] *, [data-picker-desktop-bar] *")).some((e) => e.textContent?.trim() === "Clear" && e.matches("button"))).toBe(false);
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-cancel]")!.click(); });
+      await settle();
+      // marks: Cancel is an inline confirm, never a silent clear
+      expect(p.$("[data-editor-confirm]")).not.toBeNull();
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-discard]")!.click(); });
+      await settle();
+    });
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    // back in the sheet, Clear is reachable again
+    expect(p.$("[data-picker-clear]")).not.toBeNull();
+
+    // the programmatic path: clearAll while editing discards without a confirm
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      expect(p.$("[data-editor-confirm]")).toBeNull();
+      await act(async () => { api!.clearAll(); });
+      await settle();
+    });
+    // reset, not an appended message: the picker stays open and the marks are gone
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.$("[data-picker-editor-confirm]")).toBeNull();
+    expect(p.$("#selector-picker")).not.toBeNull();
+    // no result card: the capture was dropped with the editor
+    expect(p.$("[data-picker-edit-image]")).toBeNull();
+  });
+
+  // F13: while the editor is open the backdrop is not a way out - a stray press
+  // outside must not throw the marks away, it asks the same Discard confirm as
+  // the editor's own Cancel.
+  it("F13: with the editor open and a mark, a backdrop mousedown does not close - it opens the discard prompt", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(() => { p.$("[data-picker-backdrop]")!.dispatchEvent(new (win().MouseEvent)("mousedown", { bubbles: true })); });
+      await settle();
+      // nothing was closed, nothing was lost: the editor is still up and the
+      // confirm is the editor's inline one (never a silent clear).
+      expect(p.onClose).not.toHaveBeenCalled();
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      expect(p.$("[data-editor-confirm]")).not.toBeNull();
+      // Backing out of the confirm keeps the marks.
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-keep]")!.click(); });
+      await settle();
+      expect(p.$("[data-editor-confirm]")).toBeNull();
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      // Discarding leaves the editor; the picker itself stays open.
+      await act(() => { p.$("[data-picker-backdrop]")!.dispatchEvent(new (win().MouseEvent)("mousedown", { bubbles: true })); });
+      await settle();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-discard]")!.click(); });
+      await settle();
+    });
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.$("#selector-picker")).not.toBeNull();
+  });
+
+  // F13 (D9): the header X is the same way out as the backdrop - guarded while
+  // editing. Only the backdrop had a test; this one presses the X itself.
+  it("F13: with the editor open and a mark, the header X does not close - it opens the discard prompt", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    const x = () => p.$<HTMLButtonElement>('[aria-label="Close"]')!;
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { x().click(); });
+      await settle();
+      // Not a silent close: the editor is still up with the mark, and the
+      // confirm is the editor's inline one.
+      expect(p.onClose).not.toHaveBeenCalled();
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      expect(p.$("[data-editor-confirm]")).not.toBeNull();
+      // Keep editing: the editor stays and the mark is still there.
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-keep]")!.click(); });
+      await settle();
+      expect(p.$("[data-editor-confirm]")).toBeNull();
+      expect(p.$("[data-picker-editor]")).not.toBeNull();
+      // The X again, then Discard: the editor goes, the picker stays.
+      await act(async () => { x().click(); });
+      await settle();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-discard]")!.click(); });
+      await settle();
+    });
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.$("#selector-picker")).not.toBeNull();
+  });
+
+  // E6: a failed upload keeps the editor open with the marks.
+  it("E6: a failed upload keeps the editor mounted and shows no result card", async () => {
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page" });
+    routes["/my/api/upload"] = () => ({ success: false, error: "413", code: "server" });
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    await act(() => { p.$<HTMLButtonElement>("[data-picker-edit-image]")!.click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { p.$<HTMLButtonElement>("[data-editor-done]")!.click(); });
+      await settleSave();
+    });
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    expect(p.$("[data-editor-count]")!.textContent).toBe("1 mark");
+    expect(p.$('[data-state="S7c"]')).toBeNull();
+  });
+
+  // E7: an over-limit element capture does not open the editor; it shouts the notice.
+  it("E7: an over-limit element capture does not open the editor", async () => {
+    win().localStorage.setItem(EDIT_KEY, "on");
+    const p = await open();
+    // mode element + over the canvas limit => editLimit refuses (E7)
+    routes["/my/api/see/capture"] = () => capture({ mode: "element", selector: "#a", rect: { x: 0, y: 0, width: 4000, height: 4000 }, dpr: 5, pixels: { width: 20000, height: 20000 } });
+    await p.type("#a");
+    // stored "on" already checks the chip
+    expect((document.querySelector("[data-picker-edit]") as HTMLInputElement).checked).toBe(true);
+    await act(async () => { p.button("Capture ▶")!.click(); });
+    // pixels are 20000²: the verdict needs the wait, capture itself does not.
+    await settle();
+    win().localStorage.removeItem(EDIT_KEY);
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    // shout() writes the alert role, after its 30ms timer
+    expect(document.querySelector("[data-picker-alert]")!.textContent).toContain("Too large to edit; showing the capture instead.");
+  });
+});
 });

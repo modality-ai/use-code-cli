@@ -14,11 +14,15 @@ import {
   containedBox,
   dragBox,
   nudgeRegion,
+  moveRegion,
+  resizeRegion,
+  HANDLES,
   regionArg,
   regionFromDrag,
   regionLabel,
   regionDraftLabel,
-  desktopCommandLine,
+  desktopMessage,
+  desktopSeeCommand,
   desktopCaptureBody,
   desktopStreamUrl,
   displayRegionNote,
@@ -30,7 +34,7 @@ import {
   spaceRecaptureLabel,
   windowLabel,
   parseSpaceWindowsReply,
-  desktopWindowLine,
+  desktopWindowMessage,
   type DesktopState,
 } from "../desktop-preview";
 
@@ -187,15 +191,46 @@ describe("desktop-preview: geometry", () => {
     expect(nudgeRegion({ x: 1500, y: 0, width: 12, height: 10 }, bounds, "ArrowRight", true).width).toBe(12);
   });
 
-  it("the Add command line always names the display, and the region only when one is applied", () => {
-    expect(desktopCommandLine(null, 1)).toBe("!use-code-cli see --desktop --display 1");
-    expect(desktopCommandLine({ x: 10, y: 20, width: 300, height: 200 }, 1)).toBe("!use-code-cli see --desktop --display 1 --region 10,20,300,200");
+  it("the re-capture command always names the display, and the region only when one is applied", () => {
+    expect(desktopSeeCommand(null, 1)).toBe("use-code-cli see --desktop --display 1");
+    expect(desktopSeeCommand({ x: 10, y: 20, width: 300, height: 200 }, 1)).toBe("use-code-cli see --desktop --display 1 --region 10,20,300,200");
+  });
+
+  it("task 5: a region capture with its picture is the 4-line labeled block", () => {
+    expect(desktopMessage({ x: 10, y: 20, width: 300, height: 200 }, 1, null, "/u/desk.png")).toBe(
+      [
+        "Desktop capture (from the desktop preview):",
+        "- Screenshot: [image: /u/desk.png]",
+        "- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1 --region 10,20,300,200",
+        "- Where: display 1",
+      ].join("\n"),
+    );
+  });
+
+  it("task 5: no picture (attach failed) => no Screenshot line, and the run line does not claim one", () => {
+    expect(desktopMessage(null, 1)).toBe(
+      "Desktop capture (from the desktop preview):\n- Re-capture: to take this picture, run: use-code-cli see --desktop --display 1\n- Where: display 1",
+    );
+  });
+
+  it("task 5: no backticks and no leading ! in any desktop block", () => {
+    const blocks = [
+      desktopMessage({ x: 1, y: 2, width: 3, height: 4 }, 2, 3, "/u/d.png"),
+      desktopMessage(null, 1),
+      desktopWindowMessage(1, 2, "Safari", "/u/w.png"),
+      desktopWindowMessage(1, 2, ""),
+    ];
+    for (const b of blocks) {
+      expect(b).not.toContain("`");
+      expect(b).not.toContain("!use-code-cli");
+      for (const l of b.split("\n")) expect(l.startsWith("!")).toBe(false);
+    }
   });
 
   it("a chosen display is named in the command line, the stream URL and the capture body", () => {
     const r = { x: 10, y: 20, width: 300, height: 200 };
-    expect(desktopCommandLine(null, 2)).toBe("!use-code-cli see --desktop --display 2");
-    expect(desktopCommandLine(r, 2)).toBe("!use-code-cli see --desktop --display 2 --region 10,20,300,200");
+    expect(desktopSeeCommand(null, 2)).toBe("use-code-cli see --desktop --display 2");
+    expect(desktopSeeCommand(r, 2)).toBe("use-code-cli see --desktop --display 2 --region 10,20,300,200");
     expect(desktopStreamUrl(null, 1)).toBe("/my/api/see/desktop/stream?display=1");
     expect(desktopStreamUrl(r, 1)).toBe("/my/api/see/desktop/stream?region=10,20,300,200&display=1");
     expect(desktopStreamUrl(null, 2)).toBe("/my/api/see/desktop/stream?display=2");
@@ -259,8 +294,14 @@ describe("desktop-preview: geometry", () => {
     });
   });
 
-  it("a Space capture's command line records the Space as a comment (the CLI never switches)", () => {
-    expect(desktopCommandLine(null, 1, 2)).toBe("!use-code-cli see --desktop --display 1  # space 2");
+  it("a Space capture's block records the Space on the Where line and says the CLI never switches", () => {
+    expect(desktopMessage(null, 1, 2)).toBe(
+      [
+        "Desktop capture (from the desktop preview):",
+        "- Re-capture: the CLI captures whichever space is showing and never switches spaces; to capture display 1 as it is now, run: use-code-cli see --desktop --display 1",
+        "- Where: display 1, space 2",
+      ].join("\n"),
+    );
   });
 
   it("displayRegionNote: only a chosen display without an origin explains itself", () => {
@@ -309,6 +350,78 @@ describe("desktop-preview: windows from another Space (no switch)", () => {
   it("the note and the Add line name the window, and say no switch happened", () => {
     expect(spaceShotNote({ status: "capturing", space: 2, window: "Safari — Docs" })).toBe("Capturing Safari — Docs from space 2…");
     expect(spaceShotNote({ status: "captured", space: 2, display: 1, path: "/p", url: "/u", window: "Safari — Docs", app: "Safari" })).toBe("Captured Safari — Docs from space 2 without switching. Add to message attaches it.");
-    expect(desktopWindowLine(1, 2, "Safari")).toBe("!use-code-cli see --desktop --display 1  # space 2, window: Safari");
+    expect(desktopWindowMessage(1, 2, "Safari", "/u/w.png")).toBe(
+      [
+        "Window capture (from the desktop preview):",
+        "- Screenshot: [image: /u/w.png]",
+        "- Where: display 1, space 2, window: Safari",
+        "- Note: the CLI cannot re-capture a single window or switch spaces; for the whole display as it is now, run: use-code-cli see --desktop --display 1",
+      ].join("\n"),
+    );
+    expect(desktopWindowMessage(1, 2, "")).toContain("- Where: display 1, space 2, window: unnamed");
+    expect(desktopWindowMessage(1, 2, "")).not.toContain("- Screenshot:");
+  });
+});
+
+describe("moveRegion / resizeRegion (§2.3, D17)", () => {
+  const bounds = { x: 0, y: 0, width: 1000, height: 800 };
+  const r = { x: 200, y: 150, width: 300, height: 200 };
+
+  it("moveRegion clamps at each edge and keeps the size", () => {
+    expect(moveRegion(r, -9999, 0, bounds)).toEqual({ ...r, x: 0 });
+    expect(moveRegion(r, 9999, 0, bounds)).toEqual({ ...r, x: 700 });
+    expect(moveRegion(r, 0, -9999, bounds)).toEqual({ ...r, y: 0 });
+    expect(moveRegion(r, 0, 9999, bounds)).toEqual({ ...r, y: 600 });
+    // inside: rounded to whole region units
+    expect(moveRegion(r, 10.4, -20.6, bounds)).toEqual({ ...r, x: 210, y: 129 });
+    expect(moveRegion(r, 10, 10, bounds)).toMatchObject({ width: 300, height: 200 });
+  });
+
+  it("resizeRegion: each handle keeps the opposite edges fixed", () => {
+    const min = { width: 48, height: 38 };
+    const right = r.x + r.width;
+    const bottom = r.y + r.height;
+    for (const handle of HANDLES) {
+      const out = resizeRegion(r, handle, 20, 20, bounds, min);
+      if (handle.includes("w")) expect(out.x + out.width).toBe(right);
+      else expect(out.x).toBe(r.x);
+      if (handle.includes("n")) expect(out.y + out.height).toBe(bottom);
+      else expect(out.y).toBe(r.y);
+      // only the handle's own edges moved
+      if (!handle.includes("w")) expect(out.x).toBe(r.x);
+      if (!handle.includes("e")) expect(out.x + out.width).toBe(right);
+      if (!handle.includes("n")) expect(out.y).toBe(r.y);
+      if (!handle.includes("s")) expect(out.y + out.height).toBe(bottom);
+    }
+  });
+
+  it("resizeRegion respects the minimum and never flips", () => {
+    const min = { width: 48, height: 38 };
+    // drag the se handle far past the nw corner
+    const se = resizeRegion(r, "se", -9999, -9999, bounds, min);
+    expect(se.width).toBe(min.width);
+    expect(se.height).toBe(min.height);
+    expect(se.x).toBe(r.x);
+    expect(se.y).toBe(r.y);
+    // and the nw handle far past the se corner stops at the minimum too
+    const nw = resizeRegion(r, "nw", 9999, 9999, bounds, min);
+    expect(nw.width).toBe(min.width);
+    expect(nw.height).toBe(min.height);
+    expect(nw.x + nw.width).toBe(r.x + r.width);
+    expect(nw.y + nw.height).toBe(r.y + r.height);
+    // an edge handle only shrinks its own axis
+    const e = resizeRegion(r, "e", -9999, 9999, bounds, min);
+    expect(e.height).toBe(r.height);
+    expect(e.width).toBe(min.width);
+  });
+
+  it("resizeRegion respects the bounds", () => {
+    const min = { width: 48, height: 38 };
+    const se = resizeRegion(r, "se", 9999, 9999, bounds, min);
+    expect(se.x + se.width).toBe(bounds.width);
+    expect(se.y + se.height).toBe(bounds.height);
+    const nw = resizeRegion(r, "nw", -9999, -9999, bounds, min);
+    expect(nw.x).toBe(bounds.x);
+    expect(nw.y).toBe(bounds.y);
   });
 });

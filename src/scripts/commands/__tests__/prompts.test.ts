@@ -346,6 +346,240 @@ describe("prompts", () => {
     expect(result.message).toContain("(searched 2 sessions)");
   });
 
+  it("--since keeps only prompts inside the window, newest first", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [
+          { kind: "typed", line: 1, timestamp: Date.now() - 3 * 3_600_000, text: "three hours old" },
+          { kind: "typed", line: 2, timestamp: Date.now() - 30 * 60_000, text: "half an hour old" },
+          { kind: "typed", line: 3, timestamp: Date.now() - 5 * 60_000, text: "five minutes old" },
+        ],
+      })({ since: "1h" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("five minutes old");
+    expect(result.message).toContain("half an hour old");
+    expect(result.message).not.toContain("three hours old");
+    expect(result.message.indexOf("five minutes old")).toBeLessThan(
+      result.message.indexOf("half an hour old"),
+    );
+  });
+
+  it("--until excludes newer prompts, and --since with --until is a closed window", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [
+          { kind: "typed", line: 1, timestamp: Date.now() - 3 * 3_600_000, text: "too old" },
+          { kind: "typed", line: 2, timestamp: Date.now() - 60 * 60_000, text: "in the window" },
+          { kind: "typed", line: 3, timestamp: Date.now() - 5 * 60_000, text: "too new" },
+        ],
+      })({ since: "2h", until: "30m" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("in the window");
+    expect(result.message).not.toContain("too old");
+    expect(result.message).not.toContain("too new");
+  });
+
+  it("a time window lists every match unless --limit is set", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const many = Array.from({ length: 25 }, (_, i) => ({
+      kind: "typed" as const,
+      line: i + 1,
+      timestamp: Date.now() - (i + 1) * 60_000,
+      text: `prompt ${i + 1}`,
+    }));
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => many,
+      })({ since: "1h" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.data?.length).toBe(25);
+    expect(result.message).not.toContain("hidden");
+  });
+
+  it("a window excludes prompts with no recorded timestamp, and says so", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [{ kind: "typed", line: 1, text: "undated" }],
+      })({ since: "1h" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).not.toContain("undated");
+    expect(result.message).toContain("No prompts found");
+    expect(result.message).toContain("since ");
+  });
+
+  it("--since understands a clock time, and --show reads a prompt whole", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const longText = "line one\nline two, the rest of it";
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [{ kind: "typed", line: 61, timestamp: Date.now() - 60_000, text: longText }],
+      })({ since: "00:00", show: "L61" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.result).toBe(longText);
+  });
+
+  it("--until <date> includes that whole day and excludes the next", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [
+          { kind: "typed", line: 1, timestamp: new Date(2026, 11, 18, 22, 0).getTime(), text: "the 18th" },
+          { kind: "typed", line: 2, timestamp: new Date(2026, 11, 19, 0, 0, 0).getTime(), text: "the 19th, midnight" },
+          { kind: "typed", line: 3, timestamp: new Date(2026, 11, 19, 23, 48, 37).getTime(), text: "the 19th, late" },
+          { kind: "typed", line: 4, timestamp: new Date(2026, 11, 20, 0, 0, 0).getTime(), text: "the 20th, midnight" },
+        ],
+      })({ until: "2026-12-19", limit: "10" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("the 19th, late");
+    expect(result.message).toContain("the 19th, midnight");
+    expect(result.message).toContain("the 18th");
+    expect(result.message).not.toContain("the 20th, midnight");
+  });
+
+  it("--until with an explicit time stays precise", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [
+          { kind: "typed", line: 1, timestamp: new Date(2026, 11, 19, 11, 0).getTime(), text: "before noon" },
+          { kind: "typed", line: 2, timestamp: new Date(2026, 11, 19, 13, 0).getTime(), text: "after noon" },
+        ],
+      })({ until: "2026-12-19 12:00", limit: "10" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("before noon");
+    expect(result.message).not.toContain("after noon");
+  });
+
+  it("--since <date> --until <date> covers exactly that day", async () => {
+    const session = {
+      pid: 123,
+      sessionId: "session-1",
+      name: "alpha",
+      cwd: "/w/alpha",
+      startedAt: Date.now() - 60000,
+      updatedAt: Date.now(),
+      online: true,
+      status: "idle",
+    } as any;
+    const result = await promptsCommand.create!({
+        readSessions: async () => [session],
+        readPrompts: async () => [
+          { kind: "typed", line: 1, timestamp: new Date(2026, 11, 18, 23, 59, 59).getTime(), text: "the 18th, last second" },
+          { kind: "typed", line: 2, timestamp: new Date(2026, 11, 19, 0, 0, 0).getTime(), text: "the 19th, first second" },
+          { kind: "typed", line: 3, timestamp: new Date(2026, 11, 19, 12, 0, 0).getTime(), text: "the 19th, noon" },
+          { kind: "typed", line: 4, timestamp: new Date(2026, 11, 19, 23, 59, 59, 999).getTime(), text: "the 19th, last millisecond" },
+          { kind: "typed", line: 5, timestamp: new Date(2026, 11, 20, 0, 0, 0).getTime(), text: "the 20th, first second" },
+        ],
+      })({ since: "2026-12-19", until: "2026-12-19", limit: "10" } as PromptsArgs);
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("the 19th, first second");
+    expect(result.message).toContain("the 19th, noon");
+    expect(result.message).toContain("the 19th, last millisecond");
+    expect(result.message).not.toContain("the 18th, last second");
+    expect(result.message).not.toContain("the 20th, first second");
+  });
+
+  it("a --since later than --until is an error, not an empty list", async () => {
+    let read = false;
+    const result = await promptsCommand.create!({
+      readSessions: async () => [],
+      readPrompts: async () => {
+        read = true;
+        return [];
+      },
+    })({ since: "30m", until: "2h" } as PromptsArgs);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("--since");
+    expect(result.message).toContain("is after --until");
+    expect(read).toBe(false);
+  });
+
+  it("rejects an unparseable --since", () => {
+    let err: any;
+    try {
+      promptsCommand.inputSchema!.parse({ since: "yesterday-ish" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeDefined();
+    expect(String(err)).toContain("must be a time like");
+  });
+
   it("rejects a non-positive --limit value", () => {
     let err: any;
     try {

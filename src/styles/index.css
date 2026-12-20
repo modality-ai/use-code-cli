@@ -13,6 +13,8 @@
   --color-text-primary: #1d1d1b;
   --color-text-muted: #5e5c57;
   --color-accent-collaboration: #0b6560;
+  /* The ink for text ON the accent: white on the light accent is 6.9:1. */
+  --color-accent-ink: #ffffff;
   --color-teal-soft: #ddf0ee;
   --color-teal-line: #c2d9d7;
   --color-orange: #a8410c;
@@ -52,6 +54,9 @@
     --color-text-primary: #e8e6e1;
     --color-text-muted: #94a3b8;
     --color-accent-collaboration: #4dacb2;
+    /* White on the dark accent is 2.7:1, under WCAG AA (4.5:1); this
+       dark ink is 6.6:1. The ink flips with the accent, never alone. */
+    --color-accent-ink: #0b1b1c;
     --color-teal-soft: #24413f;
     --color-teal-line: #355d59;
     --color-orange: #e07b45;

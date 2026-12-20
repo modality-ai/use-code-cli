@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -22,10 +22,7 @@ import {
   staleBuildError,
 } from "./server-tree-page";
 import { SERVER_TREE_MANIFEST, searchParamsOf } from "../lib/web/server-tree";
-
-export function routeSegment(name: string): string {
-  return /^\[(.*)\]$/.test(name) ? `:${name.slice(1, -1)}` : name;
-}
+import { discoverFiles, PAGE_FILE } from "../lib/web/web-routes";
 
 // client-manifest.json is keyed by web-relative dir, for both src/ and dist/ paths.
 export function relDirFromFilePath(filePath: string): string {
@@ -112,37 +109,7 @@ async function clientAssetsFor(relDir: string): Promise<{ scripts: string[]; pre
   };
 }
 
-function discoverFiles(dir: string, base = "", pattern: RegExp): Map<string, string> {
-  const routes = new Map<string, string>();
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return routes;
-  }
-  for (const name of entries) {
-    const full = `${dir}/${name}`;
-    let st;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      const segment = routeSegment(name);
-      const sub = discoverFiles(full, base ? `${base}/${segment}` : segment, pattern);
-      for (const [r, f] of sub) routes.set(r, f);
-      continue;
-    }
-    if (pattern.test(name)) {
-      const route = base === "" ? "/" : `/${base}`;
-      routes.set(route, full);
-    }
-  }
-  return routes;
-}
-
-const pageRoutes = discoverFiles(webDir, "", /^page\.(tsx|ts|jsx|js)$/);
+const pageRoutes = discoverFiles(webDir, "", PAGE_FILE);
 const apiRoutes = discoverFiles(webDir, "", /^route\.(tsx|ts|jsx|js)$/);
 // Nested layouts, keyed by web-relative dir ("" is the root document layout).
 // Key by the filesystem dir, not discoverFiles' route: routes turn [name] into

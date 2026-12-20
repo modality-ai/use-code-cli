@@ -26,7 +26,6 @@ import {
   PREVIEW_TEXT,
   type ListItem,
   CONTEXT_MAX_EDGE,
-  contextAppend,
   contextLabel,
   contextPlan,
   advisoryBoxes,
@@ -47,7 +46,10 @@ import {
   contentOnlyNotice,
   kindBadgeLabel,
   resolverAvailable,
-  commandLine,
+  pickMessage,
+  pageLine,
+  sourceLine,
+  PICK_HEADER,
   markerLine,
   formatPageRequest,
   pageContextSegment,
@@ -243,30 +245,37 @@ describe("touch constants (OQ-10, tunable)", () => {
 
 // ---- Append rules (spec §1a, flow §4): exact strings -------------------------
 
+// Add to message (no screenshot): header + Close-up line, notes in plain words.
+const closeUp = (run: string, tail = "") => `${PICK_HEADER}\n- Close-up: for a picture of just this element, run: ${run}${tail}`;
+
 describe("append strings", () => {
   const line = (selector: string, o: { matchCount?: number; unreachable?: boolean; addAnyway?: boolean } = {}) =>
-    commandLine(selector, appendNote({ selector, ...o }));
-  it("CSS, 1 match", () => expect(line('[data-testid="send"]', { matchCount: 1 })).toBe(`\`!use-code-cli see '[data-testid="send"]'\``));
-  it("CSS, N>1 (P6) with pick-time N", () => expect(line("nav a", { matchCount: 3 })).toBe("`!use-code-cli see 'nav a'  # matches 3 elements; first is used`"));
-  it("CSS, 0 + Add anyway (P1+P7)", () => expect(line("#send-btn", { matchCount: 0, addAnyway: true })).toBe("`!use-code-cli see '#send-btn'  # no match when added`"));
-  it("@ref", () => expect(line("@e12")).toBe("`!use-code-cli see '@e12'  # content only: no size check`"));
-  it("@ref keeps its own comment even when unreachable", () => expect(line("@e12", { unreachable: true })).toBe("`!use-code-cli see '@e12'  # content only: no size check`"));
+    pickMessage(selector, appendNote({ selector, ...o }));
+  it("CSS, 1 match", () => expect(line('[data-testid="send"]', { matchCount: 1 })).toBe(closeUp(`use-code-cli see '[data-testid="send"]'`)));
+  it("CSS, N>1 (P6) with pick-time N", () => expect(line("nav a", { matchCount: 3 })).toBe(closeUp("use-code-cli see 'nav a'", " (matches 3 elements; first is used)")));
+  it("CSS, 0 + Add anyway (P1+P7)", () => expect(line("#send-btn", { matchCount: 0, addAnyway: true })).toBe(closeUp("use-code-cli see '#send-btn'", " (no match when added)")));
+  it("@ref", () => expect(line("@e12")).toBe(closeUp("use-code-cli see '@e12'", " (content only, no size check)")));
+  it("@ref keeps its own note even when unreachable", () => expect(line("@e12", { unreachable: true })).toBe(closeUp("use-code-cli see '@e12'", " (content only, no size check)")));
   it("typed CSS, browser unreachable (P2+P7)", () =>
-    expect(line('[data-testid="send"]', { unreachable: true })).toBe(`\`!use-code-cli see '[data-testid="send"]'  # not checked: browser unreachable\``));
+    expect(line('[data-testid="send"]', { unreachable: true })).toBe(closeUp(`use-code-cli see '[data-testid="send"]'`, " (not checked, browser unreachable)")));
+  it("no backticks and no leading ! anywhere in the block", () => {
+    const text = pickMessage("#x", { kind: "multi", count: 2 }, { pageUrl: "https://example.com/a", tab: 2 }, "/u/c.jpg");
+    expect(text).not.toContain("`");
+    for (const l of text.split("\n")) expect(l.startsWith("!")).toBe(false);
+    expect(text).not.toContain("!use-code-cli");
+  });
   it("runLine is the runnable command: no ! marker, no backticks", () => {
     expect(runLine("#a")).toBe("use-code-cli see '#a'");
     expect(runLine("  #a  ")).toBe("use-code-cli see '#a'");
-    // The same selector, note and page context as commandLine, minus the wrapper.
     const note = appendNote({ selector: "#x", matchCount: 3 });
     const ctx = { pageUrl: "https://example.com/app", pageRequest: { method: "GET", target: "https://example.com/app" } };
-    expect(commandLine("#x", note, ctx)).toBe("`!" + runLine("#x", note, ctx) + "`");
     expect(runLine("#x", note, ctx)).toBe(
       "use-code-cli see '#x'  # matches 3 elements; first is used · at https://example.com/app · GET https://example.com/app",
     );
   });
   it("quotes single quotes POSIX-style, like see", () => {
     expect(shellQuote("a[title='x']")).toBe(`'a[title='\\''x'\\'']'`);
-    expect(commandLine("  #a  ")).toBe("`!use-code-cli see '#a'`");
+    expect(pickMessage("  #a  ")).toBe(closeUp("use-code-cli see '#a'"));
   });
   it("appends at the end, prefixing \\n only when needed", () => {
     expect(appendText("", "L")).toBe("L");
@@ -317,7 +326,7 @@ describe("selector classification", () => {
       expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "measurable", text: "Measurable · CSS" });
       expect(contentOnlyNotice("#host >>> #inner")).toBeNull();
       expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, measurable, 1 match.");
-      expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner", matchCount: 1 }))).toBe("`!use-code-cli see '#host >>> #inner'`");
+      expect(pickMessage("#host >>> #inner", appendNote({ selector: "#host >>> #inner", matchCount: 1 }))).toBe(closeUp("use-code-cli see '#host >>> #inner'"));
       expect(appendNote({ selector: "#host >>> #inner", matchCount: 1 })).toEqual({ kind: "none" });
       expect(appendNote({ selector: "#host >>> #inner", matchCount: 3 })).toEqual({ kind: "multi", count: 3 });
       const ok = { selector: "#host >>> #inner", fromPick: false, browserDown: false, captureReady: true };
@@ -343,8 +352,8 @@ describe("selector classification", () => {
     expect(contentOnlyNotice("@e12")).toContain("@ref captures carry no rect");
     expect(contentOnlyNotice("#send")).toBeNull();
     expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, measurable, 1 match.");
-    expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
-      "`!use-code-cli see '#host >>> #inner'`",
+    expect(pickMessage("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
+      closeUp("use-code-cli see '#host >>> #inner'"),
     );
   });
 
@@ -356,8 +365,8 @@ describe("selector classification", () => {
       expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "content", text: "Content only · shadow" });
       expect(contentOnlyNotice("#host >>> #inner")).toContain("no size check");
       expect(pickedAnnouncement("#host >>> #inner", 1)).toBe("Picked #host >>> #inner, content only.");
-      expect(commandLine("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
-        "`!use-code-cli see '#host >>> #inner'  # content only: no size check (shadow DOM)`",
+      expect(pickMessage("#host >>> #inner", appendNote({ selector: "#host >>> #inner" }))).toBe(
+        closeUp("use-code-cli see '#host >>> #inner'", " (content only, no size check, shadow DOM)"),
       );
     } finally {
       flip.mockRestore();
@@ -806,11 +815,6 @@ describe("context image plan (§1b)", () => {
     expect(contextLabel("x".repeat(40))).toBe("x".repeat(40));
   });
 
-  it("append payload: the marker line, then the unchanged selector line", () => {
-    const line = "`!use-code-cli see '#a'`";
-    expect(contextAppend("/u/ctx.jpg", line)).toBe("[image: /u/ctx.jpg]\n`!use-code-cli see '#a'`");
-    expect(contextAppend(null, line)).toBe(line);
-  });
 });
 
 describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
@@ -882,7 +886,7 @@ describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
   });
 });
 
-describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => {
+describe("OQ-26 page context: sanitize + segment + pickMessage assembly", () => {
   it("sanitizePageUrl keeps query, strips userinfo + credentials, preserves path", () => {
     expect(sanitizePageUrl("https://alice:secret@example.com:8443/orders/42?tab=items&sort=asc#frag")).toBe(
       "https://example.com:8443/orders/42?tab=items&sort=asc#frag",
@@ -944,98 +948,166 @@ describe("OQ-26 page context: sanitize + segment + commandLine assembly", () => 
     expect(pageContextSegment({})).toBe("");
   });
 
-  it("commandLine appends page context inside the existing # comment, joined by ' · '", () => {
-    expect(commandLine("#btn", { kind: "none" }, { pageUrl: "https://example.com/app?tab=1", pageRequest: { method: "GET", target: "https://example.com/app?tab=1" } }))
-      .toBe("`!use-code-cli see '#btn'  # at https://example.com/app?tab=1 · GET https://example.com/app?tab=1`");
+  const SHOT_CLOSE = "- Close-up: the screenshot is the whole page. For a close-up of just this element, run: ";
+
+  it("CSS pick with screenshot + URL + tab is exactly the approved 4-line block", () => {
+    const sel = "#root > div > div > div:nth-of-type(5)";
+    expect(pickMessage(sel, { kind: "none" }, { pageUrl: "http://localhost:3000/my/project/%2FVolumes", tab: 2 }, "/tmp/u/ctx-1.jpg")).toBe(
+      [
+        "Picked element (from the selector picker):",
+        "- Screenshot: [image: /tmp/u/ctx-1.jpg]",
+        `${SHOT_CLOSE}use-code-cli see --tab 2 '${sel}'`,
+        "- Page: http://localhost:3000/my/project/%2FVolumes (browser tab 2)",
+      ].join("\n"),
+    );
   });
 
-  it("commandLine joins existing note + page context with ' · ' (keeps note)", () => {
-    expect(commandLine("[data-testid='send']", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/form", pageRequest: { method: "POST", target: "https://example.com/submit" } }))
-      .toBe("`!use-code-cli see '[data-testid='\\''send'\\'']'  # matches 3 elements; first is used · at https://example.com/form · POST https://example.com/submit`");
+  it("no screenshot => no Screenshot line, and the Close-up line does not mention one", () => {
+    expect(pickMessage("#btn", { kind: "none" }, { pageUrl: "https://example.com/a", tab: 2 }, null)).toBe(
+      [PICK_HEADER, "- Close-up: for a picture of just this element, run: use-code-cli see --tab 2 '#btn'", "- Page: https://example.com/a (browser tab 2)"].join("\n"),
+    );
   });
 
-  it("commandLine keeps url-only context when method is unknown (honest)", () => {
-    expect(commandLine("#x", { kind: "ref" }, { pageUrl: "https://example.com/x", pageRequest: null }))
-      .toBe("`!use-code-cli see '#x'  # content only: no size check · at https://example.com/x`");
+  it("no URL => no Page line (never invented); the tab still rides in --tab", () => {
+    for (const pageUrl of [undefined, null, "", "   "]) {
+      expect(pickMessage("#btn", { kind: "none" }, { pageUrl, tab: 2 }, "/u/c.jpg")).toBe(
+        [PICK_HEADER, "- Screenshot: [image: /u/c.jpg]", `${SHOT_CLOSE}use-code-cli see --tab 2 '#btn'`].join("\n"),
+      );
+    }
   });
 
-  it("commandLine emits no # comment segment for no-capture and no note", () => {
-    expect(commandLine("#x", { kind: "none" }, null)).toBe("`!use-code-cli see '#x'`");
-    expect(commandLine("#x", { kind: "none" }, {})).toBe("`!use-code-cli see '#x'`");
+  it("no known tab => no --tab and no (browser tab N) (never guessed)", () => {
+    for (const tab of [undefined, null]) {
+      expect(pickMessage("#btn", { kind: "none" }, { pageUrl: "https://example.com/a", tab }, "/u/c.jpg")).toBe(
+        [PICK_HEADER, "- Screenshot: [image: /u/c.jpg]", `${SHOT_CLOSE}use-code-cli see '#btn'`, "- Page: https://example.com/a"].join("\n"),
+      );
+    }
+    expect(pickMessage("#btn")).toBe(closeUp("use-code-cli see '#btn'"));
   });
 
-  it("the capture's tab rides in the command as --tab N, before the # comment", () => {
-    expect(commandLine("#btn", { kind: "none" }, { tab: 2 })).toBe("`!use-code-cli see --tab 2 '#btn'`");
-    expect(commandLine("#btn", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/a", tab: 2 }))
-      .toBe("`!use-code-cli see --tab 2 '#btn'  # matches 3 elements; first is used · at https://example.com/a`");
-    // Copy command gets the same flag, without the wrapper.
+  it("every note renders in plain words at the end of the Close-up line", () => {
+    const close = (note: Parameters<typeof pickMessage>[1]) =>
+      pickMessage("#x", note, { pageUrl: "https://example.com/a", tab: 1 }, "/u/c.jpg").split("\n")[2];
+    expect(close({ kind: "multi", count: 3 })).toBe(`${SHOT_CLOSE}use-code-cli see --tab 1 '#x' (matches 3 elements; first is used)`);
+    expect(close({ kind: "unreachable" })).toBe(`${SHOT_CLOSE}use-code-cli see --tab 1 '#x' (not checked, browser unreachable)`);
+    expect(close({ kind: "no-match" })).toBe(`${SHOT_CLOSE}use-code-cli see --tab 1 '#x' (no match when added)`);
+    expect(close({ kind: "ref" })).toBe(`${SHOT_CLOSE}use-code-cli see --tab 1 '#x' (content only, no size check)`);
+    expect(close({ kind: "shadow" })).toBe(`${SHOT_CLOSE}use-code-cli see --tab 1 '#x' (content only, no size check, shadow DOM)`);
+  });
+
+  it("the Page line is the last line: the slot task 3b's Source line follows", () => {
+    const lines = pickMessage("#x", { kind: "none" }, { pageUrl: "https://example.com/a", tab: 1 }, "/u/c.jpg").split("\n");
+    expect(lines[lines.length - 1]).toBe("- Page: https://example.com/a (browser tab 1)");
+  });
+
+  it("task 3b: the Source line follows the Page line when the server sent a folder", () => {
+    const src = "/Volumes/GoldenSnake/git/use-code-cli/src/web/my/project/[name]/";
+    expect(pickMessage("#x", { kind: "none" }, { pageUrl: "http://localhost:3000/my/project/%2FVolumes", tab: 2, source: src }, "/u/c.jpg")).toBe(
+      [
+        PICK_HEADER,
+        "- Screenshot: [image: /u/c.jpg]",
+        `${SHOT_CLOSE}use-code-cli see --tab 2 '#x'`,
+        "- Page: http://localhost:3000/my/project/%2FVolumes (browser tab 2)",
+        `- Source: ${src}`,
+      ].join("\n"),
+    );
+  });
+
+  it("task 3b: no folder => no Source line; no Page line => no Source line either", () => {
+    for (const source of [undefined, null, "", "   "]) {
+      expect(pickMessage("#x", { kind: "none" }, { pageUrl: "https://example.com/a", source }, null)).not.toContain("- Source:");
+    }
+    expect(pickMessage("#x", { kind: "none" }, { pageUrl: "", source: "/repo/src/web/my/projects/" }, null)).not.toContain("- Source:");
+    expect(sourceLine("/repo/src/web/my/projects/")).toBe("- Source: /repo/src/web/my/projects/");
+    expect(sourceLine("/a`b\nc/")).toBe("- Source: /a b c/");
+  });
+
+  it("task 3b: page/full captures with a Page line get the Source line; element captures do not", () => {
+    expect(markerLine("[image: /u/p.png]", { mode: "full", pageUrl: "http://localhost:3000/my/tunnel", source: "/repo/src/web/my/tunnel/" })).toBe(
+      "Full-page capture (from the selector picker):\n- Screenshot: [image: /u/p.png]\n- Page: http://localhost:3000/my/tunnel\n- Source: /repo/src/web/my/tunnel/",
+    );
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "", source: "/repo/src/web/my/tunnel/" })).not.toContain("- Source:");
+    expect(markerLine("[image: /u/el.png]", { mode: "element", source: "/repo/src/web/my/tunnel/" })).not.toContain("- Source:");
+  });
+
+  it("task 3b: Copy command never carries the source", () => {
+    expect(runLine("#x", { kind: "none" }, { pageUrl: "http://localhost:3000/my/tunnel", tab: 2, source: "/repo/src/web/my/tunnel/" }))
+      .toBe("use-code-cli see --tab 2 '#x'  # at http://localhost:3000/my/tunnel");
+  });
+
+  it("pageLine carries the element's request when it yielded one, never a guessed one", () => {
+    expect(pageLine({ pageUrl: "https://example.com/form", pageRequest: { method: "POST", target: "https://example.com/submit" }, tab: 2 }))
+      .toBe("- Page: https://example.com/form (browser tab 2), request: POST https://example.com/submit");
+    expect(pageLine({ pageUrl: "https://example.com/x", pageRequest: null })).toBe("- Page: https://example.com/x");
+    expect(pageLine({ pageUrl: "" })).toBe("");
+  });
+
+  it("the selector keeps its shell quoting in the run command", () => {
+    expect(pickMessage("[data-testid='send']")).toBe(closeUp("use-code-cli see '[data-testid='\\''send'\\'']'"));
+  });
+
+  it("Copy command (runLine) is unchanged: plain shell command with the # comment", () => {
+    expect(runLine("#btn", { kind: "none" }, { pageUrl: "https://example.com/app?tab=1", pageRequest: { method: "GET", target: "https://example.com/app?tab=1" } }))
+      .toBe("use-code-cli see '#btn'  # at https://example.com/app?tab=1 · GET https://example.com/app?tab=1");
+    expect(runLine("[data-testid='send']", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/form", pageRequest: { method: "POST", target: "https://example.com/submit" } }))
+      .toBe("use-code-cli see '[data-testid='\\''send'\\'']'  # matches 3 elements; first is used · at https://example.com/form · POST https://example.com/submit");
+    expect(runLine("#x", { kind: "ref" }, { pageUrl: "https://example.com/x", pageRequest: null }))
+      .toBe("use-code-cli see '#x'  # content only: no size check · at https://example.com/x");
+    expect(runLine("#x", { kind: "none" }, null)).toBe("use-code-cli see '#x'");
+    expect(runLine("#btn", { kind: "multi", count: 3 }, { pageUrl: "https://example.com/a", tab: 2 }))
+      .toBe("use-code-cli see --tab 2 '#btn'  # matches 3 elements; first is used · at https://example.com/a");
     expect(runLine("#btn", { kind: "none" }, { tab: 3 })).toBe("use-code-cli see --tab 3 '#btn'");
   });
 
-  it("no known tab emits no --tab (never guessed)", () => {
-    for (const tab of [undefined, null]) {
-      expect(commandLine("#btn", { kind: "none" }, { pageUrl: "https://example.com/a", tab })).toBe(
-        "`!use-code-cli see '#btn'  # at https://example.com/a`",
-      );
-    }
-    expect(commandLine("#btn")).toBe("`!use-code-cli see '#btn'`");
+  it("pickMessage sanitizes backticks/control chars in context (no injection, no stray lines)", () => {
+    const text = pickMessage("#x", { kind: "none" }, { pageUrl: "https://ex.com/a`b", pageRequest: { method: "GE`T", target: "/t`ar\nget" } });
+    expect(text).not.toContain("`");
+    expect(text).not.toMatch(/[\r\t\u0000]/);
+    // Exactly the header, Close-up and Page lines: the newline in the target did not add one.
+    expect(text.split("\n")).toHaveLength(3);
+    expect(text).toContain(", request: GE T /t ar get");
+    expect(text).toMatch(/- Page: https:\/\/ex\.com\/a(%20| )?b/);
   });
 
-  it("commandLine sanitizes backticks/control chars in context (no comment/command injection)", () => {
-    const line = commandLine("#x", { kind: "none" }, { pageUrl: "https://ex.com/a`b", pageRequest: { method: "GE`T", target: "/t`ar\nget" } });
-    // No raw backtick/control char survives (would break the backtick span or the line).
-    expect(line).not.toContain("\u0000");
-    expect(line).not.toMatch(/[\n\r\t]/);
-    // The command is still one backtick span and carries both segments.
-    expect(line.startsWith("`!use-code-cli see '#x'  # at ")).toBe(true);
-    expect(line.endsWith("`")).toBe(true);
-    expect(line).toContain("· GE T /t ar get");
-    // The backtick was stripped from the URL (URL parsing may percent-encode the gap).
-    expect(line).not.toMatch(/a`b/);
-    expect(line).toMatch(/https:\/\/ex\.com\/a(%20| )?b/);
-  });
-
-  it("markerLine: a page capture carries the URL, same `at <url>` shape as the element line", () => {
+  it("markerLine: a page capture is labeled and carries the Page line", () => {
     expect(markerLine("[image: /u/see-1.png]", { mode: "page", pageUrl: "https://example.com/app?tab=1" }))
-      .toBe("[image: /u/see-1.png]  # at https://example.com/app?tab=1");
+      .toBe("Page capture (from the selector picker):\n- Screenshot: [image: /u/see-1.png]\n- Page: https://example.com/app?tab=1");
   });
 
   it("markerLine: a full capture behaves the same", () => {
     expect(markerLine("[image: /u/full.png]", { mode: "full", pageUrl: "https://example.com/docs#x" }))
-      .toBe("[image: /u/full.png]  # at https://example.com/docs#x");
+      .toBe("Full-page capture (from the selector picker):\n- Screenshot: [image: /u/full.png]\n- Page: https://example.com/docs#x");
   });
 
-  it("markerLine: no URL => marker alone (never invented)", () => {
+  it("markerLine: no URL => no Page line (never invented); no input => marker alone", () => {
     expect(markerLine("[image: /u/p.png]")).toBe("[image: /u/p.png]");
-    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "" })).toBe("[image: /u/p.png]");
-    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "   " })).toBe("[image: /u/p.png]");
     expect(markerLine("[image: /u/p.png]", null)).toBe("[image: /u/p.png]");
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "" })).toBe("Page capture (from the selector picker):\n- Screenshot: [image: /u/p.png]");
+    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: "   " })).toBe("Page capture (from the selector picker):\n- Screenshot: [image: /u/p.png]");
   });
 
-  it("markerLine: an element capture adds the see --file line that prints the prompt (no URL: it is not the page's)", () => {
-    expect(markerLine("[image: /u/el.png]", { mode: "element", pageUrl: "https://example.com/app" }))
-      .toBe("[image: /u/el.png]\n!use-code-cli see --file '/u/el.png'");
-  });
-
-  it("markerLine: a marker that is not [image: path] is left alone on the element path", () => {
-    expect(markerLine("not a marker", { mode: "element" })).toBe("not a marker");
-  });
-
-  it("markerLine applies sanitizePageUrl: credentials stripped, exactly as on the element path", () => {
-    const raw = "https://alice:secret@example.com:8443/orders/42?tab=items#frag";
-    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).toBe(
-      `[image: /u/p.png]  # at ${sanitizePageUrl(raw)}`,
+  it("markerLine: an element capture adds a labeled see --file line (no Page line: the image is not the page)", () => {
+    expect(markerLine("[image: /u/el.png]", { mode: "element", pageUrl: "https://example.com/app" })).toBe(
+      "Element capture (from the selector picker):\n- Screenshot: [image: /u/el.png]\n- Reading the image: if you cannot see images, run: use-code-cli see --file '/u/el.png'",
     );
-    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).not.toContain("secret");
-    expect(markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw })).not.toContain("alice");
   });
 
-  it("page context never touches the [image: path] marker (marker is separate)", () => {
-    const line = commandLine("#x", { kind: "none" }, { pageUrl: "https://example.com", pageRequest: { method: "GET", target: "https://example.com" } });
-    const appended = appendText("", `[image: /u/see-1.png]\n${line}`);
-    expect(appended.startsWith("[image: /u/see-1.png]\n`!use-code-cli see")).toBe(true);
-    expect(appended).toContain("# at https://example.com/ · GET https://example.com");
-    expect(appended.split("\n")[0]).toBe("[image: /u/see-1.png]");
+  it("markerLine: a marker that is not [image: path] gets no see --file line", () => {
+    expect(markerLine("not a marker", { mode: "element" })).toBe("Element capture (from the selector picker):\n- Screenshot: not a marker");
+  });
+
+  it("markerLine applies sanitizePageUrl: credentials stripped", () => {
+    const raw = "https://alice:secret@example.com:8443/orders/42?tab=items#frag";
+    const text = markerLine("[image: /u/p.png]", { mode: "page", pageUrl: raw });
+    expect(text.split("\n")[2]).toBe(`- Page: ${sanitizePageUrl(raw)}`);
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("alice");
+  });
+
+  it("page context never touches the [image: path] marker", () => {
+    const text = pickMessage("#x", { kind: "none" }, { pageUrl: "https://example.com", pageRequest: { method: "GET", target: "https://example.com" } }, "/u/see-1.png");
+    expect(text.split("\n")[1]).toBe("- Screenshot: [image: /u/see-1.png]");
+    expect(text).toContain("- Page: https://example.com/, request: GET https://example.com");
   });
 });
 

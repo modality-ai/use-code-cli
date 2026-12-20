@@ -77,6 +77,18 @@ type ScreenRead =
   | { kind: "gone" }
   | { kind: "error" };
 
+// The keystroke bar's key row. Enter sends a bare CR (what a real terminal
+// sends) so TUI prompts can be confirmed; the arrows are xterm cursor keys.
+const PTY_KEY_BUTTONS: ReadonlyArray<{ id: string; text: string; label: string; data: string }> = [
+  { id: "pty-enter", text: "Enter", label: "Send Enter key", data: "\r" },
+  { id: "pty-intr", text: "Ctrl-C", label: "Send Ctrl-C", data: "\u0003" },
+  { id: "pty-esc", text: "Esc", label: "Send Esc key", data: "\u001b" },
+  { id: "pty-left", text: "\u2190", label: "Send Left arrow", data: "\u001b[D" },
+  { id: "pty-up", text: "\u2191", label: "Send Up arrow", data: "\u001b[A" },
+  { id: "pty-down", text: "\u2193", label: "Send Down arrow", data: "\u001b[B" },
+  { id: "pty-right", text: "\u2192", label: "Send Right arrow", data: "\u001b[C" },
+];
+
 export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
   const [command, setCommand] = useState("");
@@ -377,36 +389,46 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
       </div>
       {cwd && <div className="text-xs text-text-muted mb-2 font-code">cwd: {cwd}</div>}
       {jobId && (
-        <div className="flex items-center gap-2 mb-2">
-          <input
-            id="pty-input"
-            type="text"
-            value={stdin}
-            onInput={(e) => setStdin(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && stdin) {
-                sendToPty(stdin + "\n");
-                setStdin("");
-              }
-            }}
-            placeholder="Send keystrokes to the running process..."
-            className="flex-1 px-3 py-2 rounded-sm border border-border bg-surface text-text-primary font-code"
-          />
-          <button
-            id="pty-send"
-            onClick={() => { if (stdin) { sendToPty(stdin + "\n"); setStdin(""); } }}
-            className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
-          >
-            Send
-          </button>
-          <button
-            id="pty-intr"
-            onClick={() => sendToPty("\u0003")}
-            title="Send Ctrl-C"
-            className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
-          >
-            Ctrl-C
-          </button>
+        <div className="mb-2">
+          <div className="flex items-center gap-2">
+            <input
+              id="pty-input"
+              type="text"
+              value={stdin}
+              onInput={(e) => setStdin(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && stdin) {
+                  sendToPty(stdin + "\n");
+                  setStdin("");
+                }
+              }}
+              placeholder="Send keystrokes to the running process..."
+              className="flex-1 min-w-0 px-3 py-2 rounded-sm border border-border bg-surface text-text-primary font-code"
+            />
+            <button
+              id="pty-send"
+              onClick={() => { if (stdin) { sendToPty(stdin + "\n"); setStdin(""); } }}
+              className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
+            >
+              Send
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 mt-2">
+            {PTY_KEY_BUTTONS.map((key) => (
+              <button
+                key={key.id}
+                id={key.id}
+                type="button"
+                // Key buttons send only their sequence; typed text stays in the field.
+                onClick={() => sendToPty(key.data)}
+                title={key.label}
+                aria-label={key.label}
+                className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
+              >
+                {key.text}
+              </button>
+            ))}
+          </div>
         </div>
       )}
       {error && <div className="text-red-500 text-sm mb-2">{error}</div>}

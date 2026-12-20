@@ -294,9 +294,11 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
     if (id && uniqueTo(root, id, el)) return { selector: id, kind: "id", matchCount: 1 };
     const path = structural(root, el);
     if (uniqueTo(root, path, el)) return { selector: path, kind: "structural", matchCount: 1 };
-    // Nothing pins it: offer the best candidate with its real (per-root) count.
-    const selector = testid ?? id ?? path;
-    return { selector, kind: "ambiguous", matchCount: matchesIn(root, selector)?.length ?? 0 };
+    // Nothing pins it: the structural path is the selector - it is the narrowest
+    // honest one, and a shared testid/id offered here would be sent as if it
+    // pinned the element and measure every match (the whole-page capture bug).
+    // The testid/id stays only as a display hint on the card.
+    return { selector: path, kind: "ambiguous", matchCount: matchesIn(root, testid ?? id ?? path)?.length ?? 0 };
   }
 
   /**
@@ -713,6 +715,8 @@ export interface PickCapture {
     capturedAt: string;
     /** Set only when see re-captured an over-limit PNG as JPEG. */
     jpegQuality?: number;
+    /** The source folder that renders pageUrl, when it is this app's own page (set by the web API). */
+    source?: string;
   };
   nodes: PickNode[];
   /** Scroll read right after the screenshot; differs from capture.scroll when the page moved (V4). */

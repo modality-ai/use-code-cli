@@ -277,6 +277,59 @@ describe("ps", () => {
     }
   });
 
+  describe("--filter-project", () => {
+    const jobs = [
+      { jobId: "pty-a", pid: 1, status: "running", cwd: "/w/use-code-cli" },
+      { jobId: "pty-b", pid: 2, status: "running", cwd: "/w/Other-Repo" },
+      { jobId: "pty-c", pid: 3, status: "exited", cwd: "/w/use-code-cli" },
+      { jobId: "pty-d", pid: 4, status: "exited", cwd: "/w/elsewhere" },
+      { jobId: "pty-e", pid: 5, status: "running" },
+    ] as any;
+    const ids = async (args: Record<string, unknown>) => {
+      const result = (await psCommand.create!({ listJobs: async () => jobs, isJsonMode: () => true } as any)(args as any)) as any;
+      return (result.data as any[]).map((j) => j.jobId);
+    };
+
+    it("keeps running jobs whose cwd folder contains a term, case-insensitively", async () => {
+      expect(await ids({ "filter-project": "USE-CODE" })).toEqual(["pty-a"]);
+    });
+
+    it("ORs comma-separated terms", async () => {
+      expect(await ids({ "filter-project": "use-code-cli, other" })).toEqual(["pty-a", "pty-b"]);
+    });
+
+    it("composes with --all: exited jobs from matching folders only", async () => {
+      expect(await ids({ all: true, "filter-project": "use-code-cli" })).toEqual(["pty-a", "pty-c"]);
+    });
+
+    it("leaves out jobs with no recorded cwd", async () => {
+      expect(await ids({ all: true, "filter-project": "e" })).not.toContain("pty-e");
+    });
+
+    it("passed bare, filters to the current folder name", () => {
+      const parsed = psCommand.inputSchema!.parse({ "filter-project": true }) as any;
+      expect(parsed["filter-project"]).toBe(process.cwd());
+    });
+
+    it("without the flag, lists every running job as before", async () => {
+      expect(await ids({})).toEqual(["pty-a", "pty-b", "pty-e"]);
+    });
+
+    it("filters the table rows too", async () => {
+      const { deps, calls } = captureTable({ listJobs: async () => jobs });
+      await psCommand.create!(deps as any)({ "filter-project": "other" } as any);
+      expect(calls[0]!.rows.map((r) => r[1])).toEqual(["pty-b"]);
+    });
+
+    it("is rejected with a 400 for <jobId>, --attach and --stop", async () => {
+      for (const args of [{ target: "pty-a" }, { target: "pty-a", stop: true }, { target: "pty-a", attach: true }]) {
+        const result = (await psCommand.create!({ listJobs: async () => jobs } as any)({ ...args, "filter-project": "x" } as any)) as any;
+        expect(result.success).toBe(false);
+        expect(result.data.statusCode).toBe(400);
+      }
+    });
+  });
+
   it("returns data without rendering a table in JSON mode", async () => {
     const t = captureTable({ isJsonMode: () => true });
     const result = await psCommand.create!({

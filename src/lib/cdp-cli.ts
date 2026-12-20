@@ -23,7 +23,10 @@ export interface CdpCliOptions {
  */
 export async function runCdpCli(args: string[], options: CdpCliOptions = {}): Promise<CdpCliOutput> {
   // env: the current PATH; without it Bun resolves the binary on the PATH it started with.
-  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
+  // PORT is dropped: it is this server's HTTP port, but use-cdp-cli reads PORT as the
+  // browser's CDP port, so `connect` would target http://localhost:3000 and fail.
+  const { PORT: _serverPort, ...env } = process.env;
+  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env });
   const collect = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).then(
     ([stdout, stderr, exitCode]): CdpCliOutput => ({ stdout, stderr, exitCode }),
   );
@@ -48,13 +51,17 @@ export async function runCdpCli(args: string[], options: CdpCliOptions = {}): Pr
 export const AUTO_CONNECT_TIMEOUT_MS = 30_000;
 
 /**
- * `use-cdp-cli connect --auto`: true when it reports a live connection.
- * Repeated calls are cheap: a live session is reused with no new dialog.
+ * `use-cdp-cli connect` (no `--auto`): true when it reports a live connection.
+ * A running browser with remote debugging on is attached to directly, where
+ * `--auto` only knows how to toggle Chrome's own remote-debugging setting and
+ * fails ("Chrome is running, but remote debugging is turned off") on a browser
+ * that is already exposing CDP. Repeated calls are cheap: a live session is
+ * reused with no new dialog.
  */
 export async function connectAuto(timeoutMs = AUTO_CONNECT_TIMEOUT_MS): Promise<boolean> {
   let out: CdpCliOutput;
   try {
-    out = await runCdpCli(["connect", "--auto"], { timeoutMs });
+    out = await runCdpCli(["connect"], { timeoutMs });
   } catch {
     return false; // CLI missing from PATH
   }

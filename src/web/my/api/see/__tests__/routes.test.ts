@@ -514,3 +514,31 @@ describe("POST /my/api/see/rect (OQ-25 advisory highlight)", () => {
     expect([res.status, await res.json()]).toEqual([200, { success: false, error: "No browser connected", code: "unreachable" }]);
   });
 });
+
+describe("task 3b: captures of this app's own pages carry their source folder", () => {
+  const meta = { dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 800 } };
+  const nodes = [[0, 0, 0, 1280, 800, -1]];
+  const pickWith = async (pageUrl: string) => {
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 1. A" }), evalOut({ ...meta, pageUrl, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    return (await (await post(pickCapture, { mode: "page" })).json()).data.capture;
+  };
+
+  it("pick-capture of a dynamic project route resolves to the [name] folder", async () => {
+    const cap = await pickWith("http://localhost/my/project/%2FVolumes%2FGoldenSnake%2Fgit%2Fuse-code-cli");
+    expect(cap.source).toEndWith("/src/web/my/project/[name]/");
+  });
+
+  it("pick-capture of another site, or an unknown route, carries no source", async () => {
+    expect((await pickWith("https://example.com/my/projects")).source).toBeUndefined();
+    expect((await pickWith("http://localhost/my/no-such-page")).source).toBeUndefined();
+  });
+
+  it("a full capture of a static route gets its folder; a capture with no URL gets none", async () => {
+    seeApi.see = seeWith({ success: true, path: shotFile }, { pageUrl: async () => "http://localhost/my/tunnel" });
+    const json = await (await post(capture, { full: true })).json();
+    expect(json.data.source).toEndWith("/src/web/my/tunnel/");
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    expect((await (await post(capture, { full: true })).json()).data.source).toBeUndefined();
+  });
+});

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
+import { recognizePoSession } from "../../../../lib/po-session";
 import { navigateTo } from "../../../../lib/web/app-shell";
 import Avatar from "./Avatar.client";
 import {
@@ -9,7 +10,6 @@ import {
   formatAgo,
   isCurrent,
   PO_STRIPE,
-  poKey,
   middleTruncate,
   needsYou,
   needsYouCount,
@@ -120,7 +120,7 @@ export function SessionCard({
   s: ProjectSession;
   current: boolean;
   now: number | null;
-  /** This session is the project's PO (resolved once per list by poKey). */
+  /** This session is the project's PO (resolved once per list by recognizePoSession). */
   po?: boolean;
   /** Visible name budget for this layout (sheet vs dialog). */
   nameMax?: number;
@@ -430,7 +430,7 @@ export default function SessionSwitcher({
   const rows = filterSessions(shown, tab, query);
   // One PO per project, resolved over the full list (a tab or search filter
   // must never move the marker to a different session).
-  const poSessionKey = poKey(shown, projectPo);
+  const poSession = recognizePoSession(shown, projectPo);
   const q = query.trim();
   // A filter change re-renders a different card set: drop the stale ring.
   const selectTab = (next: SwitcherTab) => {
@@ -546,8 +546,8 @@ export default function SessionSwitcher({
                 s={s}
                 current={isCurrent(s, cur)}
                 now={now}
-                // poKey indexed the full list; `i` counts only the filtered rows.
-                po={poSessionKey === sessionKey(s, shown.indexOf(s))}
+                // The PO was resolved against the full list, not the filtered rows.
+                po={s === poSession}
                 nameMax={desktop ? CARD_NAME_MAX : CARD_NAME_MAX_SHEET}
                 selected={key === selectedKey}
                 cardKey={key}

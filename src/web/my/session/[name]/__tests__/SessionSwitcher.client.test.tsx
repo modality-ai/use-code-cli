@@ -1383,10 +1383,10 @@ describe("PO card style", () => {
     expect(chipOwners()).toEqual(["id-use-code-cli-10"]);
   });
 
-  it("configured PO not running: exactly one SARAH fallback card, not all of them", async () => {
+  it("configured PO not running: no card is marked, even SARAH ones", async () => {
     const two = [sess("po-use-code-cli", { hero: "SARAH" }), sess("use-code-cli-10", { hero: "SARAH" })];
     await renderSwitcher(two, "po-not-running");
-    expect(chipOwners()).toEqual(["id-po-use-code-cli"]);
+    expect(chipOwners()).toEqual([]);
   });
 
   it("no SARAH session and no configured PO: no chip at all", async () => {
@@ -1405,7 +1405,7 @@ describe("PO style on strip chips", () => {
     sess("po-wait", { hero: "sarah", status: "waiting", waitingFor: "permission" }),
   ];
   // The project PO is LIST's `po-use-code-cli` unless a case says otherwise;
-  // `po-wait` is the second SARAH session the fallback rule used to mark too.
+  // `po-wait` is the second SARAH session that never gets the marker.
   const renderStrip = async (curName: string, list = LIST, projectPo: string | null = "po-use-code-cli") => {
     render(
       <SwitcherStrip list={list} cur={{ sessionId: `id-${curName}`, name: curName }} state="ready" now={null} expanded={false} onOpen={() => {}} projectPo={projectPo} />,
@@ -1485,9 +1485,9 @@ describe("PO style on strip chips", () => {
     expect(poTags()).toEqual(["id-po-wait"]);
   });
 
-  it("configured PO not running: a single SARAH fallback, the first in list order", async () => {
+  it("configured PO not running: no PO tag, even on SARAH chips", async () => {
     await renderStrip("dev", LIST, "po-not-running");
-    expect(poTags()).toEqual(["id-po-use-code-cli"]);
+    expect(poTags()).toEqual([]);
   });
 
   it("no SARAH session and no configured PO: no PO tag", async () => {
@@ -1512,7 +1512,7 @@ describe("PO style on strip chips", () => {
 
   it("no inline PO badge on pills (only the absolute tag); the name keeps its full middleTruncate budget", async () => {
     const longPo = sess("po-use-code-cli-fixture-long-zz", { hero: "SARAH" });
-    await renderStrip("dev", [sess("dev"), longPo]);
+    await renderStrip("dev", [sess("dev"), longPo], longPo.name!);
     const a = chip("po-use-code-cli-fixture-long-zz");
     expect(a.querySelector("[data-po-chip]")).toBeNull();
     // The only "PO" text is the out-of-flow tag.

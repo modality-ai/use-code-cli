@@ -466,7 +466,7 @@ describe("pick: ranker", () => {
     expect([ul.selector, ul.kind]).toEqual(["body > ul:nth-of-type(2)", "structural"]);
   });
 
-  it("ambiguous only when no unique selector exists: best candidate with its real matchCount", () => {
+  it("ambiguous only when no unique selector exists: the structural path, with the best candidate's real matchCount", () => {
     // In light DOM a structural path is always unique, so this is the fallback
     // for documents where querySelectorAll cannot single the element out.
     const { win, doc } = page(body);
@@ -474,7 +474,35 @@ describe("pick: ranker", () => {
     const twin = doc.createElement("button");
     doc.querySelectorAll = (() => [send, twin]) as never;
     const out = pickTag(win, doc, send);
-    expect([out.selector, out.kind, out.matchCount]).toEqual(['[data-testid="send"]', "ambiguous", 2]);
+    // The selector sent is the structural path, never the shared testid: a
+    // shared testid measures every match (the whole-page capture bug). The
+    // testid only feeds the count hint on the card.
+    expect([out.selector, out.kind, out.matchCount]).toEqual(["body > form > button:nth-of-type(1)", "ambiguous", 2]);
+  });
+
+  it("a testid shared by several siblings ranks as the structural path, and the capture body resolves that path", () => {
+    const { win, doc } = page(body);
+    // Two <ul data-testid="dup">: the second one's testid is not unique.
+    const second = doc.querySelectorAll('[data-testid="dup"]')[1]!;
+    const out = pickTag(win, doc, second);
+    expect([out.selector, out.kind]).toEqual(["body > ul:nth-of-type(2)", "structural"]);
+    expect(out.matchCount).toBe(1);
+    // The capture body measures with the selector it was sent: the path is the
+    // second <ul> alone, where the shared testid would have been both.
+    const rects = (sel: string) => new Function("window", `return (${rectsScript(sel)})()`)(win) as { count: number; rects: unknown[] };
+    expect(rects('[data-testid="dup"]')).toMatchObject({ count: 2 });
+    expect(rects(out.selector)).toMatchObject({ count: 1 });
+    expect(rects(out.selector).rects).toHaveLength(1);
+    // A shared testid that nothing can pin: even then the selector is the path,
+    // never the shared testid (here every query "matches" everything).
+    const shared = doc.querySelector("form button")!;
+    shared.setAttribute("data-testid", "same");
+    const els = [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
+    doc.querySelectorAll = (() => els) as never;
+    const ambiguous = pickTag(win, doc, shared);
+    expect(ambiguous.kind).toBe("ambiguous");
+    expect(ambiguous.selector).not.toContain("data-testid");
+    expect(ambiguous.selector).toBe("body > form > button:nth-of-type(1)");
   });
 
   it("a point resolving into open shadow content picks the inner element (§3f), not a miss", () => {

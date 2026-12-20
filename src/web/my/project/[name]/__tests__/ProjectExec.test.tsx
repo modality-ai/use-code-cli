@@ -429,3 +429,119 @@ describe("ProjectExec live PTY screen", () => {
     expect(activeIntervals.size).toBe(0);
   });
 });
+
+describe("ProjectExec Enter button", () => {
+  async function startJob(inputBodies: Array<{ jobId: string; data: string }>): Promise<HTMLElement> {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/exec")) {
+        return jsonResponse({ success: true, jobId: "bg-enter", pid: 102, log: "/tmp/bg-enter.log" });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        return jsonResponse({ success: true, screen: "prompt> ", live: true });
+      }
+      if (url.includes("/my/api/pty/input")) {
+        inputBodies.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ success: true });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await enableBackground(container);
+    await setCommand(container, "claude");
+    await clickRun(container);
+    await waitFor(() => { expect(container.querySelector("#pty-enter")).not.toBeNull(); });
+    return container;
+  }
+
+  it("is hidden until a job is running", () => {
+    installFetch(() => { throw new Error("no fetch expected"); });
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    expect((result.container as HTMLElement).querySelector("#pty-enter")).toBeNull();
+  });
+
+  it("is an accessible button that leads the key row, before Ctrl-C", async () => {
+    const container = await startJob([]);
+    const button = container.querySelector("#pty-enter") as HTMLButtonElement;
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("type")).toBe("button");
+    expect(button.getAttribute("aria-label")).toBe("Send Enter key");
+    expect(button.textContent).toBe("Enter");
+    expect(button.previousElementSibling).toBeNull();
+    expect(button.nextElementSibling?.id).toBe("pty-intr");
+  });
+
+  it("sends exactly one bare Enter keystroke through the pty input route", async () => {
+    const bodies: Array<{ jobId: string; data: string }> = [];
+    const container = await startJob(bodies);
+    const button = container.querySelector("#pty-enter") as HTMLButtonElement;
+    await act(() => { button.click(); });
+    await waitFor(() => { expect(bodies.length).toBe(1); });
+    expect(bodies[0]).toEqual({ jobId: "bg-enter", data: "\r" });
+  });
+
+  it("leaves typed keystrokes in the field instead of submitting them", async () => {
+    const bodies: Array<{ jobId: string; data: string }> = [];
+    const container = await startJob(bodies);
+    const field = container.querySelector("#pty-input") as HTMLInputElement;
+    const win = field.ownerDocument.defaultView as any;
+    const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set;
+    await act(() => {
+      setter?.call(field, "draft");
+      field.dispatchEvent(new win.Event("input", { bubbles: true }));
+    });
+    const button = container.querySelector("#pty-enter") as HTMLButtonElement;
+    await act(() => { button.click(); });
+    await waitFor(() => { expect(bodies.length).toBe(1); });
+    expect(bodies[0]?.data).toBe("\r");
+    expect((container.querySelector("#pty-input") as HTMLInputElement).value).toBe("draft");
+  });
+
+  it("row 1 is the input and Send; row 2 is the other seven key buttons", async () => {
+    const container = await startJob([]);
+    const field = container.querySelector("#pty-input") as HTMLInputElement;
+    const row1 = field.parentElement as HTMLElement;
+    expect(Array.from(row1.children).map((el) => el.id)).toEqual(["pty-input", "pty-send"]);
+    // The input takes the remaining width and may shrink, so Send stays on the row at phone width.
+    expect(field.className).toContain("flex-1");
+    expect(field.className).toContain("min-w-0");
+    expect(row1.className).not.toContain("flex-wrap");
+    const row2 = row1.nextElementSibling as HTMLElement;
+    expect(row2.className).toContain("flex-wrap");
+    expect(Array.from(row2.children).map((el) => el.id)).toEqual([
+      "pty-enter", "pty-intr", "pty-esc", "pty-left", "pty-up", "pty-down", "pty-right",
+    ]);
+  });
+
+  const keyCases: Array<[string, string, string]> = [
+    ["pty-esc", "Send Esc key", "\u001b"],
+    ["pty-up", "Send Up arrow", "\u001b[A"],
+    ["pty-down", "Send Down arrow", "\u001b[B"],
+    ["pty-right", "Send Right arrow", "\u001b[C"],
+    ["pty-left", "Send Left arrow", "\u001b[D"],
+  ];
+  for (const [id, label, data] of keyCases) {
+    it(`${id} sends its key sequence and keeps the typed text`, async () => {
+      const bodies: Array<{ jobId: string; data: string }> = [];
+      const container = await startJob(bodies);
+      const field = container.querySelector("#pty-input") as HTMLInputElement;
+      const win = field.ownerDocument.defaultView as any;
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set;
+      await act(() => {
+        setter?.call(field, "draft");
+        field.dispatchEvent(new win.Event("input", { bubbles: true }));
+      });
+      const button = container.querySelector("#" + id) as HTMLButtonElement;
+      expect(button.getAttribute("type")).toBe("button");
+      expect(button.getAttribute("aria-label")).toBe(label);
+      expect(button.getAttribute("title")).toBe(label);
+      await act(() => { button.click(); });
+      await waitFor(() => { expect(bodies.length).toBe(1); });
+      expect(bodies[0]).toEqual({ jobId: "bg-enter", data });
+      expect((container.querySelector("#pty-input") as HTMLInputElement).value).toBe("draft");
+    });
+  }
+});

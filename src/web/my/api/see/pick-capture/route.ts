@@ -1,5 +1,5 @@
 import { pickCapture, type TabPin } from "../../../../../lib/see-pick";
-import { badRequest, readBody, seeApi, withReconnect } from "../see-runner";
+import { badRequest, pageSource, readBody, seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/pick-capture {mode?: "page"|"full", tab?: {index, titleFragment} | null}
@@ -20,5 +20,10 @@ export async function POST(request: Request): Promise<Response> {
     pin = { index: tab.index, titleFragment: tab.titleFragment };
   }
   const result = await withReconnect(() => pickCapture(mode, seeApi.cdp, seeApi.see(), pin));
+  if (result.success) {
+    // This app's own page carries the folder that renders it.
+    const source = pageSource(request, result.data.capture.pageUrl);
+    if (source) result.data.capture.source = source;
+  }
   return Response.json(result);
 }

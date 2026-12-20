@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { isJsonMode, renderTable, type CLICommand } from "modality-cli-kit";
+import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "modality-cli-kit";
+import { filterByProject } from "../../lib/filterProject";
 import {
   ControlTransportError,
   getControlTarget,
@@ -36,6 +37,8 @@ const PsArgsSchema = z.object({
     .default(false)
     .describe("Attach to <jobId>, or to the pty job a session name runs in, with ANSI-preserving output; detach with double Ctrl-]"),
   all: z.boolean().optional().default(false).describe("Include exited jobs"),
+  "filter-project": optionalValueFlag(process.cwd())
+    .describe("List only jobs whose working folder matches any of these comma-separated keywords (case-insensitive); jobs with no recorded folder are left out. Passed bare, defaults to the current working directory. List mode only."),
 });
 
 type PsArgs = z.infer<typeof PsArgsSchema>;
@@ -497,6 +500,14 @@ function formatPsDetail(job: PsJobDetail, now = Date.now()): { message: string; 
 }
 
 async function runPs(args: PsArgs, deps?: PsDeps) {
+  // Rejected, not ignored: a filter that silently does nothing would look like it applied.
+  if (args["filter-project"] !== undefined && (args.stop || args.attach || String(args.target ?? "").trim())) {
+    return {
+      success: false,
+      message: "--filter-project only filters the job list; it cannot be combined with <jobId>, --attach or --stop",
+      data: { statusCode: 400 },
+    };
+  }
   if (args.stop && args.attach) {
     return {
       success: false,
@@ -535,7 +546,8 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
     return { success: true, message: detail.message, data: detail.data };
   }
 
-  const listed = args.all ? jobs : jobs.filter((job) => job.status === "running");
+  const selected = args.all ? jobs : jobs.filter((job) => job.status === "running");
+  const listed = filterByProject(selected, (job) => [job.cwd], args["filter-project"]);
   if (!(deps?.isJsonMode ?? isJsonMode)()) {
     const now = Date.now();
     (deps?.renderTable ?? renderTable)(
@@ -556,7 +568,7 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
 export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
   name: "ps",
   aliases: ["project-ps", "project ps"],
-  description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId|session> --attach, or stop with --stop; use --all to include exited jobs",
+  description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId|session> --attach, or stop with --stop; use --all to include exited jobs and --filter-project to list only jobs from matching project folders",
   inputSchema: PsArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => runPs(args),
@@ -564,6 +576,8 @@ export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
   examples: [
     "use-code-cli ps",
     "use-code-cli ps --all",
+    "use-code-cli ps --filter-project use-code-cli",
+    "use-code-cli ps --all --filter-project  # bare: the current folder",
     "use-code-cli ps pty-1-12345",
     "use-code-cli ps pty-1-12345 --attach",
     "use-code-cli ps --attach my-session",

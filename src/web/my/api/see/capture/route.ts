@@ -1,4 +1,4 @@
-import { badRequest, readBody, seeApi, withReconnect } from "../see-runner";
+import { badRequest, pageSource, readBody, seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/capture {selector?, full?} -> see's JSON `data`, or its
@@ -13,5 +13,7 @@ export async function POST(request: Request): Promise<Response> {
   if (full !== undefined && typeof full !== "boolean") return badRequest("full must be a boolean");
   const result = await withReconnect(() => seeApi.see()({ ...(selector !== undefined ? { selector } : {}), full: full === true }));
   if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
-  return Response.json({ success: true, data: result.data });
+  // A page/full capture of this app's own page carries the folder that renders it.
+  const source = pageSource(request, result.data.pageUrl);
+  return Response.json({ success: true, data: source ? { ...result.data, source } : result.data });
 }

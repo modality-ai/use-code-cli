@@ -96,10 +96,36 @@ describe("context-image cancel-by-id (OQ-21 part 2, §1b.1)", () => {
     expect(files()).toHaveLength(0);
   });
 
-  it("cancel after the upload landed: the file is removed", async () => {
+  it("cancel before the .png upload lands: nothing is written (tunnel order)", async () => {
+    const id = crypto.randomUUID();
+    expect((await cancel(id)).status).toBe(200);
+    const res = await POST(uploadRequest(`ctx-${id}.png`));
+    expect(res.status).toBe(499);
+    expect(files()).toHaveLength(0);
+  });
+
+  it("cancel after the upload landed: the .jpg is removed", async () => {
     const id = crypto.randomUUID();
     await POST(uploadRequest(`ctx-${id}.jpg`));
     expect(files()).toEqual([`ctx-${id}.jpg`]);
+    expect((await cancel(id)).status).toBe(200);
+    expect(files()).toHaveLength(0);
+  });
+
+  it("cancel after the upload landed: the editor's .png is removed too", async () => {
+    const id = crypto.randomUUID();
+    const res = await POST(uploadRequest(`ctx-${id}.png`));
+    expect(res.status).toBe(200);
+    expect(files()).toEqual([`ctx-${id}.png`]);
+    expect((await cancel(id)).status).toBe(200);
+    expect(files()).toHaveLength(0);
+  });
+
+  it("cancel removes both extensions if both landed under one id", async () => {
+    const id = crypto.randomUUID();
+    await POST(uploadRequest(`ctx-${id}.jpg`));
+    await POST(uploadRequest(`ctx-${id}.png`));
+    expect(files().sort()).toEqual([`ctx-${id}.jpg`, `ctx-${id}.png`]);
     expect((await cancel(id)).status).toBe(200);
     expect(files()).toHaveLength(0);
   });

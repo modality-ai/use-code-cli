@@ -2,6 +2,7 @@ import { z } from "zod";
 import { optionalValueFlag, type CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
+import { describeTimeBound, parseTimeBound } from "../../lib/time-bound";
 import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
 import {
   describeSessionFilter,
@@ -36,6 +37,18 @@ const PromptsArgsSchema = z.object({
       "Only prompts from sessions whose name matches any of these comma-separated texts (case-insensitive)",
     ),
   "filter-status": filterStatusField,
+  since: z
+    .string()
+    .min(1)
+    .refine((v) => parseTimeBound(v, { direction: "past" }) !== undefined, "must be a time like 30m, 2h, 7d, 08:15, or 2026-12-20")
+    .optional()
+    .describe("Only prompts at or after this time: an age (30m, 2h, 7d), a date (2026-12-20 = start of that day), or a time (08:15)"),
+  until: z
+    .string()
+    .min(1)
+    .refine((v) => parseTimeBound(v, { direction: "future", bareDateEnd: true }) !== undefined, "must be a time like 30m, 2h, 7d, 08:15, or 2026-12-20")
+    .optional()
+    .describe("Only prompts at or before this time: an age (30m, 2h, 7d), a date (2026-12-20 = all of that day), or a time (08:15)"),
   limit: optionalValueFlag("20")
     .refine(
       (v) => v === undefined || v === "" || (/^\d+$/.test(v) && Number(v) > 0),
@@ -82,6 +95,30 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
   const readPromptsFn = deps?.readPrompts ?? readPrompts;
   const appendPromptFn = deps?.appendPrompt ?? appendPrompt;
 
+  // Resolve the time bounds once, against the same clock, so a row cannot fall
+  // in or out of the window as the command runs.
+  const now = Date.now();
+  const since = args.since !== undefined ? parseTimeBound(args.since, { now, direction: "past" }) : undefined;
+  const until = args.until !== undefined
+    ? parseTimeBound(args.until, { now, direction: "future", bareDateEnd: true })
+    : undefined;
+  const windowed = since !== undefined || until !== undefined;
+  // A prompt with no recorded timestamp cannot be shown to fall inside a
+  // window, so a window excludes it; without one it is listed as before.
+  const inRange = (ts: number | undefined) =>
+    !windowed ||
+    (ts !== undefined && (since === undefined || ts >= since) && (until === undefined || ts <= until));
+  const windowText = windowed
+    ? `${since !== undefined ? ` since ${describeTimeBound(since)}` : ""}${until !== undefined ? ` until ${describeTimeBound(until)}` : ""}`
+    : "";
+  // An empty window is a typo, not "no prompts": say which bound is wrong.
+  if (since !== undefined && until !== undefined && since > until) {
+    return {
+      success: false,
+      message: `--since (${describeTimeBound(since)}) is after --until (${describeTimeBound(until)}); swap them or widen the window.`,
+    };
+  }
+
   async function promptRows(list: SessionInfo[], term: string | undefined): Promise<Row[]> {
     const rows: Row[] = [];
     for (let i = 0; i < list.length; i += READ_CONCURRENCY) {
@@ -92,6 +129,7 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
       for (const { s, prompts } of found) {
         for (const p of prompts) {
           if (term !== undefined && !p.text.toLowerCase().includes(term)) continue;
+          if (!inRange(p.timestamp)) continue;
           rows.push({
             name: sessionLabel(s),
             sessionId: s.sessionId,
@@ -173,8 +211,9 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
   }
 
   // Prompts are historical, so offline sessions are searched too. Listing shows
-  // the newest 20 by default; a search shows every match unless --limit is set.
-  const limit = args.limit ? Number(args.limit) : term === undefined ? 20 : undefined;
+  // the newest 20 by default; a search or time window shows every match unless
+  // --limit is set.
+  const limit = args.limit ? Number(args.limit) : term !== undefined || windowed ? undefined : 20;
 
   const all = await readSessionsFn(true);
   let scope: SessionInfo[];
@@ -217,7 +256,7 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
           : "";
       return {
         success: false,
-        message: `No prompt at line ${line}${where}. Try: use-code-cli prompts --limit 5`,
+        message: `No prompt at line ${line}${where}${windowText ? ` (${windowText.trim()})` : ""}. Try: use-code-cli prompts --limit 5`,
       };
     }
     // `result`, not `message`: the human renderer prefixes a message with "✓",
@@ -259,11 +298,11 @@ async function prompts(args: PromptsArgs, deps?: PromptsDeps) {
     ? lines.join("\n\n")
     : term !== undefined
       ? scopeLabel
-        ? `No prompts contain "${args.search}" in ${scopeLabel}.`
-        : `No prompts contain "${args.search}"${filters} (searched ${plural(scope.length, "session")}).`
+        ? `No prompts contain "${args.search}"${windowText} in ${scopeLabel}.`
+        : `No prompts contain "${args.search}"${windowText}${filters} (searched ${plural(scope.length, "session")}).`
       : scopeLabel
-        ? `No prompts found in ${scopeLabel}.`
-        : `No prompts found${filters}.`;
+        ? `No prompts found${windowText} in ${scopeLabel}.`
+        : `No prompts found${windowText}${filters}.`;
 
   return {
     success: true,
@@ -287,7 +326,7 @@ export const promptsCommand: CLICommand<PromptsDeps, PromptsArgs, any> = {
     "List the prompts sessions received; search only prompts with --search, or limit to one session with a target",
   inputSchema: PromptsArgsSchema,
   usage: [
-    "use-code-cli prompts [target] [search] [--filter-name <names>] [--filter-status <statuses>] [--limit <n>] [--show <line>] [--add <text>]",
+    "use-code-cli prompts [target] [search] [--filter-name <names>] [--filter-status <statuses>] [--since <time>] [--until <time>] [--limit <n>] [--show <line>] [--add <text>]",
   ],
   positionalKeys: ["target", "search"],
   execute: (args) => prompts(args as PromptsArgs),
@@ -295,6 +334,9 @@ export const promptsCommand: CLICommand<PromptsDeps, PromptsArgs, any> = {
   examples: [
     "use-code-cli prompts",
     "use-code-cli prompts --limit 5",
+    "use-code-cli prompts --since 2h",
+    "use-code-cli prompts --since 08:00 --until 09:00",
+    "use-code-cli prompts --since 2026-12-20 --show 61",
     "use-code-cli prompts --show 389",
     'use-code-cli prompts <session> --add "new prompt"',
     'use-code-cli prompts --search "deploy"',

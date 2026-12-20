@@ -2,12 +2,27 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { seeCommand, type SeeDeps } from "../../../../scripts/commands/see";
 import { connectAuto } from "../../../../lib/cdp-cli";
 import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
 import { captureWindow, listWindows, spaceWindows, type SpaceWindowsResult } from "../../../../lib/desktop-windows";
 import { defaultCdpRunner, type CdpRunner, type SeeRunner } from "../../../../lib/see-pick";
+import { pageRouteTable, selfOriginsFor, sourceFolderFor } from "../../../../lib/web/route-source";
+
+/** This app's web dir (src/web, or dist/web when built): where the server's page routes live. */
+const WEB_DIR = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+
+/**
+ * The source folder that renders a captured page, for the picker's
+ * Source line. Only for this app's own pages (the request's origin, its
+ * loopback port, or its tunnel) whose path matches a page route; else null.
+ */
+export function pageSource(request: Request, pageUrl: unknown): string | null {
+  if (typeof pageUrl !== "string" || !pageUrl) return null;
+  return sourceFolderFor(pageUrl, { self: selfOriginsFor(request), routes: pageRouteTable(WEB_DIR) });
+}
 
 /**
  * `see` in-process in JSON mode: the same code path as `use-code-cli see --json`

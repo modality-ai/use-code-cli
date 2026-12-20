@@ -36,9 +36,21 @@ describe("runCdpCli", () => {
 });
 
 describe("connectAuto", () => {
-  it("runs connect --auto and is true on success:true", async () => {
-    fakeCli('[ "$*" = "connect --auto --json" ] && echo \'{"success":true}\'');
+  it("runs connect (no --auto) and is true on success:true", async () => {
+    fakeCli('[ "$*" = "connect --json" ] && echo \'{"success":true}\'');
     expect(await connectAuto()).toBe(true);
+  });
+
+  it("does not leak this server's PORT into the CLI (PORT is the browser's CDP port there)", async () => {
+    const savedPort = process.env.PORT;
+    process.env.PORT = "3000";
+    try {
+      fakeCli('[ "$*" = "connect --json" ] && [ -z "$PORT" ] && echo \'{"success":true}\'');
+      expect(await connectAuto()).toBe(true);
+    } finally {
+      if (savedPort === undefined) delete process.env.PORT;
+      else process.env.PORT = savedPort;
+    }
   });
 
   it("is false on success:false", async () => {

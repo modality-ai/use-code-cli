@@ -15,6 +15,8 @@ export interface LiveSession {
   pid: number;
   sessionId: string;
   name?: string;
+  /** Last Counter hero deployed in the session, e.g. "SARAH"; null when unknown. */
+  hero?: string | null;
   /** "busy" | "waiting" | "idle" while the session is running. */
   status?: string;
   /** Human-readable reason when status === "waiting". */

@@ -1,6 +1,6 @@
 import React from "react";
 import type { Region } from "../../desktop-capture";
-import { regionArg, regionDraftLabel, regionLabel, type Box } from "../../../web/my/session/[name]/desktop-preview";
+import { HANDLES, regionArg, regionDraftLabel, regionLabel, type Box, type Handle } from "../../../web/my/session/[name]/desktop-preview";
 
 /** Shared button/link styles: each caller's own, passed in so this file stays standalone. */
 export type RegionSelectStyles = { btn: string; link: string };
@@ -96,20 +96,85 @@ export function RegionLine({
  * made) with its x,y,w,h tag. Rendered inside the preview box, positioned in
  * px relative to it, so it takes the box as given.
  */
-export function RegionSelection({ box, region }: { box: Box | null; region: Region | null }) {
+export function RegionSelection({
+  box,
+  region,
+  mask = true,
+  tag,
+  handles = "none",
+  coarse = false,
+}: {
+  box: Box | null;
+  region: Region | null;
+  /** The 9999px dimming spread. Default true; the editor passes false. */
+  mask?: boolean;
+  /** The x,y,w,h tag. Default regionArg(region); null draws none. */
+  tag?: React.ReactNode | null;
+  /** Resize handles. Default "none", as the Desktop tab draws it. */
+  handles?: "none" | "all" | "corners";
+  /** The handle hit size: false 16x16, true 44x44 (D26). */
+  coarse?: boolean;
+}) {
   if (!box || !region) return null;
+  const shown = SHOWN_HANDLES[handles];
+  const hit = coarse ? 44 : 16;
+  // The hit area stays the touch target (44px coarse, 16px fine) but it is
+  // invisible; what is drawn is a dot inside it - a solid 44px circle covered
+  // the note's own text on a phone.
+  const dot = coarse ? 16 : 10;
   return (
     // 3px accent + 2px white halo, like the context image's frame; the 9999px
     // spread is the dimming mask while the selection is being made.
     <div
       aria-hidden="true"
       data-desktop-selection=""
-      className="pointer-events-none absolute border-[3px] border-[#0b6560] shadow-[0_0_0_2px_#fff,0_0_0_9999px_rgb(0_0_0/0.35)]"
+      className={
+        // Whole class names, never built by concatenation: the CSS scanner
+        // only sees literal strings, so a spliced class gets no rule at all.
+        "pointer-events-none absolute border-[3px] border-[#0b6560] " +
+        (mask
+          ? "shadow-[0_0_0_2px_#fff,0_0_0_9999px_rgb(0_0_0/0.35)]"
+          : "shadow-[0_0_0_2px_#fff]")
+      }
       style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
     >
-      <span className="absolute left-0 top-0 whitespace-nowrap bg-[#1d1d1b] px-1 font-code text-xs text-white">{regionArg(region)}</span>
+      {tag === undefined ? (
+        <span className="absolute left-0 top-0 whitespace-nowrap bg-[#1d1d1b] px-1 font-code text-xs text-white">{regionArg(region)}</span>
+      ) : (
+        tag
+      )}
+      {/* Only the handles take pointer events; the frame stays pointer-events-none. */}
+      {shown.map((h) => (
+        <span
+          key={h}
+          data-region-handle={h}
+          className="pointer-events-auto absolute flex items-center justify-center"
+          style={{ ...handleOffset(h, box), width: hit, height: hit, marginLeft: -hit / 2, marginTop: -hit / 2 }}
+        >
+          {/* The visible dot inside the hit area: accent with the white ring. */}
+          <span
+            data-region-handle-dot=""
+            className="block rounded-full bg-[#0b6560] shadow-[0_0_0_1px_#fff]"
+            style={{ width: dot, height: dot }}
+          />
+        </span>
+      ))}
     </div>
   );
+}
+
+/** Touch gets the corners only: 8 handles at 44px overlap on a small box (D26). */
+const SHOWN_HANDLES: Record<"none" | "all" | "corners", readonly Handle[]> = {
+  none: [],
+  all: HANDLES,
+  corners: ["nw", "ne", "se", "sw"],
+};
+
+/** Where a handle sits on the box: its corner or edge midpoint, in the box's px. */
+function handleOffset(h: Handle, box: { w: number; h: number }): { left: number; top: number } {
+  const left = h.includes("w") ? 0 : h.includes("e") ? box.w : box.w / 2;
+  const top = h.includes("n") ? 0 : h.includes("s") ? box.h : box.h / 2;
+  return { left, top };
 }
 
 export default RegionLine;
