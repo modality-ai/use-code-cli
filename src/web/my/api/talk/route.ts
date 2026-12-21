@@ -1,10 +1,53 @@
+import { lstatSync } from "node:fs";
+import { resolve } from "node:path";
 import { aiTool } from "../../../../scripts/index";
 import { appendPrompt, appendPromptHistory, findSessions, readSessions, SessionInfo } from "../../../../lib/sessions";
 import { pickBestSession, resolveSessionTarget } from "../../session/[name]/session-data";
+import { imageMarker } from "../../../../lib/image-attach-text";
 import { isUploaded } from "../../../../lib/uploads";
 import { listJobs } from "../../../../lib/pty";
 
 type SubmitResult = { success?: boolean; data?: { submitted?: false } };
+
+/** What talk gets: the upload rides as an `[image: …]` marker, which talk turns into a Read instruction. */
+export function socketMessage(message: string, image?: string): string {
+  return image ? `${message}\n\n[image: ${image}]` : message;
+}
+
+/** lstat, like the upload-list file route: a symlink in the uploads dir is never an upload. */
+function isUploadedFile(path: string): boolean {
+  if (!isUploaded(path)) return false;
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the terminal gets: Claude Code turns a pasted line that is an image path
+ * into a real image block, but only for the bare path - an `[image: …]` marker
+ * stays text. So each marker naming an uploaded image becomes that path, one
+ * after the text. The socket/talk path keeps the marker, where it makes the model
+ * Read the file. Other markers and text are kept; the result is trimmed.
+ */
+export function terminalImageText(message: string, image?: string): string {
+  const paths = new Map<string, string>();
+  const addPath = (path: string) => {
+    if (!paths.has(resolve(path))) paths.set(resolve(path), path);
+  };
+  const text = message
+    .replace(imageMarker(), (original, token: string) => {
+      const path = token.trim();
+      if (!isUploadedFile(path)) return original;
+      addPath(path);
+      return "";
+    })
+    .trim();
+  if (image && isUploadedFile(image)) addPath(image);
+  if (paths.size === 0) return text;
+  return [text, ...paths.values()].filter(Boolean).join("\n");
+}
 
 interface TerminalDeps {
   listJobs?: typeof listJobs;
@@ -88,10 +131,8 @@ export async function POST(request: Request): Promise<Response> {
   if (!name || !message) {
     return Response.json({ success: false, error: "missing name or message" }, { status: 400 });
   }
-  const fullMessage = image ? `${message}\n\n[image: ${image}]` : message;
+  const fullMessage = socketMessage(message, image);
   try {
-    // A pasted line that is an image path becomes a real image attachment in
-    // Claude Code, so the terminal gets the bare path rather than the marker.
     // Claude Code records typed prompts in the transcript and its history itself.
     const live = await resolveSession(name).catch(() => null);
     if (live?.online) {
@@ -104,7 +145,7 @@ export async function POST(request: Request): Promise<Response> {
           // best-effort: a failed paste falls back to talk below
         }
       }
-      const typed = await typeIntoTerminal(live.pid, image ? `${message}\n${image}` : message);
+      const typed = await typeIntoTerminal(live.pid, terminalImageText(message, image));
       if (typed === "sent") {
         return Response.json({ success: true, data: { via: "terminal", pid: live.pid } });
       }
@@ -117,7 +158,6 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const target = await resolveTalkTarget(name);
-    // The upload rides in the message as an [image: …] marker; talk turns it into a Read instruction.
     const result = await aiTool.execute({ command: "talk", target, message: fullMessage, "one-way": true });
 
     // Record the submitted prompt best-effort so it feeds `use-code-cli

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { uploadsDir } from "../../../../../lib/uploads";
@@ -41,6 +41,18 @@ describe("GET /my/api/upload-list", () => {
     expect(d.files[0].name).toBe("a.png");
     expect(d.files[0].url).toBe("/my/api/upload-list/a.png");
     expect(typeof d.files[0].mtime).toBe("number");
+  });
+
+  it("sorts newest upload first", async () => {
+    mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    for (const [name, ageMs] of [["old.png", 60_000], ["newest.png", 0], ["middle.png", 30_000]] as const) {
+      const path = join(dir, name);
+      writeFileSync(path, "x");
+      utimesSync(path, new Date(now - ageMs), new Date(now - ageMs));
+    }
+    const d = await (await GET(new Request("http://localhost/my/api/upload-list"))).json();
+    expect(d.files.map((f: { name: string }) => f.name)).toEqual(["newest.png", "middle.png", "old.png"]);
   });
 
   it("lists only images (any extension case), never other files", async () => {

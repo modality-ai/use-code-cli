@@ -5,7 +5,7 @@ import { extname, join, resolve } from "node:path";
 import { type CLICommand } from "modality-cli-kit";
 import { z } from "zod";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
-import { readInstruction } from "../../lib/image-attach-text";
+import { imageMarker, readInstruction } from "../../lib/image-attach-text";
 import { ancestorPids, liveSessions, type LiveSession } from "../../lib/peer";
 import { sendWithReply } from "../../lib/reply-send";
 import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
@@ -83,9 +83,6 @@ const PROTECTED_SPAN = new RegExp(
   "gim",
 );
 
-/** An explicit `[image: <path>]` marker; the path may contain spaces. */
-const IMAGE_MARKER = /\[image:[ \t]*([^\]\n]*?)[ \t]*\]/g;
-
 /**
  * An image path token: absolute, ~/, ./, ../ or bare relative; no spaces.
  * An optional leading `@` (the Claude Code mention form) is matched and dropped
@@ -100,7 +97,7 @@ const IMAGE_PATH = new RegExp(
 /** Splits text into marker and plain segments, so plain paths are scanned only between markers. */
 function* markerSegments(text: string): Generator<{ marker?: string; text: string }> {
   let last = 0;
-  for (const m of text.matchAll(IMAGE_MARKER)) {
+  for (const m of text.matchAll(imageMarker())) {
     yield { text: text.slice(last, m.index) };
     yield { marker: m[1], text: m[0] };
     last = m.index + m[0].length;

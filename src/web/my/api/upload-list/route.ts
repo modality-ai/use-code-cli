@@ -2,6 +2,8 @@ import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 import { IMAGE_EXTS, uploadsDir } from "../../../../lib/uploads";
 
+type UploadFile = { name: string; url: string; mtime: number };
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const dir = uploadsDir();
@@ -18,7 +20,9 @@ export async function GET(request: Request): Promise<Response> {
           return null;
         }
       })
-      .filter(Boolean);
+      .filter((file): file is UploadFile => file !== null)
+      // The uploads page renders this order as is; it does not sort.
+      .sort((a, b) => b.mtime - a.mtime);
     return Response.json({ success: true, files });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

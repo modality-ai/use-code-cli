@@ -28,6 +28,7 @@ export default function OptimisticEntryRow({
   onRetry: (localId: string) => void;
 }) {
   const failed = o.status === "failed";
+  const imageName = o.imagePath?.split("/").pop();
   return (
     <div
       className="mb-2 entry"
@@ -53,6 +54,13 @@ export default function OptimisticEntryRow({
         </span>
       </div>
       <div className="entry-body pl-4 whitespace-pre-wrap">{o.text}</div>
+      {imageName && (
+        <img
+          src={`/my/api/upload-list/${encodeURIComponent(imageName)}`}
+          alt="Attached image"
+          className="mt-1 ml-4 h-12 w-12 rounded-lg border border-border object-cover"
+        />
+      )}
       {failed && (
         <button
           type="button"

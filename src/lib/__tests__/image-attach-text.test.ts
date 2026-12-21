@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { matchesSentText, readInstruction } from "../image-attach-text";
+import { imageMarker, matchesSentText, readInstruction } from "../image-attach-text";
 
 const U = "/tmp/.use-code-cli/uploads/0123456789abcdef.png";
 
@@ -30,8 +30,23 @@ describe("matchesSentText", () => {
     expect(matchesSentText("這個呢？", "[Image #8]這個呢？", false)).toBe(false);
   });
 
+  it("accepts a typed upload marker the terminal send turned into a pasted image", () => {
+    const typed = `fix this\n\n- Screenshot: [image: ${U}]\n- Selector: .btn`;
+    expect(matchesSentText(typed, "fix this\n\n- Screenshot: \n- Selector: .btn\n[Image #1]", false)).toBe(true);
+    expect(matchesSentText(typed, "fix this\n\n- Screenshot: \n- Selector: .other\n[Image #1]", false)).toBe(false);
+  });
+
   it("accepts a typed marker with spaces that talk normalized", () => {
     const recorded = `see [image: ${U}]\n\n${readInstruction([U])}`;
     expect(matchesSentText("see [image:  /Users/me/a shot.png ]", recorded, false)).toBe(true);
+  });
+});
+
+describe("imageMarker", () => {
+  it("returns a fresh regex, so one caller's lastIndex never leaks into another", () => {
+    const first = imageMarker();
+    first.exec(`[image: ${U}]`);
+    expect(first.lastIndex).toBeGreaterThan(0);
+    expect(imageMarker().lastIndex).toBe(0);
   });
 });

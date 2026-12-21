@@ -44,6 +44,20 @@ describe("OptimisticEntryRow", () => {
     expect(body?.className).not.toContain("opacity");
   });
 
+  it("renders a thumbnail for an attached image", async () => {
+    const { row } = renderRow({ imagePath: "/tmp/.use-code-cli/uploads/shot.png" });
+    await act();
+    const img = row()?.querySelector("img") as HTMLImageElement | null;
+    expect(img?.getAttribute("src")).toBe("/my/api/upload-list/shot.png");
+    expect(img?.getAttribute("alt")).toBe("Attached image");
+  });
+
+  it("renders no thumbnail without an image", async () => {
+    const { row } = renderRow();
+    await act();
+    expect(row()?.querySelector("img")).toBeNull();
+  });
+
   it("shows a retry button only when failed and calls onRetry with the id", async () => {
     const pending = renderRow({ status: "sending" });
     await act();
