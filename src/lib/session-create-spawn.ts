@@ -2,7 +2,7 @@ import { resolveProjectAgentBin } from "./agent-bin";
 import { whichBinary, type Which } from "./whichBin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
-import { spawnPty } from "./pty";
+import { spawnPty, type PtyProc } from "./pty";
 import { unquoteAgentBin } from "./agent-command";
 
 interface BuildSpawnCommandInput {
@@ -73,6 +73,8 @@ export interface RunAgentHelpInput {
   timeoutMs?: number;
   /** Injectable for tests. */
   spawnImpl?: typeof spawnPty;
+  /** Injectable for tests: a fake proc's pid is no real process group. */
+  killImpl?: (proc: PtyProc) => void;
 }
 
 export interface RunAgentHelpResult {
@@ -83,6 +85,13 @@ export interface RunAgentHelpResult {
 
 const HELP_TIMEOUT_MS = 5000;
 const HELP_MAX_OUTPUT = 20000;
+
+/** Kill the help run's whole process group, so a child it forked dies too. */
+function killProcessGroup(proc: PtyProc): void {
+  try { process.kill(-proc.pid, "SIGKILL"); } catch {
+    try { proc.kill(); } catch { /* already gone */ }
+  }
+}
 
 /**
  * Run `<bin> --help` inside the same PTY machinery as a session (spawnPty),
@@ -112,9 +121,7 @@ export async function runAgentHelp(input: RunAgentHelpInput): Promise<RunAgentHe
   clearTimeout(timer);
 
   if (timedOut) {
-    try { process.kill(-proc.pid, "SIGKILL"); } catch {
-      try { proc.kill(); } catch { /* already gone */ }
-    }
+    (input.killImpl ?? killProcessGroup)(proc);
     // Bounded: a child that ignores the kill must not hold the request open.
     await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(1000)]);
   }

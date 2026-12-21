@@ -1,26 +1,42 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectAuto, runCdpCli } from "../cdp-cli";
 
-// A fake use-cdp-cli on a temp PATH: the real CLI (and the real browser) is never touched.
+// A fake use-cdp-cli first on PATH: the real CLI (and the real browser) is never touched.
+// The fake is a committed fixture, not written per run: macOS scans every new
+// executable on its first run (~40ms). Each case writes only the plain
+// behaviour script the fake sources.
+const binDir = join(import.meta.dir, "fixtures", "fake-cdp-bin");
 let savedPath: string | undefined;
-let binDir: string;
+let savedScript: string | undefined;
+let tmpDir: string;
+let scriptFile: string;
+let emptyDir: string;
 function fakeCli(script: string) {
-  const file = join(binDir, "use-cdp-cli");
-  writeFileSync(file, `#!/bin/sh\n${script}\n`);
-  chmodSync(file, 0o755);
+  writeFileSync(scriptFile, `${script}\n`);
 }
 
+beforeAll(() => {
+  tmpDir = mkdtempSync(join(tmpdir(), "cdp-cli-"));
+  scriptFile = join(tmpDir, "behaviour.sh");
+  emptyDir = mkdtempSync(join(tmpdir(), "cdp-cli-empty-"));
+});
+afterAll(() => {
+  rmSync(tmpDir, { recursive: true, force: true });
+  rmSync(emptyDir, { recursive: true, force: true });
+});
 beforeEach(() => {
   savedPath = process.env.PATH;
-  binDir = mkdtempSync(join(tmpdir(), "cdp-cli-"));
+  savedScript = process.env.FAKE_CDP_CLI_SCRIPT;
   process.env.PATH = `${binDir}:/usr/bin:/bin`;
+  process.env.FAKE_CDP_CLI_SCRIPT = scriptFile;
 });
 afterEach(() => {
   process.env.PATH = savedPath;
-  rmSync(binDir, { recursive: true, force: true });
+  if (savedScript === undefined) delete process.env.FAKE_CDP_CLI_SCRIPT;
+  else process.env.FAKE_CDP_CLI_SCRIPT = savedScript;
 });
 
 describe("runCdpCli", () => {
@@ -30,7 +46,7 @@ describe("runCdpCli", () => {
   });
 
   it("throws when the binary is not on PATH", async () => {
-    process.env.PATH = binDir; // empty dir
+    process.env.PATH = emptyDir;
     await expect(runCdpCli(["tab"])).rejects.toThrow();
   });
 });
@@ -66,12 +82,12 @@ describe("connectAuto", () => {
   });
 
   it("is false when the CLI is missing", async () => {
-    process.env.PATH = binDir;
+    process.env.PATH = emptyDir;
     expect(await connectAuto()).toBe(false);
   });
 
   it("is false when the connect outlives its timeout", async () => {
     fakeCli("sleep 5; echo '{\"success\":true}'");
-    expect(await connectAuto(100)).toBe(false);
+    expect(await connectAuto(20)).toBe(false);
   });
 });

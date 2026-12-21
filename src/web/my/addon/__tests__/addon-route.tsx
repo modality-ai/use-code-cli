@@ -1,4 +1,5 @@
 import { decodePayload, renderToPayload, type ClientRegistry } from "../../../../lib/web/server-tree";
+import { AddonResizeContext } from "../addon-resize-context";
 import AddonLayout from "../layout";
 import { MainColumn } from "../MainColumn";
 import AddonPage from "../page";
@@ -17,6 +18,20 @@ export const ADDON_REGISTRY: ClientRegistry = {
 
 export const ADDON_TREE = await renderToPayload(<AddonPage params={{}} searchParams={{}} />, ADDON_REGISTRY);
 
+/**
+ * react-dom/server stamps a context with its renderer while rendering a
+ * provider and never clears the stamp. Bun runs every test file in one
+ * process, so after another file server-renders /my/addon
+ * (runner/__tests__/nested-layout.test.ts), react-dom/client finds the
+ * server's stamp on AddonResizeContext and logs "Detected multiple renderers
+ * concurrently rendering the same context provider". A browser never runs
+ * both renderers, so clear the dev-only stamp before each client render.
+ */
+const clearServerRendererStamp = () => {
+  (AddonResizeContext as { _currentRenderer?: unknown })._currentRenderer = null;
+};
+
 export default function AddonRoute() {
+  clearServerRendererStamp();
   return <AddonLayout>{decodePayload(ADDON_TREE, ADDON_REGISTRY)}</AddonLayout>;
 }

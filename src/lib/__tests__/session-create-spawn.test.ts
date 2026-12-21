@@ -360,14 +360,24 @@ describe("runAgentHelp", () => {
   });
 
   it("returns partial output and timedOut when the help hangs", async () => {
+    // The fake proc exits only when killed, as a real one would: no real
+    // process group is signalled and the kill grace is never waited out.
+    let exit!: () => void;
+    const exited = new Promise<void>((resolve) => { exit = resolve; });
+    const killed: PtyProc[] = [];
     const result = await runAgentHelp({
       bin: "claude",
       timeoutMs: 20,
       spawnImpl: ((_c: string, _d: string, onData?: (d: Uint8Array) => void) => {
         onData?.(new TextEncoder().encode("partial"));
-        return fakeProc(new Promise<void>(() => {}));
+        return fakeProc(exited);
       }) as unknown as typeof import("../pty").spawnPty,
+      killImpl: (proc) => {
+        killed.push(proc);
+        exit();
+      },
     });
+    expect(killed).toHaveLength(1);
     expect(result.timedOut).toBe(true);
     expect(result.code).toBeNull();
     expect(result.output).toBe("partial");

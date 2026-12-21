@@ -118,29 +118,43 @@ function corrupt(html: string): string {
   return out;
 }
 
-async function hydrate(args: string[], html: string): Promise<AddonHydration> {
-  const p = spawnFixture(args);
+/** Send the server HTML to a hydrator that is already loading, and read its report. */
+async function hydrate(p: Fixture, html: string): Promise<AddonHydration> {
   p.stdin.write(html);
   await p.stdin.end();
   return JSON.parse(await output(p));
 }
 
 async function addonCases() {
-  const html = await output(spawnFixture([join(FIXTURES, "hydration-route-ssr.ts"), "/my/addon"]));
-  // The browser root build-client stages for this route, from source.
-  const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
-  const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
   const rootFile = join(tmp, "addon-ClientRoot.tsx");
-  writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
   const bundleArgs = [join(FIXTURES, "hydration-bundle-client.ts"), ADDON_ENTRY];
   const sourceArgs = [join(FIXTURES, "hydration-source-client.ts"), "my/addon", ADDON_LAYOUTS, rootFile];
-  const [bundle, bundleControl, source, sourceControl] = await Promise.all([
-    hydrate(bundleArgs, html),
-    hydrate(bundleArgs, corrupt(html)),
-    hydrate(sourceArgs, html),
-    hydrate(sourceArgs, corrupt(html)),
-  ]);
-  return { html, bundle, bundleControl, source, sourceControl };
+  // Start the server and all four hydrators together: each hydrator loads its
+  // DOM while the server renders, and reads the HTML from stdin only then.
+  const ssr = spawnFixture([join(FIXTURES, "hydration-route-ssr.ts"), "/my/addon"]);
+  const [bundleP, bundleControlP, sourceP, sourceControlP] = [bundleArgs, bundleArgs, sourceArgs, sourceArgs].map(spawnFixture) as [
+    Fixture,
+    Fixture,
+    Fixture,
+    Fixture,
+  ];
+  try {
+    // The browser root build-client stages for this route, from source. The
+    // source hydrators import it only after reading stdin, so it is written first.
+    const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
+    const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
+    writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
+    const html = await output(ssr);
+    const [bundle, bundleControl, source, sourceControl] = await Promise.all([
+      hydrate(bundleP, html),
+      hydrate(bundleControlP, corrupt(html)),
+      hydrate(sourceP, html),
+      hydrate(sourceControlP, corrupt(html)),
+    ]);
+    return { html, bundle, bundleControl, source, sourceControl };
+  } finally {
+    for (const p of [ssr, bundleP, bundleControlP, sourceP, sourceControlP]) p.kill();
+  }
 }
 
 // Both groups only wait on fixture processes: start them together so their

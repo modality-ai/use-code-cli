@@ -82,7 +82,11 @@ beforeEach(() => {
   dom.setFetch(sse.fetchMock(async () => ({ json: async () => bootInitial }) as any));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Many cases assert the first render, before any effect runs. Flush what
+  // their mount effects started (stream connect, fetches) inside act, so it
+  // cannot land after the case as a "not wrapped in act(...)" update.
+  await act();
   cleanup();
   navigateToSpy?.mockRestore();
   navigate.to = originalNavigate;
