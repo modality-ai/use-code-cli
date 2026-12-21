@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import IconLink from "../../../lib/ui/atoms/IconLink";
-import { ChatPlusIcon } from "../../../lib/ui/icons";
+import { ChatPlusIcon } from "../../../lib/web/icons";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
 import { classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";

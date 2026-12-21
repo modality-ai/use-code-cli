@@ -1,4 +1,5 @@
 import { resolveProjectAgentBin } from "./agent-bin";
+import { whichBinary, type Which } from "./whichBin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
 import { spawnPty } from "./pty";
@@ -29,7 +30,7 @@ export interface SpawnSessionInput {
   agentBin?: string;
   /** Extra command-line words for the agent, e.g. `James` (a prompt) or `--model opus`. */
   args?: string;
-  which?: (bin: string) => string | null;
+  which?: Which;
   projectRun?: (args: ProjectRunArgs) => Promise<ProjectRunResponse>;
 }
 
@@ -133,7 +134,7 @@ export function agentHelpFailure(bin: string, result: RunAgentHelpResult): strin
 }
 
 export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessionResult> {
-  const which = input.which ?? ((bin: string) => Bun.which(bin) ?? null);
+  const which = input.which ?? whichBinary;
   // The bin may arrive quoted (a path with spaces); buildSpawnCommand quotes it itself.
   const claudeBin = unquoteAgentBin(
     input.agentBin?.trim() || resolveProjectAgentBin(encodeProjectDir(input.projectTarget), which),

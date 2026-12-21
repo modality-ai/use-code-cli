@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ChatPlusIcon } from "../../../../lib/ui/icons";
+import { ChatPlusIcon } from "../../../../lib/web/icons";
 import { looksLikeAgentBin } from "../../../../lib/agent-command";
 
 export type AgentBinSource = "config" | "global" | "path" | "none";

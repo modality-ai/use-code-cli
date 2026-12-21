@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { buildLayout, charWidth, describeItem, renderLayout, renderPicture, type LayoutText } from "../image-layout";
+import { charWidth } from "modality-cli-kit";
+import { buildLayout, describeItem, renderLayout, renderPicture, type LayoutText } from "../image-layout";
 import { createRaster, fillBounds } from "../pixels";
 import type { Shape } from "../image-shapes";
 
@@ -109,17 +110,17 @@ describe("renderPicture", () => {
 
 describe("renderPicture: wide text and dark themes", () => {
   it("gives a CJK character two columns, so the rest of the line stays in place", () => {
-    expect(charWidth("螢")).toBe(2);
-    expect(charWidth("（")).toBe(2);
-    expect(charWidth("a")).toBe(1);
+    expect(charWidth("螢".codePointAt(0)!)).toBe(2);
+    expect(charWidth("（".codePointAt(0)!)).toBe(2);
+    expect(charWidth("a".codePointAt(0)!)).toBe(1);
     // Emoji take two terminal columns too, or the picture's rows go out of line.
-    expect(charWidth("😀")).toBe(2);
-    expect(charWidth("🚀")).toBe(2);
+    expect(charWidth("😀".codePointAt(0)!)).toBe(2);
+    expect(charWidth("🚀".codePointAt(0)!)).toBe(2);
     const raster = createRaster(80, 18, () => [255, 255, 255]);
     const lines = renderPicture(raster, buildLayout([], [{ ...text("螢幕1", 4, 0, 40, 8), ink: "#000000" }], 40), { cols: 20 }).plain.split("\n");
     expect(lines[0]).toBe(" 螢幕1");
     // In the terminal, "螢幕" covers columns 1-4, so "1" lands in column 5.
-    expect([...lines[0]!].reduce((w, c) => w + charWidth(c), 0)).toBe(6);
+    expect([...lines[0]!].reduce((w, c) => w + charWidth(c.codePointAt(0)!), 0)).toBe(6);
   });
 
   it("clears text to its real background on a textured panel, not to its ink", () => {

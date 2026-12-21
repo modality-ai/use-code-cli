@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import { render } from "reshow-unit";
 import IconLink from "../IconLink";
-import { ChatPlusIcon } from "../../icons";
+import { ChatPlusIcon } from "../../../web/icons";
 
 afterEach(() => cleanup());
 

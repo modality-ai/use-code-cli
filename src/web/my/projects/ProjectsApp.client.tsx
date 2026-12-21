@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { CalendarPlusIcon, ChatPlusIcon } from "../../../lib/ui/icons";
+import { CalendarPlusIcon, ChatPlusIcon } from "../../../lib/web/icons";
 
 export interface Project {
   dir?: string;

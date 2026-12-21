@@ -6,6 +6,7 @@
 import type { Shape } from "./image-shapes";
 import type { TextLine } from "./image-text";
 import type { Bounds, Raster } from "./pixels";
+import { charWidth } from "modality-cli-kit";
 
 export interface LayoutText extends TextLine {
   /** The text's colour, or null when it could not be told from its background. */
@@ -202,31 +203,6 @@ function shadeScale(lumas: number[]): ShadeScale {
 
 const shadeOf = (scale: ShadeScale, luma: number) => SHADES.find(([max]) => Math.abs(luma - scale.background) / scale.spread < max)![1];
 
-/**
- * Columns a character takes in a terminal: 2 for East Asian wide and
- * full-width characters (CJK, kana, hangul, full-width forms) and emoji, else 1.
- */
-export function charWidth(c: string): 1 | 2 {
-  const cp = c.codePointAt(0)!;
-  const wide =
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0x303e) ||
-    (cp >= 0x3041 && cp <= 0x33ff) ||
-    (cp >= 0x3400 && cp <= 0x4dbf) ||
-    (cp >= 0x4e00 && cp <= 0x9fff) ||
-    (cp >= 0xa000 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1f64f) ||
-    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
-    (cp >= 0x1f900 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd);
-  return wide ? 2 : 1;
-}
-
 /** Frames this close (px, every side) draw into the same cells, so only the outer one is drawn. */
 const NESTED_FRAME_GAP = 3;
 
@@ -409,7 +385,7 @@ export function renderPicture(raster: Raster, layout: Layout, options: PictureOp
     // second holds nothing, so every line keeps the picture's width.
     let col = colOf(t.box.x0);
     for (const c of t.text) {
-      const w = charWidth(c);
+      const w = charWidth(c.codePointAt(0)!);
       if (col + w > cols) break;
       draw(row, col, c, ink);
       grid[row]![col]!.bg = bg;

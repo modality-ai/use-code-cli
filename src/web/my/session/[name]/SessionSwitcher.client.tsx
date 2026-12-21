@@ -3,7 +3,7 @@ import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
 import { recognizePoSession } from "../../../../lib/po-session";
 import { navigateTo } from "../../../../lib/web/app-shell";
 import IconLink from "../../../../lib/ui/atoms/IconLink";
-import { ChatPlusIcon } from "../../../../lib/ui/icons";
+import { ChatPlusIcon } from "../../../../lib/web/icons";
 import Avatar from "./Avatar.client";
 import {
   canStop,

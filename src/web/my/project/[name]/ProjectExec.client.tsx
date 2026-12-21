@@ -7,7 +7,7 @@ import { isWideChar } from "../../../../lib/wide-char";
 import { stripPtyStreamSentinel } from "../../../../lib/pty-stream";
 import IconLink from "../../../../lib/ui/atoms/IconLink";
 import PageHeader from "../../../../lib/ui/molecules/PageHeader";
-import { CalendarPlusIcon, ChatPlusIcon, SettingsIcon } from "../../../../lib/ui/icons";
+import { CalendarPlusIcon, ChatPlusIcon, SettingsIcon } from "../../../../lib/web/icons";
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 

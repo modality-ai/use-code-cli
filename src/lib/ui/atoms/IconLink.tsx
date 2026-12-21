@@ -4,7 +4,7 @@ export interface IconLinkProps {
   href: string;
   /** Used for both the title and the aria-label. */
   label: string;
-  /** An <svg> from lib/ui/icons.tsx. */
+  /** An <svg> from lib/web/icons.tsx. */
   icon: ReactNode;
   className?: string;
 }
