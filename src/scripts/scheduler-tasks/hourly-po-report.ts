@@ -28,10 +28,10 @@ export function hourRange(now: Date): string {
   return `${pad2(start)}:00 - ${pad2((start + 1) % 24)}:00`;
 }
 
-/** The check-in message, in plain English, naming the hour range it covers. */
+/** The check-in message, naming the hour range it covers. */
 export function hourlyPoPrompt(now: Date): string {
   return [
-    `Hourly check-in for ${hourRange(now)} (UTC). Reply with a short status, in plain English:`,
+    `Hourly check-in for ${hourRange(now)} (UTC). Reply with a short status:`,
     "",
     "1. What happened in the last hour",
     "2. What problems came up in the last hour that you are working through now",
