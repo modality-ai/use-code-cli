@@ -1,4 +1,5 @@
 import { parseDisplay, parseRegion } from "../../../../../../lib/desktop-capture";
+import { imageSize } from "../../../../../../lib/image-size";
 import { badRequest, readBody, seeApi } from "../../see-runner";
 
 /**
@@ -11,6 +12,11 @@ import { badRequest, readBody, seeApi } from "../../see-runner";
  *
  * The streaming route is for looking; this is the one image the Desktop tab
  * actually appends to the message.
+ *
+ * `pixels` (the PNG's width/height) is added here rather than read from the
+ * image in the picker: the route knows the file it just wrote, so there is one
+ * source of truth for the size the editor and editLimit use - and it is
+ * testable without a browser. It is read from the IHDR, so nothing is decoded.
  */
 export async function POST(request: Request): Promise<Response> {
   const body = await readBody(request);
@@ -23,5 +29,8 @@ export async function POST(request: Request): Promise<Response> {
   if (display === null) return badRequest("display must be a positive whole number (1 is the main display)");
   const result = await seeApi.desktop()({ ...(region !== undefined ? { region } : {}), ...(display !== undefined ? { display } : {}) });
   if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
-  return Response.json({ success: true, data: result.data });
+  // Undefined when the file is unreadable or not a PNG/JPEG: omit the field
+  // rather than send a fake 0x0 (the picker treats a missing size as unknown).
+  const pixels = imageSize(result.data.path);
+  return Response.json({ success: true, data: pixels ? { ...result.data, pixels } : result.data });
 }

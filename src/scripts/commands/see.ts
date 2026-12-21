@@ -78,7 +78,7 @@ export interface SeeDeps {
   selectTab?: (index: number) => Promise<{ success: true } | { success: false; error: string; code: string }>;
 }
 
-const RECOVERY = `Run \`${CDP_BIN} connect --auto\` (or install ${CDP_BIN}) and retry.`;
+const RECOVERY = `Run \`${CDP_BIN} connect\` (or install ${CDP_BIN}) and retry.`;
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
 /**
  * Over-limit PNGs are re-captured as JPEG, best quality first. Measured at dpr 2:

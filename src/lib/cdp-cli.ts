@@ -26,9 +26,18 @@ export async function runCdpCli(args: string[], options: CdpCliOptions = {}): Pr
   // PORT is dropped: it is this server's HTTP port, but use-cdp-cli reads PORT as the
   // browser's CDP port, so `connect` would target http://localhost:3000 and fail.
   const { PORT: _serverPort, ...env } = process.env;
-  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env });
+  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], {
+    stdout: "pipe",
+    stderr: "pipe",
+    stdin: "ignore",
+    env,
+  });
   const collect = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).then(
-    ([stdout, stderr, exitCode]): CdpCliOutput => ({ stdout, stderr, exitCode }),
+    ([stdout, stderr, exitCode]): CdpCliOutput => ({
+      stdout,
+      stderr,
+      exitCode,
+    }),
   );
   if (options.timeoutMs === undefined) return collect;
   // On timeout, stop waiting on the pipes too: a child the CLI left behind can
@@ -37,7 +46,11 @@ export async function runCdpCli(args: string[], options: CdpCliOptions = {}): Pr
   const timedOut = new Promise<CdpCliOutput>((resolve) => {
     timer = setTimeout(() => {
       proc.kill();
-      resolve({ stdout: "", stderr: `${CDP_BIN} ${args[0] ?? ""} timed out after ${options.timeoutMs} ms`, exitCode: null });
+      resolve({
+        stdout: "",
+        stderr: `${CDP_BIN} ${args[0] ?? ""} timed out after ${options.timeoutMs} ms`,
+        exitCode: null,
+      });
     }, options.timeoutMs);
   });
   try {
@@ -63,7 +76,14 @@ export async function connectAuto(timeoutMs = AUTO_CONNECT_TIMEOUT_MS): Promise<
   try {
     out = await runCdpCli(["connect"], { timeoutMs });
   } catch {
-    return false; // CLI missing from PATH
+    try {
+      // `connect` threw (not just failed): bring the browser window forward, then
+      // try the connection once more before giving up.
+      await runCdpCli(["show"], { timeoutMs });
+      out = await runCdpCli(["connect"], { timeoutMs });
+    } catch {
+      return false; // CLI missing from PATH
+    }
   }
   try {
     return (JSON.parse(out.stdout) as { success?: unknown }).success === true;

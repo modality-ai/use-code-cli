@@ -93,7 +93,7 @@ describe("POST /my/api/see/capture", () => {
     ["not-rendered", "#hidden", { success: false, error: 'Element "#hidden" is not rendered (display:none, visibility:hidden or a hidden ancestor); nothing to capture' }, {}, 'Cannot capture "#hidden": Element "#hidden" is not rendered'],
     ["no-image", "@e11", { success: false, error: 'Screenshot produced no image for "@e11"' }, {}, 'Cannot capture "@e11": Screenshot produced no image for "@e11"'],
     ["too-large", "#big", { success: true, path: shotFile }, { fileSize: () => MAX_UPLOAD_BYTES + 1 }, "the limit is 10 MB."],
-    ["unreachable", "#app", { success: false, error: "No browser connected" }, {}, "Screenshot failed: No browser connected Run `use-cdp-cli connect --auto`"],
+    ["unreachable", "#app", { success: false, error: "No browser connected" }, {}, "Screenshot failed: No browser connected Run `use-cdp-cli connect`"],
   ];
   for (const [code, selector, result, deps, message] of failures) {
     it(`${code}: verbatim error + code`, async () => {

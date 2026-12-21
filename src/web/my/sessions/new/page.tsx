@@ -1,7 +1,7 @@
 import React from "react";
 import { readProjects, findProject, normalizeProjectPath } from "../../../../lib/projects";
 import { encodeProjectDir, readSessions } from "../../../../lib/sessions";
-import { getProjectConfig } from "../../../../lib/project-store";
+import { getProjectConfig, getProjectPo } from "../../../../lib/project-store";
 import { resolveProjectAgentBin } from "../../../../lib/agent-bin";
 import { defaultSessionName, sameProject } from "../../../../lib/session-create";
 import CreateSessionPage, { type AgentBinSource } from "./CreateSessionPage.client";
@@ -11,6 +11,7 @@ export interface CreateSessionPageProps {
   agentBin?: string;
   agentBinSource?: AgentBinSource;
   namePlaceholder?: string;
+  poName?: string;
 }
 
 export default function CreateSessionRoute(props: CreateSessionPageProps) {
@@ -55,5 +56,6 @@ export async function loadData(
     agentBinSource: agentBinSourceOf(agentBin, dir),
     // Preview only: the server picks the real name again at create time.
     namePlaceholder: defaultSessionName(project, new Date(), taken),
+    poName: getProjectPo(dir, project),
   };
 }

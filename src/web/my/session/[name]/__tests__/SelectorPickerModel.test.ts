@@ -32,6 +32,7 @@ import {
   capMoreText,
   ADVISORY_BOX_CAP,
   type CaptureMeta as ContextCap,
+  type CaptureData,
 } from "../SelectorPickerModel";
 import {
   AIM_OFFSET,
@@ -1077,6 +1078,14 @@ describe("OQ-26 page context: sanitize + segment + pickMessage assembly", () => 
   it("markerLine: a full capture behaves the same", () => {
     expect(markerLine("[image: /u/full.png]", { mode: "full", pageUrl: "https://example.com/docs#x" }))
       .toBe("Full-page capture (from the selector picker):\n- Screenshot: [image: /u/full.png]\n- Page: https://example.com/docs#x");
+  });
+
+  // TASK 1: a desktop capture is a mode of its own (not "file"), so captions and
+  // the edited line can say where the image came from.
+  it("markerLine: a desktop capture is its own mode, labeled like an image with no Page line", () => {
+    const mode: CaptureData["mode"] = "desktop";
+    expect(markerLine("[image: /u/desk.png]", { mode }))
+      .toBe("Desktop capture (from the selector picker):\n- Image: [image: /u/desk.png]");
   });
 
   it("markerLine: no URL => no Page line (never invented); no input => marker alone", () => {

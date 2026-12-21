@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
 import { recognizePoSession } from "../../../../lib/po-session";
 import { navigateTo } from "../../../../lib/web/app-shell";
+import IconLink from "../../../../lib/ui/atoms/IconLink";
+import { ChatPlusIcon } from "../../../../lib/ui/icons";
 import Avatar from "./Avatar.client";
 import {
   canStop,
@@ -442,12 +444,23 @@ export default function SessionSwitcher({
     setQuery(value);
     setSelectedKey(null);
   };
+  // Desktop header controls share ONE look: a 44px bordered surface box,
+  // rounded-lg, muted text that turns primary on a bg-shell fill. The tabs
+  // are that box split in two (the selected half filled); Create session and
+  // Esc are the same box, square.
+  const ctrlBox = "h-11 rounded-lg border border-border bg-surface";
+  const ctrlButton =
+    ctrlBox +
+    " inline-flex shrink-0 cursor-pointer items-center justify-center text-text-muted transition-colors hover:bg-shell hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
   const tabClass = (on: boolean) =>
-    // Softer 1px focus ring on the tabs (the sheet focuses a tab on open);
-    // the selected tab gets a border ring so it separates from bg-shell in
-    // dark mode, where surface vs. shell alone is too subtle.
-    "min-h-10 cursor-pointer rounded-md px-3 text-sm font-semibold focus-visible:ring-1 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-    (on ? "bg-surface text-text-primary shadow-sm ring-1 ring-border" : "text-text-muted");
+    desktop
+      ? "h-full cursor-pointer rounded-md px-3 text-sm font-semibold transition-colors focus-visible:ring-1 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        (on ? "bg-shell text-text-primary" : "text-text-muted hover:text-text-primary")
+      : // Sheet: softer 1px focus ring (the sheet focuses a tab on open); the
+        // selected tab gets a border ring so it separates from bg-shell in
+        // dark mode, where surface vs. shell alone is too subtle.
+        "min-h-10 cursor-pointer rounded-md px-3 text-sm font-semibold focus-visible:ring-1 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        (on ? "bg-surface text-text-primary shadow-sm ring-1 ring-border" : "text-text-muted");
   const tail = pathTail(cwd);
 
   const container = desktop
@@ -458,7 +471,7 @@ export default function SessionSwitcher({
     <div
       role="tablist"
       aria-label="Filter sessions"
-      className={desktop ? "flex rounded-lg bg-shell p-1" : "grid grid-cols-2 rounded-lg bg-shell p-1"}
+      className={desktop ? `flex gap-0.5 p-1 ${ctrlBox}` : "grid grid-cols-2 rounded-lg bg-shell p-1"}
       onKeyDown={(e) => {
         // Modified arrows are card selection (Alt+←/→), not tab switching.
         if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
@@ -500,22 +513,31 @@ export default function SessionSwitcher({
     </div>
   );
 
+  // Create a session in this project: the same atom, icon and label as the
+  // Sessions and Project pages' "Create session" link.
+  const newSessionHref = cwd ? `/my/sessions/new?project=${encodeURIComponent(cwd)}` : "/my/sessions/new";
+  const newSession = desktop ? (
+    <a href={newSessionHref} title="Create session" aria-label="Create session" className={`${ctrlButton} w-11`}>
+      <ChatPlusIcon />
+    </a>
+  ) : (
+    <IconLink href={newSessionHref} label="Create session" icon={<ChatPlusIcon />} />
+  );
+
   const closeButton = (
     <button
       type="button"
       onClick={onClose}
       aria-label="Close"
       className={
-        "cursor-pointer group focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-        (desktop ? "rounded-md p-1" : "min-h-11 rounded-lg px-3 text-sm text-accent-collaboration hover:bg-border/30")
+        desktop
+          ? `${ctrlButton} min-w-11 px-2`
+          : "min-h-11 cursor-pointer rounded-lg px-3 text-sm text-accent-collaboration hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none"
       }
     >
       {desktop ? (
-        // A key cap, not a pill: square, bordered, filled while hovered, so it
-        // reads like a keyboard key (the shape of the thing it stands for).
-        <kbd className="inline-flex h-8 min-w-8 items-center justify-center rounded-md border border-border bg-surface px-1.5 font-code text-xs leading-none text-text-muted shadow-[0_1px_0_var(--color-border)] transition-colors group-hover:bg-border/60 group-hover:text-text-primary">
-          Esc
-        </kbd>
+        // Same box as Create session; the label names the key that closes it.
+        <kbd className="font-code text-xs leading-none">Esc</kbd>
       ) : (
         "Close"
       )}
@@ -588,8 +610,12 @@ export default function SessionSwitcher({
             <span className="min-w-0 truncate font-code text-xs text-text-muted" title={cwd || undefined}>
               {tail ? `${tail} · ${shown.length}` : shown.length}
             </span>
-            <div className="ml-auto">{tabs}</div>
-            {closeButton}
+            {/* One 44px row: filter tabs, then the actions (Create session, Esc). */}
+            <div className="ml-auto flex items-center gap-2">
+              {tabs}
+              {newSession}
+              {closeButton}
+            </div>
           </div>
         ) : (
           <>
@@ -603,6 +629,7 @@ export default function SessionSwitcher({
                   {(tail ? `${tail} · ` : "") + `${shown.length} session${shown.length === 1 ? "" : "s"}`}
                 </p>
               </div>
+              {newSession}
               {closeButton}
             </div>
           </>

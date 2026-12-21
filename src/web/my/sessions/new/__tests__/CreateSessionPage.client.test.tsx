@@ -58,6 +58,7 @@ const mount = async (props: Partial<React.ComponentProps<typeof CreateSessionPag
 
 const field = (container: HTMLElement, id: string) => container.querySelector(`#${id}`) as HTMLInputElement;
 const createButton = (container: HTMLElement) => container.querySelector('button[type="submit"]') as HTMLButtonElement;
+const poButton = (container: HTMLElement) => container.querySelector('[data-testid="fill-po-name"]') as HTMLButtonElement;
 
 async function typeInto(input: HTMLInputElement, value: string) {
   const win = input.ownerDocument.defaultView as any;
@@ -252,6 +253,47 @@ describe("CreateSessionPage", () => {
     expect(container.textContent).toContain("spawn claude ENOENT");
     await typeInto(field(container, "agent-bin"), "claude --bad");
     expect(helpButton().disabled).toBe(true);
+  });
+
+  it("fills the session name with the PO name only when the PO button is clicked", async () => {
+    const { container } = await mount({ poName: "po-use-code-cli" });
+    const name = field(container, "session-name");
+    const button = poButton(container);
+    expect(button.textContent).toBe("PO");
+    expect(button.getAttribute("aria-label")).toBe("Use the PO session name (po-use-code-cli)");
+    expect(button.disabled).toBe(false);
+    // Nothing happens without the click.
+    expect(name.value).toBe("");
+    await act(() => { button.click(); });
+    expect(name.value).toBe("po-use-code-cli");
+    // It is only a fill: the user can still edit it afterwards.
+    await typeInto(name, "po-use-code-cli edited");
+    expect(name.value).toBe("po-use-code-cli edited");
+  });
+
+  it("replaces a typed name on click, but never on its own", async () => {
+    const { container } = await mount({ poName: "po-use-code-cli" });
+    const name = field(container, "session-name");
+    await typeInto(name, "my own name");
+    expect(name.value).toBe("my own name");
+    await act(() => { poButton(container).click(); });
+    expect(name.value).toBe("po-use-code-cli");
+  });
+
+  it("disables the PO button with a hint when no PO name is configured", async () => {
+    const { container } = await mount();
+    const button = poButton(container);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("title")).toBe("No PO name is configured for this project");
+    await act(() => { button.click(); });
+    expect(field(container, "session-name").value).toBe("");
+  });
+
+  it("disables the PO button while creating, like the rest of the form", async () => {
+    installFetch(() => new Promise<Response>(() => {}));
+    const { container } = await mount({ poName: "po-use-code-cli" });
+    await act(() => { createButton(container).click(); });
+    expect(poButton(container).disabled).toBe(true);
   });
 
   it("redirects to the picker when no project is given", async () => {

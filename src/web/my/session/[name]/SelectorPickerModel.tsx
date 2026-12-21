@@ -579,6 +579,7 @@ const CAPTURE_HEADER: Record<CaptureData["mode"], string> = {
   page: "Page capture (from the selector picker):",
   full: "Full-page capture (from the selector picker):",
   file: "Image file (from the selector picker):",
+  desktop: "Desktop capture (from the selector picker):",
 };
 
 /**
@@ -591,7 +592,7 @@ const CAPTURE_HEADER: Record<CaptureData["mode"], string> = {
  */
 export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null; source?: string | null } | null): string {
   if (!input?.mode) return marker;
-  const lines = [CAPTURE_HEADER[input.mode], `- ${input.mode === "file" ? "Image" : "Screenshot"}: ${marker}`];
+  const lines = [CAPTURE_HEADER[input.mode], `- ${input.mode === "file" || input.mode === "desktop" ? "Image" : "Screenshot"}: ${marker}`];
   if (input.mode === "element") {
     const path = /^\[image: (.+)\]$/.exec(marker)?.[1];
     if (path) lines.push(`- Reading the image: if you cannot see images, run: ${fileCommandLine(path)}`);
@@ -641,7 +642,8 @@ export interface CaptureData {
   path: string;
   url: string;
   marker: string;
-  mode: "element" | "page" | "full" | "file";
+  /** `desktop` is a screen capture (no page, no rect): edited like a file. */
+  mode: "element" | "page" | "full" | "file" | "desktop";
   selector?: string;
   rect?: { x: number; y: number; width: number; height: number };
   dpr?: number;
@@ -710,7 +712,7 @@ export function errorView(code: string | undefined, error: string, selector?: st
     case "not-found":
       return { state: "S6", title: error, detail: "", hint: "Scan the page again: the DOM may have changed since the snapshot." };
     case "unreachable":
-      return { state: "S8a", title: BROWSER_UNREACHABLE_TITLE, detail: error, hint: "Tried use-cdp-cli connect --auto. Open Chrome (click Allow if it asks), then retry." };
+      return { state: "S8a", title: BROWSER_UNREACHABLE_TITLE, detail: error, hint: "Tried use-cdp-cli connect. Open Chrome (click Allow if it asks), then retry." };
     case "not-rendered":
       return { state: "S8b", title: "This element is hidden (display:none, visibility:hidden or a hidden parent), so there is nothing to capture.", detail: error };
     case "zero-size":

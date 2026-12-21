@@ -284,7 +284,7 @@ describe("see: screenshot modes", () => {
     const r = await run({ selector: "#app" }, { screenshot });
     expect(r.success).toBe(false);
     expect(r.message).not.toContain("No element matches");
-    expect(r.message).toContain("connect --auto");
+    expect(r.message).toContain("use-cdp-cli connect");
   });
 
   // Real use-cdp-cli wording (SPIKE 1): the element exists but cannot be captured.
@@ -483,7 +483,7 @@ describe("see: failures", () => {
     const r = await run({}, { screenshot });
     expect(r.success).toBe(false);
     expect(r.message).toContain("Not connected");
-    expect(r.message).toContain("use-cdp-cli connect --auto");
+    expect(r.message).toContain("Run `use-cdp-cli connect`");
     expect(uploadsFiles()).toEqual([]);
   });
 
@@ -491,7 +491,7 @@ describe("see: failures", () => {
     const r = await run({}, { screenshot: async () => { throw new Error("spawn ENOENT"); } });
     expect(r.success).toBe(false);
     expect(r.message).toContain("spawn ENOENT");
-    expect(r.message).toContain("use-cdp-cli connect --auto");
+    expect(r.message).toContain("Run `use-cdp-cli connect`");
     expect(uploadsFiles()).toEqual([]);
   });
 

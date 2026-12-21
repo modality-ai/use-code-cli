@@ -100,6 +100,7 @@ import {
   containedBox,
   DESKTOP_ATTACH_FAILED,
   DESKTOP_PICK_WINDOW,
+  DESKTOP_TOO_LARGE,
   DESKTOP_PRIVACY,
   DESKTOP_SPACES_PRIVACY,
   captureMenu,
@@ -142,6 +143,7 @@ import {
 import { MAIN_DISPLAY, type Region } from "../../../../lib/desktop-capture";
 import CaptureEditor, { type CaptureSave } from "./CaptureEditor.client";
 import { editedLine, editLimit, markCount, type EditMarks } from "./capture-edit-model";
+import { CaptureIcon } from "./capture-icons";
 import { RegionLine, RegionSelection } from "../../../../lib/ui/organisms/DesktopRegionSelect";
 import { useRegionDrag } from "../../../../lib/ui/organisms/useRegionDrag";
 
@@ -1043,6 +1045,20 @@ export default function SelectorPicker({
   const liveCountSeq = useRef(0);
   const [attachContext, setAttachContext] = useState(readAttach);
   const [attaching, setAttaching] = useState(false);
+  /**
+   * The Desktop capture open in the editor, and the marks it saved. Desktop
+   * reuses the page tab's editor (`editing`) but keeps the capture here, because
+   * the page result box that Done rewrites is not what a desktop capture is.
+   */
+  const [deskEdit, setDeskEdit] = useState<{ data: CaptureData } | null>(null);
+  const [deskEditMarks, setDeskEditMarks] = useState<EditMarks>({ marks: [] });
+  /**
+   * The window a Space capture was edited from, so Done appends the window
+   * message (the CLI cannot re-capture it) instead of the display one.
+   */
+  const [deskEditWindow, setDeskEditWindow] = useState<{ display: number; space: number; app: string } | null>(null);
+  /** The Edit button's own "Capturing…" while its capture runs. */
+  const [deskEditingCapture, setDeskEditingCapture] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [capturing, setCapturing] = useState<CaptureKind | null>(null);
   const [result, setResult] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string; caption?: string } | null>(null);
@@ -1052,6 +1068,8 @@ export default function SelectorPicker({
   editOnRef.current = editOn;
   const [editing, setEditing] = useState<{ data: CaptureData; kind: CaptureKind; selector?: string } | null>(null);
   const [editedMarks, setEditedMarks] = useState<EditMarks>({ marks: [] });
+  /** True while the desktop editor is open: the live preview pauses, and resumes on close. */
+  const deskEditing = editing !== null && deskEdit !== null;
   // §3c/D8: for a shown result that came from the editor, the ORIGINAL capture
   // and the marks, so Edit again reopens on the original, not the flattened upload.
   const [editSource, setEditSource] = useState<{ data: CaptureData; marks: EditMarks } | null>(null);
@@ -1186,6 +1204,9 @@ export default function SelectorPicker({
   const closeEditor = () => {
     setEditing(null);
     setEditedMarks({ marks: [] });
+    setDeskEdit(null);
+    setDeskEditMarks({ marks: [] });
+    setDeskEditWindow(null);
   };
   /** The backdrop and the X: the open editor's discard prompt, else close the dialog. */
   const requestClose = () => (editing && editorCancelRef.current ? editorCancelRef.current() : onClose());
@@ -1258,6 +1279,13 @@ export default function SelectorPicker({
       deskDrag.reset();
       return;
     }
+    // Editing a desktop capture: the preview keeps its last frame but stops
+    // streaming (the editor owns the screen); closing the editor resumes it.
+    if (deskEditing) {
+      deskClose.current?.();
+      deskClose.current = null;
+      return;
+    }
     deskStart();
     // Listed once per open (read-only on the server): displays and Spaces rarely
     // change while the picker is up, and a Space capture re-reads them anyway.
@@ -1274,7 +1302,7 @@ export default function SelectorPicker({
       deskClose.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, deskEditing]);
   /** A new region (null = full screen) restarts the stream; the old frame shows as stale until a new one arrives. */
   const applyDeskRegion = (next: Region | null) => {
     deskRegionRef.current = next;
@@ -1385,6 +1413,48 @@ export default function SelectorPicker({
     if (!mounted.current) return;
     if (r.success) onAppend(desktopMessage(region, display, null, r.data.path), "image");
     else onAppend(desktopMessage(region, display), "selector", DESKTOP_ATTACH_FAILED);
+  };
+
+  /**
+   * Edit: capture what the preview shows (or the window picked on another
+   * Space), then open the editor on it instead of appending. Add stays the
+   * one-step path; this button is the only way into the editor on this tab.
+   */
+  const editDesktop = async () => {
+    const region = deskRegionRef.current;
+    const display = deskDisplayRef.current;
+    const space = deskSpaceRef.current;
+    // A window already captured on another Space is the image to edit: no
+    // re-capture (the window may no longer be reachable without switching).
+    const picked = space !== null && deskShot?.status === "captured" && deskShot.space === space && deskShot.display === display ? deskShot : null;
+    let data: CaptureData;
+    if (picked) {
+      data = { path: picked.path, url: picked.url ?? "", marker: `[image: ${picked.path}]`, mode: "desktop" };
+      setDeskEditWindow({ display: picked.display, space: picked.space, app: picked.app });
+    } else {
+      setDeskEditWindow(null);
+      setDeskEditingCapture(true);
+      const r = await post<{ marker: string; path: string; url: string; pixels?: { width: number; height: number } }>("/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+      setDeskEditingCapture(false);
+      if (!mounted.current) return;
+      if (!r.success) {
+        onAppend(desktopMessage(region, display, space), "selector", DESKTOP_ATTACH_FAILED);
+        return;
+      }
+      data = r.data as CaptureData;
+    }
+    // E7: too large to edit - append the plain capture with the notice instead.
+    // Unreachable for desktop today by design: editLimit refuses only 'element'
+    // captures; a desktop one (no DOM to re-measure) is scaled to fit instead.
+    // Kept as an honest guard in case that rule ever changes.
+    const limit = editLimit(data.pixels ?? { width: 0, height: 0 }, data.mode);
+    if (limit.kind === "refuse") {
+      onAppend(picked ? desktopWindowMessage(picked.display, picked.space, picked.app, data.path) : desktopMessage(region, display, null, data.path), "image", DESKTOP_TOO_LARGE);
+      return;
+    }
+    setDeskEditMarks({ marks: [] });
+    setDeskEdit({ data });
+    setEditing({ data, kind: "page" });
   };
 
   const ready = scan.status === "ready" ? scan.data : null;
@@ -2694,6 +2764,9 @@ export default function SelectorPicker({
   // a sticky footer inside the dialog (>=1024px), and on the sheet the bottom
   // rail outside the scroller, so Stop/Start and Add never scroll away.
   const deskLive = desk.status === "live" || desk.status === "starting";
+  // Both deskBar actions wait on the same things: nothing to capture or edit,
+  // a capture in flight, or a window still being captured.
+  const deskActionDisabled = attaching || deskEditingCapture || (!desk.frame && !deskWindowShot) || deskShot?.status === "capturing";
   const deskBar = (
     <div
       data-desktop-controls=""
@@ -2816,12 +2889,26 @@ export default function SelectorPicker({
       >
         {deskLive ? "Stop" : "Start"}
       </button>
+      {/* This tab has one capture method, so Edit is a plain button here (the
+          page/list tabs keep their Edit checkbox). It captures, pauses the
+          preview and opens the editor; Add stays the one-step path. */}
+      <button
+        type="button"
+        className={BTN + " gap-1.5" + (desktop ? " min-h-10" : " min-h-11")}
+        onClick={() => void editDesktop()}
+        disabled={deskActionDisabled}
+        aria-label="Capture and edit"
+        data-desktop-edit=""
+      >
+        <CaptureIcon name="edit" />
+        {deskEditingCapture ? "Capturing…" : "Edit"}
+      </button>
       <button
         type="button"
         className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11")}
         onClick={() => void appendDesktop()}
         // A window captured from another Space is attachable even with no live frame.
-        disabled={attaching || (!desk.frame && !deskWindowShot) || deskShot?.status === "capturing"}
+        disabled={deskActionDisabled}
         data-desktop-add=""
       >
         {attaching ? "Adding…" : "Add to message"}
@@ -3246,13 +3333,26 @@ export default function SelectorPicker({
               <CaptureEditor
                 cancelRef={editorCancelRef}
                 original={editing.data}
-                marks={editedMarks}
-                onMarksChange={setEditedMarks}
+                marks={deskEdit ? deskEditMarks : editedMarks}
+                onMarksChange={deskEdit ? setDeskEditMarks : setEditedMarks}
                 onCancel={() => {
                   closeEditor();
                   announce("Editing cancelled; the capture is unchanged.");
                 }}
                 onDone={(saved: CaptureSave) => {
+                  // A desktop capture is appended here (there is no page result box
+                  // to swap): the EDITED path, then the same edited line the page
+                  // tab adds. Done with no marks kept the original path.
+                  if (deskEdit) {
+                    const fromWindow = deskEditWindow;
+                    closeEditor();
+                    const message = fromWindow
+                      ? desktopWindowMessage(fromWindow.display, fromWindow.space, fromWindow.app, saved.path)
+                      : desktopMessage(deskRegionRef.current, deskDisplayRef.current, null, saved.path);
+                    onAppend(saved.unchanged ? message : `${message}\n${editedLine(saved.marks)}`, "image");
+                    announce("Edits saved.");
+                    return;
+                  }
                   const source = editing;
                   closeEditor();
                   // Done with no marks kept the original: it is not an edited capture.
@@ -3570,7 +3670,11 @@ export default function SelectorPicker({
               aria-labelledby="selector-picker-tab-desktop"
               // When the dialog is short the panel itself scrolls (never the preview
               // box): the preview keeps its ratio and the list keeps its floor.
-              className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto overscroll-contain"
+              // Kept MOUNTED while the editor is open and only hidden: the region,
+              // the stream state and the window list survive the edit. Unmounted, it
+              // would also take height from the editor and put the privacy banner
+              // over the discard confirm (a real click hit the banner, not Discard).
+              className={(editing ? "hidden" : "flex") + " min-h-0 flex-auto flex-col gap-2 overflow-y-auto overscroll-contain"}
               data-picker-desktop-panel-scroller=""
               data-picker-desktop-panel=""
             >

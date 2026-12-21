@@ -11,6 +11,8 @@ export interface CreateSessionPageProps {
   agentBin?: string;
   agentBinSource?: AgentBinSource;
   namePlaceholder?: string;
+  /** This project's PO session name; the PO button fills it in when set. */
+  poName?: string;
   /** Injectable for tests; defaults to window.location.assign. */
   navigate?: (href: string) => void;
   /** Injectable for tests; defaults to fetch. */
@@ -57,6 +59,7 @@ export default function CreateSessionPage({
   agentBin: initialAgentBin = "",
   agentBinSource = "none",
   namePlaceholder = "",
+  poName = "",
   navigate,
   fetchImpl,
 }: CreateSessionPageProps) {
@@ -240,9 +243,22 @@ export default function CreateSessionPage({
         />
         <p className="mt-1 text-xs text-text-muted">Appended to the agent command, like `claude James` in a terminal.</p>
 
-        <label htmlFor="session-name" className={`mt-4 ${eyebrow}`}>
-          Session name (optional)
-        </label>
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <label htmlFor="session-name" className={eyebrow}>
+            Session name (optional)
+          </label>
+          <button
+            type="button"
+            data-testid="fill-po-name"
+            aria-label={poName ? `Use the PO session name (${poName})` : "Use the PO session name"}
+            title={poName ? undefined : "No PO name is configured for this project"}
+            disabled={disabled || !poName}
+            onClick={() => setName(poName)}
+            className="inline-flex h-9 shrink-0 items-center rounded-field border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 max-sm:h-11"
+          >
+            PO
+          </button>
+        </div>
         <input
           id="session-name"
           type="text"

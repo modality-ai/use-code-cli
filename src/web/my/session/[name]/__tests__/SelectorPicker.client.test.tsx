@@ -1154,7 +1154,7 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
 
 describe("S8a browser unreachable (P2)", () => {
   beforeEach(() => {
-    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "Screenshot failed: connect ECONNREFUSED 127.0.0.1:9222 Run `use-cdp-cli connect --auto` (or install use-cdp-cli) and retry." });
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "unreachable", error: "Screenshot failed: connect ECONNREFUSED 127.0.0.1:9222 Run `use-cdp-cli connect` (or install use-cdp-cli) and retry." });
   });
 
   it("shows the verbatim detail, focuses the field, disables Capture, keeps type + Add to message", async () => {
@@ -1162,7 +1162,7 @@ describe("S8a browser unreachable (P2)", () => {
     const box = p.$('[data-error-state="S8a"]')!;
     expect(box.textContent).toContain("Can't reach the browser.");
     expect(box.textContent).toContain("ECONNREFUSED 127.0.0.1:9222");
-    expect(box.textContent).toContain("Tried use-cdp-cli connect --auto. Open Chrome (click Allow if it asks), then retry.");
+    expect(box.textContent).toContain("Tried use-cdp-cli connect. Open Chrome (click Allow if it asks), then retry.");
     expect(document.activeElement).toBe(p.$("#selector-picker-field"));
     expect(p.$("[data-picker-region]")).toBeNull();
     await p.type('[data-testid="send"]');
@@ -3510,6 +3510,194 @@ describe("Desktop source tab (Phase B)", () => {
     expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1\n- Where: display 1", "image");
   });
 
+  it("Add appends the plain capture message and never opens the editor", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    expect((p.$("[data-desktop-add]") as HTMLButtonElement).textContent).toBe("Add to message");
+    await act(() => { (p.$("[data-desktop-add]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    expect(p.onAppend.mock.calls[0]![0]).toBe("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1\n- Where: display 1");
+    expect(p.$("[data-picker-editor]")).toBeNull();
+  });
+
+  // ---- Capture & edit on the Desktop tab -------------------------------------
+  // Edit is a plain button there (one capture method on that tab), with Add
+  // staying the one-step path. The editor is the page tab's, mounted from a
+  // desktop capture, so these tests reuse the shared editor helpers above.
+
+  it("the Desktop bar is Start/Stop, Edit, Add: Edit is secondary, Add primary, no Edit checkbox", async () => {
+    const p = await openDesktop();
+    const bar = p.$("[data-desktop-controls]")!;
+    const edit = p.$("[data-desktop-edit]") as HTMLButtonElement;
+    const add = p.$("[data-desktop-add]") as HTMLButtonElement;
+    expect(edit).not.toBeNull();
+    expect(edit.textContent).toBe("Edit");
+    expect(edit.getAttribute("aria-label")).toBe("Capture and edit");
+    expect(edit.querySelector("svg")).not.toBeNull();
+    // Left to right, in the bar's own order.
+    const order = [toggle(), edit, add];
+    expect(order.every((b) => bar.contains(b))).toBe(true);
+    expect(order.map((b) => Array.from(bar.querySelectorAll("button")).indexOf(b as HTMLButtonElement))).toEqual(
+      [...order.map((b) => Array.from(bar.querySelectorAll("button")).indexOf(b as HTMLButtonElement))].sort((a, b) => a - b),
+    );
+    // Secondary, not primary; Add stays primary.
+    expect(edit.className).not.toContain("border-accent-collaboration");
+    expect(add.className).toContain("border-accent-collaboration");
+    expect(add.textContent).toBe("Add to message");
+    // Heights match their neighbours.
+    expect(edit.className).toContain("min-h-10");
+    expect(add.className).toContain("min-h-10");
+    // Same disabled rule as Add.
+    expect(edit.disabled).toBe(true);
+    expect(add.disabled).toBe(true);
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    expect(edit.disabled).toBe(false);
+    expect(add.disabled).toBe(false);
+    // And no Edit checkbox anywhere on this tab.
+    expect(document.querySelector("[data-picker-edit]")).toBeNull();
+  });
+
+  it("<1024px: the Desktop bar's Edit is a 44px target like its neighbours", async () => {
+    win().matchMedia = (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} });
+    const p = await openDesktop();
+    expect((p.$("[data-desktop-edit]") as HTMLElement).className).toContain("min-h-11");
+  });
+
+  it("Edit captures, pauses the preview and opens the editor with the tablist hidden", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const before = deskFetches;
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    expect(p.$("[data-picker-tabs]")).toBeNull();
+    expect(p.$("[role=tablist]")).toBeNull();
+    // Paused: the stream is not reopened while the editor owns the screen.
+    expect(deskFetches).toBe(before);
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
+  it("with the editor open the Desktop panel is hidden (still mounted), so the editor gets the body", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const panel = p.$("[data-picker-desktop-panel]") as HTMLElement;
+    expect(panel.className).not.toContain("hidden");
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    // Hidden, not unmounted: the panel is still in the DOM.
+    const whileEditing = p.$("[data-picker-desktop-panel]") as HTMLElement;
+    expect(whileEditing).not.toBeNull();
+    expect(whileEditing.className).toContain("hidden");
+    // The editor is the body's flex child, like the page tab's.
+    const editor = p.$("[data-picker-editor]") as HTMLElement;
+    expect(editor.className).toContain("flex-auto");
+  });
+
+  it("a real pointer click on Discard closes the editor, appends nothing and resumes the preview", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const before = deskFetches;
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    await withCanvas(async () => { await stroke(); });
+    await act(() => { (p.$("[data-editor-cancel]") as HTMLButtonElement).click(); });
+    await settle();
+    const discard = p.$("[data-editor-discard]") as HTMLButtonElement;
+    expect(discard).not.toBeNull();
+    // A real press, release and click (not .click() alone): what a user does.
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      const e = new (win().Event)(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "pointerId", { configurable: true, value: 1 });
+      Object.defineProperty(e, "button", { configurable: true, value: 0 });
+      await act(() => { discard.dispatchEvent(e); });
+    }
+    await settle();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(deskFetches).toBe(before + 1);
+  });
+
+  it("Edit: Done appends the EDITED path plus the edited line; no marks appends the original", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    routes["/my/api/upload"] = () => ({ success: true, path: "/u/desk-edited.png" });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    // No marks: Done keeps the original path and adds no edited line.
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    await act(() => { (p.$("[data-editor-done]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.onAppend).toHaveBeenCalledTimes(1);
+    expect(String(p.onAppend.mock.calls[0]![0])).toContain("[image: /u/desk.png]");
+    expect(String(p.onAppend.mock.calls[0]![0])).not.toContain("Marked up by the user");
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    // With marks: the editor uploads a flattened copy and Done appends that path.
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    await withCanvas(async () => {
+      await stroke();
+      await act(async () => { (p.$("[data-editor-done]") as HTMLButtonElement).click(); });
+      await settleSave();
+    });
+    expect(p.onAppend).toHaveBeenCalledTimes(2);
+    const edited = String(p.onAppend.mock.calls[1]![0]);
+    expect(edited).toContain("[image: /u/desk-edited.png]");
+    expect(edited).not.toContain("[image: /u/desk.png]");
+    expect(edited).toContain("Marked up by the user");
+  });
+
+  it("Edit: Cancel appends nothing and the live preview runs again", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const before = deskFetches;
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    await act(() => { (p.$("[data-editor-cancel]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    // The stream is open again: the preview is live, not frozen.
+    expect(deskFetches).toBe(before + 1);
+  });
+
+  it("Edit: Cancel WITH marks asks first; discarding appends nothing and resumes the preview", async () => {
+    const p = await openDesktop();
+    routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png", mode: "desktop", pixels: { width: 800, height: 600 } } });
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    const before = deskFetches;
+    await act(() => { (p.$("[data-desktop-edit]") as HTMLButtonElement).click(); });
+    await settle();
+    await withCanvas(async () => { await stroke(); });
+    await act(() => { (p.$("[data-editor-cancel]") as HTMLButtonElement).click(); });
+    await settle();
+    // Still open: the confirm is inline, never a silent drop.
+    expect(p.$("[data-picker-editor]")).not.toBeNull();
+    expect(p.$("[data-editor-discard]")).not.toBeNull();
+    await act(() => { (p.$("[data-editor-discard]") as HTMLButtonElement).click(); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    expect(p.$("[data-picker-desktop-panel]")).not.toBeNull();
+    expect(deskFetches).toBe(before + 1);
+  });
+
   it("Add is disabled until a frame exists; a failed capture appends the line alone and leaves the stream running", async () => {
     routes["/my/api/see/desktop/capture"] = () => ({ success: false, error: "Desktop capture failed: no permission", code: "unreachable" });
     const p = await openDesktop();
@@ -3735,6 +3923,59 @@ describe("Desktop source tab (Phase B)", () => {
         noSwitchUi();
       });
 
+      it("Edit on a picked window edits its image (no new capture); Done appends the window message with the EDITED path", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        routes["/my/api/see/desktop/window-capture"] = () => ({ success: true, data: { marker: "[image: /u/w.png]", path: "/u/w.png", url: "/my/api/upload-list/w.png" } });
+        routes["/my/api/upload"] = () => ({ success: true, path: "/u/w-edited.png" });
+        const p = await openDesktop();
+        await act(() => { desk!.push(frame(1)); });
+        await settle();
+        await choose("1:2");
+        await pick(501);
+        expect(windowCaptures()).toEqual([{ window: 501 }]);
+        await act(() => { (document.querySelector("[data-desktop-edit]") as HTMLButtonElement).click(); });
+        await settle();
+        expect(p.$("[data-picker-editor]")).not.toBeNull();
+        // The editor's image is the window's capture, and nothing was re-captured.
+        expect((p.$("[data-picker-editor] img") as HTMLImageElement).getAttribute("src")).toBe("/my/api/upload-list/w.png");
+        expect(windowCaptures()).toEqual([{ window: 501 }]);
+        expect(captures()).toEqual([]);
+        await withCanvas(async () => {
+          await stroke();
+          await act(async () => { (p.$("[data-editor-done]") as HTMLButtonElement).click(); });
+          await settleSave();
+        });
+        expect(p.onAppend).toHaveBeenCalledTimes(1);
+        const [text, what] = p.onAppend.mock.calls[0]!;
+        expect(what).toBe("image");
+        expect(String(text)).toContain("- Screenshot: [image: /u/w-edited.png]");
+        expect(String(text)).toContain("- Where: display 1, space 2, window: Safari");
+        expect(String(text)).toContain("Marked up by the user");
+        // No display-capture message: this was a window.
+        expect(String(text)).not.toContain("Desktop capture (from the desktop preview)");
+      });
+
+      it("Edit on a picked window, Done with no marks: the window message with the ORIGINAL path", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        routes["/my/api/see/desktop/window-capture"] = () => ({ success: true, data: { marker: "[image: /u/w.png]", path: "/u/w.png", url: "/my/api/upload-list/w.png" } });
+        const p = await openDesktop();
+        await act(() => { desk!.push(frame(1)); });
+        await settle();
+        await choose("1:2");
+        await pick(501);
+        await act(() => { (document.querySelector("[data-desktop-edit]") as HTMLButtonElement).click(); });
+        await settle();
+        await act(() => { (p.$("[data-editor-done]") as HTMLButtonElement).click(); });
+        await settle();
+        expect(p.onAppend).toHaveBeenCalledTimes(1);
+        const [text] = p.onAppend.mock.calls[0]!;
+        expect(String(text)).toContain("- Screenshot: [image: /u/w.png]");
+        expect(String(text)).not.toContain("Marked up by the user");
+        expect(windowCaptures()).toEqual([{ window: 501 }]);
+      });
+
       it("clicking a window replaces the stream preview with its capture; Add attaches it", async () => {
         spacesListing();
         listWindows(twoWindows);
@@ -3908,6 +4149,22 @@ describe("Edit chip (4a)", () => {
     win().localStorage.removeItem(EDIT_KEY);
   });
 
+  // The Desktop tab has no Edit chip: Edit is a plain button there, so the page
+  // tab's checkbox never appears as a control on Desktop.
+  it("the page tab's Edit checkbox does not appear on Desktop", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    expect(document.querySelector("[data-picker-sticky] [data-picker-edit]")).not.toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-desktop")!.click(); });
+    await settle();
+    // The Desktop bar has no checkbox chip at all: Edit is a plain button there.
+    expect(document.querySelector("[data-picker-edit]")).toBeNull();
+    expect(document.querySelector("[data-picker-edit-chip]")).toBeNull();
+    await act(() => { p.$<HTMLButtonElement>("#selector-picker-tab-page")!.click(); });
+    await settle();
+    expect(document.querySelector("[data-picker-sticky] [data-picker-edit]")).not.toBeNull();
+  });
+
   it("a capture with the chip on opens the editor instead of the result card", async () => {
     win().localStorage.removeItem(EDIT_KEY);
     const p = await open();
@@ -3964,79 +4221,80 @@ describe("Edit chip (4a)", () => {
 
 // ---- task 4b: the result card of an edited capture (badge, Edit again) --------
 
-// 4b and 4c share the editor helpers below.
+// The editor helpers (stage, settleSave, withCanvas, stroke, note) are shared by
+// the page-tab editor tests and the Desktop capture&edit ones.
+const stage = () => document.querySelector("[data-editor-stage]") as HTMLElement;
+/** The save chain is several awaited promises: give it a few timer turns. */
+const settleSave = async () => { for (let i = 0; i < 5; i++) await act(() => new Promise<void>((r) => setTimeout(r, 1))); };
+/** happy-dom has no canvas: a recording 2d context plus a loading Image, for Done. */
+const withCanvas = async (run: () => Promise<void>) => {
+  const w = win();
+  const proto = w.HTMLCanvasElement.prototype;
+  const ctx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() {}, arcTo() {}, closePath() {}, fill() {}, fillText() {}, strokeText() {}, drawImage() {}, measureText: (t: string) => ({ width: t.length * 10 }),
+    lineCap: "butt", lineJoin: "miter", lineWidth: 1, strokeStyle: "#000", fillStyle: "#000", font: "", textBaseline: "alphabetic",
+  };
+  const saved = { ctx: Object.getOwnPropertyDescriptor(proto, "getContext"), blob: Object.getOwnPropertyDescriptor(proto, "toBlob"), image: w.Image };
+  Object.defineProperty(proto, "getContext", { configurable: true, value: () => ctx });
+  Object.defineProperty(proto, "toBlob", { configurable: true, value: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array(1000)], { type: "image/png" })) });
+  w.Image = class {
+    onload: (() => void) | null = null;
+    naturalWidth = 400;
+    naturalHeight = 300;
+    set src(_v: string) { setTimeout(() => this.onload?.(), 0); }
+  };
+  try { await run(); } finally {
+    if (saved.ctx) Object.defineProperty(proto, "getContext", saved.ctx); else delete proto.getContext;
+    if (saved.blob) Object.defineProperty(proto, "toBlob", saved.blob); else delete proto.toBlob;
+    w.Image = saved.image;
+  }
+};
+/** Draw one stroke on the editor stage (happy-dom has no layout: size it first). */
+const stroke = async () => {
+  const el = stage();
+  Object.defineProperties(el, {
+    clientWidth: { configurable: true, get: () => 800 },
+    clientHeight: { configurable: true, get: () => 600 },
+  });
+  el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
+  const pointer = (type: string, x: number, y: number) => {
+    const e = new (win().Event)(type, { bubbles: true, cancelable: true });
+    for (const [k, v] of Object.entries({ pointerId: 1, clientX: x, clientY: y, pointerType: "mouse", button: 0 })) {
+      Object.defineProperty(e, k, { configurable: true, value: v });
+    }
+    return act(() => { el.dispatchEvent(e); });
+  };
+  await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"draw\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"draw\"]"))!.click(); });
+  await pointer("pointerdown", 100, 100);
+  await pointer("pointermove", 160, 140);
+  await pointer("pointerup", 160, 140);
+};
+/** Add one text note (Text tool, click the stage, type, Enter). */
+const note = async (text: string) => {
+  const el = stage();
+  await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"text\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"text\"]"))!.click(); });
+  // A click is press and release: a new note opens on the release (onTap).
+  for (const type of ["pointerdown", "pointerup"]) {
+    const e = new (win().Event)(type, { bubbles: true, cancelable: true });
+    for (const [k, v] of Object.entries({ pointerId: 1, clientX: 200, clientY: 200, pointerType: "mouse", button: 0 })) {
+      Object.defineProperty(e, k, { configurable: true, value: v });
+    }
+    await act(() => { el.dispatchEvent(e); });
+  }
+  await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
+  const input = document.querySelector("[data-note-input]") as HTMLInputElement | null;
+  if (!input) return;
+  await act(() => {
+    input.value = text;
+    input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+  });
+  await act(() => { input.dispatchEvent(new (win().KeyboardEvent)("keydown", { bubbles: true, cancelable: true, key: "Enter" })); });
+};
+
 describe("Result card edit actions (4b)", () => {
   const capture = (data: Reply) => ({ success: true, data: { path: "/u/see-2.png", url: "/my/api/upload-list/see-2.png", marker: "[image: /u/see-2.png]", mode: "page", pixels: { width: 400, height: 300 }, ...data } });
-  const stage = () => document.querySelector("[data-editor-stage]") as HTMLElement;
-  /** The save chain is several awaited promises: give it a few timer turns. */
-  const settleSave = async () => { for (let i = 0; i < 5; i++) await act(() => new Promise<void>((r) => setTimeout(r, 1))); };
-  /** happy-dom has no canvas: a recording 2d context plus a loading Image, for Done. */
-  const withCanvas = async (run: () => Promise<void>) => {
-    const w = win();
-    const proto = w.HTMLCanvasElement.prototype;
-    const ctx = {
-      setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {},
-      stroke() {}, arcTo() {}, closePath() {}, fill() {}, fillText() {}, strokeText() {}, drawImage() {}, measureText: (t: string) => ({ width: t.length * 10 }),
-      lineCap: "butt", lineJoin: "miter", lineWidth: 1, strokeStyle: "#000", fillStyle: "#000", font: "", textBaseline: "alphabetic",
-    };
-    const saved = { ctx: Object.getOwnPropertyDescriptor(proto, "getContext"), blob: Object.getOwnPropertyDescriptor(proto, "toBlob"), image: w.Image };
-    Object.defineProperty(proto, "getContext", { configurable: true, value: () => ctx });
-    Object.defineProperty(proto, "toBlob", { configurable: true, value: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array(1000)], { type: "image/png" })) });
-    w.Image = class {
-      onload: (() => void) | null = null;
-      naturalWidth = 400;
-      naturalHeight = 300;
-      set src(_v: string) { setTimeout(() => this.onload?.(), 0); }
-    };
-    try { await run(); } finally {
-      if (saved.ctx) Object.defineProperty(proto, "getContext", saved.ctx); else delete proto.getContext;
-      if (saved.blob) Object.defineProperty(proto, "toBlob", saved.blob); else delete proto.toBlob;
-      w.Image = saved.image;
-    }
-  };
-  /** Draw one stroke on the editor stage (happy-dom has no layout: size it first). */
-  const stroke = async () => {
-    const el = stage();
-    Object.defineProperties(el, {
-      clientWidth: { configurable: true, get: () => 800 },
-      clientHeight: { configurable: true, get: () => 600 },
-    });
-    el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, x: 0, y: 0, toJSON() {} }) as DOMRect;
-    await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
-    const pointer = (type: string, x: number, y: number) => {
-      const e = new (win().Event)(type, { bubbles: true, cancelable: true });
-      for (const [k, v] of Object.entries({ pointerId: 1, clientX: x, clientY: y, pointerType: "mouse", button: 0 })) {
-        Object.defineProperty(e, k, { configurable: true, value: v });
-      }
-      return act(() => { el.dispatchEvent(e); });
-    };
-    await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"draw\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"draw\"]"))!.click(); });
-    await pointer("pointerdown", 100, 100);
-    await pointer("pointermove", 160, 140);
-    await pointer("pointerup", 160, 140);
-  };
-  /** Add one text note (Text tool, click the stage, type, Enter). */
-  const note = async (text: string) => {
-    const el = stage();
-    await act(() => { (el.querySelector<HTMLElement>("[data-tool=\"text\"]") ?? document.querySelector<HTMLElement>("[data-tool=\"text\"]"))!.click(); });
-    // A click is press and release: a new note opens on the release (onTap).
-    for (const type of ["pointerdown", "pointerup"]) {
-      const e = new (win().Event)(type, { bubbles: true, cancelable: true });
-      for (const [k, v] of Object.entries({ pointerId: 1, clientX: 200, clientY: 200, pointerType: "mouse", button: 0 })) {
-        Object.defineProperty(e, k, { configurable: true, value: v });
-      }
-      await act(() => { el.dispatchEvent(e); });
-    }
-    await act(() => { win().dispatchEvent(new (win().Event)("resize")); });
-    const input = document.querySelector("[data-note-input]") as HTMLInputElement | null;
-    if (!input) return;
-    await act(() => {
-      input.value = text;
-      input.dispatchEvent(new (input.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
-    });
-    await act(() => { input.dispatchEvent(new (win().KeyboardEvent)("keydown", { bubbles: true, cancelable: true, key: "Enter" })); });
-  };
-
   it("while editing there is no tablist, and a tab switch leaves the editor open", async () => {
     // Routes are set before the open, like the other editor tests here.
     routes["/my/api/see/capture"] = () => capture({ mode: "page" });

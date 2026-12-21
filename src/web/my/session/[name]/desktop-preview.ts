@@ -146,6 +146,8 @@ export const DESKTOP_MACOS_ONLY = "macOS only";
 export const DESKTOP_REGION_INVALID = "Region must be x,y,w,h in whole points with a non-zero size.";
 /** Add to message when the capture fails: the command line went in, the picture did not. */
 export const DESKTOP_ATTACH_FAILED = "Couldn't attach the desktop screenshot; the command was added.";
+/** Edit on a capture too large for the canvas (E7): it is added unedited instead. */
+export const DESKTOP_TOO_LARGE = "Too large to edit: the capture was added as it is.";
 /** Add on a Space before any window was picked there: nothing failed, there is just no picture yet. */
 export const DESKTOP_PICK_WINDOW = "No window picked on that space yet, so only the command was added. Pick a window to attach its picture.";
 export const DESKTOP_UNSUPPORTED_HINT = "Switch to Pick on page or Element list to continue.";

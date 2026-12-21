@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import IconLink from "../../../lib/ui/atoms/IconLink";
@@ -189,7 +189,7 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                   : s.status || "-"}
               </div>
               <PathTail path={s.cwd || ""} className="font-code text-xs text-text-muted" />
-              <div className="mt-auto line-clamp-3 break-words text-sm text-text-primary" title={prompt}>
+              <div className="mt-auto line-clamp-3 wrap-break-word text-sm text-text-primary" title={prompt}>
                 {prompt}
               </div>
             </div>

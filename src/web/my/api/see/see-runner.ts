@@ -142,7 +142,7 @@ export function resetBrowserConnectionForTests(): void {
 
 /**
  * Run a browser operation once the browser is connected. The first operation
- * (and any that arrive with it) waits for one `use-cdp-cli connect --auto`; a
+ * (and any that arrive with it) waits for one `use-cdp-cli connect`; a
  * failed connect is not repeated for that operation, so it never asks twice.
  * Once connected, an operation that fails as `unreachable` reconnects once and
  * retries. Only a failure that survives that reaches the caller (and the

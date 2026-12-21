@@ -24,13 +24,17 @@ function setup() {
     rmSync(home, { recursive: true, force: true });
   });
 
-  /** Register a live session, backed by a `sleep` so it counts as online. */
+  /**
+   * Register a live session, backed by a `sleep` so it counts as online.
+   * `models` writes them as assistant turns into the session's transcript.
+   */
   function addSession(
     name: string,
     status: string,
     waitingFor?: string,
     updatedAt = Date.now(),
     cwd = `/w/${name}`,
+    models?: string[],
   ) {
     const proc = Bun.spawn(["sleep", "30"]);
     sleeps.push(proc);
@@ -48,6 +52,14 @@ function setup() {
         updatedAt,
       }),
     );
+    if (models) {
+      const dir = join(home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, `${sessionId}.jsonl`),
+        models.map((m) => JSON.stringify({ type: "assistant", message: { role: "assistant", model: m } })).join("\n") + "\n",
+      );
+    }
     return { sessionId, pid: proc.pid };
   }
 
@@ -161,6 +173,28 @@ describe("session command", () => {
     expect(res.code).toBe(0);
     expect(res.out).toContain("busy · active");
     expect(res.out).not.toContain("permission prompt");
+  });
+
+  it("shows the model the session's last turn ran on", async () => {
+    const h = setup();
+    h.addSession("alpha", "idle", undefined, Date.now(), "/w/alpha", ["claude-sonnet-5-5", "claude-opus-5"]);
+
+    const res = await h.run("session", "alpha");
+
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("model       claude-opus-5");
+  });
+
+  it("puts the model in --json data and shows a dash when no turn named one", async () => {
+    const h = setup();
+    h.addSession("alpha", "idle");
+    h.addSession("beta", "idle", undefined, Date.now(), "/w/beta", ["claude-sonnet-5-5"]);
+
+    const alpha = JSON.parse((await h.run("session", "alpha", "--json")).out);
+    const beta = JSON.parse((await h.run("session", "beta", "--json")).out);
+
+    expect(alpha.data.model).toBeNull();
+    expect(beta.data.model).toBe("claude-sonnet-5-5");
   });
 
   it("shows the pty job id next to the pid when the session runs under one", async () => {

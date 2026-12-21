@@ -12,6 +12,7 @@ import {
   readMonitors,
   type SessionMonitor,
   readSessions,
+  readTranscriptModel,
   deleteSession,
   duplicateSession,
   readTranscriptMeta,
@@ -471,6 +472,8 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   // Fast path for offline sessions: skip transcript metadata/cron/monitor reads
   // (only transcriptPath + basic fields are needed by the web status path).
   const meta = s.online ? await readTranscriptMeta(s) : { branch: undefined, hero: undefined, lastPrompt: undefined };
+  // Same source as `model <target>`: the newest assistant turn in the transcript.
+  const model = await readTranscriptModel(s);
   const crons = s.online ? await readCronJobs(s) : [];
   const monitors = s.online ? await readMonitors(s) : [];
   const name = label(s);
@@ -490,6 +493,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     row("workspace", s.cwd),
     row("branch", meta.branch),
     row("hero", meta.hero),
+    row("model", model),
     row("last prompt", meta.lastPrompt ? `"${oneLine(meta.lastPrompt, 100)}"` : undefined),
     row("transcript", rawFile),
     row("version", s.version),
@@ -529,6 +533,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       cwd: s.cwd,
       branch: meta.branch ?? null,
       hero: meta.hero ?? null,
+      model: model ?? null,
       lastPrompt: meta.lastPrompt ?? null,
       version: s.version ?? null,
       startedAt: s.startedAt ? new Date(s.startedAt).toISOString() : null,

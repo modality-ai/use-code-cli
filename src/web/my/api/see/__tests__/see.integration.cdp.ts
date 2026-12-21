@@ -364,7 +364,7 @@ describe("selector picker against a real browser (OQ-12)", () => {
     try {
       const { json } = await post(capture, { selector: "#card-c" });
       expect([json.success, json.code]).toEqual([false, "unreachable"]);
-      expect(json.error).toBe("Screenshot failed: use-cdp-cli not found on PATH. Run `use-cdp-cli connect --auto` (or install use-cdp-cli) and retry.");
+      expect(json.error).toBe("Screenshot failed: use-cdp-cli not found on PATH. Run `use-cdp-cli connect` (or install use-cdp-cli) and retry.");
     } finally {
       process.env.PATH = `${join(env.tmp, "path")}:${env.path}`;
     }

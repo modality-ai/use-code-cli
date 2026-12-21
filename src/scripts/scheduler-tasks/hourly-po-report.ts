@@ -17,14 +17,27 @@ import { createTickLogger } from "../../lib/tick-logger";
 export const schedule = "0 * * * *";
 export const timeZone = "UTC";
 
-/** The check-in message, in plain English. */
-export const HOURLY_PO_PROMPT: string = [
-  "Hourly check-in. Reply with a short status, in plain English:",
-  "",
-  "1. What happened in the last hour",
-  "2. What problems came up in the last hour that you are working through now",
-  "3. What you plan to handle in the next hour",
-].join("\n");
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/**
+ * The hour range being reported, in UTC (the clock the schedule's hour bucket
+ * uses): "14:00 - 15:00", wrapping to "23:00 - 00:00" at midnight.
+ */
+export function hourRange(now: Date): string {
+  const start = now.getUTCHours();
+  return `${pad2(start)}:00 - ${pad2((start + 1) % 24)}:00`;
+}
+
+/** The check-in message, in plain English, naming the hour range it covers. */
+export function hourlyPoPrompt(now: Date): string {
+  return [
+    `Hourly check-in for ${hourRange(now)} (UTC). Reply with a short status, in plain English:`,
+    "",
+    "1. What happened in the last hour",
+    "2. What problems came up in the last hour that you are working through now",
+    "3. What you plan to handle in the next hour",
+  ].join("\n");
+}
 
 export interface HourlyPoReportDeps {
   liveSessions?: () => Promise<LiveSession[]>;
@@ -127,7 +140,7 @@ export async function run(deps: HourlyPoReportDeps = {}): Promise<void> {
         const sent: string[] = [];
         for (const s of targets) {
           try {
-            await deliverFn(s, HOURLY_PO_PROMPT);
+            await deliverFn(s, hourlyPoPrompt(now));
             sent.push(s.sessionId);
           } catch (e) {
             const reason = e instanceof Error ? e.message : String(e);

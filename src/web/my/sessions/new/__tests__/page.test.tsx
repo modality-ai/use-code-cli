@@ -64,6 +64,18 @@ describe("/my/sessions/new loadData", () => {
     expect(data.namePlaceholder).toMatch(/^use-code-cli-\d{4}-\d{4}$/);
   });
 
+  it("passes the project's configured PO name to the page", async () => {
+    setupHome({ [dirName]: { po: "po-custom-name" } });
+    const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
+    expect(data.poName).toBe("po-custom-name");
+  });
+
+  it("falls back to the default PO name derived from the project", async () => {
+    setupHome({});
+    const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
+    expect(data.poName).toBe("po-use-code-cli");
+  });
+
   it("reports the GLOBAL_AGENT_BIN source when the project has none", async () => {
     setupHome({});
     process.env.GLOBAL_AGENT_BIN = "/from/global/claude";

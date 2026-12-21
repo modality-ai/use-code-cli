@@ -415,6 +415,57 @@ describe("session switcher — SessionView integration", () => {
     expect((document.activeElement as HTMLInputElement | null)?.type).toBe("search");
   });
 
+  it("desktop header: a Create session icon links to the create page for this project, between the filter tabs and Esc, all three in one box style", async () => {
+    media["(min-width: 1024px)"] = true;
+    const { container } = await mountWith(PROJECT);
+    await act(() => openButton(container).click(), 10);
+    const dlg = dialog()!;
+    const link = dlg.querySelector('a[aria-label="Create session"]') as HTMLAnchorElement;
+    expect(link).not.toBeNull();
+    expect(link.getAttribute("href")).toBe(`/my/sessions/new?project=${encodeURIComponent(CWD)}`);
+    // Same icon and label as the Sessions / Project pages' "Create session" link.
+    expect(link.getAttribute("title")).toBe("Create session");
+    expect(link.querySelector("svg path")?.getAttribute("d")).toBe("M21 12V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v16l4-4h6");
+    // Order: All / Needs you tabs, then Create session, then Esc (user ask).
+    const tablist = dlg.querySelector("[role=tablist]")!;
+    const close = dlg.querySelector('button[aria-label="Close"]')!;
+    expect(tablist.nextElementSibling).toBe(link);
+    expect(link.nextElementSibling).toBe(close);
+    // One look for all three (user: "三個不一樣的 design, 很不搭"): the same
+    // 44px bordered surface box, same radius, same hover fill.
+    const box = ["h-11", "rounded-lg", "border", "border-border", "bg-surface"];
+    for (const el of [tablist, link, close]) {
+      const cls = el.className.split(/\s+/);
+      for (const c of box) expect(cls).toContain(c);
+    }
+    for (const el of [link, close]) {
+      const cls = el.className.split(/\s+/);
+      for (const c of ["hover:bg-shell", "hover:text-text-primary", "text-text-muted"]) expect(cls).toContain(c);
+    }
+    expect(link.className.split(/\s+/)).toContain("w-11");
+    expect(close.className.split(/\s+/)).toContain("min-w-11");
+    // No key-cap styling left on Esc (no shadow, no inner border box).
+    const cap = close.querySelector("kbd")!;
+    expect(cap.className).not.toContain("border");
+    expect(cap.className).not.toContain("shadow");
+    // The selected tab is the same bg-shell fill the buttons show on hover.
+    for (const tab of tablist.querySelectorAll("[role=tab]")) {
+      const sel = tab.getAttribute("aria-selected") === "true";
+      expect(tab.className.split(/\s+/).includes("bg-shell")).toBe(sel);
+      expect(tab.className.split(/\s+/)).toContain("h-full");
+    }
+  });
+
+  it("sheet header: the Create session icon sits next to Close", async () => {
+    const { container } = await mountWith(PROJECT);
+    await act(() => openButton(container).click(), 10);
+    const dlg = dialog()!;
+    expect(dlg.getAttribute("data-variant")).toBe("sheet");
+    const link = dlg.querySelector('a[aria-label="Create session"]') as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(`/my/sessions/new?project=${encodeURIComponent(CWD)}`);
+    expect((link.nextElementSibling as HTMLElement).getAttribute("aria-label")).toBe("Close");
+  });
+
   it("keeps Shift+Tab inside the dialog when 'Needs you' is selected (desktop)", async () => {
     media["(min-width: 1024px)"] = true;
     const { container } = await mountWith(PROJECT);
@@ -423,10 +474,12 @@ describe("session switcher — SessionView integration", () => {
     const needsTab = dlg.querySelector("#session-switcher-tab-needs") as HTMLButtonElement;
     await act(() => needsTab.click(), 10);
     expect(needsTab.getAttribute("aria-selected")).toBe("true");
-    // The inactive "All" tab is tabIndex=-1, so "Needs you" is the first stop.
+    // The inactive "All" tab is tabIndex=-1, so "Needs you" is the first stop
+    // the trap wraps from (the Create session link follows the tabs).
     expect(dlg.querySelector("#session-switcher-tab-all")?.getAttribute("tabindex")).toBe("-1");
-    needsTab.focus();
-    const ev = await key(needsTab, { key: "Tab", shiftKey: true });
+    const first = needsTab;
+    first.focus();
+    const ev = await key(first, { key: "Tab", shiftKey: true });
     expect(ev.defaultPrevented).toBe(true);
     expect(dlg.contains(document.activeElement)).toBe(true);
     // Wrapped to the last focusable element: the last card's Stop button,
@@ -437,7 +490,10 @@ describe("session switcher — SessionView integration", () => {
     // Tab from the last stop wraps forward to the first.
     const fwd = await key(document.activeElement!, { key: "Tab" });
     expect(fwd.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(needsTab);
+    expect(document.activeElement).toBe(first);
+    // And the Create session link is the next stop after "Needs you".
+    const next = [...dlg.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), input, [tabindex]")].filter((e) => e.tabIndex >= 0);
+    expect(next[next.indexOf(first as HTMLElement) + 1]).toBe(dlg.querySelector<HTMLElement>('a[aria-label="Create session"]')!);
   });
 
   it("shows distinct chip labels for names that differ only by suffix", async () => {

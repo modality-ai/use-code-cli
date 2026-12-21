@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { HOURLY_PO_PROMPT, poSessions, run } from "../hourly-po-report";
+import { hourRange, hourlyPoPrompt, poSessions, run } from "../hourly-po-report";
 import type { LiveSession } from "../../../lib/peer";
 
 const session = (name: string, cwd: string, hero?: string): LiveSession => ({
@@ -69,10 +69,17 @@ describe("hourly PO check-in", () => {
       projectPo: () => "po-a",
       now: fixedNow("2026-12-21T10:00:00.000Z"),
     });
-    expect(delivered).toEqual([{ session: "po-a", message: HOURLY_PO_PROMPT }]);
-    expect(HOURLY_PO_PROMPT).toContain("What happened in the last hour");
-    expect(HOURLY_PO_PROMPT).toContain("working through now");
-    expect(HOURLY_PO_PROMPT).toContain("plan to handle in the next hour");
+    expect(delivered).toEqual([{ session: "po-a", message: hourlyPoPrompt(new Date("2026-12-21T10:00:00.000Z")) }]);
+    expect(delivered[0]!.message).toContain("What happened in the last hour");
+    expect(delivered[0]!.message).toContain("working through now");
+    expect(delivered[0]!.message).toContain("plan to handle in the next hour");
+  });
+
+  it("names the hour range in UTC, wrapping at midnight", () => {
+    expect(hourlyPoPrompt(new Date("2026-12-21T14:30:00.000Z"))).toStartWith("Hourly check-in for 14:00 - 15:00 (UTC).");
+    expect(hourlyPoPrompt(new Date("2026-12-21T23:30:00.000Z"))).toStartWith("Hourly check-in for 23:00 - 00:00 (UTC).");
+    expect(hourRange(new Date("2026-12-21T00:05:00.000Z"))).toBe("00:00 - 01:00");
+    expect(hourRange(new Date("2026-12-21T09:59:00.000Z"))).toBe("09:00 - 10:00");
   });
 
   it("sends at most once per hour, then again the next hour", async () => {

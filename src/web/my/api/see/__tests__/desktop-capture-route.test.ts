@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Region } from "../../../../../lib/desktop-capture";
 import type { ScreenshotResult } from "../../../../../scripts/commands/see";
 import { POST } from "../desktop/capture/route";
@@ -55,6 +58,36 @@ describe("POST /my/api/see/desktop/capture", () => {
       expect([JSON.stringify(display), res.status]).toEqual([JSON.stringify(display), 400]);
     }
     expect(targets).toEqual([]);
+  });
+
+  // The editor reads original.pixels for its natural size and editLimit, so the
+  // route reports it - from the IHDR, without decoding the image.
+  it("adds pixels (width/height) read from the captured PNG", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "desk-px-"));
+    try {
+      const png = join(dir, "desk.png");
+      const b = Buffer.alloc(33);
+      Buffer.from("89504e470d0a1a0a", "hex").copy(b, 0);
+      b.writeUInt32BE(13, 8);
+      b.write("IHDR", 12, "ascii");
+      b.writeUInt32BE(2880, 16);
+      b.writeUInt32BE(1800, 20);
+      writeFileSync(png, b);
+      seeApi.desktop = () => async () => ({ success: true, message: `[image: ${png}]`, data: { path: png, url: "/my/api/upload-list/desk.png", marker: `[image: ${png}]`, mode: "desktop", bytes: 33 } });
+      const json = await (await post({})).json();
+      expect(json.data.pixels).toEqual({ width: 2880, height: 1800 });
+      // The rest of see's data is untouched.
+      expect(json.data.marker).toBe(`[image: ${png}]`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("omits pixels when the captured file cannot be read as an image", async () => {
+    seeApi.desktop = () => async () => ({ success: true, message: "[image: /nope.png]", data: { path: "/nope.png", url: "/u", marker: "[image: /nope.png]", mode: "desktop", bytes: 1 } });
+    const json = await (await post({})).json();
+    expect(json.success).toBe(true);
+    expect("pixels" in json.data).toBe(false);
   });
 
   it("passes see's verbatim failure and code through", async () => {
