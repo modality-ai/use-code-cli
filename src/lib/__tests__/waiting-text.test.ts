@@ -17,6 +17,7 @@ const TABLE: [string, string, string, boolean][] = [
   ["dialog open", "Waiting on an open dialog in the terminal", "dialog", false],
   ["worker request", "Waiting on a worker request", "worker", false],
   ["sandbox request", "Waiting on a sandbox request", "sandbox", false],
+  ["goal proposal", "Waiting for you to approve a goal", "goal", false],
 ];
 
 describe("classifyWaiting", () => {
@@ -38,6 +39,21 @@ describe("classifyWaiting", () => {
     // A bare known phrase adds nothing, so the label stands alone.
     expect(classifyWaiting({ status: "waiting", waitingFor: "input needed" }).detail).toBe("");
     expect(classifyWaiting({ status: "waiting", waitingFor: "permission prompt" }).detail).toBe("");
+  });
+
+  it("reads a goal proposal, bare or with detail, as its own never-approvable kind", () => {
+    const bare = classifyWaiting({ status: "waiting", waitingFor: "goal proposal" });
+    expect([bare.kind, bare.label, bare.detail, bare.approvable]).toEqual(["goal", "Waiting for you to approve a goal", "", false]);
+    expect(waitingSummary(bare)).toBe("Waiting for you to approve a goal");
+    const detailed = classifyWaiting({ status: "waiting", waitingFor: "goal proposal: ship the release notes" });
+    expect([detailed.kind, detailed.approvable]).toEqual(["goal", false]);
+    expect(waitingSummary(detailed)).toBe("Waiting for you to approve a goal · goal proposal: ship the release notes");
+  });
+
+  it("does not read a string that only starts with the goal words as a goal proposal", () => {
+    for (const reason of ["goal proposals", "goal proposalist", "goal"]) {
+      expect(classifyWaiting({ status: "waiting", waitingFor: reason }).kind).toBe("other");
+    }
   });
 
   it("does not match a reason that merely starts like a known phrase", () => {
@@ -71,11 +87,12 @@ describe("classifyWaiting", () => {
       approvable({ status: "waiting", waitingFor: "input needed" }),
       approvable({ status: "waiting", waitingFor: "sandbox request" }),
       approvable({ status: "waiting", waitingFor: "worker request" }),
+      approvable({ status: "waiting", waitingFor: "goal proposal" }),
       approvable({ status: "waiting", waitingFor: "something brand new" }),
       // Not waiting any more: the reason may be left over from an earlier state.
       approvable({ status: "busy", waitingFor: "permission prompt" }),
       approvable({ status: "idle", waitingFor: "permission prompt" }),
-    ]).toEqual([true, false, false, false, false, false, false, false]);
+    ]).toEqual([true, false, false, false, false, false, false, false, false]);
   });
 
   it("still labels a reason whose session has moved on, without making it approvable", () => {

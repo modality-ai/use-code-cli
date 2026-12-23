@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCaptured, type CapturedRun } from "./desktop-capture";
+import { SWIFTC_BIN } from "../config/macos-bins";
 import { useCodeCliDir } from "./state-paths";
 
 export interface SwiftHelperDeps {
@@ -75,7 +76,7 @@ async function compile(spec: SwiftHelperSpec, deps: SwiftHelperDeps, srcDir: str
     return path;
   });
   const partial = `${bin}.partial-${process.pid}`;
-  const r = await deps.run(["/usr/bin/swiftc", "-O", "-o", partial, ...files]);
+  const r = await deps.run([SWIFTC_BIN, "-O", "-o", partial, ...files]);
   if (r.exitCode === 0 && deps.exists(partial)) {
     try {
       deps.rename(partial, bin);

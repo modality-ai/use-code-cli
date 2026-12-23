@@ -413,6 +413,11 @@ function TabListbox({
   };
 
   return (
+    <>
+    {/* <1024px the list is a bottom sheet of its own: anchored to the chip it was
+        as narrow as the chip and opened upward into the scrolling body, which
+        clipped everything but the footer. The scrim closes it on a tap outside. */}
+    {mobile && <div aria-hidden="true" data-picker-tab-scrim="" className="fixed inset-0 z-[55] bg-black/30" onClick={onClose} />}
     <div
       role="listbox"
       id={id}
@@ -421,13 +426,16 @@ function TabListbox({
       onKeyDown={onKeyDown}
       data-picker-tab-list=""
       className={
-        // The sheet is full width (inset-x-0); the dialog anchors to the chip and
-        // needs its own width, else the list shrinks to the longest title.
-        (mobile ? "absolute inset-x-0 bottom-full mb-2 " : "absolute left-0 top-full z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] ") +
-        "flex flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-md"
+        // Mobile: a fixed full-width sheet above the picker sheet. Desktop: anchored
+        // to the chip with its own width, else the list shrinks to the longest title.
+        (mobile
+          ? "fixed inset-x-0 bottom-0 z-[60] max-h-[70dvh] rounded-t-[20px] border-t pb-[env(safe-area-inset-bottom)] "
+          : "absolute left-0 top-full z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border ") +
+        "flex flex-col overflow-hidden border-border bg-surface shadow-md"
       }
     >
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs font-semibold text-text-muted">
+      {mobile && <div aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-sm bg-border" />}
+      <div className={"flex items-center gap-2 border-b border-border px-3 text-xs font-semibold text-text-muted " + (mobile ? "min-h-11 px-4" : "py-2")}>
         <span>Browser tabs</span>
         <button type="button" className={LINK + " ml-auto"} onClick={onRescan}>
           Rescan list
@@ -447,7 +455,7 @@ function TabListbox({
           </button>
         </div>
       ) : (
-        <div className="max-h-[50dvh] overflow-y-auto overscroll-contain p-1" role="presentation">
+        <div className={(mobile ? "min-h-0 flex-1 " : "max-h-[50dvh] ") + "overflow-y-auto overscroll-contain p-1"} role="presentation">
           {rows.map((row, k) => {
             const isSelected = selected ? selected.index === row.index : row.focused;
             const markers = [row.focused ? "Focused" : null, captured === row.index ? "Captured" : null].filter(Boolean).join(", ");
@@ -489,10 +497,11 @@ function TabListbox({
           })}
         </div>
       )}
-      <div className="flex items-center gap-2 border-t border-border px-3 py-2">
-        <span className="text-right text-xs text-text-muted">{TAB_SWITCH_SIDE_EFFECT}</span>
+      <div className={"flex items-center gap-2 border-t border-border py-2 " + (mobile ? "px-4" : "px-3")}>
+        <span className="text-xs text-text-muted">{TAB_SWITCH_SIDE_EFFECT}</span>
       </div>
     </div>
+    </>
   );
 }
 
@@ -2776,14 +2785,16 @@ export default function SelectorPicker({
           // list can never take the preview's place.
           ? "sticky bottom-0 z-10 -mx-4 mt-auto flex max-h-[55dvh] flex-wrap items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 py-3"
           // On the sheet this rail is bounded and its own column scrolls, so a long
-          // app list can never push the preview out of view.
-          : "flex max-h-[45dvh] shrink-0 items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          // app list can never push the preview out of view. It wraps: the info column
+          // takes the full first line (side by side, three buttons squeezed it to one
+          // word a line), and Stop/Edit/Add share one row under it.
+          : "flex max-h-[45dvh] shrink-0 flex-wrap items-center gap-2 overflow-hidden border-t border-border bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       }
     >
       {/* Capped: on a wrapped flex line the rail's max-height cannot shrink this
           column (its content sets the line's cross size), so it caps itself. The
           app list shrinks inside, and the preview above is never pushed away. */}
-      <div className="flex max-h-[28dvh] min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+      <div className={"flex max-h-[28dvh] min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain" + (desktop ? "" : " basis-full")}>
         <span id="selector-picker-hint" className={"text-xs text-text-muted" + (desktop ? "" : " truncate")} data-desktop-hint="">
           {hint}
         </span>
@@ -2905,7 +2916,7 @@ export default function SelectorPicker({
       </button>
       <button
         type="button"
-        className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11")}
+        className={BTN_PRIMARY + (desktop ? " min-h-10" : " min-h-11 flex-1")}
         onClick={() => void appendDesktop()}
         // A window captured from another Space is attachable even with no live frame.
         disabled={deskActionDisabled}

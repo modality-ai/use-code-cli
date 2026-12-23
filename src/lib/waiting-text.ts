@@ -9,7 +9,7 @@ import { isPermissionPromptWaiting } from "./permission-prompt";
 export type IndicatorPhase = "busy" | "waiting" | "stopped";
 
 /** The reasons we have wording for; "other" carries anything Claude Code adds later. */
-export type WaitingKind = "permission" | "input" | "dialog" | "worker" | "sandbox" | "other";
+export type WaitingKind = "permission" | "input" | "dialog" | "worker" | "sandbox" | "goal" | "other";
 
 export interface WaitingState {
   kind: WaitingKind;
@@ -47,6 +47,9 @@ const KNOWN_REASONS = new Map<string, { kind: WaitingKind; label: string }>([
   ["dialog open", { kind: "dialog", label: "Waiting on an open dialog in the terminal" }],
   ["worker request", { kind: "worker", label: "Waiting on a worker request" }],
   ["sandbox request", { kind: "sandbox", label: "Waiting on a sandbox request" }],
+  // Claude Code proposed a goal and holds until the person approves it in the
+  // terminal; an approval of a goal, never a permission prompt, so not approvable.
+  ["goal proposal", { kind: "goal", label: "Waiting for you to approve a goal" }],
 ]);
 
 /** The bare permission wording; longer permission strings name the command and keep it. */

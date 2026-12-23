@@ -147,6 +147,14 @@ function CheckCircle({ checked, onClick, title, disabled = false, blocked = fals
   );
 }
 
+// The card's meta line never wraps: squeezed beside the check circle on a phone it
+// broke mid-word ("Routin|e") and stacked the cadence. One line instead; what does
+// not fit swipes sideways (hidden scrollbar, the picker's chip-row pattern). The
+// trailing fade says "more"; pr-6 keeps a line that fits (or is scrolled to its
+// end) clear of the fade.
+const META_ROW =
+  "mt-2 flex items-center gap-2 pr-6 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-xs font-medium leading-4 [scrollbar-width:none] [touch-action:pan-x] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0";
+
 function ScheduleCard({
   item,
   checked,
@@ -177,7 +185,7 @@ function ScheduleCard({
             <time title={item.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{item.time}</time>
             {title}
           </div>
-          <p className="mt-2 flex items-center gap-2 text-xs font-medium leading-4">
+          <p className={META_ROW}>
             <span className="font-medium text-accent-collaboration">Your schedule</span>
             <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
             <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>
@@ -223,7 +231,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
           {entry.whatToDo}
         </a>
       </div>
-      <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium leading-4">
+      <p className={META_ROW}>
         <span className="font-medium text-accent-collaboration">Your schedule</span>
         <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
         <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>{isRoutine ? "Routine" : "Once"}</span>

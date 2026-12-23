@@ -6,11 +6,8 @@
  * Neither tool streams: screencapture cannot write to /dev/stdout and sips
  * does not read "-", so every step goes through a real temp file.
  */
-
-const SCREENCAPTURE_BIN = "/usr/sbin/screencapture";
-const SIPS_BIN = "/usr/bin/sips";
-const OSASCRIPT_BIN = "/usr/bin/osascript";
-const SYSTEM_PROFILER_BIN = "/usr/sbin/system_profiler";
+import { OSASCRIPT_BIN, SCREENCAPTURE_BIN, SIPS_BIN, SYSTEM_PROFILER_BIN } from "../config/macos-bins";
+import { wakeDisplay, wakeStep, WAKE_HINT, WAKE_STEPS } from "./wake";
 
 /** Gate sample size: small enough to parse in ~1 ms, big enough to see a dialog appear. */
 export const GATE_SAMPLE = { width: 256, height: 160 } as const;
@@ -64,6 +61,29 @@ export function parseRegion(raw: string): Region | null {
   return { x, y, width, height };
 }
 
+/** screencapture's own words when the display gave it nothing to capture. */
+export function isDisplayAsleepError(text: string): boolean {
+  return /could not create image from display/i.test(text);
+}
+
+/**
+ * Wakes the display, then runs `attempt`. While `asleep` says the display is
+ * why it failed: one plain retry, then one retry after each WAKE_STEPS step.
+ */
+export async function withDisplayAwake<R>(run: ProcessRunner, attempt: () => Promise<R>, asleep: (result: R) => boolean): Promise<R> {
+  await wakeDisplay(run);
+  let result = await attempt();
+  // One plain retry first: the wake above may have turned the display on just now.
+  if (asleep(result)) result = await attempt();
+  for (const step of WAKE_STEPS) {
+    if (!asleep(result)) break;
+    // The retry is the check: only a capture that works says the display woke.
+    await wakeStep(run, step);
+    result = await attempt();
+  }
+  return result;
+}
+
 async function runStep(run: ProcessRunner, cmd: string[], path: string, what: string): Promise<StepResult> {
   try {
     const { exitCode, stderr } = await run(cmd);
@@ -84,8 +104,14 @@ export async function captureDesktop(path: string, region?: Region, run: Process
   if (display !== undefined) cmd.push("-D", String(display));
   if (region) cmd.push("-R", `${region.x},${region.y},${region.width},${region.height}`);
   cmd.push(path);
-  const result = await runStep(run, cmd, path, "screencapture");
-  return result.success ? result : { success: false, error: `${result.error}. ${SCREEN_RECORDING_HINT}` };
+  const result = await withDisplayAwake(
+    run,
+    () => runStep(run, cmd, path, "screencapture"),
+    (r) => !r.success && isDisplayAsleepError(r.error),
+  );
+  if (result.success) return result;
+  const hint = isDisplayAsleepError(result.error) ? ` ${WAKE_HINT}` : "";
+  return { success: false, error: `${result.error}. ${SCREEN_RECORDING_HINT}${hint}` };
 }
 
 /** A positive whole number ("1", 2, …) from a query string or JSON body; anything else is null. */

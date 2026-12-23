@@ -32,5 +32,6 @@ import { talkHeroCommand } from "./commands/talk-hero";
 import { talkPermitCommand } from "./commands/talk-permit";
 import { talkToAllCommand } from "./commands/talk-to-all";
 import { talkCommand } from "./commands/talk";
+import { wakeCommand } from "./commands/wake";
 
-export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, pixelsCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand];
+export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, pixelsCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand, wakeCommand];

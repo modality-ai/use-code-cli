@@ -6,8 +6,7 @@
  * switching (lib/desktop-windows.ts).
  */
 import { readStdout, type DisplayInfo } from "./desktop-capture";
-
-const OSASCRIPT_BIN = "/usr/bin/osascript";
+import { DEFAULTS_BIN, OSASCRIPT_BIN, PLUTIL_BIN, SH_BIN } from "../config/macos-bins";
 
 /** One Space on a display; `index` is its 1-based position in com.apple.spaces. */
 export interface SpaceInfo {
@@ -85,7 +84,7 @@ export interface SpacesReadDeps {
 
 /** Read-only: `defaults export` piped through plutil, so the JSON is what cfprefsd holds now. */
 export const readSpacesPrefs = () =>
-  readStdout(["/bin/sh", "-c", "/usr/bin/defaults export com.apple.spaces - | /usr/bin/plutil -convert json -o - -"]);
+  readStdout([SH_BIN, "-c", `${DEFAULTS_BIN} export com.apple.spaces - | ${PLUTIL_BIN} -convert json -o - -`]);
 
 export const defaultSpacesReadDeps: SpacesReadDeps = { prefs: readSpacesPrefs };
 

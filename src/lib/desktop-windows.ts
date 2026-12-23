@@ -17,7 +17,8 @@
  * capture anything real.
  */
 import { rmSync } from "node:fs";
-import { GATE_SAMPLE, lumaGrid, runCaptured, shrinkImage, type CapturedRun, type LumaGrid, type StepResult } from "./desktop-capture";
+import { GATE_SAMPLE, isDisplayAsleepError, lumaGrid, runCaptured, shrinkImage, withDisplayAwake, type CapturedRun, type LumaGrid, type StepResult } from "./desktop-capture";
+import { SCREENCAPTURE_BIN } from "../config/macos-bins";
 import type { DisplaySpaces } from "./desktop-spaces";
 import { SPACE_MAP_SWIFT } from "./space-map-swift";
 import { defaultSwiftHelperDeps, ensureSwiftHelper, helperHash, type HelperBuild, type SwiftHelperDeps } from "./swift-helper";
@@ -178,7 +179,12 @@ export function isBlankGrid(grid: LumaGrid): boolean {
  * luma grid the desktop stream uses; a blank image is a failure.
  */
 export async function captureWindow(id: number, path: string, deps: WindowCaptureDeps = defaultWindowCaptureDeps): Promise<StepResult> {
-  const shot = await deps.run(["/usr/sbin/screencapture", "-x", "-o", "-l", String(id), path]);
+  const cmd = [SCREENCAPTURE_BIN, "-x", "-o", "-l", String(id), path];
+  const shot = await withDisplayAwake(
+    deps.run,
+    () => deps.run(cmd),
+    (r) => r.exitCode !== 0 && isDisplayAsleepError(r.stderr),
+  );
   if (shot.exitCode !== 0) return { success: false, error: shot.stderr.trim() || `screencapture exit ${shot.exitCode}` };
   const bmp = `${path}.gate.bmp`;
   const small = await shrinkImage(path, bmp, { format: "bmp", size: GATE_SAMPLE }, deps.run);

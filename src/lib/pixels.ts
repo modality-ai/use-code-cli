@@ -15,8 +15,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultRunner, type ProcessRunner } from "./desktop-capture";
-
-const SIPS_BIN = "/usr/bin/sips";
+import { SIPS_BIN } from "../config/macos-bins";
 
 /** An RGBA raster, row-major, top-down. Alpha is always 255 (see parseBmp). */
 export interface Raster {

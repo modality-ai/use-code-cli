@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CapturedRun } from "../desktop-capture";
+import { WAKE_SECONDS } from "../wake";
 import type { DisplaySpaces } from "../desktop-spaces";
 import {
   captureWindow,
@@ -133,12 +134,18 @@ describe("listWindows / captureWindow through the helper", () => {
     if (striped) for (let y = 0; y < h; y += 2) b.fill(0, 54 + y * stride, 54 + (y + 1) * stride);
     return b;
   }
-  function captureDeps(opts: { shot?: CapturedRun; striped?: boolean } = {}) {
+  function captureDeps(opts: { shot?: CapturedRun; shots?: CapturedRun[]; wake?: CapturedRun; striped?: boolean } = {}) {
     const cmds: string[][] = [];
+    let taken = 0;
     return {
       cmds,
       deps: {
-        run: async (cmd: string[]) => { cmds.push(cmd); return cmd[0] === "/usr/sbin/screencapture" ? (opts.shot ?? { exitCode: 0, stdout: "", stderr: "" }) : { exitCode: 0, stdout: "", stderr: "" }; },
+        run: async (cmd: string[]) => {
+          cmds.push(cmd);
+          if (cmd[0] === "/usr/sbin/screencapture") return opts.shots?.[taken++] ?? opts.shot ?? { exitCode: 0, stdout: "", stderr: "" };
+          if (cmd[0] === "/usr/bin/caffeinate") return opts.wake ?? { exitCode: 0, stdout: "", stderr: "" };
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
         readFile: async () => bmp(opts.striped ?? true),
       },
     };
@@ -147,8 +154,42 @@ describe("listWindows / captureWindow through the helper", () => {
   it("captures one window with screencapture -l (silent, no shadow), checked for content", async () => {
     const c = captureDeps();
     expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
-    expect(c.cmds[0]).toEqual(["/usr/sbin/screencapture", "-x", "-o", "-l", "501", "/tmp/w.png"]);
-    expect(c.cmds[1]![0]).toBe("/usr/bin/sips");
+    expect(c.cmds[0]).toEqual(["/usr/bin/caffeinate", "-u", "-t", String(WAKE_SECONDS)]);
+    expect(c.cmds[1]).toEqual(["/usr/sbin/screencapture", "-x", "-o", "-l", "501", "/tmp/w.png"]);
+    expect(c.cmds[2]![0]).toBe("/usr/bin/sips");
+  });
+
+  it("a wake that fails does not block the window capture", async () => {
+    const c = captureDeps({ wake: { exitCode: 1, stdout: "", stderr: "caffeinate: not allowed" } });
+    expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
+    expect(c.cmds.map((cmd) => cmd[0])).toEqual(["/usr/bin/caffeinate", "/usr/sbin/screencapture", "/usr/bin/sips"]);
+  });
+
+  it("retries the window capture after a display-asleep error, and stops when it succeeds", async () => {
+    const c = captureDeps({
+      shots: [
+        { exitCode: 1, stdout: "", stderr: "could not create image from display\n" },
+        { exitCode: 0, stdout: "", stderr: "" },
+      ],
+    });
+    expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
+    expect(c.cmds.map((cmd) => cmd[0])).toEqual([
+      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
+      "/usr/sbin/screencapture",
+      "/usr/bin/sips",
+    ]);
+  });
+
+  it("returns the original window error after the whole ladder", async () => {
+    const c = captureDeps({ shot: { exitCode: 1, stdout: "", stderr: "could not create image from display\n" } });
+    expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: false, error: "could not create image from display" });
+    expect(c.cmds.map((cmd) => cmd[0])).toEqual([
+      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
+      "/usr/sbin/screencapture",
+      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
+    ]);
+    // Every caffeinate is bounded, so none outlives the call.
+    for (const cmd of c.cmds.filter((x) => x[0] === "/usr/bin/caffeinate")) expect(cmd).toContain("-t");
   });
 
   it("a blank image is a failure, never attached; screencapture's own error comes back", async () => {

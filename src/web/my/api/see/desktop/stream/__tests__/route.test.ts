@@ -98,7 +98,8 @@ describe("GET /my/api/see/desktop/stream", () => {
     expect(events[1]!.data).toEqual({ seq: 1, ts: 1600, region: { x: 0, y: 0, width: 1512, height: 982 }, pixels: { w: 1280, h: 800 } });
     expect(events[2]!.data).toMatchObject({ seq: 2, ts: 2000 });
     // JPEG is encoded only for frames: 1 probe + 5 captures, 5 gate BMPs, 2 JPEGs.
-    const tools = fake.commands.map((c) => (c[0] === "/usr/bin/sips" ? (c.includes("bmp") ? "bmp" : "jpeg") : "capture"));
+    // caffeinate is the pre-capture wake, not a capture itself.
+    const tools = fake.commands.filter((c) => c[0] !== "/usr/bin/caffeinate").map((c) => (c[0] === "/usr/bin/sips" ? (c.includes("bmp") ? "bmp" : "jpeg") : "capture"));
     expect(tools.filter((t) => t === "capture")).toHaveLength(6);
     expect(tools.filter((t) => t === "jpeg")).toHaveLength(2);
   });
@@ -107,10 +108,11 @@ describe("GET /my/api/see/desktop/stream", () => {
     const fake = fakeDeps([0]);
     const { events } = await readEvents(await streamDesktop(request("?region=10,20,300,200"), fake.deps), 1);
     // The probe comes first (0,0,100,100), then the requested region.
-    expect(fake.commands[0]).toContain("-R");
-    expect(fake.commands[0]).toContain("0,0,100,100");
-    expect(fake.commands[1]).toContain("-R");
-    expect(fake.commands[1]).toContain("10,20,300,200");
+    const shots = fake.commands.filter((c) => c[0]!.endsWith("screencapture"));
+    expect(shots[0]).toContain("-R");
+    expect(shots[0]).toContain("0,0,100,100");
+    expect(shots[1]).toContain("-R");
+    expect(shots[1]).toContain("10,20,300,200");
     expect(events[0]!.data.region).toEqual({ x: 10, y: 20, width: 300, height: 200 });
     expect(events[0]!.data.pixels).toEqual({ w: 1280, h: 800 });
   });
