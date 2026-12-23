@@ -303,3 +303,103 @@ describe("CreateSessionPage", () => {
     expect(field(container, "agent-bin")).toBeNull();
   });
 });
+
+describe("agent terminal preview while creating", () => {
+  const NEW_JOB = "pty-1-777";
+
+  // Jobs: the snapshot sees only the old job; every later look also sees NEW_JOB.
+  function installPreviewFetch(
+    reopen: () => Response | Promise<Response>,
+    inputs: unknown[],
+    screen: () => Response = () => jsonResponse({ screen: "Do you trust this folder?", live: true }),
+  ) {
+    let jobLooks = 0;
+    globalThis.fetch = (async (input: unknown, init?: { body?: string }) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith("/my/api/session/jobs")) {
+        jobLooks += 1;
+        const jobs = jobLooks === 1 ? [{ jobId: "pty-1-1" }] : [{ jobId: NEW_JOB }, { jobId: "pty-1-1" }];
+        return jsonResponse({ success: true, jobs });
+      }
+      if (url.startsWith("/my/api/pty/screen")) return screen();
+      if (url.startsWith("/my/api/pty/input")) {
+        inputs.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ success: true });
+      }
+      if (url.includes("/my/api/session/reopen")) {
+        postedBodies.push(JSON.parse(String(init?.body)));
+        return reopen();
+      }
+      return jsonResponse({ success: false }, 404);
+    }) as unknown as typeof fetch;
+  }
+
+  const preview = (container: HTMLElement) => container.querySelector('[data-testid="create-preview"]');
+
+  it("shows the new job's live screen while Create waits, and sends keys to that job", async () => {
+    const inputs: unknown[] = [];
+    installPreviewFetch(() => new Promise<Response>(() => {}), inputs);
+    const { container } = await mount();
+    expect(preview(container)).toBeNull();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("Do you trust this folder?"));
+    expect(requestedUrls).toContain("/my/api/session/jobs?project=" + encodeURIComponent(PROJECT));
+    expect(requestedUrls).toContain("/my/api/pty/screen?jobId=" + NEW_JOB);
+    expect(container.querySelector('[data-testid="pty-screen-status"]')?.textContent).toBe("Live screen");
+    // The keystroke bar stays usable while the form is disabled.
+    expect(field(container, "agent-bin").disabled).toBe(true);
+    await act(() => { (container.querySelector("#pty-enter") as HTMLButtonElement).click(); });
+    await waitFor(() => expect(inputs).toEqual([{ jobId: NEW_JOB, data: "\r" }]));
+  });
+
+  it("keeps the screen up when the session started but is not online yet", async () => {
+    installPreviewFetch(() => jsonResponse({ success: true, sessionId: SID, online: false }), []);
+    const { container } = await mount();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(container.textContent).toContain("Session started but not online yet."));
+    await waitFor(() => expect(container.querySelector('[data-testid="pty-screen"]')).not.toBeNull());
+    expect(navigated).toBeNull();
+  });
+
+  it("says the screen is unavailable and drops the keystroke bar when the job is gone", async () => {
+    installPreviewFetch(() => new Promise<Response>(() => {}), [], () => jsonResponse({ success: false }, 404));
+    const { container } = await mount();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(container.querySelector('[data-testid="create-preview-gone"]')).not.toBeNull());
+    expect(container.querySelector("#pty-input")).toBeNull();
+  });
+
+  it("drops the keystroke bar once the agent's final screen arrives", async () => {
+    installPreviewFetch(() => new Promise<Response>(() => {}), [], () => jsonResponse({ screen: "bye", live: false }));
+    const { container } = await mount();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(container.querySelector('[data-testid="pty-screen-status"]')?.textContent).toBe("Final screen"));
+    expect(container.querySelector("#pty-input")).toBeNull();
+  });
+
+  it("skips the preview, never the create, when the jobs list cannot be read", async () => {
+    installFetch((url) =>
+      url.startsWith("/my/api/session/jobs") ? jsonResponse({ success: false }, 500) : jsonResponse({ success: true, sessionId: SID, online: true }),
+    );
+    const { container } = await mount();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(navigated).toBe("/my/session/" + encodeURIComponent(SID)));
+    expect(postedBodies.length).toBe(1);
+    expect(preview(container)).toBeNull();
+    expect(requestedUrls.filter((u) => u.startsWith("/my/api/session/jobs"))).toHaveLength(1);
+  });
+});
+
+describe("layout", () => {
+  it("caps only the form column at max-w-form; main and the sections below stay full width", async () => {
+    const { container } = await mount();
+    const main = container.querySelector("main") as HTMLElement;
+    expect(main.className.split(" ")).not.toContain("max-w-form");
+    const column = container.querySelector('[data-testid="create-form-column"]') as HTMLElement;
+    expect(column.className.split(" ")).toContain("max-w-form");
+    expect(column.querySelector("form")).not.toBeNull();
+    const help = container.querySelector('section[aria-label="Agent help"]') as HTMLElement;
+    expect(column.contains(help)).toBe(false);
+  });
+});

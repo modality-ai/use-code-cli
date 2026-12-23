@@ -378,6 +378,120 @@ describe("ProjectExec live PTY screen", () => {
     expect(container.querySelector('[data-testid="pty-screen"]')).toBeNull();
   });
 
+  it("reads the final frame once the run ends, even while the server still says live", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let streamClosed = false;
+    let readsAfterClose = 0;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return new Response(body, { status: 200, headers: { "Content-Type": "text/plain", "X-Job-Id": "fg-finish" } });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        if (!streamClosed) return jsonResponse({ success: true, screen: "working", live: true });
+        readsAfterClose += 1;
+        return jsonResponse({ success: true, screen: "done-frame", live: true });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "build");
+    await clickRun(container);
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("working");
+    });
+
+    streamClosed = true;
+    await act(() => { streamController!.close(); });
+
+    // Only the finish read can mark a still-"live" frame as final.
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("done-frame");
+      expect(container.textContent).toContain("Final screen");
+    });
+    expect(activeIntervals.size).toBe(0);
+    expect(readsAfterClose).toBe(1);
+  });
+
+  it("ignores an older run's finish reply once a newer run is showing", async () => {
+    const streams: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+    let firstClosed = false;
+    let releaseOldFinish: (r: Response) => void = () => {};
+    const oldFinish = new Promise<Response>((resolve) => { releaseOldFinish = resolve; });
+    let execCalls = 0;
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        execCalls += 1;
+        const body = new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); } });
+        return new Response(body, { status: 200, headers: { "Content-Type": "text/plain", "X-Job-Id": `run-${execCalls}` } });
+      }
+      if (url.includes("jobId=run-1")) {
+        return firstClosed ? oldFinish : jsonResponse({ success: true, screen: "run-1-live", live: true });
+      }
+      if (url.includes("jobId=run-2")) return jsonResponse({ success: true, screen: "run-2-live", live: true });
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "first");
+    await clickRun(container);
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("run-1-live");
+    });
+
+    firstClosed = true;
+    await act(() => { streams[0]!.close(); });
+    await waitFor(() => {
+      expect((container.querySelector("#bash-run") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    await clickRun(container);
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("run-2-live");
+    });
+
+    await act(async () => {
+      releaseOldFinish(jsonResponse({ success: true, screen: "run-1-final", live: false }));
+      await oldFinish;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(container.querySelector('[data-testid="pty-screen"]')?.textContent).toBe("run-2-live");
+    expect(container.textContent).toContain("Live screen");
+  });
+
+  it("falls back to the raw log after repeated screen errors while the run is still going", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let screenCalls = 0;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    installFetch((url) => {
+      if (url.includes("/exec")) {
+        return new Response(body, { status: 200, headers: { "Content-Type": "text/plain", "X-Job-Id": "fg-errors" } });
+      }
+      if (url.includes("/my/api/pty/screen")) {
+        screenCalls += 1;
+        return new Response("boom", { status: 500 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+
+    const result = render(React.createElement(ProjectExec, { name: "foo" }));
+    const container = result.container as HTMLElement;
+    await setCommand(container, "noisy");
+    await clickRun(container);
+    await act(() => { streamController!.enqueue(new TextEncoder().encode("raw progress 42%")); });
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="pty-raw-fallback"]')?.textContent).toBe("raw progress 42%");
+    }, { timeout: 3000 });
+    expect(screenCalls).toBe(3);
+    expect(activeIntervals.size).toBe(0);
+    expect(container.querySelector('[data-testid="pty-screen"]')).toBeNull();
+    await act(() => { streamController!.close(); });
+  });
+
   it("retries a transient screen error instead of freezing the live view", async () => {
     let screenCalls = 0;
     installFetch((url) => {

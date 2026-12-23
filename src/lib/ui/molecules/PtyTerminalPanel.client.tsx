@@ -14,10 +14,10 @@ export interface PtyTerminalPanelProps {
   screen: string | null;
   screenLive: boolean;
   screenFailed: boolean;
-  /** Raw PTY log; null before any run. */
-  output: string | null;
-  showRawLog: boolean;
-  onToggleRawLog: () => void;
+  /** Raw PTY log; null (the default) hides the raw-log toggle and fallback. */
+  output?: string | null;
+  showRawLog?: boolean;
+  onToggleRawLog?: () => void;
   /** Shown between the key row and the screen. */
   error?: string | null;
 }
@@ -45,8 +45,8 @@ export default function PtyTerminalPanel({
   screen,
   screenLive,
   screenFailed,
-  output,
-  showRawLog,
+  output = null,
+  showRawLog = false,
   onToggleRawLog,
   error = null,
 }: PtyTerminalPanelProps) {

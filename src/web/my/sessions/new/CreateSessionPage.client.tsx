@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPlusIcon } from "../../../../lib/web/icons";
 import { looksLikeAgentBin } from "../../../../lib/agent-command";
+import { usePtyJobScreen } from "../../../../lib/use-pty-job-screen";
+import PtyTerminalPanel from "../../../../lib/ui/molecules/PtyTerminalPanel.client";
 
 export type AgentBinSource = "config" | "global" | "path" | "none";
 
@@ -47,6 +49,37 @@ interface ReopenResponse {
   error?: string;
 }
 
+/** How often to look for the new agent job while Create waits. */
+const JOB_WATCH_MS = 500;
+
+/** The snapshot must not hold up Create: past this the preview is skipped. */
+const JOB_SNAPSHOT_TIMEOUT_MS = 1000;
+
+/**
+ * The project's agent-session PTY job ids, or null when they cannot be read
+ * (the preview is then skipped, never the create).
+ */
+async function readSessionJobIds(doFetch: typeof fetch, project: string): Promise<string[] | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), JOB_SNAPSHOT_TIMEOUT_MS);
+  try {
+    const response = await doFetch("/my/api/session/jobs?project=" + encodeURIComponent(project), { signal: controller.signal });
+    if (!response.ok) return null;
+    const payload = (await response.json().catch(() => null)) as { jobs?: Array<{ jobId?: unknown }> } | null;
+    if (!Array.isArray(payload?.jobs)) return null;
+    return payload.jobs.map((job) => String(job.jobId ?? "")).filter(Boolean);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** The first job id not in the snapshot: the job Create started. */
+function findNewJobId(ids: string[] | null, known: string[]): string | undefined {
+  return ids?.find((id) => !known.includes(id));
+}
+
 interface HelpResponse {
   success?: boolean;
   code?: number;
@@ -74,6 +107,28 @@ export default function CreateSessionPage({
   const [help, setHelp] = useState<{ code: number; output: string } | null>(null);
   const [helpError, setHelpError] = useState<string | null>(null);
   const [helpLoading, setHelpLoading] = useState(false);
+  // The agent job Create started, found while Create waits; its live screen
+  // shows whether the agent is stuck (a trust prompt, a crash) before it is online.
+  const [previewJobId, setPreviewJobId] = useState<string | null>(null);
+  const [stdin, setStdin] = useState("");
+  const watchGenRef = useRef(0);
+  const preview = usePtyJobScreen(previewJobId, doFetch);
+
+  useEffect(() => () => { watchGenRef.current += 1; }, []);
+
+  // Polls for the session job missing from the snapshot; stops at the first
+  // hit or when Create returns (watchGenRef bumps).
+  const watchForNewJob = async (target: string, known: string[], gen: number) => {
+    while (watchGenRef.current === gen) {
+      const fresh = findNewJobId(await readSessionJobIds(doFetch, target), known);
+      if (watchGenRef.current !== gen) return;
+      if (fresh) {
+        setPreviewJobId(fresh);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, JOB_WATCH_MS));
+    }
+  };
 
   const navigateTo = useCallback((href: string) => {
     if (navigate) navigate(href);
@@ -116,6 +171,12 @@ export default function CreateSessionPage({
     setCreating(true);
     setError(null);
     setOffline(null);
+    setPreviewJobId(null);
+    setStdin("");
+    const gen = ++watchGenRef.current;
+    const known = await readSessionJobIds(doFetch, project);
+    if (known) void watchForNewJob(project, known, gen);
+    let leaving = false;
     const trimmedName = name.trim();
     const trimmedArgs = extraArgs.trim();
     const body = {
@@ -143,10 +204,20 @@ export default function CreateSessionPage({
         setOffline({ sessionId });
         return;
       }
+      leaving = true;
       navigateTo("/my/session/" + encodeURIComponent(sessionId));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       setCreating(false);
+    } finally {
+      // One last look after Create returns: a failed or slow start is exactly
+      // when the agent's screen matters.
+      const looking = watchGenRef.current === gen;
+      if (looking) watchGenRef.current += 1;
+      if (known && looking && !leaving) {
+        const fresh = findNewJobId(await readSessionJobIds(doFetch, project), known);
+        if (fresh) setPreviewJobId((current) => current ?? fresh);
+      }
     }
   };
 
@@ -168,136 +239,163 @@ export default function CreateSessionPage({
   }
 
   const disabled = creating || offline !== null;
+  const previewEnded = preview.screenFailed || (preview.screen !== null && !preview.screenLive);
 
   return (
-    <main className="w-full max-w-form">
-      <a
-        href={PICKER_HREF}
-        className="inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-      >
-        ← Choose another project
-      </a>
-      <h1 className="mt-2 text-2xl font-semibold font-display text-text-primary">New session</h1>
-      <p className="mt-1 text-sm text-text-muted" data-testid="selected-project">Project: {project}</p>
-
-      {error && (
-        <p
-          className="mt-3 rounded-field border border-orange bg-orange/10 p-3 text-sm text-orange"
-          role="alert"
+    <main className="w-full">
+      <div className="max-w-form" data-testid="create-form-column">
+        <a
+          href={PICKER_HREF}
+          className="inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          {error}
-        </p>
-      )}
+          ← Choose another project
+        </a>
+        <h1 className="mt-2 text-2xl font-semibold font-display text-text-primary">New session</h1>
+        <p className="mt-1 text-sm text-text-muted" data-testid="selected-project">Project: {project}</p>
 
-      <form
-        className="mt-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void create();
-        }}
-      >
-        <label htmlFor="agent-bin" className={eyebrow}>
-          Agent bin
-        </label>
-        <input
-          id="agent-bin"
-          type="text"
-          value={agentBin}
-          placeholder={agentBinSource === "none" ? "No agent found, enter a path" : undefined}
-          disabled={disabled}
-          aria-busy={creating}
-          aria-invalid={binWarning ? true : undefined}
-          aria-describedby={binWarning ? "agent-bin-warning" : undefined}
-          onInput={(event) => setAgentBin(event.currentTarget.value)}
-          className={`${fieldClass} font-code disabled:opacity-60`}
-        />
-        {binWarning && (
-          <p id="agent-bin-warning" className="mt-1 text-xs text-orange" role="alert">
-            {binWarning}
-          </p>
-        )}
-        {agentBinSource !== "none" && (
-          <p className="mt-1 text-xs text-text-muted">
-            {sourceCaption[agentBinSource]} ·{" "}
-            <a
-              href={`/my/project/${encodeURIComponent(project)}/config`}
-              className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              Edit default →
-            </a>
-          </p>
-        )}
-
-        <label htmlFor="session-args" className={`mt-4 ${eyebrow}`}>
-          Args (optional)
-        </label>
-        <input
-          id="session-args"
-          type="text"
-          value={extraArgs}
-          placeholder="e.g. James or --model opus"
-          disabled={disabled}
-          aria-busy={creating}
-          onInput={(event) => setExtraArgs(event.currentTarget.value)}
-          className={`${fieldClass} font-code disabled:opacity-60`}
-        />
-        <p className="mt-1 text-xs text-text-muted">Appended to the agent command, like `claude James` in a terminal.</p>
-
-        <div className="mt-4 flex items-center justify-between gap-2">
-          <label htmlFor="session-name" className={eyebrow}>
-            Session name (optional)
-          </label>
-          <button
-            type="button"
-            data-testid="fill-po-name"
-            aria-label={poName ? `Use the PO session name (${poName})` : "Use the PO session name"}
-            title={poName ? undefined : "No PO name is configured for this project"}
-            disabled={disabled || !poName}
-            onClick={() => setName(poName)}
-            className="inline-flex h-9 shrink-0 items-center rounded-field border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 max-sm:h-11"
+        {error && (
+          <p
+            className="mt-3 rounded-field border border-orange bg-orange/10 p-3 text-sm text-orange"
+            role="alert"
           >
-            PO
-          </button>
-        </div>
-        <input
-          id="session-name"
-          type="text"
-          value={name}
-          placeholder={namePlaceholder}
-          disabled={disabled}
-          aria-busy={creating}
-          onInput={(event) => setName(event.currentTarget.value)}
-          className={`${fieldClass} font-code disabled:opacity-60`}
-        />
+            {error}
+          </p>
+        )}
 
-        <button
-          type="submit"
-          disabled={!canCreate}
-          aria-busy={creating}
-          className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-pill border border-teal-line bg-teal-soft px-4 text-sm font-medium text-accent-collaboration hover:border-accent-collaboration hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+        <form
+          className="mt-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void create();
+          }}
         >
-          <ChatPlusIcon className="h-4 w-4 shrink-0" />
-          {creating ? "Creating…" : "Create session"}
-        </button>
+          <label htmlFor="agent-bin" className={eyebrow}>
+            Agent bin
+          </label>
+          <input
+            id="agent-bin"
+            type="text"
+            value={agentBin}
+            placeholder={agentBinSource === "none" ? "No agent found, enter a path" : undefined}
+            disabled={disabled}
+            aria-busy={creating}
+            aria-invalid={binWarning ? true : undefined}
+            aria-describedby={binWarning ? "agent-bin-warning" : undefined}
+            onInput={(event) => setAgentBin(event.currentTarget.value)}
+            className={`${fieldClass} font-code disabled:opacity-60`}
+          />
+          {binWarning && (
+            <p id="agent-bin-warning" className="mt-1 text-xs text-orange" role="alert">
+              {binWarning}
+            </p>
+          )}
+          {agentBinSource !== "none" && (
+            <p className="mt-1 text-xs text-text-muted">
+              {sourceCaption[agentBinSource]} ·{" "}
+              <a
+                href={`/my/project/${encodeURIComponent(project)}/config`}
+                className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                Edit default →
+              </a>
+            </p>
+          )}
 
-        {creating && (
-          <p className="mt-2 text-sm text-text-muted" role="status">
-            Starting <span className="font-code">{basename(agentBin)}</span> in{" "}
-            <span className="font-code">{basename(project)}</span>…
-          </p>
-        )}
-        {offline && (
-          <p className="mt-2 text-sm text-text-muted" role="status">
-            Session started but not online yet.{" "}
-            <a
-              href={"/my/session/" + encodeURIComponent(offline.sessionId)}
-              className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          <label htmlFor="session-args" className={`mt-4 ${eyebrow}`}>
+            Args (optional)
+          </label>
+          <input
+            id="session-args"
+            type="text"
+            value={extraArgs}
+            placeholder="e.g. James or --model opus"
+            disabled={disabled}
+            aria-busy={creating}
+            onInput={(event) => setExtraArgs(event.currentTarget.value)}
+            className={`${fieldClass} font-code disabled:opacity-60`}
+          />
+          <p className="mt-1 text-xs text-text-muted">Appended to the agent command, like `claude James` in a terminal.</p>
+
+          <div className="mt-4 flex items-center justify-between gap-2">
+            <label htmlFor="session-name" className={eyebrow}>
+              Session name (optional)
+            </label>
+            <button
+              type="button"
+              data-testid="fill-po-name"
+              aria-label={poName ? `Use the PO session name (${poName})` : "Use the PO session name"}
+              title={poName ? undefined : "No PO name is configured for this project"}
+              disabled={disabled || !poName}
+              onClick={() => setName(poName)}
+              className="inline-flex h-9 shrink-0 items-center rounded-field border border-border bg-surface px-3 text-xs font-medium text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 max-sm:h-11"
             >
-              Open anyway →
-            </a>
+              PO
+            </button>
+          </div>
+          <input
+            id="session-name"
+            type="text"
+            value={name}
+            placeholder={namePlaceholder}
+            disabled={disabled}
+            aria-busy={creating}
+            onInput={(event) => setName(event.currentTarget.value)}
+            className={`${fieldClass} font-code disabled:opacity-60`}
+          />
+
+          <button
+            type="submit"
+            disabled={!canCreate}
+            aria-busy={creating}
+            className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-pill border border-teal-line bg-teal-soft px-4 text-sm font-medium text-accent-collaboration hover:border-accent-collaboration hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+          >
+            <ChatPlusIcon className="h-4 w-4 shrink-0" />
+            {creating ? "Creating…" : "Create session"}
+          </button>
+
+          {creating && (
+            <p className="mt-2 text-sm text-text-muted" role="status">
+              Starting <span className="font-code">{basename(agentBin)}</span> in{" "}
+              <span className="font-code">{basename(project)}</span>…
+            </p>
+          )}
+          {offline && (
+            <p className="mt-2 text-sm text-text-muted" role="status">
+              Session started but not online yet.{" "}
+              <a
+                href={"/my/session/" + encodeURIComponent(offline.sessionId)}
+                className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                Open anyway →
+              </a>
+            </p>
+          )}
+        </form>
+      </div>
+
+      {previewJobId && (
+        <section className="mt-6" aria-label="Agent terminal" data-testid="create-preview">
+          <h2 className="mb-1 text-sm font-semibold text-text-primary">Agent terminal</h2>
+          <p className="mb-2 text-xs text-text-muted">
+            The starting agent&apos;s live screen; answer its prompts here.
           </p>
-        )}
-      </form>
+          {preview.screenFailed && preview.screen === null && (
+            <p className="mb-2 text-xs text-text-muted" role="status" data-testid="create-preview-gone">
+              The agent&apos;s screen is not available; it may have exited.
+            </p>
+          )}
+          <PtyTerminalPanel
+            jobId={previewEnded ? null : previewJobId}
+            stdin={stdin}
+            onStdinChange={setStdin}
+            onSend={preview.send}
+            screen={preview.screen}
+            screenLive={preview.screenLive}
+            screenFailed={preview.screenFailed}
+            error={preview.sendError}
+          />
+        </section>
+      )}
 
       <section className="mt-8 border-t border-border pt-4" aria-label="Agent help">
         <h2 className="text-sm font-semibold text-text-primary">{basename(agentBin || "agent")} --help</h2>
