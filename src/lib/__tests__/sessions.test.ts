@@ -236,6 +236,75 @@ describe("parseTranscriptSessionName", () => {
   });
 });
 
+/** The pre-prefilter parser (JSON.parse on every line), kept as the oracle. */
+function parseEveryLine(text: string): string | undefined {
+  let lastCustom: string | undefined;
+  let lastAi: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const raw = line.trim();
+    if (raw === "") continue;
+    try {
+      const e = JSON.parse(raw) as Record<string, unknown>;
+      if (e.type === "custom-title" && typeof e.customTitle === "string" && e.customTitle !== "") lastCustom = e.customTitle;
+      if (e.type === "agent-name" && typeof e.agentName === "string" && e.agentName !== "") lastCustom = e.agentName;
+      if (e.type === "ai-title" && typeof e.aiTitle === "string" && e.aiTitle !== "") lastAi = e.aiTitle;
+    } catch {
+      // Skip malformed lines.
+    }
+  }
+  return lastCustom ?? lastAi;
+}
+
+describe("parseTranscriptSessionName byte prefilter", () => {
+  const j = (o: unknown) => JSON.stringify(o);
+  const user = (content: string) => j({ type: "user", message: { role: "user", content } });
+  /** Mixed transcripts: noise, markers inside message text, malformed and CRLF lines. */
+  const transcripts: Record<string, string> = {
+    plain: [user("hi"), j({ type: "ai-title", aiTitle: "Auto name" })].join("\n"),
+    "custom-after-ai": [j({ type: "ai-title", aiTitle: "auto" }), user("x"), j({ type: "custom-title", customTitle: "mine" })].join("\n"),
+    "ai-after-custom": [j({ type: "custom-title", customTitle: "mine" }), j({ type: "ai-title", aiTitle: "later" })].join("\n"),
+    "agent-then-custom": [j({ type: "agent-name", agentName: "agent" }), j({ type: "custom-title", customTitle: "custom" })].join("\n"),
+    "custom-then-agent": [j({ type: "custom-title", customTitle: "custom" }), j({ type: "agent-name", agentName: "agent" })].join("\n"),
+    "marker-in-text": [user('talk about "ai-title" and "custom-title" and "agent-name"'), j({ type: "ai-title", aiTitle: "real" })].join("\n"),
+    "marker-in-text-only": user('{"type":"custom-title","customTitle":"fake"}'),
+    malformed: ['{"type":"custom-title","customTitle":"broken', j({ type: "ai-title", aiTitle: "survivor" }), "not json -title\""].join("\n"),
+    crlf: [user("a"), j({ type: "custom-title", customTitle: "crlf name" })].join("\r\n") + "\r\n",
+    "no-trailing-newline": [user("a"), j({ type: "ai-title", aiTitle: "tail" })].join("\n"),
+    "empty-values": [j({ type: "ai-title", aiTitle: "keep" }), j({ type: "custom-title", customTitle: "" }), j({ type: "ai-title", aiTitle: 7 })].join("\n"),
+    "two-records-one-line": `${j({ type: "ai-title", aiTitle: "a" })}${j({ type: "ai-title", aiTitle: "b" })}`,
+    unicode: [user("中文 -name\" 🐦"), j({ type: "custom-title", customTitle: "名字 ✓" })].join("\n"),
+    nameless: [user("hello"), user("world")].join("\n"),
+    empty: "",
+  };
+
+  it("resolves the same name as parsing every line, for each transcript in a temp projects dir", async () => {
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "name-prefilter-"));
+    try {
+      for (const [id, text] of Object.entries(transcripts)) {
+        const path = join(dir, `${id}.jsonl`);
+        await writeFile(path, text);
+        const before = parseEveryLine(await readFile(path, "utf8"));
+        expect({ id, name: parseTranscriptSessionName(await readFile(path)) }).toEqual({ id, name: before });
+        expect({ id, name: parseTranscriptSessionName(text) }).toEqual({ id, name: before });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores malformed lines and markers that only appear in message text", () => {
+    expect(parseTranscriptSessionName(transcripts.malformed!)).toBe("survivor");
+    expect(parseTranscriptSessionName(transcripts["marker-in-text-only"]!)).toBeUndefined();
+    expect(parseTranscriptSessionName(transcripts["marker-in-text"]!)).toBe("real");
+  });
+
+  it("keeps file order across marker kinds: the later user-set record wins", () => {
+    expect(parseTranscriptSessionName(transcripts["agent-then-custom"]!)).toBe("custom");
+    expect(parseTranscriptSessionName(transcripts["custom-then-agent"]!)).toBe("agent");
+  });
+});
+
 describe("trimValue", () => {
   it("leaves short strings", () => {
     expect(trimValue("abc", 10)).toBe("abc");
@@ -518,6 +587,57 @@ describe("resolveOfflineSession", () => {
       // cwd extracted from transcript
       expect(s!.cwd).toBe(cwd);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the session like the full scan does: transcript name, overridden by a pinned name", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const { randomUUID } = await import("node:crypto");
+    const { readSessions, clearOfflineSessionsCache, namesFile } = await import("../sessions");
+    const titled = randomUUID();
+    const pinned = randomUUID();
+    const dir = join(projectsDir(), encodeProjectDir(`/tmp/offline-named-${randomUUID()}`));
+    await mkdir(dir, { recursive: true });
+    await mkdir(sessionsDir(), { recursive: true });
+    for (const id of [titled, pinned]) {
+      await writeFile(join(dir, `${id}.jsonl`), JSON.stringify({ type: "ai-title", aiTitle: "From transcript" }) + "\n");
+    }
+    await writeFile(namesFile(), JSON.stringify({ [pinned]: "pinned-name" }));
+    try {
+      expect((await resolveOfflineSession(titled))?.name).toBe("From transcript");
+      expect((await resolveOfflineSession(titled))?.nameSource).toBe("transcript");
+      expect((await resolveOfflineSession(pinned))?.name).toBe("pinned-name");
+      expect((await resolveOfflineSession(pinned))?.nameSource).toBe("user");
+      clearOfflineSessionsCache();
+      const scanned = await readSessions(true);
+      for (const id of [titled, pinned]) {
+        const fromScan = scanned.find((s) => s.sessionId === id);
+        expect((await resolveOfflineSession(id))?.name).toBe(fromScan?.name);
+      }
+    } finally {
+      clearOfflineSessionsCache();
+      await rm(namesFile(), { force: true });
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to the same cwd as the full scan when the transcript records none", async () => {
+    const { mkdir, writeFile, rm } = await import("node:fs/promises");
+    const { randomUUID } = await import("node:crypto");
+    const { readSessions, clearOfflineSessionsCache } = await import("../sessions");
+    const id = randomUUID();
+    const project = encodeProjectDir(`/tmp/offline-nocwd-${randomUUID()}`);
+    const dir = join(projectsDir(), project);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, `${id}.jsonl`), JSON.stringify({ type: "user", message: { content: "hi" } }) + "\n");
+    try {
+      clearOfflineSessionsCache();
+      const fromScan = (await readSessions(true)).find((s) => s.sessionId === id);
+      expect(fromScan?.cwd).toBe(project);
+      expect((await resolveOfflineSession(id))?.cwd).toBe(project);
+    } finally {
+      clearOfflineSessionsCache();
       await rm(dir, { recursive: true, force: true });
     }
   });

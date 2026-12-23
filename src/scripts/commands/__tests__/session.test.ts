@@ -242,12 +242,12 @@ describe("session command", () => {
     expect(res.out + res.err).not.toContain("pid=");
   });
 
-  it("keeps the single-session output and appends duplicate matching ids at the bottom", async () => {
+  it("with --detail, keeps the single-session output and appends duplicate matching ids at the bottom", async () => {
     const h = setup();
     const live = h.addSession("po-dup", "idle");
     const offline = h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000, "-w-project", `/w/po-dup`);
 
-    const res = await h.run("session", "po-dup");
+    const res = await h.run("session", "po-dup", "--detail");
 
     expect(res.code).toBe(0);
     // Original behavior: the single live session is shown, not an ambiguity error.
@@ -260,18 +260,105 @@ describe("session command", () => {
     expect(res.out.trimEnd().endsWith(offline.sessionId)).toBe(true);
   });
 
-  it("lists only same-workspace duplicates, not the same name in another project", async () => {
+  it("with --detail, lists only same-workspace duplicates, not the same name in another project", async () => {
     const h = setup();
     h.addSession("po-dup", "idle");
     const local = h.addOffline("po-dup", "local-dup-id", Date.now() - 60_000, "-w-project", "/w/po-dup");
     const elsewhere = h.addOffline("po-dup", "other-project-id", Date.now() - 120_000, "-w-other", "/w/other");
 
-    const res = await h.run("session", "po-dup");
+    const res = await h.run("session", "po-dup", "--detail");
 
     expect(res.code).toBe(0);
     expect(res.out).toContain("Matching session ids:");
     expect(res.out).toContain(local.sessionId);
     expect(res.out).not.toContain(elsewhere.sessionId);
+  });
+
+  /** A readSessions spy recording each call's `all` flag. */
+  async function countingReadSessions() {
+    const { readSessions } = await import("../../../lib/sessions");
+    const calls: boolean[] = [];
+    const fn = (all: boolean) => {
+      calls.push(all);
+      return readSessions(all);
+    };
+    return { calls, fn };
+  }
+
+  it("without --detail, never scans every transcript and shows no duplicate section", async () => {
+    const h = setup();
+    const live = h.addSession("po-dup", "idle");
+    h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000, "-w-project", "/w/po-dup");
+
+    for (const target of [live.sessionId, "po-dup", "po-d"]) {
+      const spy = await countingReadSessions();
+      const res = await withHome(h.home, () =>
+        sessionCommand.create!({ readSessions: spy.fn, findPtyLaunch: async () => undefined })({ target } as any),
+      );
+
+      expect({ target, ok: res.success }).toEqual({ target, ok: true });
+      expect(res.message).toContain(live.sessionId);
+      expect({ target, fullScans: spy.calls.filter(Boolean).length }).toEqual({ target, fullScans: 0 });
+      expect(res.message).not.toContain("Matching session ids:");
+      // null, not []: the check did not run, which is not the same as "none found".
+      expect(res.data.duplicateSessionIds).toBeNull();
+    }
+  });
+
+  it("opens an offline session's transcript directly for its full sessionId, with its name", async () => {
+    const h = setup();
+    const offline = h.addOffline("po-gone", "aaaaaaaa-0000-4000-8000-000000000001", Date.now() - 60_000);
+    h.addOffline("po-other", "aaaaaaaa-0000-4000-8000-000000000002", Date.now() - 60_000);
+    const spy = await countingReadSessions();
+
+    const res = await withHome(h.home, () =>
+      sessionCommand.create!({ readSessions: spy.fn })({ target: offline.sessionId } as any),
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("name        po-gone");
+    expect(spy.calls).not.toContain(true);
+  });
+
+  it("with --detail, every target kind (full id, name, prefix) lists same-workspace duplicates", async () => {
+    const h = setup();
+    const live = h.addSession("po-dup", "idle");
+    const offline = h.addOffline("po-dup", "offline-dup-id", Date.now() - 60_000, "-w-project", "/w/po-dup");
+
+    for (const target of [live.sessionId, "po-dup", "po-d"]) {
+      const res = await withHome(h.home, () =>
+        sessionCommand.create!({ findPtyLaunch: async () => undefined })({ target, detail: true } as any),
+      );
+
+      expect({ target, ok: res.success }).toEqual({ target, ok: true });
+      expect(res.message).toContain("Matching session ids:");
+      expect(res.data.duplicateSessionIds).toEqual([offline.sessionId]);
+    }
+  });
+
+  it("with --detail and no duplicates, reports an empty list", async () => {
+    const h = setup();
+    h.addSession("po-solo", "idle");
+
+    const res = await withHome(h.home, () =>
+      sessionCommand.create!({ findPtyLaunch: async () => undefined })({ target: "po-solo", detail: true } as any),
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.message).not.toContain("Matching session ids:");
+    expect(res.data.duplicateSessionIds).toEqual([]);
+  });
+
+  it("resolves an offline session by name and by prefix", async () => {
+    const h = setup();
+    const offline = h.addOffline("po-sleeper", "bbbbbbbb-0000-4000-8000-000000000001", Date.now() - 60_000);
+    h.addOffline("other", "bbbbbbbb-0000-4000-8000-000000000002", Date.now() - 60_000);
+
+    for (const target of ["po-sleeper", "po-sl"]) {
+      const res = await h.run("session", target);
+      expect({ target, code: res.code }).toEqual({ target, code: 0 });
+      expect(res.out).toContain(offline.sessionId);
+    }
   });
 
   it("deletes every session matching a prefix with --delete-all --force", async () => {

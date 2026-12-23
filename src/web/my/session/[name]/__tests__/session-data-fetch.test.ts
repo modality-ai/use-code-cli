@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import * as scripts from "../../../../../scripts/index";
 import { writeFileSync, unlinkSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -20,6 +19,14 @@ const resetSessions = await bunMockModule("../../../../../lib/sessions", () => (
 afterAll(() => resetSessions());
 
 const { fetchSessionData, fetchThinking, fetchToolResult } = await import("../session-data");
+// After the lib/sessions mock, like session-data itself: a static import can be a
+// stale copy of scripts/index (see session-data.test.ts), out of reach of the spies.
+const scripts = await import("../../../../../scripts/index");
+
+// Every spy here is on aiTool.execute; never let a stub outlive its test.
+afterEach(() => {
+  (scripts.aiTool.execute as { mockRestore?: () => void }).mockRestore?.();
+});
 
 describe("fetchSessionData", () => {
   it("passes waitingFor through the status-only path", async () => {

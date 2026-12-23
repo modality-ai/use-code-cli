@@ -1,9 +1,8 @@
-import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import * as scripts from "../../../../../scripts/index";
 import { sessionStatusRank } from "../../../../../lib/status";
 
 const actual = await import("../../../../../lib/sessions");
@@ -48,6 +47,11 @@ const {
   readBrowserEntries,
   SSR_TAIL_ENTRIES,
 } = await import("../session-data");
+// Imported only after the lib/sessions mock, like session-data itself: when an
+// earlier test file already loaded scripts/index, mocking lib/sessions makes Bun
+// re-evaluate it, and a static import would hold the stale copy, so a spy on
+// its aiTool would never reach the aiTool session-data calls.
+const scripts = await import("../../../../../scripts/index");
 
 const tmpDir = mkdtempSync(join(tmpdir(), "session-data-hero-"));
 
@@ -62,6 +66,11 @@ beforeEach(() => {
   metaThrows = false;
   offlinePath = null;
   listedTranscript = undefined;
+});
+
+// Hero tests spy on aiTool.execute without restoring; never let a stub outlive its test.
+afterEach(() => {
+  (scripts.aiTool.execute as { mockRestore?: () => void }).mockRestore?.();
 });
 
 describe("sessionStatusRank", () => {

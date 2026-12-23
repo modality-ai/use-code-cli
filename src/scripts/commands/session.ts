@@ -82,6 +82,13 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Fork the session's transcript (and pinned name) into a new session"),
+  detail: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Also list other sessions with the same name in the same workspace (e.g. stale offline runs). Scans every transcript, so it is off by default",
+    ),
 });
 
 export type SessionArgs = z.infer<typeof SessionArgsSchema>;
@@ -332,12 +339,12 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const ptyLaunch: PtyLaunchMatch | undefined = s.online
     ? await (deps?.findPtyLaunch ?? findPtyLaunch)(s.pid)
     : undefined;
-  // Keep the original single-session output, then surface any other session
-  // sharing this exact name in the same workspace (e.g. a stale offline
-  // transcript) so a duplicate is not silently hidden behind the live match.
+  // With --detail, surface any other session sharing this exact name in the
+  // same workspace (e.g. a stale offline transcript) below the usual output.
   // Same name in another project is a different conversation, not a duplicate.
+  // Opt-in: finding them means reading every transcript (~2s on a large history).
   const duplicateIds =
-    s.name === undefined
+    !args.detail || s.name === undefined
       ? []
       : (await readSessionsFn(true))
           .filter((o) => o.sessionId !== s.sessionId && o.name === s.name && o.cwd === s.cwd)
@@ -543,7 +550,8 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       talk: s.online
         ? { target: name, command: `use-code-cli talk ${name} "your message"` }
         : null,
-      duplicateSessionIds: duplicateIds,
+      // null = not checked (no --detail), so [] always means "none found".
+      duplicateSessionIds: args.detail ? duplicateIds : null,
       crons: crons.map((c) => ({
         id: c.id,
         cron: c.cron,
@@ -564,13 +572,14 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --detail also lists same-name sessions in the same workspace (slow: scans every transcript); --stop kills the session; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
   create: (deps) => (args) => session(args as SessionArgs, deps),
   examples: [
     "use-code-cli session 12345 --json",
+    "use-code-cli session po-my-project --detail",
     "use-code-cli session design-tool-05 --rename fix-auth",
     "use-code-cli session po-my-project --cwd /home/user/workspace/my-project",
     "use-code-cli session design-tool-05 --stop",

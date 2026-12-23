@@ -536,25 +536,48 @@ export async function readSessionsLive(): Promise<SessionInfo[]> {
  */
 
 /**
- * The name a transcript records for its session, if any: Claude Code writes a
- * `custom-title` (and `agent-name`) line when a session is named with `-n` or
- * renamed, and an `ai-title` line for its auto-generated display name, so an
- * offline session whose pid file is gone can still recover it. A user-set name
- * takes precedence over the auto-generated one.
+ * Every naming record's `type` ("custom-title", "agent-name", "ai-title") ends
+ * with one of these. They start with "-", which is rare in JSON, whereas a
+ * needle starting with the ubiquitous `"` makes the byte search ~2.5x slower.
  */
-/** Pure parser: extract the session name recorded in a transcript's text. */
-export function parseTranscriptSessionName(text: string): string | undefined {
-  const lines = text.split(/\r?\n/);
-  // Claude Code writes several naming records: `custom-title` / `agent-name`
-  // for user-set names (highest priority) and `ai-title` for the auto-generated
-  // display name. A user-set name wins even if an ai-title was written later.
+const NAME_RECORD_MARKERS = ['-title"', '-name"'].map((m) => Buffer.from(m));
+const NEWLINE = 0x0a;
+
+/**
+ * Lines (in file order) that could be naming records: those containing a
+ * marker. Transcripts run to many MB of messages and a byte search is far
+ * cheaper than JSON-parsing every line; candidates are still parsed and
+ * checked by `type`, so a looser marker only costs a few extra parses.
+ */
+function nameRecordCandidateLines(buf: Buffer): string[] {
+  const starts = new Set<number>();
+  for (const marker of NAME_RECORD_MARKERS) {
+    for (let i = buf.indexOf(marker); i !== -1; i = buf.indexOf(marker, i + marker.length)) {
+      starts.add(buf.lastIndexOf(NEWLINE, i) + 1);
+    }
+  }
+  return [...starts]
+    .sort((a, b) => a - b)
+    .map((start) => {
+      const end = buf.indexOf(NEWLINE, start);
+      return buf.toString("utf8", start, end === -1 ? buf.length : end);
+    });
+}
+
+/**
+ * The name a transcript records for its session, if any, so an offline session
+ * whose pid file is gone can still recover it. Claude Code writes a
+ * `custom-title` / `agent-name` line when a session is named with `-n` or
+ * renamed, and an `ai-title` line for its auto-generated display name. A
+ * user-set name wins even if an ai-title was written later.
+ */
+export function parseTranscriptSessionName(contents: string | Buffer): string | undefined {
+  const buf = typeof contents === "string" ? Buffer.from(contents) : contents;
   let lastCustom: string | undefined;
   let lastAi: string | undefined;
-  for (const line of lines) {
-    const raw = line.trim();
-    if (raw === "") continue;
+  for (const line of nameRecordCandidateLines(buf)) {
     try {
-      const entry = JSON.parse(raw) as {
+      const entry = JSON.parse(line) as {
         type?: string;
         customTitle?: unknown;
         agentName?: unknown;
@@ -578,11 +601,36 @@ export function parseTranscriptSessionName(text: string): string | undefined {
 
 async function readTranscriptSessionName(path: string): Promise<string | undefined> {
   try {
-    const text = await readFile(path, "utf8");
-    return parseTranscriptSessionName(text);
+    return parseTranscriptSessionName(await readFile(path));
   } catch {
     return undefined;
   }
+}
+
+/**
+ * One offline session as its transcript describes it. Shared by the full scan
+ * and the by-sessionId lookup so both report the same cwd and name. Throws
+ * when the transcript cannot be stat'ed.
+ */
+async function offlineSessionFromTranscript(
+  path: string,
+  sessionId: string,
+  fallbackCwd: string,
+): Promise<SessionInfo> {
+  const st = await stat(path);
+  const { start, end } = await readTranscriptCwds(path);
+  const transcriptName = await readTranscriptSessionName(path);
+  return {
+    pid: 0,
+    sessionId,
+    cwd: start ?? fallbackCwd,
+    latestCwd: end,
+    startedAt: st.birthtimeMs,
+    updatedAt: st.mtimeMs,
+    status: "offline",
+    online: false,
+    ...(transcriptName !== undefined ? { name: transcriptName, nameSource: "transcript" } : {}),
+  };
 }
 
 async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
@@ -606,22 +654,7 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
       if (known.has(sessionId)) continue;
       const path = join(projectsDir(), project, file);
       try {
-        const st = await stat(path);
-        const { start, end } = await readTranscriptCwds(path);
-        const transcriptName = await readTranscriptSessionName(path);
-        out.push({
-          pid: 0,
-          sessionId,
-          cwd: start ?? project,
-          latestCwd: end,
-          startedAt: st.birthtimeMs,
-          updatedAt: st.mtimeMs,
-          status: "offline",
-          online: false,
-          ...(transcriptName !== undefined
-            ? { name: transcriptName, nameSource: "transcript" }
-            : {}),
-        });
+        out.push(await offlineSessionFromTranscript(path, sessionId, project));
       } catch {
         // Skip unreadable transcripts.
       }
@@ -728,27 +761,22 @@ export async function transcriptPath(s: { cwd: string; sessionId: string }): Pro
 }
 
 /**
- * Build a minimal SessionInfo for an offline session identified by sessionId,
- * without scanning all sessions/transcripts. Returns null if no transcript file.
+ * The offline session with this sessionId, described exactly as the full scan
+ * would (cwd, name) but from its own transcript only. Returns null when no
+ * transcript exists or it cannot be read.
  */
 export async function resolveOfflineSession(sessionId: string): Promise<SessionInfo | null> {
   const tp = await findOfflineTranscriptPath(sessionId);
   if (!tp) return null;
-  let cwd: string | undefined;
-  try { cwd = await readTranscriptCwd(tp); } catch { cwd = undefined; }
-  let st;
-  try { st = await stat(tp); } catch { st = undefined; }
-  return {
-    pid: 0,
-    sessionId,
-    cwd: cwd ?? "",
-    startedAt: st?.birthtimeMs ?? 0,
-    updatedAt: st?.mtimeMs ?? 0,
-    status: "offline",
-    online: false,
-    stopped: false,
-    waitingFor: undefined,
-  };
+  let session: SessionInfo;
+  try {
+    session = await offlineSessionFromTranscript(tp, sessionId, basename(dirname(tp)));
+  } catch {
+    return null;
+  }
+  // Same naming as the full scan: a pinned registry name beats the transcript's.
+  applySessionNames([session], await readSessionNames());
+  return { ...session, stopped: false, waitingFor: undefined };
 }
 
 /**

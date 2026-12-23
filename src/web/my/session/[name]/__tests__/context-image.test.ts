@@ -82,6 +82,20 @@ describe("context image cancel-by-id (OQ-21 part 2, §1b.1)", () => {
     expect(file.name).toBe(`ctx-${ID}.jpg`);
   });
 
+  it("upload keeps the image's own extension: png stays png, jpeg stays jpg", async () => {
+    const sources = [
+      { blob: new File(["x"], `ctx-${ID}.png`, { type: "image/png" }), ext: "png", type: "image/png" },
+      { blob: new File(["x"], `ctx-${ID}.jpg`, { type: "image/jpeg" }), ext: "jpg", type: "image/jpeg" },
+      { blob: new Blob(["x"], { type: "image/png" }), ext: "png", type: "image/png" },
+      { blob: new Blob(["x"], { type: "image/jpeg" }), ext: "jpg", type: "image/jpeg" },
+    ];
+    for (const [i, s] of sources.entries()) {
+      await contextImageApi.upload(s.blob, ID);
+      const file = (fetchCalls[i]!.body as FormData).get("file") as File;
+      expect({ i, name: file.name, type: file.type }).toEqual({ i, name: `ctx-${ID}.${s.ext}`, type: s.type });
+    }
+  });
+
   it("cancel posts {id} with keepalive, so it survives unmount and unload", async () => {
     contextImageApi.cancel(ID);
     await Promise.resolve();

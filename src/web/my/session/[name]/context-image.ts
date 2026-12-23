@@ -90,10 +90,17 @@ export function newContextId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** POST the image the way 📎 does, named ctx-<id>.jpg so it can be cancelled by id; resolves to its uploads path. */
+/**
+ * The upload's name: ctx-<id> plus the extension of the image's own type, so the
+ * capture editor's PNG export stays .png. Anything else is the picker's JPEG.
+ * Only .png and .jpg are cancellable by id (upload-tombstones CTX_FILE).
+ */
+const contextFileName = (blob: Blob, id: string) => `ctx-${id}.${blob.type === "image/png" ? "png" : "jpg"}`;
+
+/** POST the image the way 📎 does, named ctx-<id>.<ext> so it can be cancelled by id; resolves to its uploads path. */
 async function upload(blob: Blob, id: string, signal?: AbortSignal): Promise<string> {
   const form = new FormData();
-  form.append("file", blob, `ctx-${id}.jpg`);
+  form.append("file", blob, contextFileName(blob, id));
   const res = await fetch("/my/api/upload", { method: "POST", body: form, signal });
   const data = (await res.json()) as { success?: boolean; path?: unknown; error?: unknown };
   if (!res.ok || !data?.success || typeof data.path !== "string") throw new Error(String(data?.error ?? `upload answered ${res.status}`));
