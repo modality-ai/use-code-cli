@@ -1,62 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
-import { stripAnsi } from "modality-cli-kit/strip-ansi";
-import { isWideChar } from "../../../../lib/wide-char";
 import { stripPtyStreamSentinel } from "../../../../lib/pty-stream";
 import IconLink from "../../../../lib/ui/atoms/IconLink";
 import PageHeader from "../../../../lib/ui/molecules/PageHeader";
+import PtyTerminalPanel from "../../../../lib/ui/molecules/PtyTerminalPanel.client";
 import { CalendarPlusIcon, ChatPlusIcon, SettingsIcon } from "../../../../lib/web/icons";
-
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-// Zero-width parts must not widen a cluster: combining marks, ZWJ, and
-// variation selectors are absorbed by the glyph they follow.
-function isZeroWidthGlyph(ch: string): boolean {
-  if (/^\p{M}$/u.test(ch)) return true;
-  const codePoint = ch.codePointAt(0);
-  return codePoint === 0x200d || codePoint === 0xfe0e || codePoint === 0xfe0f;
-}
-
-function graphemeWidth(cluster: string): number {
-  let width = 0;
-  for (const ch of cluster) {
-    if (isZeroWidthGlyph(ch)) continue;
-    width += isWideChar(ch.codePointAt(0) ?? 0) ? 2 : 1;
-  }
-  return width;
-}
-
-/**
- * Render terminal text so each wide (2-cell) glyph reserves a 2ch box.
- * Without this the browser draws CJK/emoji at ~1em while the terminal reserved
- * two cells, so every following column drifts by the shortfall.
- *
- * Iterating clusters keeps emoji ZWJ sequences, flags, and base+combining-mark
- * pairs in one cell box; splitting per code point would tear the glyph apart.
- */
-function renderScreenNodes(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let run = "";
-  for (const { segment } of graphemeSegmenter.segment(text)) {
-    if (graphemeWidth(segment) >= 2) {
-      if (run) {
-        nodes.push(run);
-        run = "";
-      }
-      nodes.push(
-        <span key={nodes.length} className="inline-block w-[2ch] text-center">
-          {segment}
-        </span>,
-      );
-    } else {
-      run += segment;
-    }
-  }
-  if (run) nodes.push(run);
-  return nodes;
-}
 
 export interface ProjectExecProps {
   name?: string;
@@ -76,18 +25,6 @@ type ScreenRead =
   | { kind: "frame"; screen: string; live: boolean }
   | { kind: "gone" }
   | { kind: "error" };
-
-// The keystroke bar's key row. Enter sends a bare CR (what a real terminal
-// sends) so TUI prompts can be confirmed; the arrows are xterm cursor keys.
-const PTY_KEY_BUTTONS: ReadonlyArray<{ id: string; text: string; label: string; data: string }> = [
-  { id: "pty-enter", text: "Enter", label: "Send Enter key", data: "\r" },
-  { id: "pty-intr", text: "Ctrl-C", label: "Send Ctrl-C", data: "\u0003" },
-  { id: "pty-esc", text: "Esc", label: "Send Esc key", data: "\u001b" },
-  { id: "pty-left", text: "\u2190", label: "Send Left arrow", data: "\u001b[D" },
-  { id: "pty-up", text: "\u2191", label: "Send Up arrow", data: "\u001b[A" },
-  { id: "pty-down", text: "\u2193", label: "Send Down arrow", data: "\u001b[B" },
-  { id: "pty-right", text: "\u2192", label: "Send Right arrow", data: "\u001b[C" },
-];
 
 export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
@@ -331,6 +268,8 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
     }
   };
 
+  const toggleRawLog = () => setShowRawLog((value) => !value);
+
   return (
     <div>
       <PageHeader
@@ -388,90 +327,19 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
         </label>
       </div>
       {cwd && <div className="text-xs text-text-muted mb-2 font-code">cwd: {cwd}</div>}
-      {jobId && (
-        <div className="mb-2">
-          <div className="flex items-center gap-2">
-            <input
-              id="pty-input"
-              type="text"
-              value={stdin}
-              onInput={(e) => setStdin(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && stdin) {
-                  sendToPty(stdin + "\n");
-                  setStdin("");
-                }
-              }}
-              placeholder="Send keystrokes to the running process..."
-              className="flex-1 min-w-0 px-3 py-2 rounded-sm border border-border bg-surface text-text-primary font-code"
-            />
-            <button
-              id="pty-send"
-              onClick={() => { if (stdin) { sendToPty(stdin + "\n"); setStdin(""); } }}
-              className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
-            >
-              Send
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 mt-2">
-            {PTY_KEY_BUTTONS.map((key) => (
-              <button
-                key={key.id}
-                id={key.id}
-                type="button"
-                // Key buttons send only their sequence; typed text stays in the field.
-                onClick={() => sendToPty(key.data)}
-                title={key.label}
-                aria-label={key.label}
-                className="px-3 py-2 rounded-sm border border-border bg-surface text-text-primary cursor-pointer"
-              >
-                {key.text}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {error && <div className="text-red-500 text-sm mb-2">{error}</div>}
-      {screen !== null && (
-        <div className="mb-1 text-xs text-text-muted" data-testid="pty-screen-status">
-          {screenLive ? "Live screen" : "Final screen"}
-        </div>
-      )}
-      {screen !== null ? (
-        <pre
-          data-testid="pty-screen"
-          className="border border-border rounded-sm p-3 bg-surface font-code text-sm overflow-auto max-h-96 whitespace-pre leading-none"
-        >
-          {renderScreenNodes(screen)}
-        </pre>
-      ) : screenFailed && output !== null ? (
-        <pre
-          data-testid="pty-raw-fallback"
-          className="border border-border rounded-sm p-3 bg-surface font-code text-sm overflow-auto max-h-96 whitespace-pre leading-none"
-        >
-          {renderScreenNodes(stripAnsi(output))}
-        </pre>
-      ) : null}
-      {output !== null && (
-        <div className="mt-2">
-          <button
-            id="toggle-raw-log"
-            type="button"
-            onClick={() => setShowRawLog((value) => !value)}
-            className="text-xs text-accent-collaboration hover:underline"
-          >
-            {showRawLog ? "Hide raw log" : "Show raw log"}
-          </button>
-          {showRawLog && (
-            <pre
-              data-testid="pty-raw-log"
-              className="mt-2 border border-border rounded-sm p-3 bg-surface font-code text-sm overflow-auto max-h-96 whitespace-pre-wrap"
-            >
-              {stripAnsi(output)}
-            </pre>
-          )}
-        </div>
-      )}
+      <PtyTerminalPanel
+        jobId={jobId}
+        stdin={stdin}
+        onStdinChange={setStdin}
+        onSend={sendToPty}
+        screen={screen}
+        screenLive={screenLive}
+        screenFailed={screenFailed}
+        output={output}
+        showRawLog={showRawLog}
+        onToggleRawLog={toggleRawLog}
+        error={error}
+      />
     </div>
   );
 }
