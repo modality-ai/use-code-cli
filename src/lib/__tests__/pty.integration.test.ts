@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
+import { SH_BIN } from "../../config/macos-bins";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,7 +70,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - core", () =>
   it("uses the local control path without listing persisted jobs", async () => {
     const controlProc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "sleep 5"],
+      argv: [SH_BIN, "-c", "sleep 5"],
     });
     try {
       const controlJobId = await registerJob(controlProc);
@@ -125,7 +126,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
       output += new TextDecoder().decode(data);
     }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
     });
     await proc.exited;
     expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
@@ -139,7 +140,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
     // differently under load.
     const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.02; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.02; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
     });
     try {
       const expected = Array.from({ length: 40 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
@@ -167,7 +168,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
       output += new TextDecoder().decode(data);
     }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
       batchOutput: false,
     });
     await proc.exited;

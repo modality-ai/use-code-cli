@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
+import { CAFFEINATE_BIN, SCREENCAPTURE_BIN, SIPS_BIN, SWIFTC_BIN } from "../../config/macos-bins";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CapturedRun } from "../desktop-capture";
-import { WAKE_SECONDS } from "../wake";
 import type { DisplaySpaces } from "../desktop-spaces";
 import {
   captureWindow,
@@ -40,7 +40,7 @@ function fakeHelper(answers: { swiftc?: CapturedRun; list?: CapturedRun; capture
     rename: (from, to) => { files.delete(from); files.add(to); },
     run: async (cmd) => {
       cmds.push(cmd);
-      if (cmd[0] === "/usr/bin/swiftc") {
+      if (cmd[0] === SWIFTC_BIN) {
         const r = answers.swiftc ?? { exitCode: 0, stdout: "", stderr: "" };
         // swiftc links to its -o path; a failed or killed link may still leave a file there.
         if (r.exitCode === 0 || answers.partialOnFailure) files.add(cmd[3]!);
@@ -88,14 +88,14 @@ describe("ensureWindowHelper (compiled once per source hash, in the state dir)",
     expect(await ensureWindowHelper(f.deps)).toEqual({ ok: true, path: f.bin });
     expect(f.cmds).toHaveLength(1);
     // Linked to a temp name, renamed into place only after swiftc succeeds.
-    expect(f.cmds[0]!.slice(0, 4)).toEqual(["/usr/bin/swiftc", "-O", "-o", `${f.bin}.partial-${process.pid}`]);
+    expect(f.cmds[0]!.slice(0, 4)).toEqual([SWIFTC_BIN, "-O", "-o", `${f.bin}.partial-${process.pid}`]);
     expect([...f.written.values()]).toEqual([SEE_WINDOWS_MAIN_SWIFT, SPACE_MAP_SWIFT]);
     expect(await ensureWindowHelper(f.deps)).toEqual({ ok: true, path: f.bin });
     expect(f.cmds).toHaveLength(1);
   });
 
   it("no compiler: a plain-English install hint; a compile error: its first line", async () => {
-    const missing = fakeHelper({ swiftc: { exitCode: -1, stdout: "", stderr: "ENOENT: no such file or directory, posix_spawn '/usr/bin/swiftc'" } });
+    const missing = fakeHelper({ swiftc: { exitCode: -1, stdout: "", stderr: `ENOENT: no such file or directory, posix_spawn '${SWIFTC_BIN}'` } });
     expect(await ensureWindowHelper(missing.deps)).toEqual({ ok: false, error: SWIFTC_MISSING });
     const broken = fakeHelper({ swiftc: { exitCode: 1, stdout: "", stderr: "\nmain.swift:3:1: error: cannot find 'X' in scope\n" } });
     expect(await ensureWindowHelper(broken.deps)).toEqual({ ok: false, error: "The window capture helper did not build: main.swift:3:1: error: cannot find 'X' in scope" });
@@ -106,7 +106,7 @@ describe("ensureWindowHelper (compiled once per source hash, in the state dir)",
     expect(await ensureWindowHelper(f.deps)).toEqual({ ok: false, error: "The window capture helper did not build: ld: killed" });
     expect(f.deps.exists(f.bin)).toBe(false);
     await ensureWindowHelper(f.deps);
-    expect(f.cmds.filter((c) => c[0] === "/usr/bin/swiftc")).toHaveLength(2);
+    expect(f.cmds.filter((c) => c[0] === SWIFTC_BIN)).toHaveLength(2);
   });
 });
 
@@ -142,8 +142,8 @@ describe("listWindows / captureWindow through the helper", () => {
       deps: {
         run: async (cmd: string[]) => {
           cmds.push(cmd);
-          if (cmd[0] === "/usr/sbin/screencapture") return opts.shots?.[taken++] ?? opts.shot ?? { exitCode: 0, stdout: "", stderr: "" };
-          if (cmd[0] === "/usr/bin/caffeinate") return opts.wake ?? { exitCode: 0, stdout: "", stderr: "" };
+          if (cmd[0] === SCREENCAPTURE_BIN) return opts.shots?.[taken++] ?? opts.shot ?? { exitCode: 0, stdout: "", stderr: "" };
+          if (cmd[0] === CAFFEINATE_BIN) return opts.wake ?? { exitCode: 0, stdout: "", stderr: "" };
           return { exitCode: 0, stdout: "", stderr: "" };
         },
         readFile: async () => bmp(opts.striped ?? true),
@@ -154,15 +154,18 @@ describe("listWindows / captureWindow through the helper", () => {
   it("captures one window with screencapture -l (silent, no shadow), checked for content", async () => {
     const c = captureDeps();
     expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
-    expect(c.cmds[0]).toEqual(["/usr/bin/caffeinate", "-u", "-t", String(WAKE_SECONDS)]);
-    expect(c.cmds[1]).toEqual(["/usr/sbin/screencapture", "-x", "-o", "-l", "501", "/tmp/w.png"]);
-    expect(c.cmds[2]![0]).toBe("/usr/bin/sips");
+    // No wake when the capture works: an awaited caffeinate blocks for its -t.
+    expect(c.cmds[0]).toEqual([SCREENCAPTURE_BIN, "-x", "-o", "-l", "501", "/tmp/w.png"]);
+    expect(c.cmds[1]![0]).toBe(SIPS_BIN);
   });
 
-  it("a wake that fails does not block the window capture", async () => {
-    const c = captureDeps({ wake: { exitCode: 1, stdout: "", stderr: "caffeinate: not allowed" } });
+  it("a wake that fails does not stop the window capture retry", async () => {
+    const c = captureDeps({
+      wake: { exitCode: 1, stdout: "", stderr: "caffeinate: not allowed" },
+      shots: [{ exitCode: 1, stdout: "", stderr: "could not create image from display\n" }, { exitCode: 0, stdout: "", stderr: "" }],
+    });
     expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
-    expect(c.cmds.map((cmd) => cmd[0])).toEqual(["/usr/bin/caffeinate", "/usr/sbin/screencapture", "/usr/bin/sips"]);
+    expect(c.cmds.map((cmd) => cmd[0])).toEqual([SCREENCAPTURE_BIN, CAFFEINATE_BIN, SCREENCAPTURE_BIN, SIPS_BIN]);
   });
 
   it("retries the window capture after a display-asleep error, and stops when it succeeds", async () => {
@@ -174,9 +177,9 @@ describe("listWindows / captureWindow through the helper", () => {
     });
     expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: true, path: "/tmp/w.png" });
     expect(c.cmds.map((cmd) => cmd[0])).toEqual([
-      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
-      "/usr/sbin/screencapture",
-      "/usr/bin/sips",
+      SCREENCAPTURE_BIN,
+      CAFFEINATE_BIN, SCREENCAPTURE_BIN,
+      SIPS_BIN,
     ]);
   });
 
@@ -184,12 +187,12 @@ describe("listWindows / captureWindow through the helper", () => {
     const c = captureDeps({ shot: { exitCode: 1, stdout: "", stderr: "could not create image from display\n" } });
     expect(await captureWindow(501, "/tmp/w.png", c.deps)).toEqual({ success: false, error: "could not create image from display" });
     expect(c.cmds.map((cmd) => cmd[0])).toEqual([
-      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
-      "/usr/sbin/screencapture",
-      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
+      SCREENCAPTURE_BIN,
+      CAFFEINATE_BIN, SCREENCAPTURE_BIN,
+      CAFFEINATE_BIN, SCREENCAPTURE_BIN,
     ]);
     // Every caffeinate is bounded, so none outlives the call.
-    for (const cmd of c.cmds.filter((x) => x[0] === "/usr/bin/caffeinate")) expect(cmd).toContain("-t");
+    for (const cmd of c.cmds.filter((x) => x[0] === CAFFEINATE_BIN)) expect(cmd).toContain("-t");
   });
 
   it("a blank image is a failure, never attached; screencapture's own error comes back", async () => {

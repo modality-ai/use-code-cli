@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { CAFFEINATE_BIN, SCREENCAPTURE_BIN, SIPS_BIN } from "../../config/macos-bins";
 import {
   captureDesktop,
   captureTarget,
@@ -17,7 +18,7 @@ import {
   type LumaGrid,
   type ProcessRunner,
 } from "../desktop-capture";
-import { WAKE_SECONDS, WAKE_STEPS } from "../wake";
+import { WAKE_STEPS } from "../wake";
 
 type Pixel = (x: number, y: number) => [number, number, number];
 
@@ -99,9 +100,9 @@ describe("display selection", () => {
     };
     await captureDesktop("/t/a.png", undefined, run, 2);
     await captureDesktop("/t/b.png", undefined, run);
-    expect(calls.filter((c) => c[0] === "/usr/sbin/screencapture")).toEqual([
-      ["/usr/sbin/screencapture", "-x", "-t", "png", "-D", "2", "/t/a.png"],
-      ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/b.png"],
+    expect(calls.filter((c) => c[0] === SCREENCAPTURE_BIN)).toEqual([
+      [SCREENCAPTURE_BIN, "-x", "-t", "png", "-D", "2", "/t/a.png"],
+      [SCREENCAPTURE_BIN, "-x", "-t", "png", "/t/b.png"],
     ]);
   });
 
@@ -181,36 +182,33 @@ describe("captureDesktop / shrinkImage commands", () => {
     const { calls, run } = recorder();
     expect(await captureDesktop("/t/a.png", undefined, run)).toEqual({ success: true, path: "/t/a.png" });
     await captureDesktop("/t/b.png", { x: 1, y: 2, width: 3, height: 4 }, run);
-    const shots = calls.filter((c) => c[0] === "/usr/sbin/screencapture");
+    const shots = calls.filter((c) => c[0] === SCREENCAPTURE_BIN);
     expect(shots).toEqual([
-      ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/a.png"],
-      ["/usr/sbin/screencapture", "-x", "-t", "png", "-R", "1,2,3,4", "/t/b.png"],
+      [SCREENCAPTURE_BIN, "-x", "-t", "png", "/t/a.png"],
+      [SCREENCAPTURE_BIN, "-x", "-t", "png", "-R", "1,2,3,4", "/t/b.png"],
     ]);
   });
 
-  it("wakes the display before each capture", async () => {
+  it("does not wake a display that captures: an awaited caffeinate blocks for its -t", async () => {
     const { calls, run } = recorder();
     await captureDesktop("/t/a.png", undefined, run);
-    expect(calls).toEqual([
-      ["/usr/bin/caffeinate", "-u", "-t", String(WAKE_SECONDS)],
-      ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/a.png"],
-    ]);
+    expect(calls).toEqual([[SCREENCAPTURE_BIN, "-x", "-t", "png", "/t/a.png"]]);
   });
 
   it("walks the wake ladder in order: -u, then -d -u, retrying the capture after each", async () => {
     const calls: string[][] = [];
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      return cmd[0] === "/usr/bin/caffeinate" ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from display\n" };
+      return cmd[0] === CAFFEINATE_BIN ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from display\n" };
     };
     const r = await captureDesktop("/t/a.png", undefined, run);
     expect(r).toMatchObject({ success: false });
-    const shot = ["/usr/sbin/screencapture", "-x", "-t", "png", "/t/a.png"];
+    const shot = [SCREENCAPTURE_BIN, "-x", "-t", "png", "/t/a.png"];
     expect(calls).toEqual([
-      ["/usr/bin/caffeinate", "-u", "-t", String(WAKE_SECONDS)],
       shot,
-      shot, // the first retry: no extra wake, the display may already be on
-      ["/usr/bin/caffeinate", ...WAKE_STEPS[0]!],
+      [CAFFEINATE_BIN, ...WAKE_STEPS[0]!],
+      shot,
+      [CAFFEINATE_BIN, ...WAKE_STEPS[1]!],
       shot,
     ]);
   });
@@ -220,27 +218,27 @@ describe("captureDesktop / shrinkImage commands", () => {
     let shots = 0;
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      if (cmd[0] === "/usr/bin/caffeinate") return { exitCode: 0, stderr: "" };
+      if (cmd[0] === CAFFEINATE_BIN) return { exitCode: 0, stderr: "" };
       shots++;
       return shots === 1 ? { exitCode: 1, stderr: "could not create image from display\n" } : { exitCode: 0, stderr: "" };
     };
     expect(await captureDesktop("/t/a.png", undefined, run)).toEqual({ success: true, path: "/t/a.png" });
-    // The bare retry succeeded, so no further wake step runs.
-    expect(calls.map((c) => c[0])).toEqual(["/usr/bin/caffeinate", "/usr/sbin/screencapture", "/usr/sbin/screencapture"]);
+    // The retry after the first wake succeeded, so the -d step never runs.
+    expect(calls.map((c) => c[0])).toEqual([SCREENCAPTURE_BIN, CAFFEINATE_BIN, SCREENCAPTURE_BIN]);
   });
 
   it("does not retry an error that is not the display being asleep", async () => {
     const calls: string[][] = [];
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      return cmd[0] === "/usr/bin/caffeinate" ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from window\n" };
+      return cmd[0] === CAFFEINATE_BIN ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from window\n" };
     };
     await captureDesktop("/t/a.png", undefined, run);
-    expect(calls.map((c) => c[0])).toEqual(["/usr/bin/caffeinate", "/usr/sbin/screencapture"]);
+    expect(calls.map((c) => c[0])).toEqual([SCREENCAPTURE_BIN]);
   });
 
   it("returns the original screencapture error plus a hint naming what was tried", async () => {
-    const run: ProcessRunner = async (cmd) => (cmd[0] === "/usr/bin/caffeinate" ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from display\n" });
+    const run: ProcessRunner = async (cmd) => (cmd[0] === CAFFEINATE_BIN ? { exitCode: 0, stderr: "" } : { exitCode: 1, stderr: "could not create image from display\n" });
     const r = await captureDesktop("/t/a.png", undefined, run);
     expect(r).toMatchObject({ success: false });
     if (r.success) return;
@@ -255,34 +253,37 @@ describe("captureDesktop / shrinkImage commands", () => {
     const pending = new Set<string>();
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      if (cmd[0] !== "/usr/bin/caffeinate") return { exitCode: 1, stderr: "could not create image from display\n" };
+      if (cmd[0] !== CAFFEINATE_BIN) return { exitCode: 1, stderr: "could not create image from display\n" };
       pending.add(cmd[1]!);
       pending.delete(cmd[1]!);
       return { exitCode: 0, stderr: "" };
     };
     await captureDesktop("/t/a.png", undefined, run);
     expect(pending.size).toBe(0);
-    for (const cmd of calls.filter((c) => c[0] === "/usr/bin/caffeinate")) {
+    for (const cmd of calls.filter((c) => c[0] === CAFFEINATE_BIN)) {
       // -t bounds every caffeinate: it exits on its own, never keeps running.
       expect(cmd).toContain("-t");
     }
   });
 
-  it("a failed wake does not block the capture", async () => {
+  it("a failed wake does not stop the retry", async () => {
     const calls: string[][] = [];
+    let shots = 0;
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      return cmd[0] === "/usr/bin/caffeinate" ? { exitCode: 1, stderr: "caffeinate: not allowed" } : { exitCode: 0, stderr: "" };
+      if (cmd[0] === CAFFEINATE_BIN) return { exitCode: 1, stderr: "caffeinate: not allowed" };
+      shots++;
+      return shots === 1 ? { exitCode: 1, stderr: "could not create image from display\n" } : { exitCode: 0, stderr: "" };
     };
     expect(await captureDesktop("/t/a.png", undefined, run)).toEqual({ success: true, path: "/t/a.png" });
-    expect(calls.map((c) => c[0])).toEqual(["/usr/bin/caffeinate", "/usr/sbin/screencapture"]);
+    expect(calls.map((c) => c[0])).toEqual([SCREENCAPTURE_BIN, CAFFEINATE_BIN, SCREENCAPTURE_BIN]);
   });
 
   it("a wake that throws is ignored too, and the capture still reports its own error", async () => {
     const calls: string[][] = [];
     const run: ProcessRunner = async (cmd) => {
       calls.push(cmd);
-      if (cmd[0] === "/usr/bin/caffeinate") throw new Error("ENOENT");
+      if (cmd[0] === CAFFEINATE_BIN) throw new Error("ENOENT");
       return { exitCode: 1, stderr: "could not create image from display\n" };
     };
     const r = await captureDesktop("/t/a.png", undefined, run);
@@ -290,9 +291,9 @@ describe("captureDesktop / shrinkImage commands", () => {
     if (!r.success) expect(r.error).toContain("could not create image from display");
     // The display error walks the ladder: wake + retry per step.
     expect(calls.map((c) => c[0])).toEqual([
-      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
-      "/usr/sbin/screencapture",
-      "/usr/bin/caffeinate", "/usr/sbin/screencapture",
+      SCREENCAPTURE_BIN,
+      CAFFEINATE_BIN, SCREENCAPTURE_BIN,
+      CAFFEINATE_BIN, SCREENCAPTURE_BIN,
     ]);
   });
 
@@ -317,9 +318,9 @@ describe("captureDesktop / shrinkImage commands", () => {
     await shrinkImage("/t/a.png", "/t/f.jpeg", { format: "jpeg", quality: 70, maxSide: 1280 }, run);
     await shrinkImage("/t/a.png", "/t/q.jpeg", { format: "jpeg", quality: 80 }, run);
     expect(calls).toEqual([
-      ["/usr/bin/sips", "-z", "160", "256", "-s", "format", "bmp", "/t/a.png", "--out", "/t/g.bmp"],
-      ["/usr/bin/sips", "-Z", "1280", "-s", "format", "jpeg", "-s", "formatOptions", "70", "/t/a.png", "--out", "/t/f.jpeg"],
-      ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "/t/a.png", "--out", "/t/q.jpeg"],
+      [SIPS_BIN, "-z", "160", "256", "-s", "format", "bmp", "/t/a.png", "--out", "/t/g.bmp"],
+      [SIPS_BIN, "-Z", "1280", "-s", "format", "jpeg", "-s", "formatOptions", "70", "/t/a.png", "--out", "/t/f.jpeg"],
+      [SIPS_BIN, "-s", "format", "jpeg", "-s", "formatOptions", "80", "/t/a.png", "--out", "/t/q.jpeg"],
     ]);
   });
 });

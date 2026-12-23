@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import type { CLICommand } from "modality-cli-kit";
-import { captureDesktop, defaultRunner, desktopCaptureSupported, SCREEN_RECORDING_HINT, type ProcessRunner, type StepResult } from "../../lib/desktop-capture";
-import { displayAwake, WAKE_HINT } from "../../lib/wake";
+import { captureDesktop, defaultRunner, desktopCaptureSupported, isDisplayAsleepError, type ProcessRunner, type StepResult } from "../../lib/desktop-capture";
+import { wakeStep, WAKE_STEPS } from "../../lib/wake";
 
 const WakeArgsSchema = z.object({});
 
@@ -21,6 +21,14 @@ function uniqueName(ext: string): string {
  */
 async function tinyCapture(run: ProcessRunner, path: string) {
   return captureDesktop(path, { x: 0, y: 0, width: 1, height: 1 }, run);
+}
+
+async function checkCapture(capture: (path: string) => Promise<StepResult>, path: string): Promise<StepResult> {
+  try {
+    return await capture(path);
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 export interface WakeDeps {
@@ -39,13 +47,16 @@ async function wake(deps: WakeDeps | undefined) {
   }
   const run = deps?.run ?? defaultRunner;
   const path = (deps?.checkPath ?? (() => join(tmpdir(), uniqueName(".png"))))();
-  // The capture IS the ladder and the check: captureDesktop wakes -u, retries,
-  // then -d -u, and only a capture that works says the display woke. No copy here.
+  // Asked to wake, so wake up front even if the screen is on (captures only
+  // wake on failure). captureDesktop then walks the ladder if it still sleeps.
+  await wakeStep(run, WAKE_STEPS[0]!);
   const capture = deps?.capture ?? ((p: string) => tinyCapture(run, p));
-  const awake = await displayAwake(capture, path);
+  const shot = await checkCapture(capture, path);
   try { rmSync(path, { force: true }); } catch { /* temp already gone */ }
-  if (awake) return { success: true as const, message: "The display is awake." };
-  return { success: false as const, message: `The display did not come awake. ${WAKE_HINT} ${SCREEN_RECORDING_HINT}` };
+  if (shot.success) return { success: true as const, message: "The display is awake." };
+  // captureDesktop's error already carries the Screen Recording and wake hints.
+  const lead = isDisplayAsleepError(shot.error) ? "The display did not come awake" : "The awake check could not capture the screen";
+  return { success: false as const, message: `${lead}: ${shot.error}` };
 }
 
 export const wakeCommand: CLICommand = {

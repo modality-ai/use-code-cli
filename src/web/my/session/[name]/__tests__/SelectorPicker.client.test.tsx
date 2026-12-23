@@ -2890,6 +2890,16 @@ describe("§3h browser tab selector", () => {
     await settle();
     expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 3 of 2");
   });
+
+  it("below 1024px a tap on the scrim closes the list and hands focus back to the chip", async () => {
+    win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+    await open();
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { (document.querySelector("[data-picker-tab-scrim]") as HTMLElement).click(); });
+    expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+    expect(document.activeElement).toBe(chip());
+  });
 });
 
 describe("Desktop source tab (Phase B)", () => {

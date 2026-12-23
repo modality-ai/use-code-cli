@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { SCREENCAPTURE_BIN, SIPS_BIN } from "../../../../../../../config/macos-bins";
 import type { ProcessRunner } from "../../../../../../../lib/desktop-capture";
 import { streamDesktop, type DesktopStreamDeps } from "../route";
 
@@ -98,8 +99,7 @@ describe("GET /my/api/see/desktop/stream", () => {
     expect(events[1]!.data).toEqual({ seq: 1, ts: 1600, region: { x: 0, y: 0, width: 1512, height: 982 }, pixels: { w: 1280, h: 800 } });
     expect(events[2]!.data).toMatchObject({ seq: 2, ts: 2000 });
     // JPEG is encoded only for frames: 1 probe + 5 captures, 5 gate BMPs, 2 JPEGs.
-    // caffeinate is the pre-capture wake, not a capture itself.
-    const tools = fake.commands.filter((c) => c[0] !== "/usr/bin/caffeinate").map((c) => (c[0] === "/usr/bin/sips" ? (c.includes("bmp") ? "bmp" : "jpeg") : "capture"));
+    const tools = fake.commands.map((c) => (c[0] === SIPS_BIN ? (c.includes("bmp") ? "bmp" : "jpeg") : "capture"));
     expect(tools.filter((t) => t === "capture")).toHaveLength(6);
     expect(tools.filter((t) => t === "jpeg")).toHaveLength(2);
   });
@@ -108,7 +108,7 @@ describe("GET /my/api/see/desktop/stream", () => {
     const fake = fakeDeps([0]);
     const { events } = await readEvents(await streamDesktop(request("?region=10,20,300,200"), fake.deps), 1);
     // The probe comes first (0,0,100,100), then the requested region.
-    const shots = fake.commands.filter((c) => c[0]!.endsWith("screencapture"));
+    const shots = fake.commands.filter((c) => c[0] === SCREENCAPTURE_BIN);
     expect(shots[0]).toContain("-R");
     expect(shots[0]).toContain("0,0,100,100");
     expect(shots[1]).toContain("-R");
@@ -177,7 +177,7 @@ describe("GET /my/api/see/desktop/stream", () => {
 
   describe("?display=N", () => {
     const flag = (cmd: string[], name: string) => (cmd.includes(name) ? cmd[cmd.indexOf(name) + 1] : undefined);
-    const shots = (commands: string[][]) => commands.filter((c) => c[0]!.endsWith("screencapture"));
+    const shots = (commands: string[][]) => commands.filter((c) => c[0] === SCREENCAPTURE_BIN);
 
     it("captures one display with -D N; the probe sits at that display's origin", async () => {
       const fake = fakeDeps([0]);

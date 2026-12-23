@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { SWIFTC_BIN } from "../../config/macos-bins";
 import { join } from "node:path";
 import { inkColor, OCR_HELPER_HASH, OCR_SWIFTC_MISSING, parseOcrOutput, readingOrder, readText, type OcrDeps, type TextLine } from "../image-text";
 import { createRaster, fillBounds } from "../pixels";
@@ -75,7 +76,7 @@ describe("readText", () => {
 
   it("compiles the helper once, then runs it and returns the lines in reading order", async () => {
     const { deps, calls } = fakeDeps((cmd, files) => {
-      if (cmd[0] === "/usr/bin/swiftc") {
+      if (cmd[0] === SWIFTC_BIN) {
         files.add(cmd[cmd.indexOf("-o") + 1]!);
         return { exitCode: 0 };
       }
@@ -85,7 +86,7 @@ describe("readText", () => {
     const second = await readText("/img.png", deps);
     expect(first).toEqual({ ok: true, lines: [line("Hello", 5, 6, 40, 16, 0.5), line("World", 50, 5, 90, 15)] });
     expect(second).toEqual(first);
-    expect(calls.filter((c) => c[0] === "/usr/bin/swiftc")).toHaveLength(1);
+    expect(calls.filter((c) => c[0] === SWIFTC_BIN)).toHaveLength(1);
     expect(calls.filter((c) => c[0] === bin)).toEqual([[bin, "/img.png"], [bin, "/img.png"]]);
   });
 

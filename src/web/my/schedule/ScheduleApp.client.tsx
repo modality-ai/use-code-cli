@@ -149,11 +149,12 @@ function CheckCircle({ checked, onClick, title, disabled = false, blocked = fals
 
 // The card's meta line never wraps: squeezed beside the check circle on a phone it
 // broke mid-word ("Routin|e") and stacked the cadence. One line instead; what does
-// not fit swipes sideways (hidden scrollbar, the picker's chip-row pattern). The
-// trailing fade says "more"; pr-6 keeps a line that fits (or is scrolled to its
-// end) clear of the fade.
+// not fit swipes sideways (hidden scrollbar, the picker's chip-row pattern, minus
+// its touch-action:pan-x: these rows sit in a scrolling list, and pan-x would stop
+// a vertical swipe that starts on one from scrolling the page). The trailing fade
+// says "more"; pr-6 keeps a line that fits (or is scrolled to its end) clear of it.
 const META_ROW =
-  "mt-2 flex items-center gap-2 pr-6 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-xs font-medium leading-4 [scrollbar-width:none] [touch-action:pan-x] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0";
+  "mt-2 flex items-center gap-2 pr-6 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-xs font-medium leading-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0";
 
 function ScheduleCard({
   item,

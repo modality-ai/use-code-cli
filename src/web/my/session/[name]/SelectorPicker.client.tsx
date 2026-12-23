@@ -416,8 +416,19 @@ function TabListbox({
     <>
     {/* <1024px the list is a bottom sheet of its own: anchored to the chip it was
         as narrow as the chip and opened upward into the scrolling body, which
-        clipped everything but the footer. The scrim closes it on a tap outside. */}
-    {mobile && <div aria-hidden="true" data-picker-tab-scrim="" className="fixed inset-0 z-[55] bg-black/30" onClick={onClose} />}
+        clipped everything but the footer. The scrim closes it on a tap outside and,
+        like Escape, hands focus back to the chip. */}
+    {mobile && (
+      <div
+        aria-hidden="true"
+        data-picker-tab-scrim=""
+        className="fixed inset-0 z-[55] bg-black/30"
+        onClick={() => {
+          onClose();
+          triggerRef.current?.focus();
+        }}
+      />
+    )}
     <div
       role="listbox"
       id={id}

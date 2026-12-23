@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { SH_BIN } from "../../config/macos-bins";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -59,7 +60,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - protocol", (
   beforeAll(async () => {
     controlProc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "sleep 5"],
+      argv: [SH_BIN, "-c", "sleep 5"],
     });
     controlJobId = await registerJob(controlProc);
     controlPath = getJob(controlJobId)?.control?.path ?? "";
@@ -80,7 +81,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - protocol", (
   it("serves the screen and accepts keystrokes from another caller", async () => {
     const proc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "printf 'ipc-ready\\r\\n'; sleep 0.5"],
+      argv: [SH_BIN, "-c", "printf 'ipc-ready\\r\\n'; sleep 0.5"],
     });
     try {
       const jobId = await registerJob(proc);
@@ -129,7 +130,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - approval", (
   beforeAll(async () => {
     controlProc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "sleep 5"],
+      argv: [SH_BIN, "-c", "sleep 5"],
     });
     controlJobId = await registerJob(controlProc);
     controlPath = getJob(controlJobId)?.control?.path ?? "";

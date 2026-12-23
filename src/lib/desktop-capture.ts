@@ -7,7 +7,7 @@
  * does not read "-", so every step goes through a real temp file.
  */
 import { OSASCRIPT_BIN, SCREENCAPTURE_BIN, SIPS_BIN, SYSTEM_PROFILER_BIN } from "../config/macos-bins";
-import { wakeDisplay, wakeStep, WAKE_HINT, WAKE_STEPS } from "./wake";
+import { wakeStep, WAKE_HINT, WAKE_STEPS } from "./wake";
 
 /** Gate sample size: small enough to parse in ~1 ms, big enough to see a dialog appear. */
 export const GATE_SAMPLE = { width: 256, height: 160 } as const;
@@ -67,14 +67,13 @@ export function isDisplayAsleepError(text: string): boolean {
 }
 
 /**
- * Wakes the display, then runs `attempt`. While `asleep` says the display is
- * why it failed: one plain retry, then one retry after each WAKE_STEPS step.
+ * Runs `attempt`; while `asleep` says the display is why it failed, one retry
+ * after each WAKE_STEPS step. No wake before the first attempt: an awaited
+ * caffeinate blocks for its whole -t, and the desktop stream samples every
+ * 500 ms, so an up-front wake would cost every capture its timeout.
  */
 export async function withDisplayAwake<R>(run: ProcessRunner, attempt: () => Promise<R>, asleep: (result: R) => boolean): Promise<R> {
-  await wakeDisplay(run);
   let result = await attempt();
-  // One plain retry first: the wake above may have turned the display on just now.
-  if (asleep(result)) result = await attempt();
   for (const step of WAKE_STEPS) {
     if (!asleep(result)) break;
     // The retry is the check: only a capture that works says the display woke.
