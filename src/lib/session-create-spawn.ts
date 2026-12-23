@@ -1,4 +1,4 @@
-import { resolveProjectAgentBin } from "./agent-bin";
+import { resolveAgentBin } from "./agent-bin";
 import { whichBinary, type Which } from "./whichBin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
@@ -26,7 +26,7 @@ export interface SpawnSessionInput {
   name: string;
   id: string;
   resume?: boolean;
-  /** Per-session agent binary override; default: project config → GLOBAL_AGENT_BIN → which claude. */
+  /** Per-session agent binary override; default: project config → GLOBAL_AGENT_BIN → use-code-cli config → which claude. */
   agentBin?: string;
   /** Extra command-line words for the agent, e.g. `James` (a prompt) or `--model opus`. */
   args?: string;
@@ -144,7 +144,7 @@ export async function spawnSession(input: SpawnSessionInput): Promise<SpawnSessi
   const which = input.which ?? whichBinary;
   // The bin may arrive quoted (a path with spaces); buildSpawnCommand quotes it itself.
   const claudeBin = unquoteAgentBin(
-    input.agentBin?.trim() || resolveProjectAgentBin(encodeProjectDir(input.projectTarget), which),
+    input.agentBin?.trim() || resolveAgentBin(encodeProjectDir(input.projectTarget), which).bin,
   );
   if (!claudeBin) {
     return { success: false, message: "claude binary not found on PATH" };

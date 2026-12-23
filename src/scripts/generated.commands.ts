@@ -4,12 +4,14 @@
 import type { CLICommand } from "modality-cli-kit";
 import { approveCommand } from "./commands/approve";
 import { compactCommand } from "./commands/compact";
+import { configCommand } from "./commands/config";
 import { debugCommand } from "./commands/debug";
 import { logCommand } from "./commands/log";
 import { memoryCommand } from "./commands/memory";
 import { modelCommand } from "./commands/model";
 import { monitorsCommand } from "./commands/monitors";
 import { pixelsCommand } from "./commands/pixels";
+import { projectConfigCommand } from "./commands/project-config";
 import { projectDeleteCommand } from "./commands/project-delete";
 import { projectRunStreamCommand } from "./commands/project-run-stream";
 import { projectRunCommand } from "./commands/project-run";
@@ -34,4 +36,4 @@ import { talkToAllCommand } from "./commands/talk-to-all";
 import { talkCommand } from "./commands/talk";
 import { wakeCommand } from "./commands/wake";
 
-export const commands: CLICommand[] = [approveCommand, compactCommand, debugCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, pixelsCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand, wakeCommand];
+export const commands: CLICommand[] = [approveCommand, compactCommand, configCommand, debugCommand, logCommand, memoryCommand, modelCommand, monitorsCommand, pixelsCommand, projectConfigCommand, projectDeleteCommand, projectRunStreamCommand, projectRunCommand, projectCommand, projectsCommand, promptsCommand, psCommand, ptyInputCommand, ptyScreenCommand, pushWebCommand, schedulerCommand, schedulersCommand, seeCommand, sendHoldCommand, sessionCreateCommand, sessionCommand, sessionsCommand, startCommand, talkHeroCommand, talkPermitCommand, talkToAllCommand, talkCommand, wakeCommand];

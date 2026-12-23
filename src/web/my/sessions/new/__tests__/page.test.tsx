@@ -60,7 +60,7 @@ describe("/my/sessions/new loadData", () => {
     process.env.GLOBAL_AGENT_BIN = "/from/global/claude";
     const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
     expect(data.agentBin).toBe("/from/config/claude");
-    expect(data.agentBinSource).toBe("config");
+    expect(data.agentBinSource).toBe("project");
     expect(data.namePlaceholder).toMatch(/^use-code-cli-\d{4}-\d{4}$/);
   });
 
@@ -81,7 +81,7 @@ describe("/my/sessions/new loadData", () => {
     process.env.GLOBAL_AGENT_BIN = "/from/global/claude";
     const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
     expect(data.agentBin).toBe("/from/global/claude");
-    expect(data.agentBinSource).toBe("global");
+    expect(data.agentBinSource).toBe("env");
   });
 
   it("reports PATH, and none when no agent exists", async () => {

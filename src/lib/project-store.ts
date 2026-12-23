@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { prettyJsonFile } from "./output/json";
 import { withLock } from "./file-lock";
+import { useCodeCliDir } from "./state-paths";
 
 export interface ProjectPoEntry {
   dir?: string;
@@ -17,16 +17,12 @@ export interface ProjectPoEntry {
 
 export type ProjectPoMap = Record<string, ProjectPoEntry>;
 
-function stateDir(): string {
-  return join(process.env.HOME || homedir(), ".use-code-cli");
-}
-
 function poFile(): string {
-  return join(stateDir(), "projects.json");
+  return join(useCodeCliDir(), "projects.json");
 }
 
 function lockFile(): string {
-  return join(stateDir(), "projects.lock");
+  return join(useCodeCliDir(), "projects.lock");
 }
 
 function readMapSync(): ProjectPoMap {
@@ -53,7 +49,7 @@ export function readProjectPoMap(): ProjectPoMap {
 }
 
 function writeMap(map: ProjectPoMap): void {
-  mkdirSync(stateDir(), { recursive: true });
+  mkdirSync(useCodeCliDir(), { recursive: true });
   const tmp = `${poFile()}.tmp.${process.pid}`;
   writeFileSync(tmp, prettyJsonFile(map));
   renameSync(tmp, poFile());
@@ -80,9 +76,12 @@ export function defaultProjectPo(dirName: string, cwd: string): string {
 
 export function getProjectPo(dirName: string, cwd: string): string {
   const map = readMapSync();
-  const custom = map[dirName]?.po;
-  if (custom && custom.trim()) return custom;
-  return defaultProjectPo(dirName, cwd);
+  return configString(map[dirName]?.po) ?? defaultProjectPo(dirName, cwd);
+}
+
+/** A hand-edited file can hold any JSON type; only a non-blank string counts as set. */
+export function configString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 export function setProjectPo(dirName: string, po: string): void {
@@ -98,6 +97,21 @@ export async function setProjectConfigAsync(dirName: string, config: ProjectPoEn
   await withLock(lockFile(), () => {
     const map = readMapSync();
     map[dirName] = { ...(map[dirName] || {}), ...config };
+    writeMap(map);
+  });
+}
+
+/** Remove keys from one project's entry; an emptied entry is dropped. */
+export async function unsetProjectConfigKeysAsync(
+  dirName: string,
+  keys: readonly (keyof ProjectPoEntry)[],
+): Promise<void> {
+  await withLock(lockFile(), () => {
+    const map = readMapSync();
+    const entry = { ...(map[dirName] || {}) };
+    for (const key of keys) delete entry[key];
+    if (Object.keys(entry).length === 0) delete map[dirName];
+    else map[dirName] = entry;
     writeMap(map);
   });
 }

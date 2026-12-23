@@ -1,0 +1,287 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { bunMockModule } from "modality-bun-kit";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inspect } from "node:util";
+
+// A unique temp HOME: the real ~/.use-code-cli is never read or written.
+// realpath: macOS tmpdir is /var → /private/var, and process.cwd() reports the latter.
+const home = realpathSync(mkdtempSync(join(tmpdir(), "use-code-cli-config-")));
+const stateDir = join(home, ".use-code-cli");
+const projectCwd = join(home, "work", "demo");
+mkdirSync(projectCwd, { recursive: true });
+
+const actualOs = await import("node:os");
+const resetOs = await bunMockModule("node:os", () => ({ ...actualOs, homedir: () => home }), import.meta.dir);
+
+const { createCliRunner } = await import("modality-cli-kit");
+const { cliConfig } = await import("../../../config/cliConfig");
+const { normalizeCliArgv } = await import("../../../lib/cli-argv");
+const { resolveAgentBin } = await import("../../../lib/agent-bin");
+const { encodeProjectDir } = await import("../../../lib/sessions");
+
+// envFile false: the repo .env would re-set GLOBAL_AGENT_BIN on every run.
+const runner = createCliRunner({ ...cliConfig, envFile: false });
+const stringify = (value: unknown): string => (typeof value === "string" ? value : inspect(value));
+const dir = encodeProjectDir(projectCwd);
+
+async function invoke(...args: string[]) {
+  const { argv, error } = await normalizeCliArgv(args);
+  if (error) return { code: 1, out: "", err: error };
+  const out: string[] = [];
+  const err: string[] = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  const originalExitCode = process.exitCode;
+  console.log = (...values: unknown[]) => { out.push(values.map(stringify).join(" ")); };
+  console.error = (...values: unknown[]) => { err.push(values.map(stringify).join(" ")); };
+  try {
+    const code = await runner.run(argv);
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    process.exitCode = originalExitCode;
+  }
+}
+
+async function json(...args: string[]) {
+  const res = await invoke(...args, "--json");
+  expect(res.code).toBe(0);
+  return JSON.parse(res.out);
+}
+
+function readJson(name: string) {
+  return JSON.parse(readFileSync(join(stateDir, name), "utf8"));
+}
+
+const originalHome = process.env.HOME;
+const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
+const originalCwd = process.cwd();
+const noWhich = () => null;
+const pathWhich = () => "/path/claude";
+
+beforeAll(() => {
+  process.env.HOME = home;
+  process.chdir(projectCwd);
+});
+
+beforeEach(() => {
+  rmSync(stateDir, { recursive: true, force: true });
+  delete process.env.GLOBAL_AGENT_BIN;
+});
+
+afterEach(() => {
+  if (originalGlobalAgentBin === undefined) delete process.env.GLOBAL_AGENT_BIN;
+  else process.env.GLOBAL_AGENT_BIN = originalGlobalAgentBin;
+});
+
+afterAll(() => {
+  process.chdir(originalCwd);
+  if (originalHome === undefined) delete process.env.HOME;
+  else process.env.HOME = originalHome;
+  rmSync(home, { recursive: true, force: true });
+  resetOs();
+});
+
+describe("resolveAgentBin precedence", () => {
+  function writeAll() {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "projects.json"), JSON.stringify({ [dir]: { agentBin: "/project/claude" } }));
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ agentBin: "/file/claude" }));
+    process.env.GLOBAL_AGENT_BIN = "/env/claude";
+  }
+
+  it("project config beats every other layer", () => {
+    writeAll();
+    expect(resolveAgentBin(dir, pathWhich)).toEqual({ bin: "/project/claude", layer: "project" });
+  });
+
+  it("GLOBAL_AGENT_BIN beats config.json and PATH", () => {
+    writeAll();
+    writeFileSync(join(stateDir, "projects.json"), "{}");
+    expect(resolveAgentBin(dir, pathWhich)).toEqual({ bin: "/env/claude", layer: "env" });
+  });
+
+  it("config.json beats PATH", () => {
+    writeAll();
+    writeFileSync(join(stateDir, "projects.json"), "{}");
+    delete process.env.GLOBAL_AGENT_BIN;
+    expect(resolveAgentBin(dir, pathWhich)).toEqual({ bin: "/file/claude", layer: "user-config" });
+  });
+
+  it("falls back to PATH, then none", () => {
+    expect(resolveAgentBin(dir, pathWhich)).toEqual({ bin: "/path/claude", layer: "path" });
+    expect(resolveAgentBin(dir, noWhich)).toEqual({ bin: "", layer: "none" });
+  });
+
+  it("skips the project layer when no project is given", () => {
+    writeAll();
+    expect(resolveAgentBin(undefined, pathWhich)).toEqual({ bin: "/env/claude", layer: "env" });
+  });
+});
+
+describe("config", () => {
+  it("set, get and get-all agentBin in config.json", async () => {
+    const set = await json("config", "set", "agentBin", "/file/claude");
+    expect(set.data).toMatchObject({ key: "agentBin", value: "/file/claude" });
+    expect(readJson("config.json")).toEqual({ agentBin: "/file/claude" });
+
+    const get = await json("config", "get", "agentBin");
+    expect(get.data).toMatchObject({ key: "agentBin", value: "/file/claude" });
+
+    const all = (await json("config", "get-all")).data;
+    expect(all.config).toEqual({ agentBin: "/file/claude" });
+    expect(all.effective).toEqual({ agentBin: "/file/claude", source: "user-config" });
+  });
+
+  it("bare config is get-all", async () => {
+    await invoke("config", "set", "agentBin", "/file/claude");
+    expect((await json("config")).data.config).toEqual({ agentBin: "/file/claude" });
+  });
+
+  it("reports GLOBAL_AGENT_BIN as the effective value over config.json", async () => {
+    await invoke("config", "set", "agentBin", "/file/claude");
+    process.env.GLOBAL_AGENT_BIN = "/env/claude";
+    const data = (await json("config", "get-all")).data;
+    expect(data.effective).toEqual({ agentBin: "/env/claude", source: "env" });
+  });
+
+  it("unset removes the key and falls back to the next layer", async () => {
+    await invoke("config", "set", "agentBin", "/file/claude");
+    expect((await invoke("config", "unset", "agentBin")).code).toBe(0);
+    expect(readJson("config.json")).toEqual({});
+    expect((await json("config", "get", "agentBin")).data.value).toBeNull();
+    const data = (await json("config", "get-all")).data;
+    expect(["path", "none"]).toContain(data.effective.source);
+  });
+
+  it("rejects an unknown key without writing", async () => {
+    const res = await invoke("config", "set", "nope", "x");
+    expect(res.code).not.toBe(0);
+    expect(`${res.out}\n${res.err}`).toContain('Unknown config key "nope"');
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+  });
+
+  it("rejects an unknown action, a missing key and a missing value", async () => {
+    const bad = await invoke("config", "agentBin", "/x");
+    expect(bad.code).not.toBe(0);
+    expect(`${bad.out}\n${bad.err}`).toContain('Unknown action "agentBin"');
+    expect((await invoke("config", "get")).code).not.toBe(0);
+    expect((await invoke("config", "set", "agentBin")).code).not.toBe(0);
+    expect((await invoke("config", "get-all", "agentBin")).code).not.toBe(0);
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+  });
+});
+
+describe("project config", () => {
+  it("defaults to the current folder for set, get and get-all", async () => {
+    expect((await invoke("project", "config", "set", "agentBin", "/project/claude")).code).toBe(0);
+    expect(readJson("projects.json")[dir]).toEqual({ agentBin: "/project/claude" });
+
+    expect((await json("project", "config", "get", "agentBin")).data.value).toBe("/project/claude");
+
+    const data = (await json("project", "config", "get-all")).data;
+    expect(data.cwd).toBe(projectCwd);
+    expect(data.config.agentBin).toBe("/project/claude");
+    expect(data.effective.agentBinSource).toBe("project");
+  });
+
+  it("takes the target from --project", async () => {
+    const res = await invoke("project", "config", "set", "po", "po-custom", "--project", projectCwd);
+    expect(res.code).toBe(0);
+    expect(readJson("projects.json")[dir]).toEqual({ po: "po-custom" });
+    const get = await json("project", "config", "get", "po", "--project", projectCwd);
+    expect(get.data.value).toBe("po-custom");
+  });
+
+  it("project config beats GLOBAL_AGENT_BIN and config.json", async () => {
+    process.env.GLOBAL_AGENT_BIN = "/env/claude";
+    await invoke("config", "set", "agentBin", "/file/claude");
+    await invoke("project", "config", "set", "agentBin", "/project/claude");
+    const data = (await json("project", "config", "get-all")).data;
+    expect(data.effective).toMatchObject({ agentBin: "/project/claude", agentBinSource: "project" });
+  });
+
+  it("unset falls back to GLOBAL_AGENT_BIN, then config.json", async () => {
+    await invoke("config", "set", "agentBin", "/file/claude");
+    await invoke("project", "config", "set", "agentBin", "/project/claude");
+    process.env.GLOBAL_AGENT_BIN = "/env/claude";
+
+    expect((await invoke("project", "config", "unset", "agentBin")).code).toBe(0);
+    expect(readJson("projects.json")[dir]).toBeUndefined();
+    let data = (await json("project", "config", "get-all")).data;
+    expect(data.effective).toMatchObject({ agentBin: "/env/claude", agentBinSource: "env" });
+
+    delete process.env.GLOBAL_AGENT_BIN;
+    data = (await json("project", "config", "get-all")).data;
+    expect(data.effective).toMatchObject({ agentBin: "/file/claude", agentBinSource: "user-config" });
+  });
+
+  it("unset po keeps other keys and restores the default po", async () => {
+    await invoke("project", "config", "set", "po", "po-custom");
+    await invoke("project", "config", "set", "agentBin", "/project/claude");
+    await invoke("project", "config", "unset", "po");
+    expect(readJson("projects.json")[dir]).toEqual({ agentBin: "/project/claude" });
+    expect((await json("project", "config", "get-all")).data.effective.po).toBe("po-demo");
+  });
+
+  it("rejects an unknown key without writing", async () => {
+    const res = await invoke("project", "config", "set", "nope", "x");
+    expect(res.code).not.toBe(0);
+    expect(`${res.out}\n${res.err}`).toContain('Unknown project config key "nope"');
+    expect(existsSync(join(stateDir, "projects.json"))).toBe(false);
+  });
+
+  it("rejects an unknown action", async () => {
+    const res = await invoke("project", "config", "po", "x");
+    expect(res.code).not.toBe(0);
+    expect(`${res.out}\n${res.err}`).toContain('Unknown action "po"');
+  });
+
+  it("keeps `project --po` working", async () => {
+    const res = await invoke("project", projectCwd, "--po", "po-legacy");
+    expect(res.code).toBe(0);
+    expect(readJson("projects.json")[dir]).toEqual({ po: "po-legacy" });
+  });
+});
+
+describe("hand-edited state files", () => {
+  it("a non-string agentBin in either file reads as unset instead of throwing", () => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "projects.json"), JSON.stringify({ [dir]: { agentBin: 5, po: 7 } }));
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ agentBin: { path: "/x" } }));
+    expect(resolveAgentBin(dir, pathWhich)).toEqual({ bin: "/path/claude", layer: "path" });
+  });
+
+  it("project config get-all survives a non-string po", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "projects.json"), JSON.stringify({ [dir]: { po: 7 } }));
+    expect((await json("project", "config", "get-all")).data.effective.po).toBe("po-demo");
+  });
+
+  it("set and unset refuse to replace a malformed config.json", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    const file = join(stateDir, "config.json");
+    writeFileSync(file, "{ agentBin: oops");
+    for (const args of [["set", "agentBin", "/file/claude"], ["unset", "agentBin"]]) {
+      const res = await invoke("config", ...args);
+      expect(res.code).not.toBe(0);
+      expect(`${res.out}\n${res.err}`).toContain("is not a JSON object");
+    }
+    expect(readFileSync(file, "utf8")).toBe("{ agentBin: oops");
+  });
+
+  it("set keeps keys this version does not know", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ future: true }));
+    await invoke("config", "set", "agentBin", "/file/claude");
+    expect(readJson("config.json")).toEqual({ future: true, agentBin: "/file/claude" });
+  });
+
+  it("unset with no config.json writes nothing", async () => {
+    expect((await invoke("config", "unset", "agentBin")).code).toBe(0);
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+  });
+});

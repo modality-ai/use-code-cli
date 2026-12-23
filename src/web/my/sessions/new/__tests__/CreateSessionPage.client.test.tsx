@@ -46,7 +46,7 @@ const mount = async (props: Partial<React.ComponentProps<typeof CreateSessionPag
       <CreateSessionPage
         project={PROJECT}
         agentBin="/opt/homebrew/bin/claude"
-        agentBinSource="config"
+        agentBinSource="project"
         namePlaceholder="use-code-cli-1219-2152"
         navigate={(href) => { navigated = href; }}
         {...props}
@@ -86,7 +86,7 @@ describe("CreateSessionPage", () => {
   });
 
   it("uses the global and PATH captions", async () => {
-    const global = await mount({ agentBinSource: "global", agentBin: "/tmp/global-agent" });
+    const global = await mount({ agentBinSource: "env", agentBin: "/tmp/global-agent" });
     expect(global.container.textContent).toContain("from GLOBAL_AGENT_BIN");
     cleanup();
     const path = await mount({ agentBinSource: "path", agentBin: "/usr/bin/claude" });

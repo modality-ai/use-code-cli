@@ -567,7 +567,6 @@ async function runPs(args: PsArgs, deps?: PsDeps) {
 
 export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
   name: "ps",
-  aliases: ["project-ps", "project ps"],
   description: "List running background PTY jobs (global), show detail for <jobId>, attach with <jobId|session> --attach, or stop with --stop; use --all to include exited jobs and --filter-project to list only jobs from matching project folders",
   inputSchema: PsArgsSchema,
   positionalKeys: ["target"],
@@ -582,7 +581,6 @@ export const psCommand: CLICommand<PsDeps, PsArgs, any> = {
     "use-code-cli ps pty-1-12345 --attach",
     "use-code-cli ps --attach my-session",
     "use-code-cli ps pty-1-12345 --stop",
-    "use-code-cli project-ps  # deprecated alias",
   ],
 };
 

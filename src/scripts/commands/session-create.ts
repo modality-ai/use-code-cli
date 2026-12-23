@@ -10,7 +10,7 @@ import type { ProjectInfo } from "../../lib/projects";
 import { resolveProject } from "../../lib/project-run";
 import { findExistingSession } from "../../lib/session-create-verify";
 import { agentHelpFailure, runAgentHelp, spawnSession, type SpawnSessionInput, type SpawnSessionResult } from "../../lib/session-create-spawn";
-import { resolveProjectAgentBin } from "../../lib/agent-bin";
+import { resolveAgentBin } from "../../lib/agent-bin";
 import {
   waitForSpawnedSession,
   type WaitForSpawnedSessionInput,
@@ -39,7 +39,7 @@ const SessionCreateArgsSchema = z.object({
   agentBin: z
     .string()
     .optional()
-    .describe("Agent binary for this session only (no extra arguments); default: project config → GLOBAL_AGENT_BIN → which claude"),
+    .describe("Agent binary for this session only (no extra arguments); default: project config → GLOBAL_AGENT_BIN → use-code-cli config → which claude"),
   args: z
     .string()
     .optional()
@@ -125,12 +125,12 @@ async function sessionCreate(
     let bin = agentBin;
     if (!bin) {
       // Same project lookup as a create, so a name or path suffix finds its configured bin;
-      // an unknown project still falls back to GLOBAL_AGENT_BIN / PATH.
+      // an unknown project still falls back to GLOBAL_AGENT_BIN / use-code-cli config / PATH.
       const target = args.project ?? args.target;
       const known = await (deps.resolveProject ?? resolveProject)(target, deps.readProjects ? { readProjects: deps.readProjects } : undefined);
-      bin = resolveProjectAgentBin(known.ok ? known.proj.dir : encodeProjectDir(target || process.cwd()));
+      bin = resolveAgentBin(known.ok ? known.proj.dir : encodeProjectDir(target || process.cwd())).bin;
     }
-    if (!bin) return errorResult("No agent found: pass --agent-bin or set GLOBAL_AGENT_BIN");
+    if (!bin) return errorResult("No agent found: pass --agent-bin, set GLOBAL_AGENT_BIN, or run `use-code-cli config set agentBin <path>`");
     const help = await (deps.runAgentHelp ?? runAgentHelp)({ bin });
     if (help.timedOut) {
       return { success: false, message: `\`${bin} --help\` did not finish in time.`, data: { statusCode: 504 } };

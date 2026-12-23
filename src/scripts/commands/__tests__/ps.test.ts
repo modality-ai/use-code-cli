@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { normalizeCliArgv } from "../../../lib/cli-argv";
 import { PTY_STREAM_RESET_FRAME } from "../../../lib/pty";
 import { psCommand } from "../ps";
 
@@ -736,7 +735,7 @@ describe("ps", () => {
       });
     });
 
-    it("rejects attach combined with stop and normalizes nested project ps to top-level ps", async () => {
+    it("rejects attach combined with stop", async () => {
       const conflict = await psCommand.create!({})({
         target: "pty-1-4242",
         attach: true,
@@ -745,14 +744,6 @@ describe("ps", () => {
       expect(conflict.success).toBe(false);
       expect(conflict.message).toBe("--attach and --stop cannot be combined");
       expect(conflict.data?.statusCode).toBe(400);
-
-      const { argv } = await normalizeCliArgv([
-        "project",
-        "ps",
-        "pty-1-4242",
-        "--attach",
-      ]);
-      expect(argv).toEqual(["ps", "pty-1-4242", "--attach"]);
     });
 
     it("streams ANSI bytes with cursor deltas and reset-on-stale", async () => {

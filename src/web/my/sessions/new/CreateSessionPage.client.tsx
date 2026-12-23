@@ -5,13 +5,12 @@ import { ChatPlusIcon } from "../../../../lib/web/icons";
 import { looksLikeAgentBin } from "../../../../lib/agent-command";
 import { usePtyJobScreen } from "../../../../lib/use-pty-job-screen";
 import PtyTerminalPanel from "../../../../lib/ui/molecules/PtyTerminalPanel.client";
-
-export type AgentBinSource = "config" | "global" | "path" | "none";
+import type { AgentBinLayer } from "../../../../lib/agent-bin";
 
 export interface CreateSessionPageProps {
   project?: string;
   agentBin?: string;
-  agentBinSource?: AgentBinSource;
+  agentBinSource?: AgentBinLayer;
   namePlaceholder?: string;
   /** This project's PO session name; the PO button fills it in when set. */
   poName?: string;
@@ -29,9 +28,10 @@ const fieldClass =
 
 const basename = (value: string) => String(value || "").replace(/\/+$/, "").split(/[\\/]/).pop() || value;
 
-const sourceCaption: Record<Exclude<AgentBinSource, "none">, string> = {
-  config: "from project config",
-  global: "from GLOBAL_AGENT_BIN",
+const sourceCaption: Record<Exclude<AgentBinLayer, "none">, string> = {
+  project: "from project config",
+  env: "from GLOBAL_AGENT_BIN",
+  "user-config": "from use-code-cli config",
   path: "found on PATH",
 };
 

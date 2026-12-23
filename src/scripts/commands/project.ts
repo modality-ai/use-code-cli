@@ -5,7 +5,7 @@ import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
 import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
 import { getProjectPo, setProjectPoAsync } from "../../lib/project-store";
-import { resolveProjectAgentBin } from "../../lib/agent-bin";
+import { resolveAgentBin } from "../../lib/agent-bin";
 import { encodeProjectDir, projectsDir, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
 
@@ -122,7 +122,7 @@ async function project(args: ProjectArgs) {
   const path = join(projectsDir(), proj.dir);
   const live = await readSessions(false);
   const active = live.filter((s) => s.cwd === proj!.cwd).length;
-  const agentBin = resolveProjectAgentBin(proj.dir);
+  const agentBin = resolveAgentBin(proj.dir).bin;
 
   const lines = [
     proj.cwd,
@@ -157,6 +157,7 @@ export const projectCommand: CLICommand = {
   description: "Show one project's workspace, session counts, and transcript location",
   inputSchema: ProjectArgsSchema,
   positionalKeys: ["target"],
+  routes: { config: "project-config" },
   execute: project,
   examples: [
     "use-code-cli project use-stock",

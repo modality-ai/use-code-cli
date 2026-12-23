@@ -247,6 +247,29 @@ use-code-cli memory [search] [--files] [--limit <n>]
 
 ---
 
+## `config` and `project config`
+
+`config` gets or sets machine-wide settings in `~/.use-code-cli/config.json`. `project config` does the same for one project's entry in `~/.use-code-cli/projects.json`. Both take the same verbs: `get <key>`, `set <key> <value>`, `get-all` (the default), and `unset <key>`. Add `--json` for structured output.
+
+```bash
+use-code-cli config get-all                          # stored values, plus the effective agentBin and its source
+use-code-cli config get agentBin
+use-code-cli config set agentBin /opt/bin/claude     # the machine-wide default
+use-code-cli config unset agentBin
+
+use-code-cli project config get-all                  # current folder: po and agentBin, with sources
+use-code-cli project config get po
+use-code-cli project config set agentBin /opt/bin/claude
+use-code-cli project config set po po-stock --project use-stock
+use-code-cli project config unset agentBin --project use-stock
+```
+
+Keys: `config` takes `agentBin`; `project config` takes `po` and `agentBin`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
+
+The agent binary is chosen in this order: project config → `GLOBAL_AGENT_BIN` → `config.json` → `which claude`. The environment variable beats the file because it is an explicit override for one process.
+
+---
+
 ## Dev server
 
 Run `bun start` then open http://127.0.0.1:3000/sessions for a JSON list of sessions.
@@ -275,8 +298,6 @@ Attach to a detached PTY job and drive it from the current terminal:
 
 ```bash
 use-code-cli ps <jobId> --attach
-use-code-cli project-ps <jobId> --attach # deprecated alias
-use-code-cli project ps <jobId> --attach # deprecated alias (argv-normalized)
 ```
 
 Attach is an **ANSI-preserving, push-based raw stream**: escape sequences, colors, cursor movement, and full-screen redraws are written verbatim to stdout, so full-screen TUIs such as Vim work. A long-lived `subscribe` request on the existing per-job control socket delivers newline-delimited JSON byte frames as soon as PTY data arrives, so the raw path has no 500 ms poll timer. The one-shot `stream` request remains the capability probe and compatibility path. The local stdout size is sent to the job before streaming and again on every `SIGWINCH`, using Bun's `proc.terminal.resize(cols, rows)`. Press **double Ctrl-]** (two `0x1d` taps within 400 ms) to detach locally; a single Ctrl-] is forwarded to the job, so Vim tag jumps still work. The job keeps running after detach. When the job exits, the attach loop ends with a short message. `--attach` requires an interactive TTY on stdin and cannot be combined with `--stop`. If the runtime cannot resize the PTY, attach fails with a clear error instead of streaming at the wrong size.
@@ -287,7 +308,7 @@ The raw replay window is bounded to 2 MB per live job. If the client cursor fall
 
 `use-code-cli project-run --detach <command>` starts a detached PTY host process that owns the terminal and its control socket. Interactive programs such as `top` keep running and can be inspected with `pty-screen` and driven with `pty-input`; the host exits when the command exits.
 
-List jobs with `use-code-cli ps`. Stop one by its exact job id with `use-code-cli ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). `project-ps` and nested `project ps ...` remain supported deprecated aliases; argv normalization rewrites `project ps ...` to the top-level `ps` command.
+List jobs with `use-code-cli ps`. Stop one by its exact job id with `use-code-cli ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period).
 
 ## PTY benchmark
 
