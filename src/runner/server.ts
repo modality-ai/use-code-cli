@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { staticHandler } from "./static";
+import { initMcp } from "./mcp-server";
 import { APP_NAME, REDIRECTS } from "../config/constants";
 import { isCsrfSafe, requireAuth } from "../lib/web/auth";
 import { htmlResponse, jsonResponse } from "../lib/web/gzip";
@@ -381,6 +382,7 @@ export async function start(options: StartOptions = {}): Promise<ReturnType<type
   // hydration fails (React #418). No-op when serving the pre-transformed dist/.
   registerServerAutoLazy();
   const app = createApp();
+  initMcp(app);
   const serveOptions = await resolveTls(buildServeOptions({ ...options, fetch: app.fetch }, process.env));
 
   const { companion, ...primaryOptions } = serveOptions;
