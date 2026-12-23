@@ -14,8 +14,8 @@ import {
   serverTreeRoute,
   serverTreeView,
   staleBuildError,
-} from "../../lib/server/server-tree-page";
-import type { ServerTreeManifest } from "../../lib/web/server-tree";
+} from "../server-tree-page";
+import type { ServerTreeManifest } from "../../web/server-tree";
 import Page from "./fixtures/server-tree/page";
 
 /**

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spkiSha256 } from "../../lib/dev-cert";
 import { buildServeOptions, createApp, listeningLines, resolveTls, SELF_SIGNED, tunnelBlockedByTls } from "../server";
-import { httpsEnv } from "../../lib/server-launch";
+import { httpsEnv } from "../../lib/server/launch";
 
 const handler = () => new Response("ok");
 // Loopback default is dual-stack: the ::1 companion listener rides along.

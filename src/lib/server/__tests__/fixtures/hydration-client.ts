@@ -1,4 +1,4 @@
-// Subprocess fixture for hydration.test.ts: hydrate server HTML with the same
+// Subprocess fixture for server-auto-lazy.test.ts: hydrate server HTML with the same
 // component tree the browser bundle ships, and report React hydration errors.
 //
 //   bun hydration-client.ts <bundle> <clientAbsPath> [layoutAbsPaths, comma-separated]   (server HTML on stdin)
@@ -12,7 +12,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { dirname, join } from "node:path";
 
 const [bundle, clientPath, layoutList] = process.argv.slice(2);
-const repoRoot = join(import.meta.dir, "..", "..", "..", "..");
+const repoRoot = join(import.meta.dir, "..", "..", "..", "..", "..");
 
 GlobalRegistrator.register({ url: "http://localhost/fixture" });
 // Components open SSE/fetch on mount; keep them pending (no network in tests).
