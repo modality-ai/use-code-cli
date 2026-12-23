@@ -10,7 +10,6 @@ import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, 
 import { imageSize } from "../../lib/image-size";
 import { defaultCdpRunner, focusedTabUrl, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
 import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
-import { pixelsCommand } from "./pixels";
 
 const SeeArgsSchema = z.object({
   target: z.string().optional().describe("CSS selector (or @ref) of one element to capture; same as --selector"),
@@ -30,7 +29,8 @@ const SeeArgsSchema = z.object({
 });
 
 // Input type: in-process callers (create/aiTool) can skip the schema defaults.
-type SeeArgs = z.input<typeof SeeArgsSchema>;
+// `json: true` is the aiTool.execute caller's JSON mode (the CLI's --json sets it globally).
+type SeeArgs = z.input<typeof SeeArgsSchema> & { json?: boolean };
 type SeeMode = "page" | "full" | "element" | "file" | "desktop";
 
 /** Capture geometry use-cdp-cli reports for element captures (absent for pages). */
@@ -279,6 +279,15 @@ async function desktopStep(step: () => Promise<ScreenshotResult>): Promise<Scree
   }
 }
 
+/**
+ * `pixels <image>` through aiTool.execute. Imported at call time: scripts/index
+ * reaches the registry, which imports this command, so a top-level import is a cycle.
+ */
+async function renderPixels(imagePath: string): Promise<{ success: boolean; message?: string }> {
+  const { aiTool } = await import("../index");
+  return (await aiTool.execute({ command: "pixels", target: imagePath })) as { success: boolean; message?: string };
+}
+
 async function see(args: SeeArgs, deps?: SeeDeps) {
   // Desktop temp files are ours to delete (use-cdp-cli owns its own); the uploads copy stays.
   const temps: string[] = [];
@@ -471,7 +480,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     ...(pageUrl ? { pageUrl } : {}),
     ...size, ...geometry, prompt,
   };
-  if ((deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };
+  if (args.json === true || (deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };
   // Line 1 is always the bare marker (pipe-safe); the prompt follows a blank line.
   const quiet = args.quiet === true || args.prompt === false;
   console.log(quiet ? marker : `${marker}\n\n${prompt}`);
@@ -479,10 +488,8 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   // first and pipe-safe. A failure here is reported but does not fail `see`:
   // the image itself is already saved and printed.
   if (args.pixels === true) {
-    // Reuses the pixels command itself, so `see --pixels` and `pixels` never drift.
-    const render =
-      deps?.printPixels ??
-      (async (imagePath: string) => (await pixelsCommand.execute!({ target: imagePath })) as { success: boolean; message?: string });
+    // Runs the pixels command itself through aiTool, so `see --pixels` and `pixels` never drift.
+    const render = deps?.printPixels ?? renderPixels;
     try {
       const rendered = await render(path);
       if (!rendered.success) console.log(`(pixels could not read the image: ${rendered.message ?? "unknown error"})`);

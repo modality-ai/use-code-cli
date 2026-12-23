@@ -152,6 +152,27 @@ describe("see: screenshot modes", () => {
     expect(printed).toContain("pixels could not read the image: not an image");
   });
 
+  it("--pixels with no printPixels runs the pixels command through aiTool.execute", async () => {
+    // A complete 1x1 PNG: the shared tempShot is only a header, which sips cannot decode.
+    const realPng = join(testHome, "real-1x1.png");
+    writeFileSync(realPng, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+    const { screenshot } = shooter({ success: true, path: realPng });
+    const r = await run({ pixels: true }, { screenshot });
+    expect(r.success).toBe(true);
+    const printed = logSpy.mock.calls.map((call: unknown[]) => String(call[0]));
+    // The marker first, then the real pixels output; no render failure.
+    expect(printed[0]).toContain(`[image: ${r.data.path}]`);
+    expect(printed.length).toBeGreaterThan(1);
+    expect(printed.join("\n")).not.toContain("pixels could not read the image");
+  });
+
+  it("json: true (the aiTool.execute caller's JSON mode) returns the marker without printing", async () => {
+    const { screenshot } = shooter();
+    const r = await run({ json: true }, { screenshot });
+    expect([r.success, r.message]).toEqual([true, `[image: ${r.data.path}]`]);
+    expect(logSpy).not.toHaveBeenCalled();
+  });
+
   it("does not render pixels unless --pixels was given", async () => {
     const { screenshot } = shooter();
     let calls = 0;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { seeCommand, type SeeDeps } from "../../../../scripts/commands/see";
+import { aiTool } from "../../../../scripts/index";
 import { connectAuto } from "../../../../lib/cdp-cli";
 import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
@@ -24,13 +25,27 @@ export function pageSource(request: Request, pageUrl: unknown): string | null {
   return sourceFolderFor(pageUrl, { self: selfOriginsFor(request), routes: pageRouteTable(WEB_DIR) });
 }
 
+/** What `see` returns in JSON mode: the [image: …] marker data, or an error message and code. */
+type SeeJsonResult =
+  | { success: true; message: string; data: { path: string; url: string; marker: string } & Record<string, unknown> }
+  | { success: false; message: string; code: string };
+type SeeRun = (args: Record<string, unknown>) => Promise<SeeJsonResult>;
+
 /**
- * `see` in-process in JSON mode: the same code path as `use-code-cli see --json`
- * (uploads copy, MAX_UPLOAD_BYTES, error codes) without printing the prompt.
+ * `see` in JSON mode through aiTool.execute: the same code path as
+ * `use-code-cli see --json` (uploads copy, MAX_UPLOAD_BYTES, error codes)
+ * without printing the prompt. Injected deps (tests only: fake screenshot,
+ * uploads dir) cannot pass through aiTool, so they go through the command's
+ * create seam instead.
  */
+function seeRun(deps: SeeDeps): SeeRun {
+  if (Object.keys(deps).length > 0) return seeCommand.create!({ ...deps, isJsonMode: () => true }) as SeeRun;
+  return async (args) => (await aiTool.execute({ command: "see", ...args, json: true })) as SeeJsonResult;
+}
+
 export function seeAsJson(deps: SeeDeps = {}): SeeRunner {
-  const run = seeCommand.create!({ ...deps, isJsonMode: () => true });
-  return (args) => run(args);
+  const run = seeRun(deps);
+  return (args) => run(args) as ReturnType<SeeRunner>;
 }
 
 /** What the Desktop tab asks see to capture; `region` is relative to `display` when both are set. */
@@ -44,7 +59,7 @@ export interface DesktopTarget {
  * capture into uploads, returning the [image: …] marker plus its data (see the CLI path).
  */
 export function desktopSeeAsJson(deps: SeeDeps = {}) {
-  const run = seeCommand.create!({ ...deps, isJsonMode: () => true });
+  const run = seeRun(deps);
   return ({ region, display }: DesktopTarget = {}) =>
     run({ desktop: true, ...(region ? { region } : {}), ...(display !== undefined ? { display: String(display) } : {}), quiet: true });
 }
@@ -67,7 +82,7 @@ export function windowDesktopAsJson(
   deps: WindowDesktopDeps = { capture: (id, path) => captureWindow(id, path), tempPath: () => join(tmpdir(), `see-window-${process.pid}-${randomUUID()}.png`) },
   seeDeps: SeeDeps = {},
 ) {
-  const attach = seeCommand.create!({ ...seeDeps, isJsonMode: () => true });
+  const attach = seeRun(seeDeps);
   return async (window: number): Promise<WindowDesktopResult> => {
     const path = deps.tempPath();
     try {

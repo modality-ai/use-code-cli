@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +66,22 @@ describe("windowDesktopAsJson (fake helper, real see --file into a temp uploads 
     const r = await run(501);
     expect(r.success).toBe(true);
     if (r.success) expect(r.data.path.startsWith(uploads + "/")).toBe(true);
+    expect(existsSync(temp)).toBe(false);
+  });
+
+  it("with no injected see deps, attaches through aiTool.execute in JSON mode (nothing printed)", async () => {
+    const temp = join(testHome, "w-aitool.png");
+    const run = windowDesktopAsJson({ capture: async (_id, path) => { writeFileSync(path, png); return { success: true, path }; }, tempPath: () => temp });
+    const logSpy = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const r = await run(502);
+      expect(r.success).toBe(true);
+      // The preload routes uploads into its temp HOME, never the real one.
+      if (r.success) expect([r.data.path.startsWith(process.env.USE_CODE_CLI_UPLOADS_DIR + "/"), r.data.marker]).toEqual([true, `[image: ${r.data.path}]`]);
+      expect(logSpy).not.toHaveBeenCalled();
+    } finally {
+      logSpy.mockRestore();
+    }
     expect(existsSync(temp)).toBe(false);
   });
 
