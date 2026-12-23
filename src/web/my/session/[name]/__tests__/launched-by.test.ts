@@ -32,10 +32,13 @@ const resetPty = await bunMockModule(
 
 // pty-launch imports process-info statically, so it must load after the mocks;
 // matching is an ancestor check, so liveness of the job pid is stubbed here.
+// Restored in afterAll: bun runs every test file in one process.
+const originalKill = process.kill;
 process.kill = (() => true) as any;
 const { fetchSessionData } = await import("../session-data");
 
 afterAll(() => {
+  process.kill = originalKill;
   resetSessions();
   resetProcessInfo();
   resetPty();

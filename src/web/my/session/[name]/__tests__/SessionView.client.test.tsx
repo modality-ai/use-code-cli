@@ -12,6 +12,15 @@ const sse = createSseTestSession();
 let originalFetch: typeof fetch;
 let originalGetComputedStyle: unknown;
 
+// Restore by descriptor, not by assignment: assigning the inherited method back
+// leaves an own copy on happy-dom's shared HTMLElement.prototype, which shadows
+// later Element.prototype stubs in other test files (see-pick.test.ts).
+const rectDescriptor = (proto: object) => Object.getOwnPropertyDescriptor(proto, "getBoundingClientRect");
+function restoreRect(proto: object, saved: PropertyDescriptor | undefined) {
+  if (saved) Object.defineProperty(proto, "getBoundingClientRect", saved);
+  else delete (proto as Record<string, unknown>).getBoundingClientRect;
+}
+
 beforeEach(() => {
   forgetPeers();
   bootInitial = defaultInitial;
@@ -1094,7 +1103,7 @@ describe("SessionView windowed rendering", () => {
   let restore: (() => void) | null = null;
   const fakeLayout = () => {
     const proto = (globalThis as any).window.HTMLElement.prototype;
-    const origRect = proto.getBoundingClientRect;
+    const origRect = rectDescriptor(proto);
     const win = (globalThis as any).window;
     const origScrollBy = win.scrollBy;
     const origScrollTo = win.scrollTo;
@@ -1108,7 +1117,7 @@ describe("SessionView windowed rendering", () => {
       return { top, bottom: top + 40, left: 0, right: 0, width: 0, height: 40, x: 0, y: top, toJSON() {} };
     };
     restore = () => {
-      proto.getBoundingClientRect = origRect;
+      restoreRect(proto, origRect);
       win.scrollBy = origScrollBy;
       win.scrollTo = origScrollTo;
       if (desc) Object.defineProperty(win, "scrollY", desc);
@@ -1403,7 +1412,7 @@ describe("the pending bottom landing never outlives what the user asked for", ()
   const fakeLayout = () => {
     const win = (globalThis as any).window;
     const proto = win.HTMLElement.prototype;
-    const origRect = proto.getBoundingClientRect;
+    const origRect = rectDescriptor(proto);
     const origTo = win.scrollTo;
     const origBy = win.scrollBy;
     const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
@@ -1414,7 +1423,7 @@ describe("the pending bottom landing never outlives what the user asked for", ()
     win.scrollTo = (arg: any) => { calls.push(`to:${typeof arg === "object" ? arg.top : arg}`); };
     win.scrollBy = (_x: number, y: number) => { calls.push(`by:${y}`); };
     restore = () => {
-      proto.getBoundingClientRect = origRect;
+      restoreRect(proto, origRect);
       win.scrollTo = origTo;
       win.scrollBy = origBy;
       if (origInner) Object.defineProperty(win, "innerHeight", origInner);
@@ -1517,7 +1526,7 @@ describe("scroll to bottom is bar-aware", () => {
   const layout = (barHeight: number) => {
     const win = (globalThis as any).window;
     const proto = (globalThis as any).window.HTMLElement.prototype;
-    const origRect = proto.getBoundingClientRect;
+    const origRect = rectDescriptor(proto);
     const origTo = win.scrollTo;
     const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
     const origScrollY = Object.getOwnPropertyDescriptor(win, "scrollY");
@@ -1542,7 +1551,7 @@ describe("scroll to bottom is bar-aware", () => {
       return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} };
     };
     restore = () => {
-      proto.getBoundingClientRect = origRect;
+      restoreRect(proto, origRect);
       // Never read `proto.offsetHeight` here: it would invoke the getter above
       // with the prototype as `this`.
       if (origOffset) Object.defineProperty(proto, "offsetHeight", origOffset);
