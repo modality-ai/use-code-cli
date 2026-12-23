@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { spawn } from "node:child_process";
-import { httpsEnv, resolveServerEntry } from "../../lib/server-entry";
+import { httpsEnv, resolveServerEntry } from "../../lib/server-launch";
 
 const StartArgsSchema = z.object({
   port: z

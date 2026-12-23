@@ -602,7 +602,7 @@ export function createWebSourcePlugin(options: {
 export const HYDRATE_CLIENT_REL = "__hydrate_client.ts";
 
 /**
- * Build-mode marker read by the src/ server (src/runner/server-auto-lazy.ts):
+ * Build-mode marker read by the src/ server (src/lib/server/server-auto-lazy.ts):
  * `{"autoLazy": true}` means this bundle's tree was auto-lazy transformed, so
  * SSR must apply the same transform or hydration diverges (React #418).
  */
@@ -833,7 +833,7 @@ if (import.meta.main) {
   });
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(versioned, null, 2) + "\n");
   // Server-tree routes: the server's registries and the app-wide client index
-  // (src/runner/server-tree-page.ts reads it; written for every build).
+  // (src/lib/server/server-tree-page.ts reads it; written for every build).
   await Bun.write(join(OUT_DIR, SERVER_TREE_MANIFEST), JSON.stringify(serverTreeManifest(graph, sources), null, 2) + "\n");
   // The dev bundle is untransformed (plugins: []), the production one is not.
   await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");

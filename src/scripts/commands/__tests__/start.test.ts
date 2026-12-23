@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { resolveServerEntry, resolveServerPath } from "../../../lib/server-entry";
+import { resolveServerEntry, resolveServerPath } from "../../../lib/server-launch";
 
 describe("resolveServerPath", () => {
   it("prefers the compiled .js when it exists (dist layout)", () => {

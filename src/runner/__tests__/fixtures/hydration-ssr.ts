@@ -8,7 +8,7 @@
 //
 // A separate process per render: the module cache keeps one transform per file.
 import React from "react";
-import { registerServerAutoLazy } from "../../server-auto-lazy";
+import { registerServerAutoLazy } from "../../../lib/server/server-auto-lazy";
 
 const [mode, pagePath, propsJson, layoutList] = process.argv.slice(2);
 if (mode === "server-prod") registerServerAutoLazy({ enabled: true });

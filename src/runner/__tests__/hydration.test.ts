@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clientBundleIsAutoLazy } from "../server-auto-lazy";
+import { clientBundleIsAutoLazy } from "../../lib/server/server-auto-lazy";
 
 /**
  * Regression for React #418 on /my/session/<id> (and /my/schedule/add):

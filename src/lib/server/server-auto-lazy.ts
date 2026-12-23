@@ -17,14 +17,13 @@ import { join, sep } from "node:path";
  * The dev bundle is untransformed, so dev SSR stays untransformed too.
  */
 
-const RUNNER_DIR = import.meta.dir;
-/** Running from a source checkout (src/runner), not from the dist/ build. */
-const FROM_SRC = RUNNER_DIR.endsWith(`${sep}src${sep}runner`);
-const REPO_ROOT = join(RUNNER_DIR, "..", "..");
+const MODULE_DIR = import.meta.dir;
+/** Running from a source checkout (src/lib/server), not from the dist/ build. */
+const FROM_SRC = MODULE_DIR.endsWith(`${sep}src${sep}lib${sep}server`);
+const REPO_ROOT = join(MODULE_DIR, "..", "..", "..");
 const WEB_DIR = join(REPO_ROOT, "src", "web");
 const DIST_DIR = join(REPO_ROOT, "public", "dist");
 
-/** True when the built client bundle is auto-lazy transformed. */
 export function clientBundleIsAutoLazy(distDir = DIST_DIR): boolean {
   try {
     const marker = JSON.parse(readFileSync(join(distDir, "client-build.json"), "utf8"));

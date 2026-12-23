@@ -8,7 +8,7 @@ import { createApp } from "../../../../runner/server";
 import { issueSession, SESSION_COOKIE } from "../../../../lib/web/auth";
 import AppShell from "../../../../lib/web/app-shell";
 import { decodePayload, type ServerTreeManifest, type TreeNode } from "../../../../lib/web/server-tree";
-import { loadClientRegistry, resolveWebModule } from "../../../../runner/server-tree-page";
+import { loadClientRegistry, resolveWebModule } from "../../../../lib/server/server-tree-page";
 import MyLayout from "../../layout";
 import AddonLayout from "../layout";
 

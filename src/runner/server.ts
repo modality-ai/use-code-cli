@@ -9,7 +9,7 @@ import { htmlResponse, jsonResponse } from "../lib/web/gzip";
 import { disableTunnel, initTunnel } from "../lib/tunnel";
 import { ensureDevCert } from "../lib/dev-cert";
 import { startScheduler } from "./scheduler";
-import { registerServerAutoLazy } from "./server-auto-lazy";
+import { registerServerAutoLazy } from "../lib/server/server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
 import AppShell from "../lib/web/app-shell";
@@ -20,7 +20,7 @@ import {
   resolveWebModule,
   serverTreeRoute,
   staleBuildError,
-} from "./server-tree-page";
+} from "../lib/server/server-tree-page";
 import { SERVER_TREE_MANIFEST, searchParamsOf } from "../lib/web/server-tree";
 import { discoverFiles, PAGE_FILE } from "../lib/web/web-routes";
 

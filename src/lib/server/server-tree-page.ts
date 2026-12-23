@@ -13,7 +13,7 @@ import {
   type SearchParams,
   type ServerTreeManifest,
   type TreeNode,
-} from "../lib/web/server-tree";
+} from "../web/server-tree";
 
 /**
  * Server component pages, server side (design: src/lib/web/server-tree.ts).
