@@ -38,6 +38,16 @@ const HEADING = /^\s*(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*\s*:?|__(.+?)__\s*:?|([
 const ASK_HEADING = /\b(?:decisions?|questions?|need(?:s|ed)? from you|needs? you|your (?:call|input|answer|choice)|to decide|please (?:confirm|choose|decide)|(?<!\bno\s+)actions?\s+(?:needed|required))\b/i;
 /** How much text may follow such a heading for it to count as the reply's ending. */
 const ASK_SECTION_CHARS = 1500;
+/**
+ * An open-ended "what next" offer that many replies close with ("What would
+ * you like to work on next?", "Anything else?"). It asks for nothing the
+ * session is blocked on, so a reply ending with one does not need the user.
+ * Matched against the whole question, case-insensitive: a real question that
+ * only contains these words ("Which file should I work on next: a or b?")
+ * still flags.
+ */
+const GENERIC_OFFER =
+  /^(?:what (?:would|do) you (?:like|want) (?:me )?to (?:work on|do)(?: next)?|what should (?:i|we) (?:work on|do)(?: next)?|what(?:'s| is) next|anything else(?: you(?:'d| would) like me to do)?|how (?:can|may) i help(?: you)?|what can i do for you|let me know what you(?:'d| would) like(?: me to do)? next)[?.!]?$/i;
 
 function clean(text: string): string {
   return text
@@ -67,13 +77,27 @@ function meaningfulLines(text: string): string[] {
   return lines;
 }
 
-/** The last sentence of a line that ends with "?", list marker and markup removed. */
+/** A label in front of a question ("Question: X?", "**Q:** X?"): not part of what is asked. */
+const QUESTION_LABEL = /^(?:question|q)\s*[:：]\s*[*_]*\s*/i;
+
+/** The last sentence of a line that ends with "?", list marker, markup and a "Question:" label removed. */
 function questionOf(line: string): string {
   const body = line.replace(LIST_MARKER, "").replace(TRAILING_MARKUP, "").replace(/^[\s*_]+/, "");
   // The last sentence: after the last ". ", "! " or "? " before the final "?".
+  // Not ": ": in "Which file next: a.ts or b.ts?" the part after it means nothing alone.
   const inner = body.slice(0, -1);
-  const cut = Math.max(inner.lastIndexOf(". "), inner.lastIndexOf("! "), inner.lastIndexOf("? "), inner.lastIndexOf(": "));
-  return (cut >= 0 ? body.slice(cut + 2) : body).replace(/^[\s*_]+/, "").trim();
+  const cut = Math.max(inner.lastIndexOf(". "), inner.lastIndexOf("! "), inner.lastIndexOf("? "));
+  const sentence = (cut >= 0 ? body.slice(cut + 2) : body).replace(/^[\s*_]+/, "");
+  return sentence.replace(QUESTION_LABEL, "").trim();
+}
+
+/** Whether a line is only a generic "what next" offer (see GENERIC_OFFER). */
+function isGenericOffer(line: string): boolean {
+  const body = line.replace(LIST_MARKER, "").replace(TRAILING_MARKUP, "").replace(/^[\s*_]+/, "").replace(/’/g, "'");
+  const offer = body.endsWith("?") ? questionOf(body) : body;
+  // "Should I ship it? Anything else?" still holds a real question.
+  const rest = body.slice(0, body.length - offer.length);
+  return GENERIC_OFFER.test(offer) && !rest.includes("?");
 }
 
 /**
@@ -81,13 +105,16 @@ function questionOf(line: string): string {
  *
  * Flags only when, after code, quotes and URLs are removed:
  *  1. the reply's last line (a paragraph's or a list's last line, sign-off
- *     ignored) ends with "?"; or
+ *     and a generic "what next" offer ignored) ends with "?"; or
  *  2. the last heading is a decisions/questions heading, little text follows
  *     it, and that text is a list or holds a "?".
  */
 export function askedQuestion(text: string | null | undefined): string | null {
   if (!text || !text.includes("?") && !ASK_HEADING.test(text)) return null;
   const lines = meaningfulLines(text);
+  // A closing "what next" offer is not the ending that counts: what comes before it is.
+  if (lines.length > 0 && isGenericOffer(lines[lines.length - 1]!)) lines.pop();
+  while (lines.length > 0 && !lines[lines.length - 1]!.trim()) lines.pop();
   if (lines.length === 0) return null;
 
   const last = lines[lines.length - 1]!.replace(TRAILING_MARKUP, "");

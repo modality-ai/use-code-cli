@@ -36,6 +36,18 @@ describe("askedQuestion: flags a reply that ends by asking the user", () => {
   });
 });
 
+describe("askedQuestion: the detail is the whole question sentence", () => {
+  it("keeps the text before a ': ' inside the question", () => {
+    expect(askedQuestion("Done. Next step: run the tests or open the PR?")).toBe("Next step: run the tests or open the PR?");
+  });
+
+  it("drops a leading 'Question:' / 'Q:' label", () => {
+    expect(askedQuestion("Built.\n\nQuestion: ship it today?")).toBe("ship it today?");
+    expect(askedQuestion("Built.\n\n**Q:** ship it today?")).toBe("ship it today?");
+    expect(askedQuestion("Built. Question: ship it today?")).toBe("ship it today?");
+  });
+});
+
 describe("askedQuestion: an 'Action needed' section at the end", () => {
   it("**Action needed from you:** with a list", () => {
     const reply = "B5b is done; all green.\n\n**Action needed from you:**\n- Restart the localhost:3000 servers";
@@ -122,6 +134,79 @@ describe("askedQuestion: leaves other replies alone", () => {
   it("empty input", () => {
     expect(askedQuestion("")).toBeNull();
     expect(askedQuestion(null)).toBeNull();
+  });
+});
+
+describe("askedQuestion: a generic 'what next' offer is not a question for the user", () => {
+  const OFFERS = [
+    "What would you like to work on next?",
+    "What do you want to work on?",
+    "What do you want to work on next?",
+    "What should I work on next?",
+    "What's next?",
+    "What’s next?",
+    "Anything else?",
+    "Anything else you'd like me to do?",
+    "How can I help?",
+    "What can I do for you?",
+    "Let me know what you'd like next.",
+  ];
+
+  it("as the last line, alone, after a sign-off, and after a template footer", () => {
+    for (const offer of OFFERS) {
+      expect(askedQuestion(`All green.\n\n${offer}`)).toBeNull();
+      expect(askedQuestion(`All green.\n\n**${offer}**\n\n- 🔮 JAMES`)).toBeNull();
+      expect(askedQuestion(`All green.\n\n${offer}\n\n🔧 Template Used: Direct Analysis (no template)\n\n- 🔮 JAMES`)).toBeNull();
+    }
+  });
+
+  it("a real question that only contains those words still flags", () => {
+    expect(askedQuestion("All green.\n\nDo you want me to run the full test suite now?")).toBe(
+      "Do you want me to run the full test suite now?",
+    );
+    expect(askedQuestion("All green.\n\nWhich file should I work on next: a.ts or b.ts?")).toBe(
+      "Which file should I work on next: a.ts or b.ts?",
+    );
+    expect(askedQuestion("Done.\n\nShould I ship it? Anything else?")).toBe("Anything else?");
+  });
+
+  it("an 'Action needed' section before the offer still flags, with its heading as the detail", () => {
+    const reply = [
+      "Built and tested.",
+      "",
+      "**Action needed from you:**",
+      "- Restart the localhost:3000 servers",
+      "",
+      "What would you like to work on next?",
+      "",
+      "- 🔮 JAMES",
+    ].join("\n");
+    expect(askedQuestion(reply)).toBe("Action needed from you");
+  });
+
+  it("proof: JAMES's real reply that ended 'What would you like to work on next?'", () => {
+    const reply = [
+      "GOAL: Check that types and tests pass | STATUS: Done, nothing needed fixing",
+      "",
+      "Types and tests both pass, so I didn't change anything.",
+      "",
+      "| Check | Result |",
+      "|---|---|",
+      "| `bun build:types` (`tsc -p ./`) | ✅ No errors |",
+      "| `bun test --bail` | ✅ 6991 pass, 0 fail, 23,432 assertions, 553 files, 163s |",
+      "| Hidden errors (`Unhandled error`, `ReferenceError`) | ✅ None |",
+      "",
+      'The log does contain lines like "talk exploded", "store down" and "disk gone". Those are failures the scheduler unit tests trigger on purpose, not real errors.',
+      "",
+      "The full log is at /private/tmp/claude-501/s/614602207761/scratchpad/test.log.",
+      "",
+      "What would you like to work on next?",
+      "",
+      "🔧 Template Used: Direct Analysis (no template)",
+      "",
+      "- 🔮 JAMES",
+    ].join("\n");
+    expect(askedQuestion(reply)).toBeNull();
   });
 });
 
