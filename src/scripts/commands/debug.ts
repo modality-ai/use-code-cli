@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
-import { USER_CONFIG_KEYS, readUserConfig, userConfigPath } from "../../lib/user-config";
+import { USER_CONFIG_KEYS, readUserConfig, userConfigPath } from "../../lib/stores/user-config";
 
 const DebugArgsSchema = z.object({});
 

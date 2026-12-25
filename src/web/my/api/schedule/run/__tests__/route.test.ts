@@ -29,7 +29,7 @@ function resetAiTool() {
 }
 resetAiTool();
 
-const resetStoreModule = await bunMockModule("../../../../../../lib/schedule-store", () => ({
+const resetStoreModule = await bunMockModule("../../../../../../lib/stores/schedule-store", () => ({
   readActiveScheduleStore: () => storeImpl(),
 }), import.meta.dir);
 

@@ -3,7 +3,7 @@ import { normalizeText } from "../../../../lib/output/format";
 import { LABEL_META_KEY, matchToolKey } from "../../../../lib/web/tool-label-meta";
 import { sessionStatusRank } from "../../../../lib/status";
 import { encodeProjectDir, findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
-import { getProjectPo } from "../../../../lib/project-store";
+import { getProjectPo } from "../../../../lib/stores/project-store";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/session-pty-id";

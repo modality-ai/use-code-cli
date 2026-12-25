@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schedulerCommand } from "../scheduler";
-import { entryFromDraft, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/schedule-store";
+import { entryFromDraft, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/stores/schedule-store";
 
 const testHome = mkdtempSync(join(tmpdir(), "scheduler-cmd-"));
 const originalHome = process.env.HOME;

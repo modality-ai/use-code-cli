@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
-import type { PushSubscriptionRecord } from "../../../lib/push-subscriptions";
+import type { PushSubscriptionRecord } from "../../../lib/stores/push-subscriptions";
 
 const testHome = mkdtempSync(join(tmpdir(), "push-web-"));
 const originalHome = process.env.HOME;
@@ -15,7 +15,7 @@ const sent: Array<{ kind: "one" | "all"; title: string; body: string }> = [];
 let listError: Error | undefined;
 
 const resetPush = await bunMockModule(
-  join(lib, "push-subscriptions"),
+  join(lib, "stores/push-subscriptions"),
   () => ({
     listSubscriptions: async () => {
       if (listError) throw listError;

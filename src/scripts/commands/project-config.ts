@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { AGENT_BIN_LAYER_LABEL, resolveAgentBin } from "../../lib/agent-bin";
-import { ACTION_DESCRIPTION, configFail, parseConfigVerb, type ConfigResult } from "../../lib/config-verbs";
+import { ACTION_DESCRIPTION, configFail, parseConfigVerb, writeOrFail, type ConfigResult } from "../../lib/config-verbs";
 import { resolveProject } from "../../lib/project-run";
 import type { ProjectInfo } from "../../lib/projects";
 import {
@@ -11,7 +11,7 @@ import {
   projectsPoPath,
   setProjectConfigAsync,
   unsetProjectConfigKeysAsync,
-} from "../../lib/project-store";
+} from "../../lib/stores/project-store";
 
 /** Every key `use-code-cli project config` accepts, in display order. */
 const PROJECT_CONFIG_KEYS = ["po", "agentBin"] as const;
@@ -74,12 +74,15 @@ async function projectConfig(args: ProjectConfigArgs): Promise<ConfigResult> {
     }
     case "set": {
       const { value } = verb;
-      await setProjectConfigAsync(dir, { [key]: value });
+      const failed = await writeOrFail(() => setProjectConfigAsync(dir, { [key]: value }));
+      if (failed) return failed;
       return { success: true, message: `${key} set to "${value}" for ${cwd}`, data: { ...data, value } };
     }
-    case "unset":
-      await unsetProjectConfigKeysAsync(dir, [key]);
+    case "unset": {
+      const failed = await writeOrFail(() => unsetProjectConfigKeysAsync(dir, [key]));
+      if (failed) return failed;
       return { success: true, message: `Unset ${key} for ${cwd}`, data: { ...data, value: null } };
+    }
   }
 }
 

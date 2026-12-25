@@ -1,5 +1,5 @@
-import { configString, getProjectConfig } from "./project-store";
-import { readUserConfig } from "./user-config";
+import { configString, getProjectConfig } from "./stores/project-store";
+import { readUserConfig } from "./stores/user-config";
 import { whichBinary, type Which } from "./whichBin";
 
 export type AgentBinLayer = "project" | "env" | "user-config" | "path" | "none";

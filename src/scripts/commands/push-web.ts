@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { notifyAll, notifyOne } from "../../lib/push-notify";
-import { listSubscriptions } from "../../lib/push-subscriptions";
+import { listSubscriptions } from "../../lib/stores/push-subscriptions";
 
 const PushWebArgsSchema = z.object({
   message: z

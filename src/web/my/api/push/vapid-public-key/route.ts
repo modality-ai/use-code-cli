@@ -1,4 +1,4 @@
-import { getVapidKeys } from "../../../../../lib/vapid";
+import { getVapidKeys } from "../../../../../lib/stores/vapid";
 
 export async function GET(): Promise<Response> {
   const keys = getVapidKeys();

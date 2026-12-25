@@ -1,4 +1,4 @@
-import { isSubscribed } from "../../../../../lib/push-subscriptions";
+import { isSubscribed } from "../../../../../lib/stores/push-subscriptions";
 
 export async function GET(request: Request): Promise<Response> {
   try {

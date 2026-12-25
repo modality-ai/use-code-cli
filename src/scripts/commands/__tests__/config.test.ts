@@ -273,6 +273,23 @@ describe("hand-edited state files", () => {
     expect(readFileSync(file, "utf8")).toBe("{ agentBin: oops");
   });
 
+  it("project config and `project --po` refuse to replace a malformed projects.json", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    const file = join(stateDir, "projects.json");
+    writeFileSync(file, "{ po: oops");
+    const writes = [
+      ["project", "config", "set", "po", "po-x"],
+      ["project", "config", "unset", "po"],
+      ["project", projectCwd, "--po", "po-x"],
+    ];
+    for (const args of writes) {
+      const res = await invoke(...args);
+      expect(res.code).not.toBe(0);
+      expect(`${res.out}\n${res.err}`).toContain("is not a JSON object");
+    }
+    expect(readFileSync(file, "utf8")).toBe("{ po: oops");
+  });
+
   it("set keeps keys this version does not know", async () => {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(join(stateDir, "config.json"), JSON.stringify({ future: true }));

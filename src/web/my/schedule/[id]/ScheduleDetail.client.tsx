@@ -11,7 +11,7 @@ import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
 import { SchedulePreview } from "../SchedulePreview.client";
 import { parseDate, WEEKDAYS } from "../../../../lib/schedule-date";
-import type { ScheduleEntry } from "../../../../lib/schedule-store";
+import type { ScheduleEntry } from "../../../../lib/stores/schedule-store";
 import { dash, formatDeletedAt } from "../schedule-model";
 
 export type ScheduleRecovery = {

@@ -16,7 +16,7 @@ import {
   restoreEntryFromTrash,
   ScheduleStoreCorruptError,
   serverTimeZone,
-} from "../../../../lib/schedule-store";
+} from "../../../../lib/stores/schedule-store";
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, { status });

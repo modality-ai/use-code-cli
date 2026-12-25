@@ -14,7 +14,7 @@ import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { cronMatchesMinute, scheduleLocalParts } from "./cron";
-import type { ScheduleEntry } from "./schedule-store";
+import type { ScheduleEntry } from "./stores/schedule-store";
 import { findOfflineTranscriptPath } from "./sessions";
 import { useCodeCliDir } from "./state-paths";
 

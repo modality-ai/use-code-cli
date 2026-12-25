@@ -1,4 +1,4 @@
-import { readActiveScheduleStore } from "../../../../../lib/schedule-store";
+import { readActiveScheduleStore } from "../../../../../lib/stores/schedule-store";
 import { readJsonBody } from "../../../../../lib/web/request";
 import { aiTool } from "../../../../../scripts/index";
 

@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { deliver, liveSessions, type LiveSession } from "../../lib/peer";
 import { recognizePoSession } from "../../lib/po-session";
-import { getProjectPo } from "../../lib/project-store";
+import { getProjectPo } from "../../lib/stores/project-store";
 import { encodeProjectDir } from "../../lib/sessions";
 import { withLock } from "../../lib/file-lock";
 import { writeFileAtomicSync } from "../../lib/atomic-write";

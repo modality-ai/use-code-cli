@@ -1,4 +1,4 @@
-import { removeSubscription } from "../../../../../lib/push-subscriptions";
+import { removeSubscription } from "../../../../../lib/stores/push-subscriptions";
 
 export async function POST(request: Request): Promise<Response> {
   try {

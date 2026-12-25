@@ -1,7 +1,7 @@
 import React from "react";
 import { readProjects, findProject, normalizeProjectPath } from "../../../../lib/projects";
 import { encodeProjectDir, readSessions } from "../../../../lib/sessions";
-import { getProjectPo } from "../../../../lib/project-store";
+import { getProjectPo } from "../../../../lib/stores/project-store";
 import { resolveAgentBin, type AgentBinLayer } from "../../../../lib/agent-bin";
 import { defaultSessionName, sameProject } from "../../../../lib/session-create";
 import CreateSessionPage from "./CreateSessionPage.client";

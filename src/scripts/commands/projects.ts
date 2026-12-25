@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
 import { countSchedulesByProject, readProjects, withScheduleCounts } from "../../lib/projects";
-import { readActiveScheduleStore } from "../../lib/schedule-store";
+import { readActiveScheduleStore } from "../../lib/stores/schedule-store";
 import { readSessions } from "../../lib/sessions";
 
 const ProjectsArgsSchema = z.object({});

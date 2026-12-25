@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryFromDraft, scheduleStorePath } from "../../../lib/schedule-store";
+import { entryFromDraft, scheduleStorePath } from "../../../lib/stores/schedule-store";
 
 const testHome = mkdtempSync(join(tmpdir(), "schedulers-cmd-"));
 const originalHome = process.env.HOME;

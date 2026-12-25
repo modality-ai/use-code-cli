@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryFromDraft } from "../schedule-store";
+import { entryFromDraft } from "../stores/schedule-store";
 import {
   formatMissedNote,
   missedOccurrences,

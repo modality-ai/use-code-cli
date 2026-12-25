@@ -1,14 +1,14 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { AGENT_BIN_LAYER_LABEL, resolveAgentBin } from "../../lib/agent-bin";
-import { ACTION_DESCRIPTION, configFail, parseConfigVerb, type ConfigResult } from "../../lib/config-verbs";
+import { ACTION_DESCRIPTION, parseConfigVerb, writeOrFail, type ConfigResult } from "../../lib/config-verbs";
 import {
   USER_CONFIG_KEYS,
   readUserConfig,
   setUserConfigAsync,
   unsetUserConfigAsync,
   userConfigPath,
-} from "../../lib/user-config";
+} from "../../lib/stores/user-config";
 
 const ConfigArgsSchema = z.object({
   action: z.string().optional().describe(ACTION_DESCRIPTION),
@@ -66,15 +66,6 @@ async function configCommandImpl(args: ConfigArgs): Promise<ConfigResult> {
   }
 }
 
-/** A malformed config.json makes the write throw; report it instead of crashing. */
-async function writeOrFail(write: () => Promise<void>): Promise<ConfigResult | undefined> {
-  try {
-    await write();
-    return undefined;
-  } catch (error) {
-    return configFail(error instanceof Error ? error.message : String(error));
-  }
-}
 
 export const configCommand: CLICommand = {
   name: "config",

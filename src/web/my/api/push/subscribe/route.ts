@@ -1,4 +1,4 @@
-import { addSubscription } from "../../../../../lib/push-subscriptions";
+import { addSubscription } from "../../../../../lib/stores/push-subscriptions";
 
 export async function POST(request: Request): Promise<Response> {
   try {

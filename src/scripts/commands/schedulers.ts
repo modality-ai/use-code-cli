@@ -6,7 +6,7 @@ import {
   mutateActiveScheduleStore,
   readScheduleStore,
   type ScheduleEntry,
-} from "../../lib/schedule-store";
+} from "../../lib/stores/schedule-store";
 import type {
   DispatchCandidate,
   DispatchDeps,

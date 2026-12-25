@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
 import { cleanIt, hideConsoleError } from "reshow-unit-dom";
 import { isUploaded, uploadsDir } from "../uploads";
-import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
+import { listSubscriptions, type PushSubscriptionRecord } from "../stores/push-subscriptions";
 import { readStore } from "../push-inbox";
 
 // Keep VAPID key generation off the real state dir; web-push itself is mocked

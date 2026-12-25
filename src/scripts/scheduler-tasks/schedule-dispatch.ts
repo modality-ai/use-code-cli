@@ -3,12 +3,12 @@ import { cronMatchesMinute, scheduleLocalParts } from "../../lib/cron";
 import {
   mutateActiveScheduleStore,
   readActiveScheduleStore,
-} from "../../lib/schedule-store";
+} from "../../lib/stores/schedule-store";
 import type {
   ScheduleDispatch,
   ScheduleEntry,
   ScheduleStoreRead,
-} from "../../lib/schedule-store";
+} from "../../lib/stores/schedule-store";
 import {
   appendScheduleNote,
   formatMissedNote,

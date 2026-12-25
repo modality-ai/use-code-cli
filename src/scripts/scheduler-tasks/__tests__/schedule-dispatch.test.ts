@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { entryFromDraft, type ScheduleEntry, type ScheduleStoreRead } from "../../../lib/schedule-store";
+import { entryFromDraft, type ScheduleEntry, type ScheduleStoreRead } from "../../../lib/stores/schedule-store";
 import * as scheduleDispatch from "../schedule-dispatch";
 import {
   dispatchEntry,

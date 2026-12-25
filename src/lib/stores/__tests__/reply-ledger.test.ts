@@ -6,7 +6,7 @@ import {
   removeReply,
   type ReplyRecord,
 } from "../reply-ledger";
-import { useTempHome } from "./session-fixture";
+import { useTempHome } from "../../__tests__/session-fixture";
 
 useTempHome("rl-");
 

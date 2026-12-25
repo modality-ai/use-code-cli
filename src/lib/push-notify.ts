@@ -1,5 +1,5 @@
-import { getVapidKeys } from "./vapid";
-import { listSubscriptions, removeSubscription } from "./push-subscriptions";
+import { getVapidKeys } from "./stores/vapid";
+import { listSubscriptions, removeSubscription } from "./stores/push-subscriptions";
 import { isUploaded } from "./uploads";
 import { appendInboxRecord, type PushInboxRecordInput } from "./push-inbox";
 

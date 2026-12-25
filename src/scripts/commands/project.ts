@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
 import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
-import { getProjectPo, setProjectPoAsync } from "../../lib/project-store";
+import { getProjectPo, setProjectPoAsync } from "../../lib/stores/project-store";
 import { resolveAgentBin } from "../../lib/agent-bin";
 import { encodeProjectDir, projectsDir, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
@@ -111,7 +111,11 @@ async function project(args: ProjectArgs) {
   }
 
   if (args.po) {
-    await setProjectPoAsync(proj.dir, args.po);
+    try {
+      await setProjectPoAsync(proj.dir, args.po);
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
     return {
       success: true,
       message: `po set to "${args.po}" for ${proj.cwd}`,

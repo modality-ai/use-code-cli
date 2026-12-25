@@ -25,6 +25,16 @@ export function configFail(message: string): ConfigResult {
   return { success: false, message };
 }
 
+/** A malformed state file makes a write throw; report it instead of crashing. */
+export async function writeOrFail(write: () => Promise<void>): Promise<ConfigResult | undefined> {
+  try {
+    await write();
+    return undefined;
+  } catch (error) {
+    return configFail(error instanceof Error ? error.message : String(error));
+  }
+}
+
 function includes<T extends string>(list: readonly T[], value: string): value is T {
   return (list as readonly string[]).includes(value);
 }
