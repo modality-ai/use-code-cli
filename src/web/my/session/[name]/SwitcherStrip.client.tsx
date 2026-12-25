@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { recognizePoSession } from "../../../../lib/po-session";
 import Avatar from "./Avatar.client";
+import { TerminalIcon } from "../../../../lib/web/icons";
 import {
   displayName,
   hasOthers,
   indexOfCurrent,
   isCurrent,
   isSameSession,
-  middleTruncate,
+  needsOwnTerminal,
   needsYou,
+  NO_TERMINAL_TITLE,
+  openTerminalHref,
   placeholderCount,
   sessionHref,
   sessionKey,
@@ -18,6 +21,7 @@ import {
   type LoadState,
   type ProjectSession,
 } from "./project-sessions";
+import { middleTruncate } from "../../../../lib/web/middle-truncate";
 
 /**
  * Right-edge fade only while chips actually overflow AND more lies to the
@@ -102,7 +106,11 @@ function SessionChip({
       aria-current={current ? "page" : undefined}
       aria-label={sessionLabel(s, current, now, po)}
       // A chip has no room for the reason; hover says why it waits.
-      title={waiting ? `${name} — ${statusDetail(s, now)}` : name}
+      title={
+        waiting
+          ? `${name} — ${statusDetail(s, now)}` + (needsOwnTerminal(s) ? `. ${NO_TERMINAL_TITLE}` : "")
+          : name
+      }
       data-session-chip={sessionKey(s)}
       onClick={(e) => {
         // Only a plain click navigates in place; modified clicks open a tab.
@@ -151,6 +159,29 @@ function SessionChip({
           !
         </span>
       )}
+    </a>
+  );
+}
+
+/**
+ * "Open terminal" beside a chip that needs you and runs in a use-code-cli pty
+ * job: icon + label on desktop, icon-only (named by aria-label) below lg. A
+ * sibling of the chip link, never nested in it.
+ */
+function OpenTerminalChip({ s }: { s: ProjectSession }) {
+  const href = openTerminalHref(s);
+  if (!href) return null;
+  const name = displayName(s);
+  return (
+    <a
+      href={href}
+      data-open-terminal=""
+      aria-label={"Open terminal of " + name}
+      title={"Open terminal of " + name}
+      className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border border-orange bg-surface px-3 text-sm text-text-primary hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none"
+    >
+      <TerminalIcon className="h-4 w-4 shrink-0" />
+      <span className="hidden lg:inline">Open terminal</span>
     </a>
   );
 }
@@ -284,7 +315,7 @@ export default function SwitcherStrip({
         }
       >
         {list.map((s, i) => (
-          <li key={sessionKey(s, i)} className="shrink-0 snap-start">
+          <li key={sessionKey(s, i)} className="flex shrink-0 snap-start items-center gap-1">
             <SessionChip
               s={s}
               current={i === index}
@@ -293,6 +324,7 @@ export default function SwitcherStrip({
               same={isSameSession(s, cur, here)}
               onSelect={() => setPendingKey(sessionKey(s, i))}
             />
+            <OpenTerminalChip s={s} />
           </li>
         ))}
       </ul>

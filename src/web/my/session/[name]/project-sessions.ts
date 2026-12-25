@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
+import { asksUserQuestion, classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
 import type { LiveSession } from "../../../../lib/live";
+import { terminalHref } from "../../../../lib/web/terminal-href";
 
 /**
  * Same-project session list for the chat page switcher.
@@ -13,6 +14,16 @@ import type { LiveSession } from "../../../../lib/live";
 export type ProjectSession = LiveSession;
 export type LoadState = "loading" | "ready";
 export type SwitcherTab = "all" | "needs";
+
+/**
+ * What the open switcher shows: snapshotted when the session page is left
+ * with it open, and handed back on a return.
+ */
+export interface SwitcherState {
+  query: string;
+  selectedKey: string | null;
+  tab: SwitcherTab;
+}
 
 /** Who "current" is: the page's session id when known, else its route name. */
 export interface CurrentRef {
@@ -52,20 +63,6 @@ export function isSameSession(s: ProjectSession, cur: CurrentRef, here?: string 
     if (segment === target) return true;
   }
   return isCurrent(s, cur);
-}
-
-/**
- * Middle-truncate a session name so its distinguishing suffix survives
- * (default names are `<project>-<suffix>`): "use-code-cli-session-abc" ->
- * "use-code…ion-abc". Names up to `max` characters are returned unchanged.
- */
-export function middleTruncate(name: string, max = 18): string {
-  const s = String(name ?? "");
-  if (s.length <= max || max < 4) return s;
-  const keep = max - 3;
-  const head = Math.ceil(keep / 2);
-  const tail = Math.floor(keep / 2);
-  return s.slice(0, head) + "…" + s.slice(s.length - tail);
 }
 
 export const sessionKey = (s: ProjectSession, i = 0): string =>
@@ -143,8 +140,26 @@ export function neighbors(
   };
 }
 
-/** "Needs you" = server-reported waiting (no unread/"New" dot). */
-export const needsYou = (s: ProjectSession): boolean => s?.status === "waiting";
+/** "Needs you" = server-reported waiting, or an idle session whose last reply
+ *  asked the user a question (no unread/"New" dot). Status stays "idle" for
+ *  the latter, so sending it a message is never held as busy. */
+export const needsYou = (s: ProjectSession): boolean => s?.status === "waiting" || asksUserQuestion(s);
+
+/** Title of a needs-you session that has no web terminal to open. */
+export const NO_TERMINAL_TITLE = "Started outside use-code-cli, answer in its own terminal";
+
+/**
+ * Where "Open terminal" goes: the pty job's web terminal, only for a session
+ * that needs you AND runs in a use-code-cli pty job. null = no control.
+ */
+export function openTerminalHref(s: ProjectSession): string | null {
+  return needsYou(s) ? terminalHref(s?.ptyJobId) : null;
+}
+
+/** Needs you, but was started outside use-code-cli's pty: answer it there. */
+export function needsOwnTerminal(s: ProjectSession): boolean {
+  return needsYou(s) && !terminalHref(s?.ptyJobId);
+}
 
 export function needsYouCount(list: ProjectSession[]): number {
   return list.filter(needsYou).length;
@@ -173,7 +188,7 @@ export function statusWord(s: ProjectSession): string {
 /** Why a session waits, in the shared vocabulary. `now` is null until the
  *  client knows the clock, which keeps the stale marker out of SSR markup. */
 export function waitingState(s: ProjectSession, now: number | null = null) {
-  return classifyWaiting({ status: s?.status, waitingFor: s?.waitingFor, statusUpdatedAt: s?.statusUpdatedAt, updatedAt: s?.updatedAt, now });
+  return classifyWaiting({ status: s?.status, waitingFor: s?.waitingFor, statusUpdatedAt: s?.statusUpdatedAt, updatedAt: s?.updatedAt, now, asksUser: s?.asksUser });
 }
 
 /** The visible waiting line on a card or chip (truncated, label-first). */
@@ -267,7 +282,7 @@ export function recallPeers(cur: CurrentRef): PeerSummary[] | null {
   if (!lastPeers.some((p) => isCurrent(p, cur))) return null;
   return lastPeers.map((p) => {
     if (!isCurrent(p, cur)) return p;
-    const { status: _status, waitingFor: _waitingFor, ...rest } = p;
+    const { status: _status, waitingFor: _waitingFor, asksUser: _asksUser, ...rest } = p;
     return rest;
   });
 }
@@ -300,9 +315,12 @@ export function hydrateCurrentPeer(
   const peer = peers[index]!;
   const status = live.online === false ? "offline" : live.status || peer.status;
   const waitingFor = status === "waiting" ? live.waitingFor ?? peer.waitingFor : undefined;
-  if (peer.status === status && peer.waitingFor === waitingFor) return peers;
+  // The question belongs to the peer snapshot's turn: once the live status
+  // moves on (a new prompt made it busy), that turn is over.
+  const asksUser = status === peer.status ? peer.asksUser : undefined;
+  if (peer.status === status && peer.waitingFor === waitingFor && peer.asksUser === asksUser) return peers;
   const next = peers.slice();
-  next[index] = { ...peer, status, waitingFor };
+  next[index] = { ...peer, status, waitingFor, asksUser };
   return next;
 }
 
@@ -329,7 +347,7 @@ interface ProjectSessions {
 /** The peer summaries the session stream multiplexes on the chat page. */
 export type PeerSummary = Pick<
   LiveSession,
-  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "statusUpdatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy"
+  "sessionId" | "name" | "status" | "waitingFor" | "asksUser" | "hero" | "updatedAt" | "statusUpdatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy" | "ptyJobId"
 >;
 
 /**

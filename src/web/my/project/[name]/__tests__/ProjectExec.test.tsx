@@ -101,8 +101,10 @@ describe("ProjectExec header", () => {
   it("keeps the title compact on mobile with a full-title tooltip", () => {
     const result = render(React.createElement(ProjectExec, { name: "foo" }));
     const heading = result.container.querySelector("h1") as HTMLHeadingElement;
-    expect(heading.textContent).toBe("Project: foo");
-    expect(heading.getAttribute("title")).toBe("Project: foo");
+    // Phase 20 §2: Home / Projects / foo, the name as the h1.
+    expect(heading.textContent).toBe("foo");
+    expect(heading.getAttribute("title")).toBe("foo");
+    expect(heading.getAttribute("aria-current")).toBe("page");
     expect(heading.className).toContain("min-w-0");
     expect(heading.className).toContain("truncate");
   });

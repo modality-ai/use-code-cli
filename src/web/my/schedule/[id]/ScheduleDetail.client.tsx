@@ -5,6 +5,7 @@ import { cronSummary, cronWeekdays, isCronValid, nextCronRuns, nextCronTime } fr
 import { cadenceForDays } from "../../../../lib/schedule";
 import AutoGrowTextarea from "../AutoGrowTextarea";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
@@ -495,16 +496,19 @@ export default function ScheduleDetail({
   };
 
   const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
+  const here = useHerePath(`/my/schedule/${encodeURIComponent(id ?? "")}`);
+  useReturnPoint(here, breadcrumbTitle);
 
   return (
     <main className="schedule-page w-full max-w-[440px] pb-16 md:max-w-[720px]" data-testid="schedule-detail">
       <Breadcrumb
         className="flex flex-wrap items-center gap-2"
         currentAs="span"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: isTrashed ? "Trash" : "Schedule", href: isTrashed ? "/my/trash" : "/my/schedule" },
-          { label: breadcrumbTitle },
+          { label: breadcrumbTitle, truncate: true },
         ]}
       />
 
@@ -515,8 +519,8 @@ export default function ScheduleDetail({
       {notFound && (
         <div className="mt-6 rounded-[16px] border border-border bg-surface p-4" role="status">
           <h1 className="text-xl font-semibold font-display text-text-primary">Schedule item not found</h1>
+          {/* The way out is the breadcrumb (Schedule / Trash crumb). */}
           <p className="mt-2 text-sm text-text-muted">It may have been deleted or is no longer available.</p>
-          <a href="/my/schedule" className="mt-3 inline-flex text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Schedule</a>
         </div>
       )}
 
@@ -666,7 +670,6 @@ export default function ScheduleDetail({
                 >
                   {busyAction === "delete" ? "Deleting…" : "Delete permanently"}
                 </button>
-                <a href="/my/trash" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Trash</a>
               </>
             ) : (
               <>
@@ -686,7 +689,6 @@ export default function ScheduleDetail({
                 >
                   {busyAction === "delete" ? "Moving…" : "Move to trash"}
                 </button>
-                <a href="/my/schedule" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Schedule</a>
               </>
             )}
           </div>

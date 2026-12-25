@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
+import { readAskedQuestion } from "../../lib/asks-user";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { resolveOneSession } from "../../lib/session-candidates";
@@ -24,7 +25,7 @@ import {
   type SessionInfo,
 } from "../../lib/sessions";
 import { deliver, liveSessions } from "../../lib/peer";
-import { findPtyLaunch, type PtyLaunchMatch } from "../../lib/pty-launch";
+import { findPtyLaunch, type PtyLaunchMatch } from "../../lib/session-pty-id";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -486,7 +487,12 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const name = label(s);
 
   // Same wording as the web UI: one classifier for every surface.
-  const waiting = s.status === "waiting" ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now() }) : null;
+  // An idle session whose last reply asked the user something needs them too.
+  const asksUser = s.online && s.status === "idle" ? await readAskedQuestion(rawFile) : null;
+  const waiting =
+    s.status === "waiting" || asksUser
+      ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now(), asksUser })
+      : null;
   const state = s.online ? `${s.status ?? "unknown"}${waiting ? " — " + waitingSummary(waiting) : ""} · active` : "offline";
   const lines = [
     name,
@@ -525,6 +531,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       online: s.online,
       status: s.status ?? null,
       waitingFor: s.waitingFor ?? null,
+      asksUser,
       waitingLabel: waiting?.label ?? null,
       waitingKind: waiting?.kind ?? null,
       waitingStale: waiting?.stale ?? false,

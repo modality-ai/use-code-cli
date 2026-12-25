@@ -4,6 +4,8 @@ import React from "react";
 import { act, render, waitFor } from "reshow-unit";
 import { query } from "../../schedule/__tests__/helpers";
 import NotificationsApp from "../NotificationsApp.client";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
 
 interface RouteResponse {
   status?: number;
@@ -368,5 +370,35 @@ describe("NotificationsApp.client", () => {
     await waitForText(container, "Server record");
     expect(container.textContent).toContain("This device is not subscribed.");
     expect(container.textContent).not.toContain("Could not load inbox");
+  });
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/notifications");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Notifications'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/notifications");
+    wayBack.recordNavigation("/my/sessions", here);
+    const { container } = await mount();
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/sessions");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Notifications');
+    expect(rec?.label).not.toContain("/");
   });
 });

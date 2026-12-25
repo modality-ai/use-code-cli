@@ -64,7 +64,7 @@ describe("/my/addon route", () => {
     expect(main).toBeGreaterThan(shell);
     // The titles the server page computed.
     expect(html).toMatch(/data-column="main"[\s\S]*>Main<\/span>/);
-    expect(html).toMatch(/data-aside-header[\s\S]*>Right<\/span>/);
+    expect(html).toMatch(/data-aside-header[\s\S]*>Right<\/div>/);
   });
 
   it("B2: loads the generated __ClientRoot.js, not the page", async () => {

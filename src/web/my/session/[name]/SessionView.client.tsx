@@ -10,6 +10,7 @@ import {
 } from "react";
 import { normalizeText } from "../../../../lib/output/format";
 import { matchesSentText } from "../../../../lib/image-attach-text";
+import { isHumanSender, senderLabel, type Sender } from "../../../../lib/message-sender";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
@@ -26,14 +27,15 @@ import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
 import {
   type PeerSummary,
+  type SwitcherState,
   hydrateCurrentPeer,
   isCurrent,
-  middleTruncate,
   recallPeers,
   rememberPeers,
   useNow,
   usePeerSessions,
 } from "./project-sessions";
+import { middleTruncate } from "../../../../lib/web/middle-truncate";
 import {
   classifyWaiting,
   waitingFull,
@@ -43,6 +45,8 @@ import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
 import { RENDER_BATCH, entryKey, windowStart } from "./transcript-window";
+import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, takeRestore, useReturnPoint } from "../../../../lib/web/return-point";
 
 /** Mobile h1 budget: at 390px, 12 chars at text-xl (~110px) leaves room for
  *  the remaining header controls beside the session name. */
@@ -140,8 +144,13 @@ interface Entry {
   hasThinking?: boolean;
   /** The step was aborted: the text ends early, the rest was never generated. */
   truncated?: boolean;
+  /** Who sent a user-role message; only "human" is the person. */
+  sender?: Sender;
   id?: number;
 }
+
+/** A user-role entry the person typed (not a peer, report or notice). */
+export const isOwnMessage = (e: Entry | undefined): boolean => e?.role === "user" && isHumanSender(e.sender);
 
 interface BootProps {
   name: string;
@@ -149,7 +158,7 @@ interface BootProps {
 }
 
 export function label(e: Entry, hero?: string | null): string {
-  if (e.role === "user") return "❯ You";
+  if (e.role === "user") return senderLabel(e.sender);
   if (e.role === "system") return "📋 Recap";
   const name = normalizeText(hero);
   return name ? `⏺ Agent ( ${name} )` : "⏺ Agent";
@@ -242,20 +251,26 @@ const Entry = memo(function Entry({
   /** Stable row key, exposed for scroll anchoring when older rows mount. */
   dataKey?: string;
 }) {
+  // Peer messages, reports and notices are user-role too, but never "You":
+  // a muted header and a quiet rule keep them apart, body in full.
+  const fromOther = e.role === "user" && !isHumanSender(e.sender);
   return (
     <div
-      className="entry mb-2"
+      className={"entry mb-2" + (fromOther ? " border-l-2 border-border pl-2 text-text-muted" : "")}
       data-role={e.role || ""}
+      data-sender={e.role === "user" ? e.sender?.kind || "human" : undefined}
       data-entry-key={dataKey}
     >
       <div
         className={
           "relative font-semibold " +
-          (e.role === "user"
-            ? " text-accent-collaboration"
-            : e.role === "system"
-              ? " text-text-muted italic"
-              : " text-text-primary")
+          (fromOther
+            ? " text-text-muted text-sm wrap-break-word"
+            : e.role === "user"
+              ? " text-accent-collaboration"
+              : e.role === "system"
+                ? " text-text-muted italic"
+                : " text-text-primary")
         }
       >
         {label(e, hero)}
@@ -311,7 +326,10 @@ export function updateBar(
   for (let i = 0; i < els.length; i++) {
     const el = els.item(i);
     if (!el) continue;
-    if ((entries[i]?.role || el.dataset.role) !== "user") continue;
+    // The bar reads "❯ You": only the person's own messages pin.
+    const role = entries[i]?.role || el.dataset.role;
+    const sender = entries[i]?.sender?.kind ?? el.dataset.sender;
+    if (role !== "user" || (sender && sender !== "human")) continue;
     // offsetTop/offsetHeight avoid forced layout (getBoundingClientRect).
     if (el.offsetTop + el.offsetHeight <= scrollY + edge) candidate = i;
   }
@@ -681,7 +699,8 @@ export default function SessionView(props: BootProps) {
         // ordering guard): otherwise a pre-existing identical user message would
         // incorrectly evict an optimistic item that has not yet been persisted.
         const matched = next.some((e: Entry, idx: number) => {
-          if (e?.role !== "user") return false;
+          // Only the person's own message can be the one they just sent.
+          if (!isOwnMessage(e)) return false;
           if (!matchesSentText(String(o.text ?? ""), String(e.text ?? e.html ?? ""), !!o.imagePath))
             return false;
           // Ids are physical transcript lines, so they stay valid when the SSR
@@ -1169,6 +1188,10 @@ export default function SessionView(props: BootProps) {
     switcherOpenerRef.current = opener ?? null;
     setSwitcherOpen(true);
   };
+  // What the open switcher shows (null while closed), for the snapshot taken
+  // when this page is left; and the state to reopen with on a return.
+  const switcherStateRef = useRef<SwitcherState | null>(null);
+  const [switcherRestore, setSwitcherRestore] = useState<SwitcherState | null>(null);
   const cur = { sessionId: identity.sessionId, name };
   // Alt+K / Alt+←/→ stay as headless shortcuts; the visible way to switch
   // is the bottom chip strip and its "N ▴" button.
@@ -1182,29 +1205,42 @@ export default function SessionView(props: BootProps) {
   const title =
     (initial?.data?.name as string | undefined) || name || "Session";
 
+  // The way back also keeps the switcher the page was left with.
+  const here = useHerePath(`/my/session/${encodeURIComponent(name)}`);
+  useReturnPoint(here, title, () => {
+    const sw = switcherStateRef.current;
+    return sw ? { switcher: { open: true, ...sw } } : undefined;
+  });
+  // A return (Back/Forward, a crumb, the Back chip) within the TTL reopens
+  // the switcher with its filter and ring. A fresh visit never does.
+  // The transcript still lands at its bottom (the route layout effect above).
+  useEffect(() => {
+    const sw = takeRestore(here)?.ui?.switcher as Partial<SwitcherState & { open: boolean }> | undefined;
+    if (!sw || !sw.open) return;
+    setSwitcherRestore({
+      query: typeof sw.query === "string" ? sw.query : "",
+      selectedKey: typeof sw.selectedKey === "string" ? sw.selectedKey : null,
+      tab: sw.tab === "needs" ? "needs" : "all",
+    });
+    openSwitcher();
+    // Mount only: the shell remounts the page for every navigation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <div ref={contentRef} className="p-3" id="message-window">
-      <div className="mb-1 flex items-center gap-2 sm:gap-3">
-        <a
-          href="/my/sessions"
-          className="text-accent-collaboration shrink-0 text-xs hover:underline"
-        >
-          <span className="sm:hidden">← Sessions</span>
-          <span className="hidden sm:inline">← Back to sessions</span>
-        </a>
-        <h1
-          className="font-display min-w-0 flex-1 truncate text-xl font-semibold sm:text-2xl"
-          title={title}
-        >
-          {/* Below sm the name is middle-truncated so its suffix (-0f, -83)
-              stays visible on narrow screens; screen readers always get the
-              full name. */}
-          <span aria-hidden="true" className="sm:hidden" data-h1-short="">
-            {middleTruncate(title, H1_MOBILE_MAX)}
-          </span>
-          <span className="sr-only sm:not-sr-only">{title}</span>
-        </h1>
-      </div>
+      {/* Below sm the name is middle-truncated so its suffix (-0f, -83)
+          stays visible on narrow screens; screen readers always get the
+          full name. */}
+      <Breadcrumb
+        className="mb-1 sm:gap-3"
+        currentClassName="font-display min-w-0 truncate text-xl font-semibold sm:text-2xl"
+        returnFor={here}
+        items={[
+          { label: "Sessions", href: "/my/sessions" },
+          { label: title, title, mobileLabel: middleTruncate(title, H1_MOBILE_MAX) },
+        ]}
+      />
       <ProjectLine
         hero={hero}
         branch={currentLive?.branch}
@@ -1504,8 +1540,16 @@ export default function SessionView(props: BootProps) {
       </div>
       <SessionSwitcher
         open={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
+        onClose={() => {
+          setSwitcherOpen(false);
+          // A restore is for the reopening it caused, not for later openings.
+          setSwitcherRestore(null);
+        }}
         openerRef={switcherOpenerRef}
+        initialQuery={switcherRestore?.query}
+        initialSelectedKey={switcherRestore?.selectedKey}
+        initialTab={switcherRestore?.tab}
+        stateRef={switcherStateRef}
         list={project.list}
         cur={cur}
         state={project.state}

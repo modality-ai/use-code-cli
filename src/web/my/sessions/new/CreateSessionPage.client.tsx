@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPlusIcon } from "../../../../lib/web/icons";
+import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 import { looksLikeAgentBin } from "../../../../lib/agent-command";
 import { usePtyJobScreen } from "../../../../lib/use-pty-job-screen";
 import PtyTerminalPanel from "../../../../lib/ui/molecules/PtyTerminalPanel.client";
@@ -87,6 +89,9 @@ interface HelpResponse {
   error?: string;
 }
 
+export const NEW_SESSION_CRUMBS = [{ label: "Sessions", href: "/my/sessions" }, { label: "New session" }];
+export const NEW_SESSION_LABEL = "New session";
+
 export default function CreateSessionPage({
   project,
   agentBin: initialAgentBin = "",
@@ -97,6 +102,8 @@ export default function CreateSessionPage({
   fetchImpl,
 }: CreateSessionPageProps) {
   const doFetch = fetchImpl ?? fetch;
+  const here = useHerePath(project ? `/my/sessions/new?project=${encodeURIComponent(project)}` : "/my/sessions/new");
+  useReturnPoint(here, NEW_SESSION_LABEL);
   const [agentBin, setAgentBin] = useState(initialAgentBin);
   const [name, setName] = useState("");
   const [extraArgs, setExtraArgs] = useState("");
@@ -243,14 +250,15 @@ export default function CreateSessionPage({
 
   return (
     <main className="w-full">
+      {/* Full width: the Back chip needs room beside the trail; only the form keeps the narrow column. */}
+      <Breadcrumb items={NEW_SESSION_CRUMBS} returnFor={here} />
       <div className="max-w-form" data-testid="create-form-column">
         <a
           href={PICKER_HREF}
-          className="inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="mt-1 inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          ← Choose another project
+          Choose another project
         </a>
-        <h1 className="mt-2 text-2xl font-semibold font-display text-text-primary">New session</h1>
         <p className="mt-1 text-sm text-text-muted" data-testid="selected-project">Project: {project}</p>
 
         {error && (

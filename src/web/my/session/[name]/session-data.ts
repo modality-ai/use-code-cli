@@ -6,7 +6,7 @@ import { encodeProjectDir, findSessionsFuzzy, readSessions, findOfflineTranscrip
 import { getProjectPo } from "../../../../lib/project-store";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
-import { isPtyLaunched } from "../../../../lib/pty-launch";
+import { isPtyLaunched } from "../../../../lib/session-pty-id";
 import { projectPeers } from "./project-peers";
 import type { PeerSummary } from "./project-sessions";
 

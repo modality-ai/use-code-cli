@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import ConfirmDialog from "../schedule/ConfirmDialog";
 import ScheduleTrashApp, { type ScheduleTrashSummary } from "../schedule/trash/ScheduleTrashApp.client";
 import {
@@ -44,6 +45,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<TrashFet
 }
 
 export default function TrashPageClient() {
+  const here = useHerePath("/my/trash");
+  useReturnPoint(here, "Trash");
   const [scheduleSummary, setScheduleSummary] = useState<ScheduleTrashSummary>(SCHEDULE_EMPTY);
   const [scheduleReloadToken, setScheduleReloadToken] = useState(0);
 
@@ -156,6 +159,7 @@ export default function TrashPageClient() {
       <Breadcrumb
         className="mb-4 flex flex-wrap items-center gap-2"
         currentClassName="text-2xl font-semibold font-display"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: "Trash" },
@@ -255,8 +259,8 @@ export default function TrashPageClient() {
       </div>
 
       <p className="mt-8 text-sm flex gap-4 flex-wrap">
-        <a href="/my/schedule" className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Schedule</a>
-        <a href="/my/notifications" className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Notifications</a>
+        <a href="/my/schedule" className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Go to Schedule</a>
+        <a href="/my/notifications" className="text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Go to Notifications</a>
       </p>
 
       <ConfirmDialog

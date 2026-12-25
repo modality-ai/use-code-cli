@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import type { ProjectConfigResult } from "../../../../../lib/web/react-data";
+import Breadcrumb from "../../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../../../lib/web/return-point";
 
 function formatUpdated(value: ProjectConfigResult["updatedAt"]): string {
   if (value === null || value === undefined || value === "" || value === 0) return "—";
@@ -39,6 +41,23 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
 
   const changed = value !== saved || agentBinValue !== savedAgentBin;
 
+  const projectHref = `/my/project/${encodeURIComponent(name)}`;
+  const here = useHerePath(`${projectHref}/config`);
+  useReturnPoint(here, name ? `Config · ${name}` : "Config");
+  const header = (
+    <Breadcrumb
+      className="mb-4 flex flex-wrap items-center gap-2"
+      currentClassName="text-xl font-semibold"
+      returnFor={here}
+      items={[
+        { label: "Home", href: "/" },
+        { label: "Projects", href: "/my/projects" },
+        ...(name ? [{ label: name, href: projectHref, title: name, truncate: true }] : []),
+        { label: "Config", title: name ? `Project config: ${name}` : "Project config" },
+      ]}
+    />
+  );
+
   const save = async () => {
     if (!changed || saving) return;
     setSaving(true);
@@ -73,10 +92,10 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
   if (!ok) {
     return (
       <div className="max-w-4xl">
-        <h1 className="text-xl font-semibold mb-4">{name ? `Project config: ${name}` : "Project config"}</h1>
+        {header}
         <div className="bg-surface border border-border rounded-xl p-6">
-          <p className="text-text-primary mb-4">{result?.message || "Project not found."}</p>
-          <a href={name ? `/my/project/${encodeURIComponent(name)}` : "/my/projects"} className="text-accent underline">← Back to select project</a>
+          {/* The way out is the breadcrumb above (Projects / ⟨name⟩). */}
+          <p className="text-text-primary">{result?.message || "Project not found."}</p>
         </div>
       </div>
     );
@@ -84,7 +103,7 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
 
   return (
     <div className="max-w-4xl">
-      <h1 className="text-xl font-semibold mb-4">{name ? `Project config: ${name}` : "Project config"}</h1>
+      {header}
       <div className="bg-surface border border-border rounded-xl p-6">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
           <dt className="font-medium">cwd</dt>
@@ -133,9 +152,6 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
           >
             {saving ? "Saving…" : "Save"}
           </button>
-        </div>
-        <div className="mt-4">
-          <a href={name ? `/my/project/${encodeURIComponent(name)}` : "/my/projects"} className="text-accent underline">← Back to select project</a>
         </div>
       </div>
     </div>

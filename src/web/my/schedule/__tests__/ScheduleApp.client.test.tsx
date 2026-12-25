@@ -6,6 +6,8 @@ import ScheduleApp from "../ScheduleApp.client";
 import type { ScheduleData } from "../schedule-model";
 import { clearScheduleStorage, query, setFieldValue } from "./helpers";
 import { isolateDom } from "../../../../lib/testing/isolate-dom";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
 
 const schedule = {
   date: "2026-11-22",
@@ -908,5 +910,35 @@ describe("ScheduleApp header count per tab", () => {
     // Both rows render, but only the enabled one is counted — header and list agree.
     expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
     expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("1 scheduled");
+  });
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/schedule");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Schedule'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/schedule");
+    wayBack.recordNavigation("/my/sessions", here);
+    const { container } = await mount();
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/sessions");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Schedule');
+    expect(rec?.label).not.toContain("/");
   });
 });

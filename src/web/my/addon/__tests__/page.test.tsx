@@ -128,6 +128,11 @@ describe("AddonPage", () => {
     const page = mount(<AddonRoute />);
     expect(page.querySelector('[data-column="main"]')?.textContent).toContain("Main");
     expect(page.querySelector("[data-aside-header]")?.textContent).toContain("Right");
+    // A text title keeps its uppercase muted look, now in a block wrapper (it may hold flow content).
+    const title = page.querySelector("[data-aside-title]")!;
+    expect(title.tagName).toBe("DIV");
+    expect(title.textContent).toBe("Right");
+    expect(title.className).toBe("text-text-muted text-xs tracking-wide uppercase");
     expect(page.querySelector("[data-aside-body]")).toBeNull();
   });
 

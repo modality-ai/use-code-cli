@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { readUserMcpServers, type UserMcpServer } from "../../lib/claude-config";
 import { bearerToken, checkMcpPassword, resetMcpPassword } from "../../lib/mcp-password";
+import { runCommand } from "../../lib/run-command";
 import { whichClaude } from "../../lib/whichBin";
 
 const MCP_SERVER_NAME = "counter";
@@ -21,12 +22,6 @@ const McpArgsSchema = z.object({
 });
 
 type McpArgs = z.infer<typeof McpArgsSchema>;
-
-async function runCommand(argv: string[]) {
-  const proc = Bun.spawn(argv, { stdout: "ignore", stderr: "pipe", env: process.env });
-  const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-  return { exitCode, stderr: stderr.trim() };
-}
 
 function endpointUrl(): string {
   return `http://localhost:${process.env.PORT || 3000}/mcp`;

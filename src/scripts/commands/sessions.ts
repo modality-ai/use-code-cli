@@ -3,14 +3,16 @@ import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "mod
 import { formatTime, oneLine } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { listJobs } from "../../lib/pty";
-import { isPtyLaunched } from "../../lib/pty-launch";
+import { findPtyLaunch } from "../../lib/session-pty-id";
 import { classifyWaiting, waitingFull, type WaitingKind } from "../../lib/waiting-text";
+import { readAskedQuestion } from "../../lib/asks-user";
 import {
   describeSessionFilter,
   matchesSessionFilter,
   readSessions,
   readTranscriptMeta,
   searchTranscript,
+  transcriptPath,
   type SessionFilter,
   type SessionInfo,
   type TranscriptMeta,
@@ -77,7 +79,13 @@ export interface SessionsDeps {
   readTranscriptMeta?: (s: import("../../lib/sessions").SessionInfo) => Promise<import("../../lib/sessions").TranscriptMeta>;
   searchTranscript?: (s: import("../../lib/sessions").SessionInfo, term: string) => Promise<{ matches: number; line: number; snippet: string }>;
   listJobs?: ListJobs;
-  isPtyLaunched?: typeof isPtyLaunched;
+  findPtyLaunch?: typeof findPtyLaunch;
+  /** The question an idle session's last reply ended on, else null. */
+  readAskedQuestion?: (s: SessionInfo) => Promise<string | null>;
+}
+
+async function askedQuestionOf(s: SessionInfo): Promise<string | null> {
+  return readAskedQuestion(await transcriptPath(s));
 }
 
 type ListJobs = typeof listJobs;
@@ -102,6 +110,8 @@ interface Row {
   waitingKind?: WaitingKind | null;
   /** The reason is older than the freshness threshold, so it may have moved on. */
   waitingStale?: boolean;
+  /** The question an idle session's last reply ended on: it needs the user too. */
+  asksUser?: string | null;
   matches?: number;
   line?: number;
   snippet?: string;
@@ -109,6 +119,13 @@ interface Row {
   approvable: boolean;
   /** "pty" when the session's process tree belongs to a pty job, else null. */
   launchedBy?: "pty" | null;
+  /**
+   * The pty job the session's process tree belongs to (its web terminal is
+   * /my/terminal/<ptyJobId>), else null. Same match as `session`'s pty job:
+   * findPtyLaunch's ancestor walk. Unlike `jobId`, it does not need a
+   * reachable control socket.
+   */
+  ptyJobId?: string | null;
 }
 
 /** How many transcripts to search at once — enough to hide I/O latency, few enough to spare fds. */
@@ -177,7 +194,8 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   const readTranscriptMetaFn = deps?.readTranscriptMeta ?? readTranscriptMeta;
   const searchTranscriptFn = deps?.searchTranscript ?? searchTranscript;
   const listJobsFn = deps?.listJobs ?? listJobs;
-  const isPtyLaunchedFn = deps?.isPtyLaunched ?? isPtyLaunched;
+  const findPtyLaunchFn = deps?.findPtyLaunch ?? findPtyLaunch;
+  const readAskedQuestionFn = deps?.readAskedQuestion ?? askedQuestionOf;
   // Name, status, and workspace folder are in the session file; hero is only in
   // the transcript, so it is checked in its own pass once each candidate's meta
   // is read.
@@ -205,10 +223,10 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   for (const job of jobList) {
     if (job.approvable && !approvableJobByPid.has(job.pid)) approvableJobByPid.set(job.pid, job.jobId);
   }
-  // The same job list answers "was this launched from a terminal?", so the
+  // The same job list answers "which pty job was this launched from?", so the
   // match costs a parent walk per online session and no extra state read.
-  const launchedByFor = async (s: SessionInfo): Promise<"pty" | null> =>
-    (await isPtyLaunchedFn(s.online ? s.pid : null, { listJobs: async () => jobList })) ? "pty" : null;
+  const ptyJobFor = (s: SessionInfo) =>
+    findPtyLaunchFn(s.online ? s.pid : null, { listJobs: async () => jobList });
 
   // Hero is only in the transcript, so narrowing on it reads each candidate's
   // meta up front — before --recent trims the list. Keep the metas for rendering.
@@ -243,25 +261,40 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
     );
   }
 
-  const launchedByBySessionId = new Map<string, "pty" | null>();
+  const ptyJobBySessionId = new Map<string, { jobId: string | null } | null>();
   await Promise.all(
     list.map(async (s) => {
-      launchedByBySessionId.set(s.sessionId, await launchedByFor(s));
+      const match = await ptyJobFor(s);
+      ptyJobBySessionId.set(s.sessionId, match ? { jobId: match.jobId ?? null } : null);
     }),
+  );
+  // Only live idle sessions: busy means the question was answered, and a
+  // real wait wins.
+  const askedBySessionId = new Map<string, string | null>();
+  await Promise.all(
+    list
+      .filter((s) => s.online && s.status === "idle")
+      .map(async (s) => {
+        askedBySessionId.set(s.sessionId, await readAskedQuestionFn(s).catch(() => null));
+      }),
   );
   const now = Date.now();
   rows = rows.map((r) => {
     const jobId = approvableJobByPid.get(r.pid) ?? null;
-    const waiting = classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now });
+    const asksUser = askedBySessionId.get(r.sessionId) ?? null;
+    const waiting = classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now, asksUser });
+    const needs = r.status === "waiting" || waiting.kind === "question";
     return {
       ...r,
       jobId,
       // Fail closed: a live PTY job AND a reason that reads as a permission prompt.
       approvable: jobId !== null && waiting.approvable,
-      waitingLabel: r.status === "waiting" ? waiting.label : null,
-      waitingKind: r.status === "waiting" ? waiting.kind : null,
-      waitingStale: r.status === "waiting" ? waiting.stale : false,
-      launchedBy: launchedByBySessionId.get(r.sessionId) ?? null,
+      asksUser,
+      waitingLabel: needs ? waiting.label : null,
+      waitingKind: needs ? waiting.kind : null,
+      waitingStale: needs ? waiting.stale : false,
+      launchedBy: ptyJobBySessionId.get(r.sessionId) ? "pty" : null,
+      ptyJobId: ptyJobBySessionId.get(r.sessionId)?.jobId ?? null,
     };
   });
 
@@ -306,6 +339,8 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
         }
         if (r.status === "waiting") {
           largeLines.push(`  waiting: ${oneLine(waitingFull(classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now })), 1000)}`);
+        } else if (r.waitingKind === "question") {
+          largeLines.push(`  needs you: ${oneLine(waitingFull(classifyWaiting({ status: r.status, asksUser: r.asksUser, now })), 1000)}`);
         }
         if (args.waiting) {
           if (r.approvable) {

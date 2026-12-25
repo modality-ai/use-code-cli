@@ -2,6 +2,7 @@ import { MainColumn } from "../addon/MainColumn";
 import { RightColumn } from "../addon/RightColumn";
 import { desktopCaptureSupported } from "../../../lib/desktop-capture";
 import { DesktopPanel } from "./DesktopPanel.client";
+import { DesktopCrumb } from "./DesktopCrumb.client";
 import type { SearchParams } from "../../../lib/web/server-tree";
 
 /**
@@ -24,7 +25,7 @@ export default async function SeeDesktopPage(_props: SeeDesktopPageProps) {
   return (
     <>
       <MainColumn>{/* desktop preview content goes here */}</MainColumn>
-      <RightColumn title="Desktop">
+      <RightColumn title={<DesktopCrumb />}>
         <DesktopPanel supported={desktopCaptureSupported()} />
       </RightColumn>
     </>

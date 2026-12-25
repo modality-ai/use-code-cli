@@ -6,9 +6,12 @@ import {
   formatAgo,
   hasOthers,
   isSameSession,
-  middleTruncate,
+  needsOwnTerminal,
+  needsYou,
   neighbors,
   needsYouCount,
+  NO_TERMINAL_TITLE,
+  openTerminalHref,
   sameProject,
   sessionHref,
   sessionKey,
@@ -21,6 +24,7 @@ import {
   type PeerSummary,
   type ProjectSession,
 } from "../project-sessions";
+import { middleTruncate } from "../../../../../lib/web/middle-truncate";
 
 const CWD = "/repo/use-code-cli";
 const s = (name: string, extra: Partial<ProjectSession> = {}): ProjectSession => ({
@@ -321,5 +325,33 @@ describe("hydrateCurrentPeer", () => {
     const peers = [peer("alpha", { status: "waiting", waitingFor: "approval" })];
     const busy = hydrateCurrentPeer(peers, { sessionId: "id-alpha", name: "alpha", status: "busy", waitingFor: "approval" });
     expect(busy?.[0]?.waitingFor).toBeUndefined();
+  });
+});
+
+describe("openTerminalHref / needsOwnTerminal", () => {
+  it("links a needs-you session that runs in a pty job to its web terminal", () => {
+    expect(openTerminalHref(s("a", { status: "waiting", ptyJobId: "pty-1-42" }))).toBe("/my/terminal/pty-1-42");
+  });
+
+  it("counts a question the session asked as needing you", () => {
+    const asked = s("q", { status: "idle", asksUser: "Should I ship it?", ptyJobId: "pty-1-7" });
+    expect(needsYou(asked)).toBe(true);
+    expect(openTerminalHref(asked)).toBe("/my/terminal/pty-1-7");
+  });
+
+  it("offers nothing for a session that does not need you, even with a job", () => {
+    for (const status of ["idle", "busy", "offline"]) {
+      expect(openTerminalHref(s("b", { status, ptyJobId: "pty-1-1" }))).toBeNull();
+      expect(needsOwnTerminal(s("b", { status, ptyJobId: "pty-1-1" }))).toBe(false);
+    }
+  });
+
+  it("a needs-you session with no pty job gets no link, and says where to answer", () => {
+    for (const ptyJobId of [null, undefined, ""]) {
+      const w = s("c", { status: "waiting", ptyJobId });
+      expect(openTerminalHref(w)).toBeNull();
+      expect(needsOwnTerminal(w)).toBe(true);
+    }
+    expect(NO_TERMINAL_TITLE).toBe("Started outside use-code-cli, answer in its own terminal");
   });
 });

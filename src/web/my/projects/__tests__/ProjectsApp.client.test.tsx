@@ -17,7 +17,8 @@ describe("ProjectsApp schedule picker", () => {
   it("shows a picker heading, back link, filter, and per-card add links", () => {
     const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
     const container = result.container as HTMLElement;
-    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
+    // Phase 20 §2: the picker lives under Schedule: "Schedule / Choose a project".
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project");
     expect(query(container, 'a[href="/my/schedule"]')).not.toBeNull();
     expect(query(container, "#project-filter")).not.toBeNull();
 
@@ -93,8 +94,38 @@ describe("ProjectsApp schedule picker", () => {
     const container = result.container as HTMLElement;
     expect(container.querySelector("h1")?.textContent).toBe("Projects");
     expect(query(container, 'a[href="/my/schedule"]')).toBeNull();
-    expect(query(container, "#project-filter")).toBeNull();
+    // B4e (user request): browse mode filters too; its cards stay plain links.
+    expect(query(container, "#project-filter")).not.toBeNull();
     expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(0);
+  });
+
+  it("browse mode: typing in the filter narrows the list, and a miss says so (B4e)", async () => {
+    const result = render(<ProjectsApp initial={projects} />);
+    const container = result.container as HTMLElement;
+    const filter = query(container, "#project-filter") as HTMLInputElement;
+    expect(container.querySelector('label[for="project-filter"]')?.textContent).toBe("Filter projects");
+    const EventCtor = (filter.ownerDocument.defaultView as any)?.Event ?? Event;
+    const type = async (value: string) =>
+      act(() => {
+        filter.value = value;
+        filter.dispatchEvent(new EventCtor("input", { bubbles: true }));
+      });
+    const cards = () => [...container.querySelectorAll('a[href^="/my/project/"]')].map((a) => a.textContent);
+    expect(cards()).toEqual(["/w/alpha/repo", "/w/beta/repo"]);
+    await type("beta");
+    expect(cards()).toEqual(["/w/beta/repo"]);
+    await type("zzz");
+    expect(cards()).toEqual([]);
+    expect(container.textContent).toContain("No projects match “zzz”.");
+    await type("");
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("browse mode with no projects: 'No projects found.' and no filter", () => {
+    const result = render(<ProjectsApp initial={[]} />);
+    const container = result.container as HTMLElement;
+    expect(container.textContent).toContain("No projects found.");
+    expect(query(container, "#project-filter")).toBeNull();
   });
 });
 
@@ -102,8 +133,9 @@ describe("ProjectsApp session-create picker", () => {
   it("shows the session-create copy, back link, filter, and per-card pills", () => {
     const result = render(<ProjectsApp initial={projects} mode="session-create" />);
     const container = result.container as HTMLElement;
-    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new session");
-    expect(query(container, 'a[href="/my/sessions"]')?.textContent).toBe("← Back to sessions");
+    // Phase 20 §2: "Sessions / Choose a project"; the help line keeps the purpose.
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project");
+    expect(query(container, 'nav[aria-label="Breadcrumb"] a[href="/my/sessions"]')?.textContent?.replace("‹", "")).toBe("Sessions");
     expect(container.textContent).toContain("Pick a project, then start a session in it.");
     expect(query(container, "#project-filter")).not.toBeNull();
 
@@ -126,7 +158,8 @@ describe("ProjectsApp session-create picker", () => {
   it("keeps the schedule-add picker unchanged (legacy boolean prop)", () => {
     const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
     const container = result.container as HTMLElement;
-    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
+    // Phase 20 §2: the picker lives under Schedule: "Schedule / Choose a project".
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project");
     expect(query(container, 'a[href="/my/schedule"]')).not.toBeNull();
     expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(2);
     expect(container.querySelectorAll('a[href^="/my/sessions/new?project="]').length).toBe(0);
@@ -135,7 +168,8 @@ describe("ProjectsApp session-create picker", () => {
   it("accepts mode='schedule-add' the same as the boolean prop", () => {
     const result = render(<ProjectsApp initial={projects} mode="schedule-add" />);
     const container = result.container as HTMLElement;
-    expect(container.querySelector("h1")?.textContent).toBe("Choose a project for a new schedule item");
+    // Phase 20 §2: the picker lives under Schedule: "Schedule / Choose a project".
+    expect(container.querySelector("h1")?.textContent).toBe("Choose a project");
     expect(container.querySelectorAll('a[href^="/my/schedule/add?project="]').length).toBe(2);
   });
 });

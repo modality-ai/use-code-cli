@@ -18,7 +18,7 @@ import {
   type JobStreamSubscription,
   type StopJobDeps,
 } from "../../lib/pty";
-import { findPtyLaunchForSession } from "../../lib/pty-session";
+import { findPtyLaunchForSession } from "../../lib/session-pty-id";
 
 const PsArgsSchema = z.object({
   target: z

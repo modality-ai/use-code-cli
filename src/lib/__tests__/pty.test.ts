@@ -510,7 +510,7 @@ describe("getScreen", () => {
       procs[0]!._emit(new TextEncoder().encode("second-frame\r\n"));
       expect(deferred!._pending).toBeGreaterThan(0);
       const started = Date.now();
-      const screen = await getScreenAsync(jobId, 10);
+      const screen = await getScreenAsync(jobId, 2);
       expect(Date.now() - started).toBeLessThan(1000);
       expect(typeof screen).toBe("string");
       expect(screen).toContain("first-frame");
@@ -793,7 +793,7 @@ describe("getScreen", () => {
   });
 
   it("disposes an idle screen and rebuilds it from retained output", async () => {
-    const previousTtl = setScreenIdleTtlMs(10);
+    const previousTtl = setScreenIdleTtlMs(1);
     const terms: ReturnType<typeof makeFakeTerminal>[] = [];
     setTerminalConstructorForTests(function (this: any) {
       const t = makeContentTerminal();
@@ -809,8 +809,8 @@ describe("getScreen", () => {
       expect(screen).toContain("first");
       expect(terms.filter(t => t._disposed).length).toBe(0);
 
-      // Wait for idle TTL disposal (10ms TTL, poll tightly)
-      for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
+      // Wait for idle TTL disposal (1ms TTL, poll tightly)
+      for (let i = 0; i < 100 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(1);
       expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
 
       procs[0]!._emit(new TextEncoder().encode("second\r\n"));
@@ -826,7 +826,7 @@ describe("getScreen", () => {
   });
 
   it("getScreenAsync returns the previous frame after idle disposal without new output", async () => {
-    const previousTtl = setScreenIdleTtlMs(5);
+    const previousTtl = setScreenIdleTtlMs(1);
     const terms = installFakeTerminal(makeContentTerminal);
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
@@ -834,7 +834,7 @@ describe("getScreen", () => {
       const jobId = await registerJob(proc);
       procs[0]!._emit(new TextEncoder().encode("kept-frame\r\n"));
       expect(getScreen(jobId)).toContain("kept-frame");
-      for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
+      for (let i = 0; i < 100 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(1);
       expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
 
       const screen = await getScreenAsync(jobId, 500);
@@ -1285,12 +1285,12 @@ describe("raw stream and resize control", () => {
   }
 
   async function waitFrames(frames: unknown[], count: number) {
-    for (let i = 0; i < 100 && frames.length < count; i++) await Bun.sleep(5);
+    for (let i = 0; i < 500 && frames.length < count; i++) await Bun.sleep(1);
   }
 
   async function waitSubscribers(jobId: string, count: number) {
-    for (let i = 0; i < 100 && getStreamSubscriberCountForTests(jobId) !== count; i++) {
-      await Bun.sleep(2);
+    for (let i = 0; i < 200 && getStreamSubscriberCountForTests(jobId) !== count; i++) {
+      await Bun.sleep(1);
     }
   }
 
@@ -1565,8 +1565,10 @@ describe("raw stream and resize control", () => {
         const chunks: string[] = [];
         slow.on("data", (chunk) => chunks.push(chunk.toString("utf8")));
         slow.resume();
-        await Bun.sleep(10);
-        const frames = chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+        // Parse complete lines only: a poll can land mid-frame, before its "\n" arrives.
+        const parsed = () => chunks.join("").split("\n").slice(0, -1).filter(Boolean).map((line) => JSON.parse(line));
+        for (let i = 0; i < 2000 && parsed().at(-1)?.cursor !== 200_000; i++) await Bun.sleep(1);
+        const frames = parsed();
         expect(frames.some((frame) => frame.reset === true)).toBe(true);
         expect(frames.at(-1)!.cursor).toBe(200_000);
         slow.destroy();

@@ -20,7 +20,8 @@ import * as appShell from "../../../../../lib/web/app-shell";
 const appShellNavigations: Array<{ href: string; options?: { restoreToBottom?: boolean } }> = [];
 let navigateToSpy: ReturnType<typeof spyOn> | undefined;
 import { clickAndWait, isolateDom } from "../../../../../lib/testing/isolate-dom";
-import { forgetPeers, middleTruncate, PO_STRIPE, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
+import { forgetPeers, PO_STRIPE, placeholderCount, recallPeers, rememberPeers, type ProjectSession } from "../project-sessions";
+import { middleTruncate } from "../../../../../lib/web/middle-truncate";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
 
 const CWD = "/repo/use-code-cli";
@@ -254,7 +255,8 @@ describe("session switcher — SessionView integration", () => {
     // A waiting chip has no room for the reason, so its hover title carries it.
     expect(titles.map((t) => t.split(" — ")[0])).toEqual(["arch-review", "james-tunnel", "peter", "po-use-code-cli", "shell-71"]);
     expect(titles.find((t) => t.startsWith("po-use-code-cli"))).toBe(
-      "po-use-code-cli — Needs you: Waiting for approval in the terminal · permission prompt",
+      // No pty job in the fixture: the title says where to answer instead.
+      "po-use-code-cli — Needs you: Waiting for approval in the terminal · permission prompt. Started outside use-code-cli, answer in its own terminal",
     );
   });
 
@@ -361,7 +363,10 @@ describe("session switcher — SessionView integration", () => {
     expect(document.getElementById(labelId)?.textContent).toBe("Switch session");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(document.body.style.overflow).toBe("hidden");
-    // Mobile: focus lands on the selected tab, not search (PO Q5).
+    // Mobile: focus lands on the selected tab, not search (PO Q5). It moves in
+    // a deferred timer, so wait for it (a fixed 10ms lost the race under a
+    // loaded full run) rather than assume when it fires.
+    for (let i = 0; i < 20 && document.activeElement?.getAttribute("role") !== "tab"; i++) await act(() => {}, 10);
     expect(document.activeElement?.getAttribute("role")).toBe("tab");
 
     await key(document, { key: "Escape" });
@@ -1307,11 +1312,17 @@ describe("switcher Stop button", () => {
   it("Alt+→ from a focused Stop button moves to the next card", async () => {
     renderOpen();
     await act();
+    // The open-time focus timer (search field) must land first: under load it
+    // fires late and would steal focus from the Stop button mid-test.
+    for (let tries = 0; tries < 50 && !dialog()!.contains(document.activeElement); tries++) await act(undefined, 10);
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
     const ids = cardIds();
     const i = ids.indexOf("id-james-tunnel");
     stopFor("james-tunnel")!.focus();
     await key(document.activeElement!, { code: "ArrowRight", key: "ArrowRight", altKey: true });
-    expect((document.activeElement as HTMLElement).getAttribute("data-session-card")).toBe(ids[i + 1]!);
+    // The ring is the visible effect (Chrome cannot focus the href-less card).
+    const selected = document.querySelector("[data-session-card][data-card-selected]");
+    expect(selected?.getAttribute("data-session-card")).toBe(ids[i + 1]!);
   });
 
   it("Esc still closes the overlay with focus on a Stop button", async () => {
@@ -1825,5 +1836,645 @@ describe("strip placeholder: no layout jump while peers load", () => {
     const { container } = render(<SessionView name="elsewhere" initial={other as any} />);
     expect(strip(container)).toBeNull();
     expect(placeholder(container)).not.toBeNull();
+  });
+});
+
+describe("switcher command row (Phase 15)", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  const LIST = [
+    sess("peter", { lastPrompt: "build the switcher" }),
+    sess("session-a", { hero: "JAMES" }),
+    sess("session-b", { hero: "WANDA" }),
+    sess("other-1545"),
+  ];
+  const calls: { url: string; body: any }[] = [];
+  let reply: { ok: boolean; status?: number; body: any } = { ok: true, body: { success: true, message: "peter\n  state  idle · active", ms: 24 } };
+  let hold: Promise<void> | null = null;
+  beforeEach(() => {
+    calls.length = 0;
+    hold = null;
+    reply = { ok: true, body: { success: true, message: "peter\n  state  idle · active", ms: 24 } };
+    dom.setFetch((async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
+      if (hold) await hold;
+      if (init?.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      return { ok: reply.ok, status: reply.status ?? (reply.ok ? 200 : 500), json: async () => reply.body } as any;
+    }) as unknown as typeof fetch);
+  });
+  const renderOpen = (open = true) =>
+    render(<SessionSwitcher open={open} onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />);
+  const input = () => document.querySelector('input[type="search"]') as HTMLInputElement;
+  const row = () => document.querySelector('[role="option"][data-command-row]') as HTMLElement | null;
+  const runButton = () => document.querySelector("[data-command-run]") as HTMLButtonElement | null;
+  const output = () => document.querySelector("[data-command-output]") as HTMLElement | null;
+  const type = async (value: string) => {
+    const el = input();
+    const win = el.ownerDocument.defaultView as any;
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const enter = () => {
+    input().focus();
+    return key(input(), { key: "Enter", code: "Enter" });
+  };
+
+  it("an empty filter shows no command row and today's footer", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    expect(row()).toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(input().getAttribute("aria-expanded")).toBe("false");
+    expect(input().hasAttribute("aria-activedescendant")).toBe(false);
+    expect(document.querySelector("[data-switcher-footer]")!.textContent).toBe("Alt ⌥+←/→ select · Enter open · Tab move · Esc close");
+  });
+
+  it("'ses' shows one highlighted row above the grid, naming the current session", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    const options = document.querySelectorAll('[role="option"]');
+    expect(options).toHaveLength(1);
+    const r = row()!;
+    expect(r.getAttribute("aria-selected")).toBe("true");
+    expect(r.getAttribute("aria-label")).toBe("use-code-cli session peter, Session info");
+    expect(r.textContent).toContain("use-code-cli");
+    expect(r.textContent).toContain("Session info");
+    expect(r.textContent).toContain("Run ↵");
+    expect(input().getAttribute("role")).toBe("combobox");
+    expect(input().getAttribute("aria-expanded")).toBe("true");
+    expect(input().getAttribute("aria-controls")).toBe("session-switcher-commands");
+    expect(input().getAttribute("aria-activedescendant")).toBe(r.id);
+    // Above the card grid.
+    const grid = document.querySelector('ul[role="list"]')!;
+    expect(r.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Only the typed letters of "session" are underlined.
+    expect(r.querySelector(".underline")!.textContent).toBe("ses");
+    expect(document.querySelector("[data-switcher-footer]")!.textContent).toBe("Enter run · Alt ⌥+←/→ switch session · Esc close");
+  });
+
+  it("drops the label and the word Run on the sheet", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    expect(row()!.textContent).not.toContain("Session info");
+    expect(runButton()!.textContent).toBe("↵");
+    expect(runButton()!.getAttribute("aria-label")).toBe("Run use-code-cli session peter");
+    expect(document.querySelector("[data-switcher-footer]")).toBeNull();
+  });
+
+  it("Enter POSTs only { id, target: current }, shows Running, then the output; the overlay stays open", async () => {
+    media["(min-width: 1024px)"] = true;
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await enter();
+    await act(undefined, 10);
+    expect(calls).toEqual([{ url: "/my/api/session/command", body: { id: "session-info", target: "peter" } }]);
+    expect(runButton()!.disabled).toBe(true);
+    expect(runButton()!.getAttribute("aria-busy")).toBe("true");
+    expect(runButton()!.textContent).toContain("Running");
+    // Enter while running does nothing.
+    await enter();
+    expect(calls).toHaveLength(1);
+    await act(() => release(), 20);
+    expect(output()!.getAttribute("data-command-output")).toBe("done");
+    expect(output()!.getAttribute("aria-label")).toBe("Output of use-code-cli session");
+    expect(output()!.querySelector("pre")!.textContent).toBe("peter\n  state  idle · active");
+    expect(output()!.querySelector("pre")!.className.split(" ")).toContain("whitespace-pre");
+    expect(output()!.textContent).toContain("✓ done · 24ms");
+    expect(document.querySelector("[data-command-status]")!.textContent).toBe("Session info done");
+    expect(dialog()).not.toBeNull();
+    // Enter after a result runs it again.
+    reply = { ok: true, body: { success: true, message: "second", ms: 1300 } };
+    await enter();
+    await act(undefined, 20);
+    expect(calls).toHaveLength(2);
+    expect(output()!.querySelector("pre")!.textContent).toBe("second");
+    expect(output()!.textContent).toContain("1.3s");
+  });
+
+  it("a click on the row runs it too", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("info");
+    await act(() => row()!.click(), 20);
+    expect(calls).toEqual([{ url: "/my/api/session/command", body: { id: "session-info", target: "peter" } }]);
+    expect(output()).not.toBeNull();
+  });
+
+  it("a failure shows '✕ failed' and the error text, wrapped", async () => {
+    reply = { ok: false, status: 404, body: { success: false, error: "session not found" } };
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await enter();
+    await act(undefined, 20);
+    expect(output()!.getAttribute("data-command-output")).toBe("error");
+    expect(output()!.textContent).toContain("✕ failed");
+    const pre = output()!.querySelector("pre")!;
+    expect(pre.textContent).toBe("session not found");
+    expect(pre.className).toContain("whitespace-pre-wrap");
+    expect(document.querySelector("[data-command-status]")!.textContent).toBe("Session info failed");
+  });
+
+  it("D7: Alt+→ rings another card but the target stays the current session", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await key(input(), { code: "ArrowRight", key: "ArrowRight", altKey: true });
+    const ringed = document.querySelector("[data-card-selected]")!;
+    expect(ringed.getAttribute("data-session-card")).not.toBe("id-peter");
+    expect(row()!.getAttribute("aria-label")).toBe("use-code-cli session peter, Session info");
+    // Typing hands the selection back to the row (D9); the target never moved.
+    await type("sess");
+    expect(document.querySelector("[data-card-selected]")).toBeNull();
+    await enter();
+    await act(undefined, 20);
+    expect(calls[0]!.body).toEqual({ id: "session-info", target: "peter" });
+  });
+
+  it("'1545' shows no command row, and Enter does nothing", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("1545");
+    expect(row()).toBeNull();
+    expect(document.querySelectorAll("[data-session-card]")).toHaveLength(1);
+    await enter();
+    await act(undefined, 10);
+    expect(calls).toEqual([]);
+  });
+
+  it("a matched command with no matching card shows only the row, no 'No sessions match'", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("pid");
+    expect(row()).not.toBeNull();
+    expect(document.querySelector("[data-session-card]")).toBeNull();
+    expect(document.querySelector("[data-switcher-empty]")).toBeNull();
+  });
+
+  it("keeps the output while its command matches, drops it otherwise; ✕ clears it", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await enter();
+    await act(undefined, 20);
+    await type("session");
+    expect(output()).not.toBeNull();
+    await type("sessionx");
+    expect(output()).toBeNull();
+    await type("ses");
+    expect(output()).toBeNull();
+    await enter();
+    await act(undefined, 20);
+    await act(() => (document.querySelector("[data-command-clear]") as HTMLButtonElement).click(), 10);
+    expect(output()).toBeNull();
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("Copy writes the output to the clipboard", async () => {
+    const written: string[] = [];
+    const nav = window.navigator as any;
+    const had = Object.getOwnPropertyDescriptor(nav, "clipboard");
+    Object.defineProperty(nav, "clipboard", { configurable: true, value: { writeText: async (t: string) => { written.push(t); } } });
+    try {
+      renderOpen();
+      await act(undefined, 10);
+      await type("ses");
+      await enter();
+      await act(undefined, 20);
+      await act(() => (document.querySelector("[data-command-copy]") as HTMLButtonElement).click(), 10);
+      expect(written).toEqual(["peter\n  state  idle · active"]);
+      expect((document.querySelector("[data-command-copy]") as HTMLElement).textContent).toBe("Copied");
+    } finally {
+      if (had) Object.defineProperty(nav, "clipboard", had);
+      else delete nav.clipboard;
+    }
+  });
+
+  it("closing while a run is in flight drops the late reply without throwing", async () => {
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    const view = renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await enter();
+    await act(undefined, 10);
+    expect(calls).toHaveLength(1);
+    await act(() => view.rerender(<SessionSwitcher open={false} onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />), 10);
+    await act(() => release(), 20);
+    await act(() => view.rerender(<SessionSwitcher open onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />), 20);
+    expect(output()).toBeNull();
+    expect(row()).toBeNull();
+  });
+});
+
+describe("Open terminal on sessions that need you", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  const LIST = [
+    sess("peter"),
+    sess("asks", { status: "idle", asksUser: "Ship it now?", ptyJobId: "pty-1-7" }),
+    sess("outside", { status: "waiting", waitingFor: "permission prompt", ptyJobId: null }),
+    sess("prompt", { status: "waiting", waitingFor: "permission prompt", ptyJobId: "pty-1-42" }),
+    sess("quiet", { status: "idle", ptyJobId: "pty-1-9" }),
+  ];
+  const renderOpen = () =>
+    render(<SessionSwitcher open onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />);
+  const wrapOf = (name: string) =>
+    document.querySelector(`[data-session-card="id-${name}"]`)!.closest("[data-card-wrap]") as HTMLElement;
+  const termIn = (root: ParentNode) => root.querySelector("[data-open-terminal]") as HTMLAnchorElement | null;
+
+  it("shows the link only for needs-you + a pty job, pointing at its terminal", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    expect(termIn(wrapOf("prompt"))!.getAttribute("href")).toBe("/my/terminal/pty-1-42");
+    expect(termIn(wrapOf("asks"))!.getAttribute("href")).toBe("/my/terminal/pty-1-7");
+    expect(termIn(wrapOf("outside"))).toBeNull();
+    expect(termIn(wrapOf("quiet"))).toBeNull();
+    expect(termIn(wrapOf("peter"))).toBeNull();
+    // Valid HTML: a sibling of the card link, never nested in it.
+    expect(document.querySelector("a a")).toBeNull();
+  });
+
+  it("is icon + label in the dialog and icon-only (named) on the sheet", async () => {
+    media["(min-width: 1024px)"] = true;
+    const view = renderOpen();
+    await act(undefined, 10);
+    let link = termIn(wrapOf("prompt"))!;
+    expect(link.textContent).toBe("Open terminal");
+    expect(link.getAttribute("aria-label")).toBe("Open terminal of prompt");
+    view.unmount();
+
+    media = {};
+    installMatchMedia();
+    renderOpen();
+    await act(undefined, 10);
+    link = termIn(wrapOf("prompt"))!;
+    expect(link.textContent).toBe("");
+    expect(link.querySelector("svg")).not.toBeNull();
+    expect(link.getAttribute("aria-label")).toBe("Open terminal of prompt");
+  });
+
+  it("a needs-you card with no pty job explains where to answer", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    expect(document.querySelector('[data-session-card="id-outside"]')!.getAttribute("title")).toBe(
+      "Started outside use-code-cli, answer in its own terminal",
+    );
+    expect(document.querySelector('[data-session-card="id-prompt"]')!.hasAttribute("title")).toBe(false);
+  });
+
+  it("the strip puts the link beside a needs-you chip with a pty job only", async () => {
+    render(<SwitcherStrip list={LIST} cur={cur} state="ready" now={null} expanded={false} onOpen={() => {}} />);
+    await act(undefined, 10);
+    const liOf = (name: string) =>
+      document.querySelector(`[data-session-chip="id-${name}"]`)!.closest("li") as HTMLElement;
+    const link = termIn(liOf("prompt"))!;
+    expect(link.getAttribute("href")).toBe("/my/terminal/pty-1-42");
+    expect(link.getAttribute("aria-label")).toBe("Open terminal of prompt");
+    // The label is desktop-only (lg:inline); the icon always shows.
+    expect(link.querySelector("span")!.className).toContain("hidden lg:inline");
+    expect(termIn(liOf("asks"))).not.toBeNull();
+    expect(termIn(liOf("outside"))).toBeNull();
+    expect(termIn(liOf("quiet"))).toBeNull();
+    expect(liOf("outside").querySelector("[data-session-chip]")!.getAttribute("title")).toContain(
+      "Started outside use-code-cli, answer in its own terminal",
+    );
+    expect(document.querySelector("a a")).toBeNull();
+  });
+});
+
+describe("one selection: command row or a ringed card (D9)", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  // Every card matches "ses" too (name or prompt), as on the real page.
+  const LIST = [
+    sess("peter", { lastPrompt: "session work" }),
+    sess("session-a", { hero: "JAMES" }),
+    sess("session-b", { hero: "WANDA" }),
+  ];
+  const calls: string[] = [];
+  beforeEach(() => {
+    calls.length = 0;
+    dom.setFetch((async (url: string) => {
+      calls.push(String(url));
+      return { ok: true, status: 200, json: async () => ({ success: true, message: "ok", ms: 1 }) } as any;
+    }) as unknown as typeof fetch);
+    media["(min-width: 1024px)"] = true;
+  });
+  let closed = 0;
+  const renderOpen = () => {
+    closed = 0;
+    return render(<SessionSwitcher open onClose={() => { closed++; }} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />);
+  };
+  const input = () => document.querySelector('input[type="search"]') as HTMLInputElement;
+  const row = () => document.querySelector("[data-command-row]") as HTMLElement | null;
+  const ringed = () => document.querySelector("[data-card-selected]")?.getAttribute("data-session-card") ?? null;
+  const type = async (value: string) => {
+    const el = input();
+    const win = el.ownerDocument.defaultView as any;
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  /** Alt+→ until a card other than the current one is ringed. */
+  const ringOther = async (init: KeyboardEventInit = {}) => {
+    for (let i = 0; i < LIST.length && (ringed() === null || ringed() === "id-peter"); i++) {
+      await key(document.activeElement ?? input(), { code: "ArrowRight", key: "ArrowRight", altKey: true, ...init });
+    }
+    expect(ringed()).not.toBeNull();
+    expect(ringed()).not.toBe("id-peter");
+    return ringed()!;
+  };
+  // Chrome cannot focus the href-less card links, so focus stays in the filter.
+  const pressEnter = (init: KeyboardEventInit = {}) => {
+    input().focus();
+    return key(input(), { key: "Enter", code: "Enter", ...init });
+  };
+
+  it("(a) empty filter: Alt+→ then Enter opens the ringed card", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    input().focus();
+    const id = await ringOther();
+    const ev = await pressEnter();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(appShellNavigations).toEqual([{ href: `/my/session/${encodeURIComponent(id)}`, options: { restoreToBottom: true } }]);
+    expect(closed).toBe(1);
+  });
+
+  it("(b) 'ses': Alt+→ moves the one selection to a card; Enter opens it and does not POST", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    input().focus();
+    const id = await ringOther();
+    expect(row()!.getAttribute("aria-selected")).toBe("false");
+    expect(input().hasAttribute("aria-activedescendant")).toBe(false);
+    expect(row()!.className).not.toContain("bg-teal-soft");
+    expect(document.querySelector("[data-switcher-footer]")!.textContent).toBe("Alt ⌥+←/→ select · Enter open · Tab move · Esc close");
+    await pressEnter();
+    await act(undefined, 20);
+    expect(calls).toEqual([]);
+    expect(appShellNavigations.map((n) => n.href)).toEqual([`/my/session/${encodeURIComponent(id)}`]);
+  });
+
+  it("(c) typing after (b) puts the selection back on the row and clears the ring; Enter runs the command", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    await ringOther();
+    await type("sess");
+    expect(ringed()).toBeNull();
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    await pressEnter();
+    await act(undefined, 20);
+    expect(calls).toEqual(["/my/api/session/command"]);
+    expect(appShellNavigations).toEqual([]);
+  });
+
+  it("(d) Enter with Alt still held after Alt+→ opens the card", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    const id = await ringOther();
+    await pressEnter({ altKey: true });
+    await act(undefined, 20);
+    expect(calls).toEqual([]);
+    expect(appShellNavigations.map((n) => n.href)).toEqual([`/my/session/${encodeURIComponent(id)}`]);
+  });
+
+  it("Enter on the ringed current session just closes (no-op switch)", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    input().focus();
+    while (ringed() !== "id-peter") {
+      await key(input(), { code: "ArrowRight", key: "ArrowRight", altKey: true });
+    }
+    await pressEnter();
+    expect(appShellNavigations).toEqual([]);
+    expect(closed).toBe(1);
+  });
+
+  it("Enter on another control keeps its own job while a card is ringed", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    input().focus();
+    await ringOther();
+    const tab = document.querySelector("#session-switcher-tab-needs") as HTMLButtonElement;
+    tab.focus();
+    const ev = await key(tab, { key: "Enter", code: "Enter" });
+    expect(ev.defaultPrevented).toBe(false);
+    expect(appShellNavigations).toEqual([]);
+  });
+
+  it("clicking the command row while a card is ringed runs it and takes the selection back", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    await ringOther();
+    await act(() => row()!.click(), 20);
+    expect(calls).toEqual(["/my/api/session/command"]);
+    expect(ringed()).toBeNull();
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("current card header keeps 'Current' on one line", () => {
+  const html = (s: ProjectSession, current: boolean) =>
+    renderToStaticMarkup(<SessionCard s={s} current={current} now={null} po />);
+  const cls = (markup: string, attr: string) => {
+    const m = markup.match(new RegExp(`<[^>]*${attr}[^>]*class="([^"]*)"|<[^>]*class="([^"]*)"[^>]*${attr}`));
+    return (m?.[1] ?? m?.[2] ?? "").split(" ");
+  };
+
+  it("never shrinks or wraps the label, and the header is the size container", () => {
+    const m = html(sess("po-use-code-cli", { launchedBy: "pty" }), true);
+    expect(cls(m, "data-card-when")).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap", "ml-auto"]));
+    expect(cls(m, "data-card-when")).not.toContain("truncate");
+    expect(cls(m, "data-card-head")).toContain("@container");
+  });
+
+  it("on the current card the ⌨ chip gives way first, then the PO chip", () => {
+    const m = html(sess("po-use-code-cli", { launchedBy: "pty" }), true);
+    expect(cls(m, "data-launched-by")).toEqual(expect.arrayContaining(["hidden", "@min-[164px]:block"]));
+    expect(cls(m, "data-po-chip")).toEqual(expect.arrayContaining(["hidden", "@min-[138px]:block"]));
+  });
+
+  it("other cards keep their chips and let the time truncate, as before", () => {
+    const m = html(sess("james", { launchedBy: "pty" }), false);
+    expect(cls(m, "data-launched-by")).not.toContain("hidden");
+    expect(cls(m, "data-po-chip")).not.toContain("hidden");
+    expect(cls(m, "data-card-when")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+  });
+});
+
+describe("the way back to the switcher (Phase 20, D11)", () => {
+  // A fake sessionStorage per case, never the real one; restored by descriptor.
+  const g = globalThis as any;
+  let savedStorage: PropertyDescriptor | undefined;
+  let rp: typeof import("../../../../../lib/web/return-point");
+  const HERE = "/my/session/id-peter";
+  const STORE = "ucc:return:v1";
+  beforeEach(async () => {
+    rp = await import("../../../../../lib/web/return-point");
+    savedStorage = Object.getOwnPropertyDescriptor(g, "sessionStorage");
+    const data = new Map<string, string>();
+    Object.defineProperty(g, "sessionStorage", {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => (data.has(k) ? data.get(k)! : null),
+        setItem: (k: string, v: string) => void data.set(k, String(v)),
+        removeItem: (k: string) => void data.delete(k),
+      },
+    });
+    rp.resetReturnPointForTests();
+    dom.setURL("http://localhost" + HERE);
+  });
+  afterEach(() => {
+    if (savedStorage) Object.defineProperty(g, "sessionStorage", savedStorage);
+    else delete g.sessionStorage;
+    rp.resetReturnPointForTests();
+  });
+
+  const stored = () => JSON.parse(g.sessionStorage.getItem(STORE) ?? "{}");
+  const searchBox = () => dialog()!.querySelector('input[type="search"], input[role="combobox"], input') as HTMLInputElement;
+  const typeFilter = async (value: string) => {
+    const input = searchBox();
+    const win = document.defaultView as any;
+    await act(() => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const ringed = () => dialog()?.querySelector("[data-session-card][data-card-selected]")?.getAttribute("data-session-card") ?? null;
+
+  /** Open the switcher, filter, ring the first card, then leave as the shell would. */
+  async function leaveWithSwitcher(filter: string) {
+    const utils = await mountWith(PROJECT);
+    await act(() => openButton(utils.container).click(), 10);
+    expect(dialog()).not.toBeNull();
+    await typeFilter(filter);
+    await key(document, { key: "ArrowRight", code: "ArrowRight", altKey: true });
+    const key0 = ringed();
+    expect(key0).not.toBeNull();
+    rp.recordNavigation(HERE, "/my/terminal/pty-1-5");
+    cleanup();
+    return key0!;
+  }
+
+  it("the session page renders the Sessions crumb and its h1, without the old back link", async () => {
+    const { container } = await mountWith(PROJECT);
+    const nav = container.querySelector('nav[aria-label="Breadcrumb"]')!;
+    expect(nav.querySelector('ol > li a[href="/my/sessions"]')?.textContent).toContain("Sessions");
+    const h1 = nav.querySelector('h1[aria-current="page"]')!;
+    expect(h1.getAttribute("title")).toBe("peter");
+    expect(container.querySelectorAll("h1").length).toBe(1);
+    expect(container.textContent).not.toContain("Back to sessions");
+  });
+
+  it("leaving with the switcher open snapshots its filter and ring, under the session's name", async () => {
+    const ring = await leaveWithSwitcher("e");
+    const s = stored();
+    expect(s.snapshots[HERE].ui.switcher).toEqual({ open: true, query: "e", selectedKey: ring, tab: "all" });
+    // A human label, never a raw path.
+    expect(s.records["/my/terminal/pty-1-5"]).toMatchObject({ from: HERE, label: "peter" });
+  });
+
+  it("a back move reopens it with the same filter and ring; the transcript still lands at the bottom", async () => {
+    const ring = await leaveWithSwitcher("e");
+    const win = (globalThis as any).window;
+    const scrolls: number[] = [];
+    const originalScrollTo = win.scrollTo;
+    win.scrollTo = (arg: any, y?: number) => scrolls.push(arg && typeof arg === "object" ? arg.top : y);
+    try {
+      Object.defineProperty(document.documentElement, "scrollHeight", { configurable: true, value: 4321 });
+      rp.markReturn(HERE);
+      await mountWith(PROJECT);
+      // The bottom landing is a deferred 300ms timer.
+      await act(() => {}, 350);
+      expect(dialog()).not.toBeNull();
+      expect(searchBox().value).toBe("e");
+      expect(ringed()).toBe(ring);
+      // D9: the ring is the one selection, so no command row is active.
+      expect(searchBox().getAttribute("aria-activedescendant")).toBeNull();
+      // Landed at the bottom (the old transcript spot is never restored).
+      expect(scrolls.length).toBeGreaterThan(0);
+      expect(scrolls.every((top) => top > 0)).toBe(true);
+      // The mark is consumed: closing and opening again starts fresh.
+      await key(document, { key: "Escape" });
+      expect(dialog()).toBeNull();
+      await act(() => openButton(document.body).click(), 10);
+      expect(searchBox().value).toBe("");
+      expect(ringed()).toBeNull();
+    } finally {
+      win.scrollTo = originalScrollTo;
+    }
+  });
+
+  it("a fresh visit never reopens it, even with a snapshot on file", async () => {
+    await leaveWithSwitcher("e");
+    await mountWith(PROJECT);
+    await act(() => {}, 30);
+    expect(dialog()).toBeNull();
+  });
+
+  it("an expired snapshot does not reopen it", async () => {
+    await leaveWithSwitcher("e");
+    const s = stored();
+    s.snapshots[HERE].at = Date.now() - rp.RETURN_TTL_MS - 1;
+    g.sessionStorage.setItem(STORE, JSON.stringify(s));
+    rp.markReturn(HERE);
+    await mountWith(PROJECT);
+    await act(() => {}, 30);
+    expect(dialog()).toBeNull();
+  });
+
+  it("leaving with the switcher closed restores nothing", async () => {
+    await mountWith(PROJECT);
+    rp.recordNavigation(HERE, "/my/terminal/pty-1-5");
+    cleanup();
+    expect(stored().snapshots[HERE].ui).toBeUndefined();
+    rp.markReturn(HERE);
+    await mountWith(PROJECT);
+    await act(() => {}, 30);
+    expect(dialog()).toBeNull();
+  });
+
+  it("'Open terminal' rings the card it was clicked on, so the way back lands on it", async () => {
+    const list = PROJECT.map((s) => (s.name === "po-use-code-cli" ? { ...s, ptyJobId: "pty-1-5" } : s));
+    const { container } = await mountWith(list);
+    await act(() => openButton(container).click(), 10);
+    await key(document, { key: "ArrowRight", code: "ArrowRight", altKey: true });
+    expect(ringed()).not.toBe("id-po-use-code-cli");
+    const link = dialog()!.querySelector("[data-open-terminal]") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/my/terminal/pty-1-5");
+    // Read the snapshot at the moment the shell would (document click, bubble).
+    let atLeave: unknown;
+    const onDoc = (e: Event) => {
+      rp.recordNavigation(HERE, "/my/terminal/pty-1-5");
+      atLeave = stored().snapshots[HERE].ui.switcher.selectedKey;
+      e.preventDefault();
+    };
+    document.addEventListener("click", onDoc);
+    await act(() => link.click(), 10);
+    document.removeEventListener("click", onDoc);
+    expect(atLeave).toBe("id-po-use-code-cli");
   });
 });

@@ -10,9 +10,33 @@ export interface LockOptions {
 
 const DEFAULTS = { timeoutMs: 2000, staleMs: 5000, retryMs: 25 };
 
+/** Per lock file: settles when the last in-process holder or waiter is done. */
+const inProcessTails = new Map<string, Promise<void>>();
+
+function lockTimeout(lockFile: string): Error {
+  return new Error(`Timed out waiting for the state lock (${lockFile})`);
+}
+
+/** Wait for `turn`, or throw the lock timeout at `deadline`. */
+async function waitForTurn(turn: Promise<void>, deadline: number, lockFile: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(lockTimeout(lockFile)), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    await Promise.race([turn, timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Run `fn` while holding an exclusive file lock. Uses atomic `open(..., "wx")`
  * creation; a lock left by a crashed process is broken after `staleMs`.
+ *
+ * Callers in this process queue behind each other first, so they take turns
+ * as soon as the holder is done instead of polling the file every `retryMs`.
+ * The file lock still guards against other processes.
  */
 export async function withLock<T>(
   lockFile: string,
@@ -20,10 +44,33 @@ export async function withLock<T>(
   opts: LockOptions = {},
 ): Promise<T> {
   const { timeoutMs, staleMs, retryMs } = { ...DEFAULTS, ...opts };
+  const deadline = Date.now() + timeoutMs;
+  const previous = inProcessTails.get(lockFile) ?? Promise.resolve();
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => { done = resolve; });
+  // The next caller waits for both: a caller that times out here must not let
+  // it in while `previous` still holds the lock.
+  const tail = previous.then(() => mine);
+  inProcessTails.set(lockFile, tail);
+  try {
+    await waitForTurn(previous, deadline, lockFile);
+    return await withFileLock(lockFile, fn, deadline, staleMs, retryMs);
+  } finally {
+    done();
+    if (inProcessTails.get(lockFile) === tail) inProcessTails.delete(lockFile);
+  }
+}
+
+async function withFileLock<T>(
+  lockFile: string,
+  fn: () => T | Promise<T>,
+  deadline: number,
+  staleMs: number,
+  retryMs: number,
+): Promise<T> {
   const dir = lockFile.slice(0, lockFile.lastIndexOf("/"));
   if (dir) mkdirSync(dir, { recursive: true });
 
-  const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       const handle = await open(lockFile, "wx");
@@ -43,7 +90,7 @@ export async function withLock<T>(
         continue;
       }
       if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for the state lock (${lockFile})`);
+        throw lockTimeout(lockFile);
       }
       await sleep(retryMs);
     }

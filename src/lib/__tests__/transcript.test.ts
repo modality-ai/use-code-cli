@@ -629,3 +629,66 @@ describe("parseTranscript aborted steps", () => {
     expect(out[0]!.truncated).toBeUndefined();
   });
 });
+
+describe("parseTranscript: prompts absorbed mid-turn (queued_command)", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  const PROMPT = "可以順便查查看，為什麼我傳給你的對話，在 running 的時候，最後都沒顯示在 web 的 message window?";
+  const toolUse = J({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } });
+  const toolResult = J({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+  const enqueue = J({ type: "queue-operation", operation: "enqueue", content: PROMPT });
+  const remove = J({ type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", content: PROMPT, commandUuid: "c1", deliveryId: "d1" });
+  const queued = (prompt: unknown, origin: unknown, ids: { src?: string; dlv?: string } = { src: "c1", dlv: "d1" }) =>
+    J({
+      type: "attachment",
+      uuid: "u-att",
+      timestamp: "2026-12-25T08:59:43.361Z",
+      attachment: { type: "queued_command", prompt, source_uuid: ids.src, delivery_id: ids.dlv, commandMode: "prompt", origin, humanTurn: true },
+      rendered: [{ content: "<system-reminder>\nThe user sent a new message while you were working:\n" + PROMPT + "\n</system-reminder>" }],
+      renderedRole: "system",
+    });
+  const reply = J({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Looking into it." }] } });
+
+  it("a human message becomes a user entry where it landed, between the tool calls", () => {
+    const out = parseTranscript([toolUse, enqueue, toolResult, remove, queued(PROMPT, { kind: "human" }), reply]);
+    expect(out.map((e) => [e.role, e.text])).toEqual([
+      ["assistant", ""],
+      ["user", PROMPT],
+      ["assistant", "Looking into it."],
+    ]);
+    // Physical line id, like every entry: the optimistic send reconciles on it.
+    expect(out[1]!.id).toBe(4);
+    // The system-reminder wrapper is never shown.
+    expect(out[1]!.text).not.toContain("system-reminder");
+  });
+
+  it("queue-operations alone produce nothing", () => {
+    expect(parseTranscript([enqueue, remove])).toEqual([]);
+  });
+
+  it("a peer message is labelled by its sender, envelope removed", () => {
+    const body = '<cross-session-message from="uds:/tmp/x.sock" from-name="po">\nSARAH → JAMES: next task\n</cross-session-message>\n\nThis came from another Claude session — not typed by your user.';
+    const out = parseTranscript([queued(body, { kind: "peer", msg_id: "p1" }, { src: "c2", dlv: "d2" })]);
+    expect(out).toEqual([{ role: "user", text: "SARAH → JAMES: next task", html: undefined, sender: { kind: "peer", name: "po" }, id: 0 }]);
+  });
+
+  it("the same delivery recorded twice shows once; distinct messages with equal text both show", () => {
+    const again = J({ type: "user", origin: { kind: "peer", msg_id: "p1" }, isMeta: true, message: { content: "yes" } });
+    const out = parseTranscript([
+      queued("yes", { kind: "peer", msg_id: "p1" }, { src: "c3", dlv: "d3" }),
+      queued("yes", { kind: "human" }, { src: "c3", dlv: "d3" }), // replayed attachment
+      again, // the same peer message, delivered as an entry too
+      queued("yes", { kind: "human" }, { src: "c4", dlv: "d4" }), // a new message
+    ]);
+    expect(out.map((e) => [e.text, e.id])).toEqual([
+      ["yes", 0],
+      ["yes", 3],
+    ]);
+  });
+
+  it("text blocks of an array prompt; other attachment types and non-prompt modes are ignored", () => {
+    const blocks = queued([{ type: "text", text: "see this" }, { type: "image", source: {} }], { kind: "human" });
+    const bash = J({ type: "attachment", attachment: { type: "queued_command", prompt: "ls", commandMode: "bash", source_uuid: "c9" } });
+    const other = J({ type: "attachment", attachment: { type: "todo_reminder", content: [] } });
+    expect(parseTranscript([blocks, bash, other]).map((e) => e.text)).toEqual(["see this"]);
+  });
+});

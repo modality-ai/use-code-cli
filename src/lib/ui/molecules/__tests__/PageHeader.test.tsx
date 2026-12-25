@@ -6,28 +6,40 @@ import PageHeader from "../PageHeader";
 
 afterEach(() => cleanup());
 
+const TRAIL = [
+  { label: "Home", href: "/" },
+  { label: "Projects", href: "/my/projects" },
+  { label: "a-very-long-project-name-for-the-header", title: "a-very-long-project-name-for-the-header", truncate: true },
+];
+
 describe("PageHeader", () => {
-  it("renders the back link, a truncated title with a full-title tooltip, and actions", () => {
+  it("renders the trail as a breadcrumb, a truncating h1 with a full-name title, and the actions beside the nav", () => {
     const { container } = render(
-      <PageHeader
-        backHref="/my/projects"
-        backLabel="← Back to projects"
-        title="Project: a-very-long-name"
-        actions={<a href="/action" aria-label="Action">A</a>}
-      />,
+      <PageHeader trail={TRAIL} actions={<a href="/action" aria-label="Action">A</a>} />,
     );
-    const back = container.querySelector('a[href="/my/projects"]') as HTMLAnchorElement;
-    expect(back.textContent).toBe("← Back to projects");
-    const h1 = container.querySelector("h1") as HTMLHeadingElement;
-    expect(h1.textContent).toBe("Project: a-very-long-name");
-    expect(h1.getAttribute("title")).toBe("Project: a-very-long-name");
+    const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement;
+    expect([...nav.querySelectorAll("ol > li a")].map((a) => a.getAttribute("href"))).toEqual(["/", "/my/projects"]);
+    const h1 = nav.querySelector('h1[aria-current="page"]') as HTMLHeadingElement;
+    expect(h1.getAttribute("title")).toBe(TRAIL[2]!.label);
     expect(h1.className).toContain("truncate");
     expect(h1.className).toContain("min-w-0");
-    expect(container.querySelector('a[href="/action"]')).not.toBeNull();
+    // Middle-truncated visibly, full name for screen readers.
+    expect(h1.querySelector(".sr-only")?.textContent).toBe(TRAIL[2]!.label);
+    expect(container.querySelectorAll("h1").length).toBe(1);
+    // The actions are commands, not places: outside the nav.
+    const action = container.querySelector('a[href="/action"]')!;
+    expect(nav.contains(action)).toBe(false);
   });
 
   it("renders no action wrapper without actions", () => {
-    const { container } = render(<PageHeader backHref="/" backLabel="Home" title="T" />);
-    expect(container.querySelectorAll("div").length).toBe(1);
+    const { container } = render(<PageHeader trail={[{ label: "Home", href: "/" }, { label: "T" }]} />);
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.children.length).toBe(1);
+    expect(wrapper.firstElementChild!.tagName).toBe("NAV");
+  });
+
+  it("passes returnFor through, turning on the way-back mode", () => {
+    const { container } = render(<PageHeader trail={TRAIL} returnFor="/my/project/x" />);
+    expect(container.querySelector("nav")!.className).toContain("min-h-11");
   });
 });

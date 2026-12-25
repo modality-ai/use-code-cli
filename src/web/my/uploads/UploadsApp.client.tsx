@@ -1,10 +1,17 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
 interface UploadFile { name: string; url: string; mtime: number; }
 
+export const UPLOADS_CRUMBS = [{ label: "Home", href: "/" }, { label: "Uploads" }];
+export const UPLOADS_LABEL = "Uploads";
+
 export default function UploadsApp() {
+  const here = useHerePath("/my/uploads");
+  useReturnPoint(here, UPLOADS_LABEL);
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [status, setStatus] = useState("");
@@ -44,7 +51,7 @@ export default function UploadsApp() {
 
   return (
     <div>
-      <h1 className="text-2xl font-semibold font-display">Uploads</h1>
+      <Breadcrumb items={UPLOADS_CRUMBS} returnFor={here} />
       <div className="mt-4">
         <input type="file" accept="image/*" onChange={onUpload} disabled={uploading} />
         {uploading && <span className="ml-2 text-text-muted">Uploading…</span>}

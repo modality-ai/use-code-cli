@@ -1,15 +1,7 @@
 import { readJsonBody } from "../../../../../lib/web/request";
 import { resolveSessionFuzzy } from "../resolve-session";
+import { statusForFailure } from "../status-for-failure";
 import { aiTool } from "../../../../../scripts/index";
-
-function statusForFailure(message: string): number {
-  const m = (message || "").toLowerCase();
-  // The route targets a pid, so a numeric no-match means it exited after resolution.
-  if (/no session matches "\d+"/.test(m)) return 409;
-  if (/not found|no session matches/.test(m)) return 404;
-  if (/no such process|esrch|offline|ambiguous|already gone|already stopped/.test(m)) return 409;
-  return 500;
-}
 
 export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);

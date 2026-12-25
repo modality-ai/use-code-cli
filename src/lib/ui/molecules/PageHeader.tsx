@@ -1,37 +1,37 @@
 import type { ReactNode } from "react";
+import Breadcrumb, { type BreadcrumbItem } from "./Breadcrumb";
 
 export interface PageHeaderProps {
-  backHref: string;
-  backLabel: string;
-  /** Truncated; the full text is exposed in the title attribute. */
-  title: string;
+  /**
+   * The breadcrumb: where the page lives, its last item the page
+   * itself (rendered as the h1). Entity names should set `truncate`.
+   */
+  trail: BreadcrumbItem[];
+  /** This page's key as the app shell records it: turns on the way back. */
+  returnFor?: string;
   /** Trailing IconLinks. */
   actions?: ReactNode;
 }
 
+const H1_CLASSES = "min-w-0 truncate text-2xl font-semibold font-display";
+
 /**
- * The project-run page header, lifted as is: on mobile the back link and the
- * actions share row 1 and the title gets row 2; from `sm` it is one flex row
- * with the actions pushed to the right.
+ * The project-run page header: the breadcrumb row with the actions pushed to
+ * the right. The actions sit beside the nav, not in it (they are commands,
+ * not places). The h1 truncates; its full text is in `title`. Below sm the
+ * breadcrumb keeps the whole first row and the actions wrap under it,
+ * so the entity name is not squeezed to a few letters by the icons.
  */
-export default function PageHeader({ backHref, backLabel, title, actions }: PageHeaderProps) {
+export default function PageHeader({ trail, returnFor, actions }: PageHeaderProps) {
   return (
-    <div className="mb-4 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-2 sm:flex sm:flex-wrap sm:gap-x-3">
-      <a
-        href={backHref}
-        className="order-1 shrink-0 whitespace-nowrap text-xs text-accent-collaboration hover:underline"
-      >
-        {backLabel}
-      </a>
-      <h1
-        className="order-3 col-span-2 min-w-0 truncate text-2xl font-semibold font-display sm:order-2 sm:col-span-1 sm:flex-1"
-        title={title}
-      >
-        {title}
-      </h1>
-      {actions ? (
-        <div className="order-2 flex shrink-0 items-center gap-2 sm:order-3 sm:ml-auto">{actions}</div>
-      ) : null}
+    <div className="mb-4 flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap sm:gap-3">
+      <Breadcrumb
+        className="min-w-0 basis-full sm:basis-auto sm:flex-1"
+        currentClassName={H1_CLASSES}
+        returnFor={returnFor}
+        items={trail}
+      />
+      {actions ? <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div> : null}
     </div>
   );
 }

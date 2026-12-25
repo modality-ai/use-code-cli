@@ -57,3 +57,14 @@ export function ChatPlusIcon({ className }: { className?: string }) {
     </Icon>
   );
 }
+
+/** A terminal window with a prompt chevron and cursor line ("Open terminal"). */
+export function TerminalIcon({ className }: { className?: string }) {
+  return (
+    <Icon className={className}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="m7 9 3 3-3 3" />
+      <path d="M13 15h4" />
+    </Icon>
+  );
+}

@@ -5,6 +5,8 @@ import { cleanup } from "@testing-library/react";
 import React, { useEffect } from "react";
 import { act, render } from "reshow-unit";
 import AppShell, { isShellPath, navigateTo } from "../app-shell";
+import { originOf, resetReturnPointForTests, takeRestore, useReturnPoint } from "../return-point";
+import { installFakeSessionStorage } from "../../testing/fake-session-storage";
 
 const ORIGIN = "http://localhost:3000";
 const tmp = mkdtempSync(join(process.cwd(), ".tmp-app-shell-"));
@@ -170,6 +172,32 @@ describe("AppShell", () => {
     }
   });
 
+  it("a return restores its scroll after the new page has mounted (never clamped by the old one)", async () => {
+    const scrolls: Array<[number, number, boolean]> = [];
+    const originalScrollTo = win().scrollTo;
+    const storage = installFakeSessionStorage();
+    try {
+      pages["/my/items/3"] = { themePath: "my/items/[id]", props: { id: "3" }, currentLocation: "/my/items/3" };
+      const { container } = await mountShell();
+      win().scrollTo = (x: number, y: number) => {
+        scrolls.push([x, y, !!container.querySelector('[data-item="3"]')]);
+      };
+      const now = Date.now();
+      storage.data.set(
+        "ucc:return:v1",
+        JSON.stringify({ records: {}, snapshots: { "/my/items/3": { scrollY: 480, at: now } }, mark: { path: "/my/items/3", at: now } }),
+      );
+      await act(() => navigateTo("/my/items/3"), 30);
+      expect(scrolls).toEqual([
+        [0, 0, false],
+        [0, 480, true],
+      ]);
+    } finally {
+      win().scrollTo = originalScrollTo;
+      storage.restore();
+    }
+  });
+
   it("the restore intent is one-shot and off by default (a normal swap still starts at the top)", async () => {
     const scrolls: Array<[number, number]> = [];
     const originalScrollTo = win().scrollTo;
@@ -218,5 +246,132 @@ describe("AppShell", () => {
     } finally {
       win().scrollTo = originalScrollTo;
     }
+  });
+});
+
+describe("AppShell records the way back (Phase 20)", () => {
+  // A fake sessionStorage per case, never the real one; restored by descriptor.
+  const g = globalThis as any;
+  let saved: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    saved = Object.getOwnPropertyDescriptor(g, "sessionStorage");
+    const data = new Map<string, string>();
+    Object.defineProperty(g, "sessionStorage", {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => (data.has(k) ? data.get(k)! : null),
+        setItem: (k: string, v: string) => void data.set(k, String(v)),
+        removeItem: (k: string) => void data.delete(k),
+      },
+    });
+    resetReturnPointForTests();
+    for (const id of ["1", "2", "3"]) {
+      pages[`/my/items/${id}`] = { themePath: "my/items/[id]", props: { id }, title: `my/items/${id}`, currentLocation: `/my/items/${id}` };
+    }
+  });
+  afterEach(() => {
+    if (saved) Object.defineProperty(g, "sessionStorage", saved);
+    else delete g.sessionStorage;
+    resetReturnPointForTests();
+  });
+
+  it("a shell link click records the current page as where the target came from", async () => {
+    await mountShell();
+    await clickLink("/my/items/2");
+    expect(originOf("/my/items/2")).toMatchObject({ from: "/my/items/1" });
+  });
+
+  it("a modified click, an API link or a cancelled click records nothing", async () => {
+    await mountShell();
+    await clickLink("/my/items/2", { metaKey: true });
+    const api = await clickLink("/my/api/sessions");
+    api.preventDefault();
+    expect(originOf("/my/items/2")).toBeNull();
+    expect(originOf("/my/api/sessions")).toBeNull();
+    // A React handler that cancels the click (e.g. the strip's "already shown" chip).
+    const a = document.createElement("a");
+    a.href = "/my/items/3";
+    a.addEventListener("click", (e) => e.preventDefault());
+    document.body.appendChild(a);
+    await act(() => {
+      a.dispatchEvent(new (win().MouseEvent)("click", { bubbles: true, cancelable: true, button: 0 }));
+    }, 30);
+    a.remove();
+    expect(originOf("/my/items/3")).toBeNull();
+  });
+
+  it("navigateTo records too; the page already shown records nothing", async () => {
+    await mountShell();
+    await act(() => navigateTo("/my/items/1"), 10);
+    expect(originOf("/my/items/1")).toBeNull();
+    await act(() => navigateTo("/my/items/3"), 30);
+    expect(originOf("/my/items/3")).toMatchObject({ from: "/my/items/1" });
+  });
+
+  it("browser Back marks a return for the page it lands on; a plain link click does not", async () => {
+    await mountShell();
+    await clickLink("/my/items/2");
+    // Forward move: no return mark, so the target starts fresh.
+    expect(takeRestore("/my/items/2")).toBeNull();
+    await act(() => {
+      win().happyDOM.setURL(ORIGIN + "/my/items/1");
+      win().dispatchEvent(new (win().PopStateEvent)("popstate"));
+    }, 30);
+    expect(win().location.pathname).toBe("/my/items/1");
+    // The page left on the way out (items/1) gets its snapshot back.
+    expect(takeRestore("/my/items/1")).toMatchObject({ scrollY: expect.any(Number) });
+  });
+
+  it("a page registered with useReturnPoint gives its label and UI state at leave time", async () => {
+    let filter = "first";
+    function Listed() {
+      useReturnPoint("/my/items/1", "Items", () => ({ filter }));
+      return <p>list</p>;
+    }
+    render(<AppShell themePath="my/items/[id]" Component={Listed} props={{}} location="/my/items/1" />);
+    await act(() => {}, 10);
+    filter = "typed later";
+    await clickLink("/my/items/2");
+    expect(originOf("/my/items/2")).toMatchObject({ from: "/my/items/1", label: "Items" });
+    await act(() => {
+      win().happyDOM.setURL(ORIGIN + "/my/items/1");
+      win().dispatchEvent(new (win().PopStateEvent)("popstate"));
+    }, 30);
+    expect(takeRestore("/my/items/1")?.ui).toEqual({ filter: "typed later" });
+  });
+
+  it("a return lands at the scroll the page was left at; a forward move starts at the top", async () => {
+    const scrolls: Array<[number, number]> = [];
+    const originalScrollTo = win().scrollTo;
+    win().scrollTo = (x: number, y: number) => { scrolls.push([x, y]); };
+    const savedY = Object.getOwnPropertyDescriptor(win(), "scrollY");
+    Object.defineProperty(win(), "scrollY", { configurable: true, value: 640 });
+    try {
+      await mountShell();
+      await clickLink("/my/items/2");
+      expect(scrolls.at(-1)).toEqual([0, 0]);
+      await act(() => {
+        win().happyDOM.setURL(ORIGIN + "/my/items/1");
+        win().dispatchEvent(new (win().PopStateEvent)("popstate"));
+      }, 30);
+      expect(win().location.pathname).toBe("/my/items/1");
+      expect(scrolls.at(-1)).toEqual([0, 640]);
+    } finally {
+      win().scrollTo = originalScrollTo;
+      if (savedY) Object.defineProperty(win(), "scrollY", savedY);
+      else delete win().scrollY;
+    }
+  });
+
+  it("adds no keyboard shortcut for going back (D10)", async () => {
+    await mountShell();
+    await clickLink("/my/items/2");
+    const before = requests.length;
+    await act(() => {
+      document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowUp", code: "ArrowUp", altKey: true, bubbles: true }));
+    }, 20);
+    expect(requests.length).toBe(before);
+    expect(win().location.pathname).toBe("/my/items/2");
   });
 });

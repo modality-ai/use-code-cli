@@ -2,6 +2,8 @@
 
 import React, { useState } from "react";
 import { CalendarPlusIcon, ChatPlusIcon } from "../../../lib/web/icons";
+import Breadcrumb, { type BreadcrumbItem } from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
 export interface Project {
   dir?: string;
@@ -27,25 +29,32 @@ const scheduleLabel = (count: number) => `${count} schedule item${count === 1 ? 
 const pillClass =
   "mt-2 inline-flex items-center gap-1.5 rounded-pill border border-teal-line bg-teal-soft px-2.5 py-1 text-xs font-medium text-accent-collaboration transition-colors hover:border-accent-collaboration hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
-const HEADER_COPY: Record<ProjectsMode | "browse", { backHref: string; backLabel: string; heading: string; help?: string }> = {
-  browse: { backHref: "/", backLabel: "Home", heading: "Projects" },
+/**
+ * Each mode's breadcrumb (the pickers live under the page that opened
+ * them), the label a page left from here offers, and the help line.
+ */
+const HEADER_COPY: Record<ProjectsMode | "browse", { trail: BreadcrumbItem[]; label: string; fallback: string; help?: string }> = {
+  browse: {
+    trail: [{ label: "Home", href: "/" }, { label: "Projects" }],
+    label: "Projects",
+    fallback: "/my/projects",
+  },
   "schedule-add": {
-    backHref: "/my/schedule",
-    backLabel: "← Back to schedule",
-    heading: "Choose a project for a new schedule item",
+    trail: [{ label: "Schedule", href: "/my/schedule" }, { label: "Choose a project" }],
+    label: "Choose a project",
+    fallback: "/my/projects?from=schedule-add",
     help: "Pick a project, then add a schedule item for it.",
   },
   "session-create": {
-    backHref: "/my/sessions",
-    backLabel: "← Back to sessions",
-    heading: "Choose a project for a new session",
+    trail: [{ label: "Sessions", href: "/my/sessions" }, { label: "Choose a project" }],
+    label: "Choose a project",
+    fallback: "/my/projects?from=session-create",
     help: "Pick a project, then start a session in it.",
   },
 };
 
 export default function ProjectsApp({ initial, mode: activeMode }: ProjectsAppProps) {
   const projects: Project[] = Array.isArray(initial) ? initial : [];
-  const picking = activeMode !== undefined;
   const [filter, setFilter] = useState("");
 
   const term = filter.trim().toLowerCase();
@@ -55,21 +64,25 @@ export default function ProjectsApp({ initial, mode: activeMode }: ProjectsAppPr
       )
     : projects;
 
-  const { backHref, backLabel, heading, help } = HEADER_COPY[activeMode ?? "browse"];
+  const { trail, label, fallback, help } = HEADER_COPY[activeMode ?? "browse"];
+  // The picker modes differ only by their query.
+  const here = useHerePath(fallback);
+  useReturnPoint(here, label);
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <a href={backHref} className="text-xs text-accent-collaboration hover:underline">
-          {backLabel}
-        </a>
-        {!picking && <span className="text-text-muted">/</span>}
-        <h1 className="text-2xl font-semibold font-display">{heading}</h1>
-      </div>
+      <Breadcrumb
+        className="mb-4 flex flex-wrap items-center gap-2"
+        currentClassName="text-2xl font-semibold font-display"
+        returnFor={here}
+        items={trail}
+      />
 
       {help && <p className="mb-4 text-sm text-text-muted">{help}</p>}
 
-      {picking && projects.length > 0 && (
+      {/* Every mode filters (browse too): it only narrows the list below.
+          With no projects at all there is nothing to narrow. */}
+      {projects.length > 0 && (
         <div className="mb-4">
           <label htmlFor="project-filter" className="block text-[10px] font-medium uppercase leading-[14px] tracking-[0.16em] text-text-muted">
             Filter projects

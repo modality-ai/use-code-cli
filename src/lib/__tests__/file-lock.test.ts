@@ -56,6 +56,22 @@ describe("withLock", () => {
     expect(order.indexOf(3)).toBeGreaterThan(order.indexOf(2));
   });
 
+  it("times out a caller queued behind a holder in this process, and the queue still serializes", async () => {
+    const lock = tmpLock();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const order: string[] = [];
+    const holder = withLock(lock, async () => {
+      await held;
+      order.push("holder");
+    });
+    await expect(withLock(lock, () => order.push("timed-out"), { timeoutMs: 10 })).rejects.toThrow("Timed out waiting for the state lock");
+    const next = withLock(lock, () => order.push("next"));
+    release();
+    await Promise.all([holder, next]);
+    expect(order).toEqual(["holder", "next"]);
+  });
+
   it("releases the lock so a later call succeeds", async () => {
     const lock = tmpLock();
     await withLock(lock, () => 1);

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import {
   formatCreatedAt,
   inboxImageUrl,
@@ -36,6 +37,8 @@ const readError = async (res: Response, fallback: string): Promise<string> => {
 };
 
 export default function NotificationsApp() {
+  const here = useHerePath("/my/notifications");
+  useReturnPoint(here, "Notifications");
   const [status, setStatus] = useState<string>("");
   const [subscribed, setSubscribed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -261,6 +264,7 @@ export default function NotificationsApp() {
       <Breadcrumb
         className="flex items-center gap-2"
         currentClassName="text-2xl font-semibold font-display"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: "Notifications" },

@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 import ScheduleCreateForm from "../ScheduleCreateForm";
 import { setScheduleNotice, type ScheduleDraft } from "../schedule-model";
 
@@ -12,7 +14,12 @@ export interface ScheduleAddPageProps {
 
 const PICKER_HREF = "/my/projects?from=schedule-add";
 
+export const SCHEDULE_ADD_CRUMBS = [{ label: "Schedule", href: "/my/schedule" }, { label: "Add schedule item" }];
+export const SCHEDULE_ADD_LABEL = "Add schedule item";
+
 export default function ScheduleAddPage({ date = "", project, navigate }: ScheduleAddPageProps) {
+  const here = useHerePath(project ? `/my/schedule/add?project=${encodeURIComponent(project)}` : "/my/schedule/add");
+  useReturnPoint(here, SCHEDULE_ADD_LABEL);
   const [error, setError] = useState<string | null>(null);
   const navigateTo = useCallback((href: string) => {
     if (navigate) navigate(href);
@@ -65,22 +72,26 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
   }
 
   return (
-    <main className="w-full max-w-[440px]">
-      <a
-        href={PICKER_HREF}
-        className="inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-      >
-        ← Choose another project
-      </a>
-      <h1 className="mt-2 text-2xl font-semibold font-display text-text-primary">Add schedule item</h1>
-      <p className="mt-1 text-sm text-text-muted" data-testid="selected-project">Project: {project}</p>
-      {error && (
-        <p className="mt-3 rounded-[12px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="mt-3">
-        <ScheduleCreateForm date={date} project={project} onSave={handleSave} />
+    <main className="w-full">
+      {/* Full width: the Back chip needs room beside the trail; only the form keeps the narrow column. */}
+      <Breadcrumb items={SCHEDULE_ADD_CRUMBS} returnFor={here} />
+      <div className="max-w-[440px]" data-testid="schedule-add-column">
+        {/* A forward action to the picker, not a back move: no arrow. */}
+        <a
+          href={PICKER_HREF}
+          className="mt-1 inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          Choose another project
+        </a>
+        <p className="mt-1 text-sm text-text-muted" data-testid="selected-project">Project: {project}</p>
+        {error && (
+          <p className="mt-3 rounded-[12px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="mt-3">
+          <ScheduleCreateForm date={date} project={project} onSave={handleSave} />
+        </div>
       </div>
     </main>
   );

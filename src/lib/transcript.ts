@@ -1,4 +1,5 @@
 import { cleanPrompt } from "./prompt";
+import { classifySender, senderBody, type Sender } from "./message-sender";
 import { colorDiffHtml, resolveEditStartLine } from "./output/color-diff";
 import { preHtml } from "./output/format";
 import { sanitizeHtml } from "./web/md-html";
@@ -22,6 +23,9 @@ export interface TranscriptEntry {
    *  generated (an interrupted turn keeps a partial answer, not a finished
    *  one). Nothing in the stored row says so, hence this flag. */
   truncated?: boolean;
+  /** Who sent a user-role message: only kind "human" is the person ("You").
+   *  Set on every user entry, so a later view (folding) needs no re-parse. */
+  sender?: Sender;
   /** Stable-ish id: physical line index in the transcript file. Survives
    *  append-only growth (existing lines keep their positions); invalidates
    *  cleanly on rewrite/truncation. Used for lazy fetches instead of array
@@ -215,8 +219,62 @@ function isAbortedStep(message: any): boolean {
  */
 const IMAGE_SOURCE_NOTE = /^(?:\[Image: source: [^\]\n]*\]\s*)+$/;
 
+/** The plain text of a queued prompt: a string, or text blocks (an image's
+ *  blocks carry no text and are left out). */
+function queuedPromptText(prompt: unknown): string {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return "";
+  return prompt.filter((b: any) => b?.type === "text").map((b: any) => b.text || "").join("\n");
+}
+
+/**
+ * Ids that name one delivered message, so a message recorded twice (as a
+ * queued prompt and as a prompt entry, or replayed) shows once. Text never
+ * dedupes: two separate messages may well say the same thing.
+ */
+function messageKeys(obj: any): string[] {
+  const a = obj?.type === "attachment" ? obj.attachment : null;
+  const keys = [
+    a?.source_uuid && `src:${a.source_uuid}`,
+    a?.delivery_id && `dlv:${a.delivery_id}`,
+    (a?.origin ?? obj?.origin)?.msg_id && `msg:${(a?.origin ?? obj?.origin).msg_id}`,
+  ];
+  return keys.filter((k): k is string => typeof k === "string");
+}
+
+/**
+ * A prompt sent while the session was busy and absorbed into the running turn.
+ * Claude Code records it as an attachment, never as a user entry, so without
+ * this it never shows in the chat. `rendered` is the system-reminder wrapper
+ * the model saw; the prompt itself is what was sent.
+ */
+function isQueuedPrompt(obj: any): boolean {
+  const a = obj?.type === "attachment" ? obj.attachment : null;
+  return a?.type === "queued_command" && (a.commandMode ?? "prompt") === "prompt" && !obj.isSidechain;
+}
+
+/**
+ * One user-role entry: its sender read from the raw text (envelopes and all),
+ * then the shown body with wrappers removed. Null when nothing is left to show.
+ */
+function userEntry(raw: string, meta: { origin?: any; isMeta?: boolean }, id: number): TranscriptEntry | null {
+  const sender = classifySender({ origin: meta.origin, isMeta: meta.isMeta, text: raw });
+  const text = senderBody(sender, cleanPrompt(raw));
+  if (!text) return null;
+  const hasBashTags = /<bash-(stdout|stderr)>/.test(text);
+  return { role: "user", text, html: hasBashTags ? preHtml(text) : undefined, sender, id };
+}
+
 export function parseTranscript(lines: string[]): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
+  // Delivered-message ids already shown (see messageKeys).
+  const shownMessages = new Set<string>();
+  const seenBefore = (obj: any): boolean => {
+    const keys = messageKeys(obj);
+    const seen = keys.some((k) => shownMessages.has(k));
+    for (const k of keys) shownMessages.add(k);
+    return seen;
+  };
   // map tool_use_id -> index in entries tools for attaching results
   const toolIndex = new Map<string, { entryIdx: number; toolIdx: number }>();
 
@@ -229,6 +287,14 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
       continue;
     }
     if (obj?.promptHistoryOnly) continue;
+    if (isQueuedPrompt(obj)) {
+      // Shown like the same message would be had it arrived between turns: a
+      // user entry, peer envelopes cleaned the same way (cleanPrompt).
+      const a = obj.attachment;
+      const entry = userEntry(queuedPromptText(a.prompt), { origin: a.origin, isMeta: a.isMeta }, lineIndex);
+      if (entry && !seenBefore(obj)) entries.push(entry);
+      continue;
+    }
     if (obj.type === "user" && obj.message) {
       const content = obj.message.content;
       if (Array.isArray(content) && content.some((b: any) => b?.type === "tool_result")) {
@@ -273,27 +339,20 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
           }
         }
         // also capture any text
-        const text = cleanPrompt(
-          Array.isArray(content)
-            ? content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n")
-            : ""
-        );
-        if (text) {
-          const hasBashTags = /<bash-(stdout|stderr)>/.test(text);
-          entries.push({ role: "user", text, html: hasBashTags ? preHtml(text) : undefined, id: lineIndex });
-        }
+        const raw = Array.isArray(content)
+          ? content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n")
+          : "";
+        const entry = userEntry(raw, obj, lineIndex);
+        if (entry) entries.push(entry);
       } else {
         let text = "";
         if (typeof content === "string") text = content;
         else if (Array.isArray(content)) {
           text = content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n");
         }
-        text = cleanPrompt(text);
-        if (obj.isMeta && IMAGE_SOURCE_NOTE.test(text)) continue;
-        if (text) {
-          const hasBashTags = /<bash-(stdout|stderr)>/.test(text);
-          entries.push({ role: "user", text, html: hasBashTags ? preHtml(text) : undefined, id: lineIndex });
-        }
+        if (obj.isMeta && IMAGE_SOURCE_NOTE.test(cleanPrompt(text))) continue;
+        const entry = userEntry(text, obj, lineIndex);
+        if (entry && !seenBefore(obj)) entries.push(entry);
       }
     } else if (obj.type === "assistant" && obj.message) {
       const content = obj.message.content;

@@ -5,6 +5,8 @@ import { act, render, waitFor } from "reshow-unit";
 import type { ScheduleEntry } from "../../../../lib/schedule-store";
 import { clickButton } from "../../schedule/__tests__/helpers";
 import TrashPageClient from "../TrashPage.client";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
 
 const scheduleTrashUrl = "/my/api/schedule?trash=1";
 const schedulePatchUrl = "/my/api/schedule";
@@ -266,5 +268,46 @@ describe("TrashPage.client", () => {
     await clickButton(container, "Restore");
     await waitFor(() => (container.textContent ?? "").includes("Notification trash is empty."));
     expect(container.textContent).toContain("Restored notification");
+  });
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/trash");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Trash'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/trash");
+    wayBack.recordNavigation("/my/sessions", here);
+    const { container } = await mount();
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/sessions");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Trash');
+    expect(rec?.label).not.toContain("/");
+  });
+});
+
+describe("footer cross-links (Phase 20 B4f)", () => {
+  it("says 'Go to', not 'Back to' (neither page is in the Trash trail)", async () => {
+    const { container } = await mount();
+    const footer = (href: string) =>
+      [...container.querySelectorAll(`a[href="${href}"]`)].find((a) => !a.closest("nav"))?.textContent;
+    expect(footer("/my/schedule")).toBe("Go to Schedule");
+    expect(footer("/my/notifications")).toBe("Go to Notifications");
+    expect(container.textContent).not.toMatch(/Back to (Schedule|Notifications)/);
   });
 });

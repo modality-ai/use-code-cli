@@ -1,12 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AjaxPage,
   ajaxDispatch,
   fetchTransport,
   interceptLinks,
+  isPlainClick,
   registerHistory,
 } from "organism-react-ajax";
 import SideNav from "./side-nav";
+import { markReturn, peekRestore, recordNavigation } from "./return-point";
 
 /**
  * Client-side navigation for every page with a client bundle, built on
@@ -87,6 +89,14 @@ export default function AppShell({ themePath, Component, props, location }: AppS
   // read once by show(). Kept out of the page props so the intent cannot leak
   // into a later, unrelated swap.
   const restoreBottomRef = useRef(false);
+  // A return's scroll, applied once the page it belongs to has committed:
+  // scrolling while the old page is still in the DOM clamps to its height.
+  const pendingScrollRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const y = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    if (y !== null) window.scrollTo(0, y);
+  }, [page.key]);
 
   /** Ajax callback for page JSON: swap the page, or fall back to a full load. */
   const callback = useCallback((json: PageJson, _text: string, response?: { ok?: boolean }) => {
@@ -102,11 +112,17 @@ export default function AppShell({ themePath, Component, props, location }: AppS
       // jumping to the top here first would flash the top and fight it.
       const restoreBottom = restoreBottomRef.current;
       restoreBottomRef.current = false;
+      const key = json.currentLocation ?? pathOf(window.location.href);
+      // A return (Back/Forward, a crumb, the Back chip) goes back to where
+      // the page was left instead of the top; the page refines it once its
+      // data renders (the session page lands its transcript bottom instead).
+      const back = restoreBottom ? null : peekRestore(key);
       if (!restoreBottom) window.scrollTo(0, 0);
+      pendingScrollRef.current = back && back.scrollY > 0 ? back.scrollY : null;
       setPage({
         themePath: nextTheme,
         props: json.props ?? {},
-        key: json.currentLocation ?? pathOf(window.location.href),
+        key,
       });
     };
     const known = themesRef.current[nextTheme];
@@ -132,6 +148,9 @@ export default function AppShell({ themePath, Component, props, location }: AppS
       // effects) and then scroll to top in the callback. Switching to the
       // session you are already on must be a no-op instead.
       if (pathOf(url.href) === pageRef.current.key) return;
+      // The way back: where the target was entered from, plus a
+      // snapshot of the page being left. Only for a swap that is sent.
+      recordNavigation(pageRef.current.key, pathOf(url.href));
       // Only a swap that is actually sent may arm the intent: arming it above
       // the no-op return would leave it pending for the next unrelated page.
       restoreBottomRef.current = !!options?.restoreToBottom;
@@ -142,10 +161,32 @@ export default function AppShell({ themePath, Component, props, location }: AppS
       // Back/Forward: refetch only when path or query changed (not hash-only).
       onUrlChange: (url: string) => {
         if (pathOf(url) === pageRef.current.key) return;
+        // A back move: the page it lands on restores its snapshot.
+        markReturn(pathOf(url));
         ajaxDispatch("ajaxGet", { url, scrollBack: false });
       },
     });
     const offHistory = registerHistory(window);
+    // Records a shell link click before interceptLinks takes it over: added
+    // first on the same node, so it runs first, after any React handler has
+    // had its say (a cancelled click navigates nowhere and records nothing).
+    // Same tests as interceptLinks: plain click, same origin, shell path.
+    const onLinkClick = (e: MouseEvent) => {
+      const start = e.target as Element | null;
+      const anchor = start?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || !isPlainClick(e, anchor) || anchor.hasAttribute("data-no-ajax")) return;
+      let url: URL;
+      try {
+        url = new URL(anchor.href, window.location.href);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin || !isShellPath(url.pathname)) return;
+      const to = pathOf(url.href);
+      if (to === pageRef.current.key) return;
+      recordNavigation(pageRef.current.key, to);
+    };
+    document.addEventListener("click", onLinkClick);
     const offLinks = interceptLinks({
       win: window,
       match: (url: URL) => isShellPath(url.pathname),
@@ -154,6 +195,7 @@ export default function AppShell({ themePath, Component, props, location }: AppS
     activeNavigate = go;
     return () => {
       offLinks();
+      document.removeEventListener("click", onLinkClick);
       offHistory();
       if (activeNavigate === go) activeNavigate = null;
     };

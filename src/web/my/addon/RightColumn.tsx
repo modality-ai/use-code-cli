@@ -57,7 +57,10 @@ export function RightColumn({ title, children }: RightColumnProps) {
       />
       <div data-aside-header="" className="peer-checked:hidden">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-text-muted text-xs tracking-wide uppercase">{title}</span>
+          {/* A block wrapper: a title may be flow content (a breadcrumb <nav>), which a <span> may not hold. */}
+          <div data-aside-title="" className="text-text-muted text-xs tracking-wide uppercase">
+            {title}
+          </div>
           <span className="flex items-center gap-1">
             <button
               type="button"

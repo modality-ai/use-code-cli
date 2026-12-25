@@ -1,0 +1,93 @@
+import { describe, expect, it } from "bun:test";
+import { classifySender, isHumanSender, senderBody, senderLabel } from "../message-sender";
+import { parseTranscript } from "../transcript";
+
+const PEER_TEXT =
+  'Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/cc-socks/1.sock" from-session="abc" from-name="use-code-cli-1225-1639">\nPETER → SARAH: Task B done\n</cross-session-message>\n\nThis came from another Claude session — not typed by your user.';
+const STATUS_TEXT = '[Automated status report] Agent "use-code-cli-1225-1545" (session id: 4ec9) in project "use-code-cli" transitioned busy -> idle.';
+const CHECKIN_TEXT = "Hourly check-in for 09:00 - 10:00 (UTC). Reply with a short status:\n\n1. What happened";
+const TASK_TEXT =
+  '<task-notification>\n<task-id>b6w7wuo7h</task-id>\n<status>completed</status>\n<summary>Background command "Run tests" completed (exit code 0)</summary>\n</task-notification>';
+
+describe("classifySender", () => {
+  it("human stays You: origin human, and an old entry with no origin and not meta", () => {
+    expect(classifySender({ origin: { kind: "human" }, text: "fix the bug" })).toEqual({ kind: "human" });
+    expect(classifySender({ text: "fix the bug" })).toEqual({ kind: "human" });
+    expect(senderLabel({ kind: "human" })).toBe("❯ You");
+    expect(senderLabel(undefined)).toBe("❯ You");
+  });
+
+  it("a peer cross-session message is named by its envelope's from-name", () => {
+    const s = classifySender({ origin: { kind: "peer" }, isMeta: true, text: PEER_TEXT });
+    expect(s).toEqual({ kind: "peer", name: "use-code-cli-1225-1639" });
+    expect(senderLabel(s)).toBe("📨 From use-code-cli-1225-1639");
+  });
+
+  it("a peer with no from-name falls back to origin.name, else the generic header", () => {
+    expect(classifySender({ origin: { kind: "peer", name: "po" }, text: "hello" })).toEqual({ kind: "peer", name: "po" });
+    const s = classifySender({ origin: { kind: "peer", from: "unknown" } as any, isMeta: true, text: "<cross-session-message>\nhello\n</cross-session-message>" });
+    expect(s).toEqual({ kind: "automated" });
+    expect(senderLabel(s)).toBe("🤖 Automated");
+  });
+
+  it("an automated status report names the session it reports on", () => {
+    const s = classifySender({ origin: { kind: "peer" }, isMeta: true, text: STATUS_TEXT });
+    expect(s).toEqual({ kind: "status", name: "use-code-cli-1225-1545" });
+    expect(senderLabel(s)).toBe("⚙ Status report · use-code-cli-1225-1545");
+  });
+
+  it("an hourly check-in", () => {
+    const s = classifySender({ origin: { kind: "peer" }, isMeta: true, text: CHECKIN_TEXT });
+    expect(s).toEqual({ kind: "checkin" });
+    expect(senderLabel(s)).toBe("⏱ Check-in");
+  });
+
+  it("a background task notification carries its summary", () => {
+    const s = classifySender({ origin: { kind: "task-notification" }, text: TASK_TEXT });
+    expect(s).toEqual({ kind: "task", summary: 'Background command "Run tests" completed (exit code 0)' });
+    expect(senderLabel(s)).toBe('⏱ Background task · Background command "Run tests" completed (exit code 0)');
+    // The tag alone, with no origin, is enough.
+    expect(classifySender({ text: TASK_TEXT }).kind).toBe("task");
+  });
+
+  it("anything else non-human is generic: meta notes, subagent hand-backs, other origins, continuations", () => {
+    expect(classifySender({ isMeta: true, text: "<local-command-caveat>x</local-command-caveat>" }).kind).toBe("automated");
+    expect(classifySender({ origin: { kind: "peer" }, isMeta: true, text: '<agent-message from="a1">\nreport\n</agent-message>' }).kind).toBe("automated");
+    expect(classifySender({ origin: { kind: "cron" }, text: "run it" }).kind).toBe("automated");
+    expect(classifySender({ text: "This session is being continued from a previous conversation that ran out of context." }).kind).toBe("automated");
+  });
+
+  it("isHumanSender: only human, or no sender at all", () => {
+    expect(isHumanSender(undefined)).toBe(true);
+    expect(isHumanSender({ kind: "human" })).toBe(true);
+    expect(isHumanSender({ kind: "peer", name: "x" })).toBe(false);
+  });
+});
+
+describe("senderBody", () => {
+  it("keeps every word; task tags read as lines", () => {
+    expect(senderBody({ kind: "task" }, TASK_TEXT)).toBe('task-id: b6w7wuo7h\nstatus: completed\nsummary: Background command "Run tests" completed (exit code 0)');
+    expect(senderBody({ kind: "automated" }, '<agent-message from="a1">\nreport\n</agent-message>')).toBe("report");
+    expect(senderBody({ kind: "human" }, "<b>as typed</b>")).toBe("<b>as typed</b>");
+  });
+});
+
+describe("parseTranscript sets the sender on every user entry", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  it("human, peer, status, task and a queued human prompt", () => {
+    const out = parseTranscript([
+      J({ type: "user", origin: { kind: "human" }, message: { content: "fix it" } }),
+      J({ type: "user", origin: { kind: "peer", msg_id: "m1" }, isMeta: true, message: { content: PEER_TEXT } }),
+      J({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: STATUS_TEXT, origin: { kind: "peer", msg_id: "m2" }, isMeta: true, source_uuid: "s2" } }),
+      J({ type: "user", origin: { kind: "task-notification" }, message: { content: TASK_TEXT } }),
+      J({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: "also this", origin: { kind: "human" }, source_uuid: "s3" } }),
+    ]);
+    expect(out.map((e) => [e.sender?.kind, e.text.split("\n")[0]])).toEqual([
+      ["human", "fix it"],
+      ["peer", "PETER → SARAH: Task B done"],
+      ["status", STATUS_TEXT],
+      ["task", "task-id: b6w7wuo7h"],
+      ["human", "also this"],
+    ]);
+  });
+});

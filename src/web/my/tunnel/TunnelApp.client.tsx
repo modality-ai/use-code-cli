@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import {
   COPY_BTN,
   NAMED_TUNNEL_CERT_HINT,
@@ -37,7 +39,12 @@ function readBool(value: unknown): boolean {
   return value === true;
 }
 
+export const TUNNEL_CRUMBS = [{ label: "Home", href: "/" }, { label: "Tunnel (cloudflared)" }];
+export const TUNNEL_LABEL = "Tunnel";
+
 export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) {
+  const here = useHerePath("/my/tunnel");
+  useReturnPoint(here, TUNNEL_LABEL);
   const [hasUrl, setHasUrl] = useState<boolean>(!!url);
   const [lastAliveAt, setLastAliveAt] = useState<string | null>(null);
   const [mode, setMode] = useState<TunnelMode>("unknown");
@@ -267,11 +274,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   return (
     // #root (src/web/layout.tsx) owns the page column and padding; no extra inset so the layout matches /my/sessions.
     <div>
-      <div className="flex items-center gap-2 mb-4">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
-        <span className="text-text-muted">/</span>
-        <h1 className="text-2xl font-semibold font-display">Tunnel (cloudflared)</h1>
-      </div>
+      <Breadcrumb className="mb-4" items={TUNNEL_CRUMBS} returnFor={here} />
       <p>Cloudflare Tunnel client (formerly Argo Tunnel). Integrates the use-code-cli web server with Cloudflare so it can be reached from anywhere.</p>
       <p>Source: <a href="https://formulae.brew.sh/formula/cloudflared" className="text-accent-collaboration hover:underline">https://formulae.brew.sh/formula/cloudflared</a></p>
       <h2>1. Install</h2>

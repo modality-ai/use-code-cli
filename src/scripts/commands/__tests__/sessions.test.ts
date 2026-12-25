@@ -97,6 +97,27 @@ describe("sessions", () => {
     expect(rows[1]).toMatchObject({ approvable: false, jobId: null });
   });
 
+  it("reports an idle session that asked a question as needing you, never approvable", async () => {
+    const asked = { pid: 42010, sessionId: "q1", name: "asked", cwd: "/w/q", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
+    const busy = { pid: 42011, sessionId: "q2", name: "busy", cwd: "/w/q", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "busy" } as any;
+    const read: string[] = [];
+    const result = await sessionsCommand.create!({
+      readSessions: async () => [asked, busy],
+      readTranscriptMeta: async () => ({}),
+      listJobs: async () => [{ jobId: "pty-1-42010", pid: 42010, live: true, approvable: true }] as any,
+      readAskedQuestion: async (s: any) => {
+        read.push(s.sessionId);
+        return "Which commands come after session-info?";
+      },
+    })({ json: true } as unknown as SessionsArgs);
+
+    // Only the idle session's transcript is read; busy means the turn moved on.
+    expect(read).toEqual(["q1"]);
+    const [a, b] = result.data;
+    expect(a).toMatchObject({ status: "idle", waitingKind: "question", waitingLabel: "Asked you a question", asksUser: "Which commands come after session-info?", approvable: false });
+    expect(b).toMatchObject({ status: "busy", waitingKind: null, asksUser: null });
+  });
+
   it("emits approvable in --json for every row", async () => {
     const sess = { pid: 42004, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const result = await sessionsCommand.create!({
@@ -249,27 +270,38 @@ describe("sessions launchedBy", () => {
     const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43001 })],
       listJobs: async () => [] as any,
-      isPtyLaunched: async (pid) => pid === 43001,
+      findPtyLaunch: async (pid) => (pid === 43001 ? { pid: 43001, jobId: "pty-1-43001" } : undefined),
     })({ json: true } as unknown as SessionsArgs);
 
-    expect(result.data[0]).toMatchObject({ launchedBy: "pty" });
+    expect(result.data[0]).toMatchObject({ launchedBy: "pty", ptyJobId: "pty-1-43001" });
+  });
+
+  it("is a pty launch with a null ptyJobId when the job record has no id", async () => {
+    const result = await sessionsCommand.create!({
+      readSessions: async () => [base({ pid: 43006 })],
+      listJobs: async () => [] as any,
+      findPtyLaunch: async (pid) => ({ pid: pid as number }),
+    })({ json: true } as unknown as SessionsArgs);
+
+    expect(result.data[0]).toMatchObject({ launchedBy: "pty", ptyJobId: null });
   });
 
   it("leaves a session started outside a terminal unmarked", async () => {
     const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43002 })],
       listJobs: async () => [] as any,
-      isPtyLaunched: async () => false,
+      findPtyLaunch: async () => undefined,
     })({ json: true } as unknown as SessionsArgs);
 
     expect(result.data[0].launchedBy).toBeNull();
+    expect(result.data[0].ptyJobId).toBeNull();
   });
 
   it("emits launchedBy for every row, null included", async () => {
     const result = await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43003 })],
       listJobs: async () => [] as any,
-      isPtyLaunched: async () => false,
+      findPtyLaunch: async () => undefined,
     })({ json: true } as unknown as SessionsArgs);
 
     expect(Object.hasOwn(result.data[0], "launchedBy")).toBe(true);
@@ -281,7 +313,7 @@ describe("sessions launchedBy", () => {
       readSessions: async () => [base({ pid: 43004, online: false })],
       listJobs: async () => [] as any,
       // Mirrors the real signature: a null pid is never a pty launch.
-      isPtyLaunched: async (pid) => { seen.push(pid); return pid !== null && pid !== undefined; },
+      findPtyLaunch: async (pid) => { seen.push(pid); return pid ? { pid } : undefined; },
     })({ all: true, json: true } as unknown as SessionsArgs);
 
     // Offline sessions pass null, never their stale pid.
@@ -294,10 +326,10 @@ describe("sessions launchedBy", () => {
     await sessionsCommand.create!({
       readSessions: async () => [base({ pid: 43005 })],
       listJobs: async () => { reads++; return [] as any; },
-      isPtyLaunched: async (_pid, deps) => {
+      findPtyLaunch: async (_pid, deps) => {
         // The deps carry the same list, so a caller never re-reads pty state.
         expect(await deps?.listJobs?.()).toEqual([]);
-        return false;
+        return undefined;
       },
     })({ json: true } as unknown as SessionsArgs);
 

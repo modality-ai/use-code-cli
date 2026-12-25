@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { label, decodeHtmlText, teaserOf, updateBar } from "../SessionView.client";
+import { label, decodeHtmlText, teaserOf, updateBar, isOwnMessage } from "../SessionView.client";
 
 beforeEach(() => {
   // @ts-ignore
@@ -12,6 +12,17 @@ afterEach(() => {
 describe("label", () => {
   it("returns user label for user entries", () => {
     expect(label({ role: "user" } as any)).toBe("❯ You");
+  });
+  it("labels a peer, report or notice by its sender, never You", () => {
+    expect(label({ role: "user", sender: { kind: "human" } } as any)).toBe("❯ You");
+    expect(label({ role: "user", sender: { kind: "peer", name: "use-code-cli-1225-1639" } } as any)).toBe("📨 From use-code-cli-1225-1639");
+    expect(label({ role: "user", sender: { kind: "status", name: "w" } } as any)).toBe("⚙ Status report · w");
+    expect(label({ role: "user", sender: { kind: "automated" } } as any)).toBe("🤖 Automated");
+  });
+  it("isOwnMessage: only the person's user entries", () => {
+    expect(isOwnMessage({ role: "user" } as any)).toBe(true);
+    expect(isOwnMessage({ role: "user", sender: { kind: "task" } } as any)).toBe(false);
+    expect(isOwnMessage({ role: "assistant" } as any)).toBe(false);
   });
   it("returns recap label for system entries", () => {
     expect(label({ role: "system" } as any)).toBe("📋 Recap");
@@ -112,6 +123,16 @@ describe("updateBar", () => {
     expect(res).not.toBeNull();
     expect(res!.index).toBe(2);
     expect(res!.teaser).toBe("second");
+  });
+
+  it("never pins a peer message under the bar's \"You\"", () => {
+    const entries = [
+      { role: "user", text: "mine" },
+      { role: "user", text: "from a peer", sender: { kind: "peer", name: "p" } },
+    ];
+    const res = updateBar(makeRoot([-10, -5]), entries as any, null);
+    expect(res!.index).toBe(0);
+    expect(res!.teaser).toBe("mine");
   });
 
   it("returns the same last reference when index unchanged", () => {

@@ -610,6 +610,24 @@ describe("peers (switcher chips in the SSR markup)", () => {
     );
   });
 
+  it("carries the pty job id for a pty session and null otherwise", async () => {
+    listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
+    await withListing(
+      [
+        // `jobId` is the approve command's field: the summary never reads it.
+        { name: "alpha", sessionId: "s1", cwd: "/work/alpha", status: "waiting", launchedBy: "pty", ptyJobId: "pty-1-111", jobId: "other" },
+        { name: "beta", sessionId: "s2", cwd: "/work/alpha", status: "waiting", launchedBy: null, jobId: "other" },
+      ],
+      async () => {
+        const r = await fetchSessionData("alpha", { includeEntries: false, peers: true });
+        const byName = Object.fromEntries((r.data?.peers ?? []).map((p) => [p.name, p]));
+        expect(byName.alpha!.ptyJobId).toBe("pty-1-111");
+        expect(byName.beta!.ptyJobId).toBeNull();
+        expect("jobId" in byName.alpha!).toBe(false);
+      },
+    );
+  });
+
   it("omits the field when the listing comes back empty, so placeholders stand", async () => {
     listed = [{ name: "alpha", sessionId: "s1", cwd: "/work/alpha", online: true, status: "idle", updatedAt: 1 }];
     await withListing([], async () => {

@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import * as webpush from "web-push";
 
 function stateDir(): string { return join(process.env.HOME || homedir(), ".use-code-cli"); }
 function vapidFile(): string { return join(stateDir(), "vapid.json"); }
@@ -32,7 +31,8 @@ export function getVapidKeys(): VapidKeys {
     }
   } catch {}
   mkdirSync(stateDir(), { recursive: true });
-  const keys = (webpush as any).generateVAPIDKeys();
+  // Required only when keys must be made: web-push takes ~12ms to load.
+  const keys = require("web-push").generateVAPIDKeys();
   const out: VapidKeys = {
     publicKey: keys.publicKey,
     privateKey: keys.privateKey,

@@ -203,7 +203,9 @@ describe("web page SSR + client bundle injection", () => {
 
   it("renders the project picker when arriving from the schedule FAB", async () => {
     const html = await getHtml("/my/projects?from=schedule-add");
-    expect(html).toContain("Choose a project for a new schedule item");
+    // Phase 20 §2: the picker's trail is "Schedule / Choose a project"; the help line names the purpose.
+    expect(html).toContain(">Choose a project</h1>");
+    expect(html).toContain("Pick a project, then add a schedule item for it.");
     expect(html).toContain('href="/my/schedule"');
     expect(html).toContain('id="project-filter"');
   });

@@ -76,7 +76,7 @@ describe("interrupt", () => {
 
     try {
       const s = { pid, sessionId: "s1", cwd: "/tmp", messagingSocketPath: sock } as any;
-      const requestId = await interrupt(s, "user-cancel", { idleMs: 10, settleMs: 5, deadlineMs: 30 });
+      const requestId = await interrupt(s, "user-cancel", { idleMs: 1, settleMs: 1, deadlineMs: 30 });
       expect(typeof requestId).toBe("string");
       expect(requestId.length).toBeGreaterThan(0);
 
@@ -113,7 +113,7 @@ describe("interrupt", () => {
 
     try {
       const s = { pid, sessionId: "s1", cwd: "/tmp", messagingSocketPath: sock } as any;
-      const requestId = await interrupt(s, undefined, { idleMs: 10, settleMs: 5, deadlineMs: 30 });
+      const requestId = await interrupt(s, undefined, { idleMs: 1, settleMs: 1, deadlineMs: 30 });
       await new Promise((r) => setTimeout(r, 1));
       const text = Buffer.concat(received as Buffer[]).toString("utf8");
       const lines = text.trim().split("\n");
@@ -158,7 +158,7 @@ describe("interrupt", () => {
 
     try {
       const s = { pid, sessionId: "s1", cwd: "/tmp", messagingSocketPath: sock } as any;
-      const requestId = await interrupt(s, "timeout", { idleMs: 10, settleMs: 5, deadlineMs: 30 });
+      const requestId = await interrupt(s, "timeout", { idleMs: 1, settleMs: 1, deadlineMs: 30 });
       await new Promise((r) => setTimeout(r, 1));
       const text = Buffer.concat(received as Buffer[]).toString("utf8");
       const lines = text.trim().split("\n");
@@ -249,8 +249,13 @@ async function withCapture(
 
   const sock = join(tmpdir(), `peer-${tag}-${Date.now()}.sock`);
   const received: (Buffer | string)[] = [];
+  // deliver() destroys its socket once the bytes are handed over; the server
+  // side closes after reading all of them, so the wire is complete then.
+  let closed!: () => void;
+  const firstClose = new Promise<void>((resolve) => { closed = resolve; });
   const server = createServer((conn) => {
     conn.on("data", (chunk) => received.push(chunk));
+    conn.on("close", () => closed());
   });
   await new Promise<void>((resolve) => server.listen(sock, resolve));
 
@@ -262,7 +267,7 @@ async function withCapture(
       messagingSocketPath: sock,
     };
     await body(session, async () => {
-      await Bun.sleep(20);
+      await Promise.race([firstClose, Bun.sleep(1000)]);
       return Buffer.concat(received as Buffer[]).toString("utf8");
     });
   } finally {

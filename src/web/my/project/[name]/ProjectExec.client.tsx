@@ -7,6 +7,7 @@ import PageHeader from "../../../../lib/ui/molecules/PageHeader";
 import PtyTerminalPanel from "../../../../lib/ui/molecules/PtyTerminalPanel.client";
 import { usePtyJobScreen } from "../../../../lib/use-pty-job-screen";
 import { CalendarPlusIcon, ChatPlusIcon, SettingsIcon } from "../../../../lib/web/icons";
+import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 
 export interface ProjectExecProps {
   name?: string;
@@ -128,12 +129,18 @@ export default function ProjectExec({ name = "" }: ProjectExecProps) {
 
   const toggleRawLog = () => setShowRawLog((value) => !value);
 
+  const here = useHerePath(`/my/project/${encodeURIComponent(name)}`);
+  useReturnPoint(here, name || "Project");
+
   return (
     <div>
       <PageHeader
-        backHref="/my/projects"
-        backLabel="← Back to projects"
-        title={`Project: ${name}`}
+        returnFor={here}
+        trail={[
+          { label: "Home", href: "/" },
+          { label: "Projects", href: "/my/projects" },
+          { label: name || "Project", title: name || undefined, truncate: true },
+        ]}
         actions={
           <>
             <IconLink

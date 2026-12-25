@@ -6,12 +6,13 @@ import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import IconLink from "../../../lib/ui/atoms/IconLink";
 import { ChatPlusIcon } from "../../../lib/web/icons";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
-import { classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
+import { asksUserQuestion, classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
 // imports this 'use client' component. SSR renders the initial list, and the
-// client hydrates that markup instead of re-rendering it (Phase 4).
+// client hydrates that markup instead of re-rendering it.
 
 export interface Session {
   name?: string;
@@ -19,6 +20,8 @@ export interface Session {
   hero?: string;
   status?: string;
   waitingFor?: string;
+  /** The question an idle session's last reply ended on, else null. */
+  asksUser?: string | null;
   cwd?: string;
   lastPrompt?: string;
   branch?: string;
@@ -40,6 +43,8 @@ function cleanPrompt(text: string): string {
 }
 
 export default function SessionsApp({ initial }: { initial?: Session[] }) {
+  const here = useHerePath("/my/sessions");
+  useReturnPoint(here, "Sessions");
   const [sessions, setSessions] = useState<Session[]>(() =>
     Array.isArray(initial) ? initial : [],
   );
@@ -95,6 +100,7 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
       <Breadcrumb
         className="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-2"
         currentClassName="text-2xl font-semibold font-display"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: "Sessions" },
@@ -179,11 +185,11 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
               <div className="truncate font-code text-sm text-text-muted">
                 {(s.hero || "-") + " · "}
                 {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
-                {s.status === "waiting"
+                {s.status === "waiting" || asksUserQuestion(s)
                   ? (() => {
                       // `lastUpdated` is 0 until the first client refresh, so SSR
                       // markup never carries the stale marker.
-                      const waiting = classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: lastUpdated || null });
+                      const waiting = classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: lastUpdated || null, asksUser: s.asksUser });
                       return <span data-waiting-reason="" title={waitingFull(waiting)}>{waitingSummary(waiting)}</span>;
                     })()
                   : s.status || "-"}

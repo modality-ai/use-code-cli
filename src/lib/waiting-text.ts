@@ -9,7 +9,7 @@ import { isPermissionPromptWaiting } from "./permission-prompt";
 export type IndicatorPhase = "busy" | "waiting" | "stopped";
 
 /** The reasons we have wording for; "other" carries anything Claude Code adds later. */
-export type WaitingKind = "permission" | "input" | "dialog" | "worker" | "sandbox" | "goal" | "other";
+export type WaitingKind = "permission" | "input" | "dialog" | "worker" | "sandbox" | "goal" | "question" | "other";
 
 export interface WaitingState {
   kind: WaitingKind;
@@ -36,6 +36,16 @@ export const STALE_MARKER = "(maybe stale)";
 
 const GENERIC_LABEL = "Waiting for you";
 const PERMISSION_LABEL = "Waiting for approval in the terminal";
+const QUESTION_LABEL = "Asked you a question";
+
+/**
+ * Whether a session ended its turn asking the user something: idle (never
+ * waiting, which always wins, and never busy, which means the question was
+ * answered) with the question its last reply ended on (see asks-user.ts).
+ */
+export function asksUserQuestion(s: { status?: string | null; asksUser?: string | null }): boolean {
+  return s?.status === "idle" && !!(s.asksUser || "").trim();
+}
 
 /**
  * Known waitingFor strings -> kind and wording. A permission prompt is not
@@ -107,7 +117,15 @@ export function classifyWaiting(s: {
   updatedAt?: number | string | null;
   /** Clock for the staleness check; omit it and nothing is marked stale. */
   now?: number | null;
+  /** The question an idle session's last reply ended on (server-detected). */
+  asksUser?: string | null;
 }): WaitingState {
+  // A real wait always wins; a question is only read off an idle session and
+  // is never approvable: there is no prompt in the terminal to answer.
+  if (asksUserQuestion(s)) {
+    const raw = (s.asksUser || "").replace(/\s+/g, " ").trim();
+    return { kind: "question", label: QUESTION_LABEL, raw, detail: raw, approvable: false, stale: false };
+  }
   const raw = (s.waitingFor || "").replace(/\s+/g, " ").trim();
   const key = lookupKey(raw);
   // The text test alone, so wording does not depend on status; approvability does.

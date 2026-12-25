@@ -7,6 +7,7 @@ import { desktopCaptureSupported } from "../../../../lib/desktop-capture";
 import { MainColumn } from "../../addon/MainColumn";
 import { RightColumn } from "../../addon/RightColumn";
 import { DesktopPanel } from "../DesktopPanel.client";
+import { DesktopCrumb } from "../DesktopCrumb.client";
 import SeeDesktopPage from "../page";
 
 const win = () => (globalThis as any).window ?? globalThis;
@@ -242,15 +243,25 @@ describe("/my/see-desktop page", () => {
     "src/web/my/addon/MainColumn.tsx#MainColumn": MainColumn,
     "src/web/my/addon/RightColumn.tsx#RightColumn": RightColumn,
     "src/web/my/see-desktop/DesktopPanel.client.tsx#DesktopPanel": DesktopPanel,
+    "src/web/my/see-desktop/DesktopCrumb.client.tsx#DesktopCrumb": DesktopCrumb,
   };
 
-  it("puts the Desktop panel in the right column, titled Desktop, with the server's platform verdict", async () => {
+  it("puts the Desktop panel in the right column, titled by the Home · Desktop trail, with the server's platform verdict", async () => {
     const tree = await renderToPayload(<SeeDesktopPage params={{}} searchParams={{}} />, REGISTRY);
     expect(JSON.stringify(tree)).toContain(`"supported":${desktopCaptureSupported()}`);
     render(<>{decodePayload(tree, REGISTRY)}</>);
     await settle();
     const aside = $('aside[data-column="aside"]')!;
     expect(aside.querySelector("[data-aside-header]")!.textContent).toContain("Desktop");
+    // The header's title is the breadcrumb (Phase 20 §2): Home · Desktop, Desktop a span.
+    const nav = aside.querySelector('[data-aside-header] nav[aria-label="Breadcrumb"]')!;
+    expect(nav).toBeTruthy();
+    expect(nav.querySelector('a[href="/"]')!.textContent).toBe("Home");
+    expect(nav.querySelector('span[aria-current="page"]')!.textContent).toBe("Desktop");
+    expect(nav.querySelector("h1")).toBeNull();
+    // Valid HTML: the nav (flow content) sits in a block wrapper, never inside a <span>.
+    expect(nav.closest("span")).toBeNull();
+    expect(nav.parentElement!.tagName).toBe("DIV");
     expect(aside.querySelector("[data-desktop-panel]")).toBeTruthy();
     // Three columns intact: main stays, the panel is not in it.
     expect($('main[data-column="main"]')!.querySelector("[data-desktop-panel]")).toBeNull();

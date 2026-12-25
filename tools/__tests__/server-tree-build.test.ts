@@ -238,6 +238,7 @@ describe("server-tree routes in the client graph", () => {
     expect(route.clientModules).toEqual([
       { file: "src/web/my/addon/MainColumn.tsx", exports: ["MainColumn", "default"] },
       { file: "src/web/my/addon/RightColumn.tsx", exports: ["RightColumn", "default"] },
+      { file: "src/web/my/see-desktop/DesktopCrumb.client.tsx", exports: ["DesktopCrumb"] },
       { file: "src/web/my/see-desktop/DesktopPanel.client.tsx", exports: ["DesktopPanel", "default"] },
     ]);
     expect(route.clientClosure).not.toContain("src/web/my/see-desktop/page.tsx");

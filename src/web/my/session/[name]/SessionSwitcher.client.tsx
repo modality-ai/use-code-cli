@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { SESSION_PEERS_TTL_MS } from "../../../../config/constants";
 import { recognizePoSession } from "../../../../lib/po-session";
+import { matchCommand, PALETTE_COMMANDS, subCommand, type PaletteCommandDef } from "../../../../lib/palette-commands";
 import { navigateTo } from "../../../../lib/web/app-shell";
 import IconLink from "../../../../lib/ui/atoms/IconLink";
-import { ChatPlusIcon } from "../../../../lib/web/icons";
+import { ChatPlusIcon, TerminalIcon } from "../../../../lib/web/icons";
 import Avatar from "./Avatar.client";
 import {
   canStop,
@@ -12,9 +13,11 @@ import {
   formatAgo,
   isCurrent,
   PO_STRIPE,
-  middleTruncate,
+  needsOwnTerminal,
   needsYou,
   needsYouCount,
+  NO_TERMINAL_TITLE,
+  openTerminalHref,
   sessionHref,
   sessionKey,
   sessionLabel,
@@ -26,8 +29,10 @@ import {
   type CurrentRef,
   type LoadState,
   type ProjectSession,
+  type SwitcherState,
   type SwitcherTab,
 } from "./project-sessions";
+import { middleTruncate } from "../../../../lib/web/middle-truncate";
 
 /**
  * Where focus goes on close: the element focused at open time when it is a
@@ -59,7 +64,9 @@ const FOCUSABLE =
 /**
  * Alt+←/→ inside the open switcher: move focus to the previous/next card in
  * rendered order, wrapping at both ends. From outside the cards (tabs, search)
- * → lands on the first card and ← on the last. Enter then opens it natively.
+ * → lands on the first card and ← on the last. The card links carry no href,
+ * so the focus() call does not take in Chrome and focus stays put (usually
+ * the filter); Enter is handled by the switcher instead (openSelectedCard).
  */
 function focusAdjacentCard(dialog: HTMLElement, step: 1 | -1): HTMLElement | null {
   // The visible selection owns the position once one exists: a programmatic
@@ -99,12 +106,220 @@ export function cardLook({ current, waiting, po }: { current: boolean; waiting: 
 export const STOP_HIDE_MS = SESSION_PEERS_TTL_MS + 3_000;
 export const CARD_NAME_MAX_SHEET = 15;
 
+/** One run of a switcher command: its output stays under its row. */
+export interface CommandRun {
+  id: string;
+  state: "running" | "done" | "error";
+  /** The CLI's text on success, the error message on failure. */
+  text: string;
+  ms?: number;
+}
+
+/** "24ms" under a second, "1.3s" above. */
+function formatRunTime(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms)) return "";
+  return ms < 1000 ? `${Math.max(0, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+const COMMAND_LIST_ID = "session-switcher-commands";
+const commandRowId = (id: string) => `session-switcher-command-${id}`;
+
+/**
+ * The one-line row of a matched command: `$ use-code-cli session
+ * <target> · Session info [Run ↵]`. The target is always the current session. On the sheet the label and the word "Run" give way to the command line.
+ */
+function CommandRow({
+  def,
+  hit,
+  target,
+  sheet,
+  running,
+  open,
+  selected,
+  onRun,
+}: {
+  def: PaletteCommandDef;
+  /** The overlay's one selection: false while a card is ringed. */
+  selected: boolean;
+  hit: [number, number] | null;
+  target: string;
+  sheet: boolean;
+  running: boolean;
+  /** Its output panel shows right under it (the row's bottom corners go square). */
+  open: boolean;
+  onRun: (def: PaletteCommandDef) => void;
+}) {
+  const sub = subCommand(def);
+  const prefix = def.cli.slice(0, def.cli.length - sub.length).trim();
+  const line = `${def.cli} ${target}`;
+  const subText = hit ? (
+    <>
+      <span className="underline decoration-accent-collaboration decoration-2 underline-offset-[3px]">
+        {sub.slice(hit[0], hit[0] + hit[1])}
+      </span>
+      {sub.slice(hit[0] + hit[1])}
+    </>
+  ) : (
+    sub
+  );
+  return (
+    <li
+      id={commandRowId(def.id)}
+      role="option"
+      // One selection in the overlay: the row, unless a card is ringed.
+      aria-selected={selected}
+      aria-label={`${line}, ${def.desc}`}
+      data-command-row={def.id}
+      // Keep focus in the filter (the combobox owns the keyboard).
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onRun(def)}
+      className={
+        "flex cursor-pointer items-center gap-2.5 border pr-1.5 pl-2.5 " +
+        (selected ? "border-accent-collaboration bg-teal-soft " : "border-border bg-surface hover:bg-border/20 ") +
+        (sheet ? "min-h-12 " : "min-h-11 ") +
+        (open ? "rounded-t-lg" : "rounded-lg")
+      }
+    >
+      <span aria-hidden="true" className="shrink-0 font-code text-[13px] font-semibold text-accent-collaboration">
+        $
+      </span>
+      <code
+        aria-hidden="true"
+        className={"flex min-w-0 gap-[1ch] whitespace-nowrap font-code " + (sheet ? "text-[12px]" : "text-[13px]")}
+      >
+        {/* Overflow order: the prefix gives way first (down to 2ch); only
+            then does the target truncate. A plain weighted flex-shrink still
+            takes a subpixel from the target, enough to draw its ellipsis, so
+            the sub-command + target group never shrinks and is capped at what
+            the 2ch prefix leaves instead. */}
+        <span className="min-w-[2ch] shrink truncate text-text-muted">{prefix}</span>
+        <span className="flex max-w-[calc(100%-3ch)] min-w-0 shrink-0 gap-[1ch]">
+          <span className="shrink-0 text-text-primary">{subText}</span>
+          <span className="min-w-[6ch] truncate text-accent-collaboration" title={target}>
+            {target}
+          </span>
+        </span>
+      </code>
+      {!sheet && (
+        <span aria-hidden="true" className="shrink-0 text-[13px] whitespace-nowrap text-text-muted">
+          · {def.desc}
+        </span>
+      )}
+      <button
+        type="button"
+        tabIndex={-1}
+        data-command-run=""
+        disabled={running}
+        aria-busy={running || undefined}
+        aria-label={running ? `Running ${line}` : `Run ${line}`}
+        className={
+          "ml-auto inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border font-code text-xs font-semibold disabled:cursor-progress disabled:opacity-70 " +
+          (selected
+            ? "border-accent-collaboration bg-accent-collaboration text-surface "
+            : "border-border bg-surface text-text-primary ") +
+          (sheet ? "w-10 px-0" : "px-2.5")
+        }
+      >
+        {running ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent"
+            />
+            {!sheet && <span>Running</span>}
+          </>
+        ) : sheet ? (
+          <span aria-hidden="true">↵</span>
+        ) : (
+          <span aria-hidden="true">Run ↵</span>
+        )}
+      </button>
+    </li>
+  );
+}
+
+/** The output panel joined under its command row. */
+function CommandOutput({
+  def,
+  run,
+  sheet,
+  onClear,
+}: {
+  def: PaletteCommandDef;
+  run: CommandRun;
+  sheet: boolean;
+  onClear: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const failed = run.state === "error";
+  const time = formatRunTime(run.ms);
+  const barButton =
+    "h-7 cursor-pointer rounded-md border border-border bg-surface px-2.5 font-code text-xs text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration";
+  return (
+    <div
+      role="region"
+      aria-label={`Output of ${def.cli}`}
+      data-command-output={run.state}
+      className="rounded-b-lg border border-t-0 border-border bg-paper"
+    >
+      <div className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 font-code text-xs text-text-muted">
+        {failed ? (
+          <span className="font-semibold text-orange">✕ failed</span>
+        ) : (
+          <span>
+            <span className="font-semibold text-accent-collaboration">✓ done</span>
+            {time ? ` · ${time}` : ""}
+          </span>
+        )}
+        <button
+          type="button"
+          data-command-copy=""
+          className={barButton + " ml-auto"}
+          onClick={() => {
+            void navigator.clipboard?.writeText(run.text).then(
+              () => setCopied(true),
+              () => {},
+            );
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+        <button type="button" data-command-clear="" aria-label="Close output" className={barButton} onClick={onClear}>
+          ✕
+        </button>
+      </div>
+      <pre
+        className={
+          // Success is column-aligned CLI output: scroll sideways, never wrap.
+          // A failure is prose: wrap at words. Dark scrollbars in dark mode.
+          "overflow-auto px-3 py-2.5 font-code text-xs leading-relaxed text-text-primary dark:[color-scheme:dark] " +
+          (sheet ? "max-h-[300px] " : "max-h-[260px] ") +
+          (failed ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre")
+        }
+      >
+        {run.text}
+      </pre>
+    </div>
+  );
+}
+
 /** Last path segments for the title line ("…/git/use-code-cli"). */
 function pathTail(path: string | null | undefined, segments = 2): string {
   const parts = String(path || "").split("/").filter(Boolean);
   if (parts.length === 0) return "";
   if (parts.length <= segments) return "/" + parts.join("/");
   return "…/" + parts.slice(-segments).join("/");
+}
+
+/**
+ * Switch to a card's session: in place through the app shell (a plain page
+ * load without it), landing at the bottom; the session already shown is a
+ * no-op switch. Either way the overlay closes. Shared by a card click and by
+ * Enter on a ringed card, so both go exactly the same way.
+ */
+function switchTo(s: ProjectSession, current: boolean, onClose?: () => void): void {
+  if (!current) navigateTo(sessionHref(s), { restoreToBottom: true });
+  onClose?.();
 }
 
 export function SessionCard({
@@ -118,8 +333,11 @@ export function SessionCard({
   stopping = false,
   onClose,
   po = false,
+  compact = false,
 }: {
   s: ProjectSession;
+  /** Sheet layout: "Open terminal" is icon-only (its name stays in aria-label). */
+  compact?: boolean;
   current: boolean;
   now: number | null;
   /** This session is the project's PO (resolved once per list by recognizePoSession). */
@@ -145,7 +363,17 @@ export function SessionCard({
   const ago = formatAgo(s.updatedAt, now);
   const reason = statusReason(s, now);
   const showStop = !current && !!onStop && canStop(s);
+  // Needs you + a use-code-cli pty job: answer it in its web terminal.
+  const terminal = openTerminalHref(s);
   const look = cardLook({ current, waiting, po });
+  // The current card's header: "Current" never shrinks or wraps; when the
+  // header is too narrow, the ⌨ chip gives way first, then the PO chip (both
+  // are still spoken by the link's aria-label, and PO stays in the violet
+  // avatar and stripe). Thresholds are the measured widths: avatar 44 +
+  // PO 25 + ⌨ 16 + "Current" 51 + 8px gaps; a 390px sheet card fits the PO
+  // chip, a 320px one fits avatar + "Current" only.
+  const poChipFit = current ? " hidden @min-[138px]:block" : "";
+  const kbdChipFit = current ? " hidden @min-[164px]:block" : "";
   // The link covers the whole card; Stop is its sibling (a button inside <a>
   // is invalid nested-interactive HTML), laid over the reserved bottom padding
   // and after the link in DOM order, so Tab reaches it right after the card.
@@ -166,30 +394,24 @@ export function SessionCard({
           }
           // Clicking the page already shown is a no-op switch: no navigation,
           // just close (the same courtesy the current chip in the strip pays).
-          if (current) {
-            onClose?.();
-            return;
-          }
-          // In place through the app shell when it is mounted (else a normal
-          // page load), landing the new transcript at the bottom - the same
-          // navigation the strip chips and the Alt+digit shortcuts use. The
-          // overlay is dismissed with the same click that switches.
-          navigateTo(sessionHref(s), { restoreToBottom: true });
-          onClose?.();
+          // Otherwise in place, the same navigation the strip chips and the
+          // Alt+digit shortcuts use, dismissing the overlay with the click.
+          switchTo(s, current, onClose);
         }}
         aria-current={current ? "page" : undefined}
         aria-label={sessionLabel(s, current, now, po)}
+        title={needsOwnTerminal(s) ? NO_TERMINAL_TITLE : undefined}
         data-session-card={cardKey}
         data-card-selected={selected ? "" : undefined}
         className={
           "flex h-full flex-col gap-1.5 rounded-lg p-3 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
-          (showStop ? "pb-12 " : "") +
+          (showStop || terminal ? "pb-12 " : "") +
           (selected ? "ring-2 ring-accent-collaboration " : "") +
           (po ? PO_STRIPE + " " : "") +
           look
         }
       >
-        <div className="flex items-center gap-2">
+        <div className="@container flex items-center gap-2" data-card-head="">
           <Avatar hero={s.hero} status={s.status} current={current} po={po} size="lg" />
           {po && (
             // Visual cue only: the link's aria-label already says "Product Owner".
@@ -197,7 +419,10 @@ export function SessionCard({
               aria-hidden="true"
               title="Product Owner"
               data-po-chip=""
-              className="shrink-0 rounded-sm bg-accent-po px-1.5 py-0.5 font-code text-[10px] font-semibold leading-none tracking-wider text-surface uppercase"
+              className={
+                "shrink-0 rounded-sm bg-accent-po px-1.5 py-0.5 font-code text-[10px] font-semibold leading-none tracking-wider text-surface uppercase" +
+                poChipFit
+              }
             >
               PO
             </span>
@@ -208,14 +433,22 @@ export function SessionCard({
             <span
               aria-hidden="true"
               data-launched-by="pty"
-              className="shrink-0 rounded-sm border border-dashed border-text-muted/60 bg-border/20 px-1 py-px font-code text-[10px] font-semibold leading-none text-text-muted"
+              className={
+                "shrink-0 rounded-sm border border-dashed border-text-muted/60 bg-border/20 px-1 py-px font-code text-[10px] font-semibold leading-none text-text-muted" +
+                kbdChipFit
+              }
             >
               ⌨
             </span>
           )}
           {/* On overflow only the least important part - the short "ago" - may
               shrink; "Current" always stays whole. */}
-          <span className={"ml-auto font-code text-xs text-text-muted" + (current ? "" : " min-w-0 truncate")}>
+          <span
+            data-card-when=""
+            className={
+              "ml-auto font-code text-xs text-text-muted" + (current ? " shrink-0 whitespace-nowrap" : " min-w-0 truncate")
+            }
+          >
             {current ? <span className="font-semibold text-text-primary">Current</span> : ago}
           </span>
         </div>
@@ -263,8 +496,35 @@ export function SessionCard({
           {stopping ? "Stopping…" : "Stop"}
         </button>
       )}
+      {terminal && (
+        // A real link (new tab on a modified click), a sibling of the card
+        // link like Stop, laid over the same reserved bottom padding.
+        <a
+          href={terminal}
+          data-open-terminal=""
+          aria-label={"Open terminal of " + name}
+          title={"Open terminal of " + name}
+          className={
+            "absolute bottom-3 left-3 inline-flex h-[30px] shrink-0 items-center justify-center gap-1.5 rounded-sm border border-orange bg-surface text-sm text-text-primary hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration " +
+            (compact ? "w-10 px-0" : "px-2.5")
+          }
+        >
+          <TerminalIcon className="h-4 w-4 shrink-0" />
+          {!compact && <span>Open terminal</span>}
+        </a>
+      )}
     </div>
   );
+}
+
+/** The predefined commands the filter text matches, with the range to underline. */
+function matchingCommands(query: string): { def: PaletteCommandDef; hit: [number, number] | null }[] {
+  const out: { def: PaletteCommandDef; hit: [number, number] | null }[] = [];
+  for (const def of PALETTE_COMMANDS) {
+    const m = matchCommand(query, def);
+    if (m) out.push({ def, hit: m.hit });
+  }
+  return out;
 }
 
 /**
@@ -282,6 +542,10 @@ export default function SessionSwitcher({
   now,
   cwd,
   projectPo,
+  initialQuery,
+  initialSelectedKey,
+  initialTab,
+  stateRef,
 }: {
   open: boolean;
   onClose: () => void;
@@ -294,6 +558,15 @@ export default function SessionSwitcher({
   projectPo?: string | null;
   /** The trigger that opened the dialog (focus-return fallback). */
   openerRef?: React.RefObject<HTMLElement | null>;
+  /**
+   * A restore: the filter, ringed card and tab to open with,
+   * read when the switcher opens. Absent: it opens fresh, as always.
+   */
+  initialQuery?: string;
+  initialSelectedKey?: string | null;
+  initialTab?: SwitcherTab;
+  /** Kept current with what the open switcher shows (null while closed), for the page's snapshot. */
+  stateRef?: React.MutableRefObject<SwitcherState | null>;
 }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [tab, setTab] = useState<SwitcherTab>("all");
@@ -301,6 +574,10 @@ export default function SessionSwitcher({
   // The visibly selected card (Alt+←/→). Focus alone is invisible here:
   // programmatic focus() is not :focus-visible in Chrome.
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const selectedKeyRef = useRef(selectedKey);
+  selectedKeyRef.current = selectedKey;
+  /** Opens the ringed card's session; false when it is no longer rendered. */
+  const openCardRef = useRef<(key: string) => boolean>(() => false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const tabAllRef = useRef<HTMLButtonElement>(null);
@@ -309,6 +586,8 @@ export default function SessionSwitcher({
   onCloseRef.current = onClose;
   const desktopRef = useRef(desktop);
   desktopRef.current = desktop;
+  const initialRef = useRef({ initialQuery, initialSelectedKey, initialTab });
+  initialRef.current = { initialQuery, initialSelectedKey, initialTab };
   const tabRef = useRef(tab);
   tabRef.current = tab;
   // Stop, as on the sessions page: one request at a time, and a successful
@@ -324,6 +603,17 @@ export default function SessionSwitcher({
   // A hold outlives its press only until release; if the dialog unmounts
   // mid-drag (Escape), its window listeners must not stay behind.
   useEffect(() => () => panelHoldRef.current?.(), []);
+
+  // A switcher command run. One at a time; a run still in flight
+  // when the overlay closes is aborted and its late reply ignored.
+  const [commandRun, setCommandRun] = useState<CommandRun | null>(null);
+  const commandAbort = useRef<AbortController | null>(null);
+  const dropCommandRun = () => {
+    commandAbort.current?.abort();
+    commandAbort.current = null;
+    setCommandRun(null);
+  };
+  useEffect(() => () => commandAbort.current?.abort(), []);
 
   const stopSession = async (s: ProjectSession) => {
     const name = stopTarget(s);
@@ -366,8 +656,14 @@ export default function SessionSwitcher({
 
   useEffect(() => {
     if (!open) return;
-    setQuery("");
-    setSelectedKey(null);
+    // A restore reopens with the filter and the ring it was left with (the
+    // ring is the one selection: Enter opens that card); else fresh.
+    const init = initialRef.current;
+    const restoredKey = init.initialSelectedKey ?? null;
+    setQuery(init.initialQuery ?? "");
+    setSelectedKey(restoredKey);
+    if (init.initialTab) setTab(init.initialTab);
+    dropCommandRun();
     const previous =
       typeof document !== "undefined" && document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -380,6 +676,12 @@ export default function SessionSwitcher({
     const focusTimer = window.setTimeout(() => {
       if (desktopRef.current) searchRef.current?.focus();
       else (tabRef.current === "needs" ? tabNeedsRef : tabAllRef).current?.focus();
+      if (restoredKey) {
+        const card = Array.from(
+          dialogRef.current?.querySelectorAll<HTMLElement>("[data-session-card]") ?? [],
+        ).find((el) => el.getAttribute("data-session-card") === restoredKey);
+        card?.scrollIntoView?.({ block: "nearest" });
+      }
     }, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -397,6 +699,24 @@ export default function SessionSwitcher({
         event.preventDefault();
         const card = focusAdjacentCard(dialog, event.code === "ArrowRight" ? 1 : -1);
         setSelectedKey(card?.getAttribute("data-session-card") ?? null);
+        return;
+      }
+      // Enter opens the ringed card: whether a command matches or not,
+      // Alt still held or not. Only from the filter, the dialog itself or a
+      // card: Enter on a real control (a tab, Stop, Copy) keeps its own job.
+      if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.isComposing) {
+        const key = selectedKeyRef.current;
+        const dialog = dialogRef.current;
+        if (!key || !dialog) return;
+        const active = document.activeElement as HTMLElement | null;
+        const fromHere =
+          !active ||
+          active === document.body ||
+          active === dialog ||
+          active === searchRef.current ||
+          !!active.closest("[data-session-card]");
+        if (!fromHere) return;
+        if (openCardRef.current(key)) event.preventDefault();
         return;
       }
       if (event.key !== "Tab") return;
@@ -420,9 +740,16 @@ export default function SessionSwitcher({
       window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKeyDown);
       body.style.overflow = prevOverflow;
+      // The output belongs to this opening only.
+      commandAbort.current?.abort();
+      commandAbort.current = null;
       focusReturnTarget(previous, openerRef?.current)?.focus();
     };
   }, [open]);
+
+  // The page snapshots this when it is left; written every render so a
+  // navigation away reads what is on screen right now.
+  if (stateRef) stateRef.current = open ? { query, selectedKey, tab } : null;
 
   if (!open) return null;
 
@@ -433,7 +760,49 @@ export default function SessionSwitcher({
   // One PO per project, resolved over the full list (a tab or search filter
   // must never move the marker to a different session).
   const poSession = recognizePoSession(shown, projectPo);
+  openCardRef.current = (key) => {
+    const i = rows.findIndex((s, n) => sessionKey(s, n) === key);
+    if (i < 0) return false;
+    switchTo(rows[i]!, isCurrent(rows[i]!, cur), onCloseRef.current);
+    return true;
+  };
   const q = query.trim();
+  // Commands run on the session being viewed, never on a ringed card.
+  const currentSession = list.find((s) => isCurrent(s, cur));
+  const commandTarget = (currentSession ? displayName(currentSession) : "") || cur.name || cur.sessionId || "";
+  const commands = commandTarget ? matchingCommands(query) : [];
+  const shownRun = commandRun && commands.some((c) => c.def.id === commandRun.id) ? commandRun : null;
+  const runCommand = async (def: PaletteCommandDef) => {
+    if (commandRun?.state === "running" || !commandTarget) return;
+    // Running a command makes the row the one selection again.
+    setSelectedKey(null);
+    const controller = new AbortController();
+    commandAbort.current = controller;
+    const started = performance.now();
+    setCommandRun({ id: def.id, state: "running", text: "" });
+    let next: CommandRun;
+    try {
+      const r = await fetch("/my/api/session/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: def.id, target: commandTarget }),
+        signal: controller.signal,
+      });
+      const d = await r.json().catch(() => ({}));
+      const ms = typeof d?.ms === "number" ? d.ms : performance.now() - started;
+      next =
+        r.ok && d?.success !== false
+          ? { id: def.id, state: "done", text: String(d?.message ?? ""), ms }
+          : { id: def.id, state: "error", text: String(d?.error || d?.message || `Request failed (${r.status})`), ms };
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      next = { id: def.id, state: "error", text: err instanceof Error ? err.message : String(err) };
+    }
+    // Closed, cleared or replaced meanwhile: the late reply is dropped.
+    if (controller.signal.aborted || commandAbort.current !== controller) return;
+    commandAbort.current = null;
+    setCommandRun(next);
+  };
   // A filter change re-renders a different card set: drop the stale ring.
   const selectTab = (next: SwitcherTab) => {
     setTab(next);
@@ -443,6 +812,8 @@ export default function SessionSwitcher({
   const search = (value: string) => {
     setQuery(value);
     setSelectedKey(null);
+    // The output stays only while its command still matches.
+    if (commandRun && !matchingCommands(value).some((c) => c.def.id === commandRun.id)) dropCommandRun();
   };
   // Desktop header controls share ONE look: a 44px bordered surface box,
   // rounded-lg, muted text that turns primary on a bg-shell fill. The tabs
@@ -548,7 +919,8 @@ export default function SessionSwitcher({
   if (state === "loading") {
     body = <p className="py-2 text-sm text-text-muted">Loading sessions…</p>;
   } else if (rows.length === 0) {
-    body = (
+    // A matched command row alone is a result: no "No sessions match".
+    body = commands.length > 0 ? null : (
       <p className="py-2 text-sm text-text-muted" data-switcher-empty="">
         {q
           ? `No sessions match “${q}”.`
@@ -571,6 +943,7 @@ export default function SessionSwitcher({
                 // The PO was resolved against the full list, not the filtered rows.
                 po={s === poSession}
                 nameMax={desktop ? CARD_NAME_MAX : CARD_NAME_MAX_SHEET}
+                compact={!desktop}
                 selected={key === selectedKey}
                 cardKey={key}
                 onStop={stopSession}
@@ -599,6 +972,19 @@ export default function SessionSwitcher({
         aria-modal="true"
         aria-labelledby="session-switcher-title"
         data-variant={desktop ? "dialog" : "sheet"}
+        // "Open terminal" leaves the page from a card: that card is the one to
+        // ring on the way back, whichever card the ring was on. Capture
+        // phase, so the snapshot taken as the link navigates already has it.
+        onClickCapture={(e) => {
+          const link = (e.target as Element | null)?.closest?.("[data-open-terminal]");
+          const key = link
+            ?.closest("[data-card-wrap]")
+            ?.querySelector("[data-session-card]")
+            ?.getAttribute("data-session-card");
+          if (!key) return;
+          if (stateRef?.current) stateRef.current = { ...stateRef.current, selectedKey: key };
+          setSelectedKey(key);
+        }}
         className={container}
         style={desktop ? undefined : { paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
@@ -661,9 +1047,25 @@ export default function SessionSwitcher({
               ref={searchRef}
               type="search"
               // Uncontrolled (repo convention): the dialog unmounts on close,
-              // so each open starts with an empty field and query state.
-              defaultValue=""
+              // so each open starts with an empty field and query state; a
+              // restore mounts it with the filter it was left with.
+              defaultValue={initialQuery ?? ""}
               onInput={(e) => search(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                // Enter runs the highlighted command row; with no row it does
+                // nothing, as before. Not mid-IME composition.
+                if (e.key !== "Enter" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                // A ringed card owns Enter: the switcher opens it.
+                if (e.nativeEvent.isComposing || commands.length === 0 || selectedKey) return;
+                e.preventDefault();
+                void runCommand(commands[0]!.def);
+              }}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={commands.length > 0}
+              aria-controls={COMMAND_LIST_ID}
+              aria-activedescendant={commands.length > 0 && !selectedKey ? commandRowId(commands[0]!.def.id) : undefined}
+              autoComplete="off"
               placeholder="Search name, hero, branch, prompt"
               className="min-h-11 w-full rounded-lg border border-border bg-surface pr-3 pl-9 text-sm text-text-primary placeholder:text-text-muted focus:border-accent-collaboration focus:ring-2 focus:ring-accent-collaboration/25 focus:outline-none"
             />
@@ -705,12 +1107,56 @@ export default function SessionSwitcher({
           }}
           className={"min-h-0 flex-1 overflow-y-auto overscroll-contain " + (desktop ? "px-4 pt-2 pb-4" : "px-4 pb-6")}
         >
+          {commands.length > 0 && (
+            <div className="mb-3" data-switcher-commands="">
+              <ul role="listbox" id={COMMAND_LIST_ID} aria-label="Commands" className="flex flex-col gap-1">
+                {commands.map(({ def, hit }) => (
+                  <CommandRow
+                    key={def.id}
+                    def={def}
+                    hit={hit}
+                    target={commandTarget}
+                    sheet={!desktop}
+                    running={commandRun?.id === def.id && commandRun.state === "running"}
+                    open={!!shownRun && shownRun.id === def.id && shownRun.state !== "running"}
+                    selected={!selectedKey}
+                    onRun={runCommand}
+                  />
+                ))}
+              </ul>
+              {shownRun &&
+                shownRun.state !== "running" &&
+                (() => {
+                  const def = commands.find((c) => c.def.id === shownRun.id)!.def;
+                  return (
+                    <CommandOutput
+                      key={`${shownRun.id}-${shownRun.state}-${shownRun.ms ?? ""}`}
+                      def={def}
+                      run={shownRun}
+                      sheet={!desktop}
+                      onClear={() => {
+                        dropCommandRun();
+                        searchRef.current?.focus();
+                      }}
+                    />
+                  );
+                })()}
+            </div>
+          )}
           {body}
         </div>
+        <p className="sr-only" aria-live="polite" data-command-status="">
+          {commandRun && commandRun.state !== "running"
+            ? `${PALETTE_COMMANDS.find((c) => c.id === commandRun.id)?.desc ?? "Command"} ${commandRun.state === "done" ? "done" : "failed"}`
+            : ""}
+        </p>
         {desktop && (
-          <p className="border-t border-border px-4 py-2 font-code text-xs text-text-muted">
-            Alt{" "}
-            <kbd className="inline-flex items-center justify-center rounded-sm border border-border bg-surface px-0.5 font-code text-[10px] leading-none text-text-muted">⌥</kbd>+←/→ select · Enter open · Tab move · Esc close
+          <p className="border-t border-border px-4 py-2 font-code text-xs text-text-muted" data-switcher-footer="">
+            {commands.length > 0 && !selectedKey ? "Enter run · " : ""}Alt{" "}
+            <kbd className="inline-flex items-center justify-center rounded-sm border border-border bg-surface px-0.5 font-code text-[10px] leading-none text-text-muted">⌥</kbd>
+            {commands.length > 0 && !selectedKey
+              ? "+←/→ switch session · Esc close"
+              : "+←/→ select · Enter open · Tab move · Esc close"}
           </p>
         )}
       </div>

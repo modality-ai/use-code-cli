@@ -9,6 +9,8 @@ import ScheduleDetail, {
   type ScheduleDetailPayload,
   type ScheduleRecovery,
 } from "../ScheduleDetail.client";
+import { installFakeSessionStorage, pinUrl } from "../../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../../lib/web/return-point";
 
 function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
   return {
@@ -829,4 +831,73 @@ describe("ScheduleDetail.client", () => {
     expect(navigated).toBeNull();
   });
 
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/schedule/sched_detail");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Evening walk'", async () => {
+    installRoutes({ [detailUrl()]: { body: successPayload(makeEntry()) } });
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/schedule/sched_detail");
+    wayBack.recordNavigation("/my/schedule", here);
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    await act(() => {}, 10);
+    const origin = container.querySelector("[data-crumb-origin]");
+    expect(origin?.getAttribute("href")).toBe("/my/schedule");
+    expect(origin?.querySelector("[data-crumb-marker]")).not.toBeNull();
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Evening walk');
+    expect(rec?.label).not.toContain("/");
+  });
+});
+
+describe("no hand-made back links: the breadcrumb is the way out (Phase 20 B4f)", () => {
+  const backLinks = (c: Element) =>
+    [...c.querySelectorAll("a")].filter((a) => !a.closest("nav") && /back to/i.test(a.textContent ?? ""));
+
+  it("not-found card: no 'Back to Schedule'", async () => {
+    installRoutes({
+      [detailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+      [trashedDetailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Schedule item not found"));
+    expect(backLinks(container)).toHaveLength(0);
+    expect(container.querySelector('nav[aria-label="Breadcrumb"] a[href="/my/schedule"]')).not.toBeNull();
+  });
+
+  it("active item action row: no 'Back to Schedule'; the Schedule crumb stays", async () => {
+    installRoutes({ [detailUrl()]: { body: successPayload(makeEntry()) } });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Move to trash"));
+    expect(backLinks(container)).toHaveLength(0);
+    expect(container.querySelector('nav[aria-label="Breadcrumb"] a[href="/my/schedule"]')).not.toBeNull();
+  });
+
+  it("trashed item action row: no 'Back to Trash'; the Trash crumb stays", async () => {
+    const trashed = makeEntry({ deletedAt: "2026-11-23T09:00:00.000Z" });
+    installRoutes({
+      [detailUrl()]: { status: 404, body: { success: false, error: "not found" } },
+      [trashedDetailUrl()]: { body: successPayload(trashed) },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Delete permanently"));
+    expect(backLinks(container)).toHaveLength(0);
+    expect(container.querySelector('nav[aria-label="Breadcrumb"] a[href="/my/trash"]')).not.toBeNull();
+  });
 });

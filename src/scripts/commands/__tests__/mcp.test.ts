@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkMcpPassword } from "../../../lib/mcp-password";
 import { resetSecretCache } from "../../../lib/web/auth";
+import { setRunCommandForTests } from "../../../lib/run-command";
 import { mcpCommand } from "../mcp";
 
 const URL = "http://localhost:4321/mcp";
@@ -11,39 +12,45 @@ const URL = "http://localhost:4321/mcp";
 let home: string;
 let binDir: string;
 let callLog: string;
-const ENV_KEYS = ["HOME", "PATH", "PORT", "CLAUDE_CONFIG_DIR", "FAKE_ADD_EXIT"] as const;
+const ENV_KEYS = ["HOME", "PATH", "PORT", "CLAUDE_CONFIG_DIR"] as const;
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 let logSpy: ReturnType<typeof spyOn>;
 
 /**
- * A fake `claude` that keeps `mcp add/remove --scope user` state in
- * $HOME/.claude.json the way Claude Code does: add refuses an existing name,
- * remove refuses a missing one. FAKE_ADD_EXIT makes add fail.
+ * A fake `claude`, run in-process (a real process start costs ~30ms each), that
+ * keeps `mcp add/remove --scope user` state in $HOME/.claude.json the way
+ * Claude Code does: add refuses an existing name, remove refuses a missing one.
+ * A stub on PATH lets whichClaude find it.
  */
-function installFakeClaude() {
-  const script = `#!${process.execPath}
-const fs = require("node:fs");
-const [cmd, ...rest] = process.argv.slice(3);
-fs.appendFileSync(${JSON.stringify(callLog)}, ["mcp", cmd, ...rest].join(" ") + "\\n");
-const file = process.env.HOME + "/.claude.json";
-const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-const servers = (config.mcpServers ??= {});
-const positional = rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--"));
-const name = positional[0];
-if (cmd === "add") {
-  if (process.env.FAKE_ADD_EXIT) { console.error("add went wrong"); process.exit(Number(process.env.FAKE_ADD_EXIT)); }
-  if (servers[name]) { console.error("already exists"); process.exit(1); }
-  const header = rest[rest.indexOf("--header") + 1];
-  const i = header.indexOf(":");
-  servers[name] = { type: "http", url: positional[1], headers: { [header.slice(0, i)]: header.slice(i + 1).trim() } };
-} else if (cmd === "remove") {
-  if (!servers[name]) { console.error("no such server"); process.exit(1); }
-  delete servers[name];
+async function fakeClaude(argv: string[]) {
+  const [, cmd, ...rest] = argv.slice(1);
+  appendFileSync(callLog, ["mcp", cmd, ...rest].join(" ") + "\n");
+  const file = join(home, ".claude.json");
+  const config = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  const servers = (config.mcpServers ??= {});
+  const positional = rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--"));
+  const name = positional[0]!;
+  if (cmd === "add") {
+    if (servers[name]) return { exitCode: 1, stderr: "already exists" };
+    const header = rest[rest.indexOf("--header") + 1]!;
+    const i = header.indexOf(":");
+    servers[name] = { type: "http", url: positional[1], headers: { [header.slice(0, i)]: header.slice(i + 1).trim() } };
+  } else if (cmd === "remove") {
+    if (!servers[name]) return { exitCode: 1, stderr: "no such server" };
+    delete servers[name];
+  }
+  writeFileSync(file, JSON.stringify(config));
+  return { exitCode: 0, stderr: "" };
 }
-fs.writeFileSync(file, JSON.stringify(config));
-`;
+
+function installClaudeOnPath(script = "#!/bin/sh\nexit 0\n") {
   writeFileSync(join(binDir, "claude"), script);
   chmodSync(join(binDir, "claude"), 0o755);
+}
+
+function installFakeClaude() {
+  installClaudeOnPath();
+  setRunCommandForTests(fakeClaude);
 }
 
 function calls(): string[] {
@@ -70,12 +77,12 @@ beforeEach(() => {
   process.env.PATH = `${binDir}:/usr/bin:/bin`;
   process.env.PORT = "4321";
   delete process.env.CLAUDE_CONFIG_DIR;
-  delete process.env.FAKE_ADD_EXIT;
   resetSecretCache();
   logSpy = spyOn(console, "log").mockImplementation(() => {});
 });
 
 afterEach(() => {
+  setRunCommandForTests(undefined);
   logSpy.mockRestore();
   for (const key of ENV_KEYS) {
     if (saved[key] === undefined) delete process.env[key];
@@ -139,11 +146,12 @@ describe("mcp --install", () => {
   });
 
   it("reports a failed add and prints the line to run by hand", async () => {
-    installFakeClaude();
-    process.env.FAKE_ADD_EXIT = "3";
+    // The one test that starts the real process: its exit code and stderr reach the message.
+    installClaudeOnPath('#!/bin/sh\necho "add went wrong" >&2\nexit 3\n');
     const result = await run({ install: true });
     expect(result.success).toBe(false);
     expect(result.message).toContain("add went wrong");
+    expect(result.message).not.toContain("exit 3");
     const printed = logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(printed.some((line: string) => line.startsWith("claude mcp add --scope user"))).toBe(true);
   });

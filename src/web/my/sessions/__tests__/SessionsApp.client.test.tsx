@@ -5,6 +5,8 @@ import { render, act } from "reshow-unit";
 import SessionsApp from "../SessionsApp.client";
 import { measureCharWidth } from "../PathTail.client";
 import { createSseTestSession } from "../../__tests__/sse-test-stream";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
 
 const sse = createSseTestSession();
 
@@ -520,5 +522,36 @@ describe("SessionsApp PTY badge", () => {
       "gamma",
     );
     expect(container.querySelector('[data-launched-by="pty"]')).not.toBeNull();
+  });
+});
+
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/sessions");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Sessions'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/sessions");
+    wayBack.recordNavigation("/my/notifications", here);
+    const { container } = await Promise.resolve(render(<SessionsApp initial={[]} />));
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/notifications");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Sessions');
+    expect(rec?.label).not.toContain("/");
   });
 });

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import { cronWeekdays, nextCronTime } from "../../../lib/cron";
 import { sortAllEntries } from "./schedule-order";
 import { cadenceForDays } from "../../../lib/schedule";
@@ -274,6 +275,8 @@ function readViewParam(): ViewMode {
 }
 
 export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
+  const here = useHerePath("/my/schedule");
+  useReturnPoint(here, "Schedule");
   const [selectedDate, setSelectedDate] = useState(() =>
     readDateParam() ?? initial?.date ?? todayKey());
   const [schedule, setSchedule] = useState<ScheduleData>(() => initial ?? emptySchedule(selectedDate));
@@ -489,6 +492,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
         <Breadcrumb
           className="mb-4 flex flex-wrap items-center gap-2"
           currentClassName="text-2xl font-semibold font-display"
+          returnFor={here}
           items={[
             { label: "Home", href: "/" },
             { label: "Schedule" },

@@ -1,7 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import selfsigned from "selfsigned";
 import { useCodeCliDir } from "./state-paths";
 
 export interface DevCert {
@@ -60,6 +59,8 @@ export async function ensureDevCert(dir: string = devCertDir()): Promise<DevCert
   const cached = readCachedPair(keyPath, certPath);
   if (cached) return { ...cached, keyPath, certPath, spkiSha256: spkiSha256(cached.cert), generated: false };
 
+  // Loaded only when a new pair is needed: selfsigned takes ~30ms to import.
+  const { default: selfsigned } = await import("selfsigned");
   const pems = await selfsigned.generate([{ name: "commonName", value: "localhost" }], {
     keyType: "ec",
     curve: "P-256",
