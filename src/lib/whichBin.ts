@@ -4,7 +4,9 @@
  * the which<Binary> helpers below) instead of repeating `Bun.which(bin) ?? null`.
  */
 export function whichBinary(bin: string): string | null {
-  return Bun.which(bin) ?? null;
+  // Pass PATH explicitly: Bun.which otherwise ignores changes made to
+  // process.env.PATH after startup.
+  return Bun.which(bin, { PATH: process.env.PATH ?? "" }) ?? null;
 }
 
 /** A PATH resolver, injectable so callers and tests can supply their own. */

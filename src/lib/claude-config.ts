@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -54,6 +54,29 @@ function oauthSuffix(): string {
 function globalConfigPath(): string {
   const base = process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME || homedir());
   return join(base, `.claude${oauthSuffix()}.json`);
+}
+
+/** One user-scope MCP server entry, as Claude Code stores it. */
+export interface UserMcpServer {
+  type?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+/**
+ * The user-scope (global) MCP servers from Claude Code's config, read-only.
+ * A missing or unreadable config means none. Change them through
+ * `claude mcp add/remove`, not by writing the file.
+ */
+export function readUserMcpServers(): Record<string, UserMcpServer> {
+  try {
+    const config = JSON.parse(readFileSync(globalConfigPath(), "utf8"));
+    const servers = config?.mcpServers;
+    return servers && typeof servers === "object" ? servers : {};
+  } catch {
+    return {};
+  }
 }
 
 /** The backups Claude Code itself writes alongside a config update. */
