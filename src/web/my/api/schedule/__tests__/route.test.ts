@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scheduleStorePath, scheduleTrashStorePath } from "../../../../../lib/stores/schedule-store";
+import { scheduleStore, scheduleTrashStore } from "../../../../../lib/stores/schedule-store";
 import { todayKey } from "../../../../../lib/schedule-date";
 import { DELETE, GET, PATCH, POST } from "../route";
 
@@ -108,7 +108,7 @@ describe("GET /my/api/schedule (domain 1 only)", () => {
   it("never persists transcript projections", async () => {
     await POST(request("POST", draftPayload()));
     await getPayload();
-    const raw = readFileSync(scheduleStorePath(), "utf8");
+    const raw = readFileSync(scheduleStore.path(), "utf8");
     expect(raw).not.toContain("claude:");
     expect(raw).not.toContain('"loops"');
     expect(raw).not.toContain('"monitors"');
@@ -116,11 +116,11 @@ describe("GET /my/api/schedule (domain 1 only)", () => {
 
   it("reports corruption without overwriting the file", async () => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
     const payload = await getPayload();
     expect(payload.data.items).toEqual([]);
     expect(payload.data.recovery).toEqual({ state: "corrupt", writesPaused: true });
-    expect(readFileSync(scheduleStorePath(), "utf8")).toBe("{ broken");
+    expect(readFileSync(scheduleStore.path(), "utf8")).toBe("{ broken");
   });
 
   it("returns an entry and recovery by id", async () => {
@@ -237,7 +237,7 @@ describe("POST /my/api/schedule", () => {
     expect(payload.data.clientId).toBe("local-1");
     expect(payload.data.origin).toBe("user");
 
-    const stored = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    const stored = JSON.parse(readFileSync(scheduleStore.path(), "utf8"));
     expect(stored.entries).toHaveLength(1);
   });
 
@@ -250,7 +250,7 @@ describe("POST /my/api/schedule", () => {
 
   it("refuses writes while the store is corrupt", async () => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "garbage");
+    writeFileSync(scheduleStore.path(), "garbage");
     const response = await POST(request("POST", draftPayload()));
     expect(response.status).toBe(503);
   });
@@ -605,8 +605,8 @@ describe("operation-scoped recovery across the split stores", () => {
     const entry = (await created.json()).data;
 
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleTrashStorePath(), "{ broken");
-    writeFileSync(`${scheduleTrashStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleTrashStore.path(), "{ broken");
+    writeFileSync(`${scheduleTrashStore.path()}.bak`, "{ also broken");
 
     const active = await GET(new Request("http://localhost/my/api/schedule"));
     expect(active.status).toBe(200);
@@ -626,8 +626,8 @@ describe("operation-scoped recovery across the split stores", () => {
     )).data.entry;
 
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
-    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
+    writeFileSync(`${scheduleStore.path()}.bak`, "{ also broken");
 
     const trash = await GET(new Request("http://localhost/my/api/schedule?trash=1"));
     expect(trash.status).toBe(200);

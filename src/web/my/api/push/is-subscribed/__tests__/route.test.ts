@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GET } from "../route";
-import { addSubscription } from "../../../../../../lib/stores/push-subscriptions";
+import { addSubscription } from "../../../../../../lib/stores/push-subscription-store";
 
 let originalHome: string | undefined;
 let tmpHome: string;

@@ -3,11 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  deleteTrashedEntryPermanently,
-  emptyTrashedEntries,
-  entryFromDraft,
-  isScheduleEntry,
-  listTrashedEntries,
   moveEntryToTrash,
   mutateActiveScheduleStore,
   mutateScheduleStore,
@@ -16,13 +11,20 @@ import {
   readScheduleStore,
   readTrashScheduleStore,
   restoreEntryFromTrash,
-  restoreTrashedEntry,
   SCHEDULE_STORE_VERSION,
-  scheduleStorePath,
-  scheduleTrashStorePath,
+  scheduleStore,
+  scheduleTrashStore,
   ScheduleStoreCorruptError,
-  type ScheduleEntry,
 } from "../schedule-store";
+import {
+  deleteTrashedEntryPermanently,
+  emptyTrashedEntries,
+  entryFromDraft,
+  isScheduleEntry,
+  listTrashedEntries,
+  restoreTrashedEntry,
+  type ScheduleEntry,
+} from "../helper/schedule-entry";
 
 const testHome = mkdtempSync(join(tmpdir(), "schedule-store-"));
 const originalHome = process.env.HOME;
@@ -79,7 +81,7 @@ afterAll(() => {
 
 describe("schedule store v1", () => {
   it("defaults to ~/.use-code-cli/schedule.json under HOME", () => {
-    expect(scheduleStorePath()).toBe(storePath);
+    expect(scheduleStore.path()).toBe(storePath);
   });
 
   it("round-trips entries with a versioned envelope", async () => {
@@ -233,6 +235,23 @@ describe("schedule store v1", () => {
     expect(read.recovery).toEqual({ state: "recovered", writesPaused: false });
     expect(read.entries[0]?.clientId).toBe("bak-1");
     expect(readdirSync(stateDir).some((name) => name.startsWith("schedule.corrupt."))).toBe(true);
+  });
+
+  it("keeps recovered entries on the next read, before any write", async () => {
+    mkdirSync(stateDir, { recursive: true });
+    const good = {
+      version: SCHEDULE_STORE_VERSION,
+      generator: "use-code-cli",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      entries: [makeEntry("bak-2", "Backup")],
+    };
+    writeFileSync(`${storePath}.bak`, JSON.stringify(good));
+    writeFileSync(storePath, "{ definitely not json");
+
+    expect((await readActiveScheduleStore()).recovery.state).toBe("recovered");
+    const again = await readActiveScheduleStore();
+    expect(again.recovery.state).toBe("ok");
+    expect(again.entries.map((entry) => entry.clientId)).toEqual(["bak-2"]);
   });
 
   it("becomes read-only when both store and backup are corrupt", async () => {

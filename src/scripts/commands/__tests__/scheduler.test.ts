@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { schedulerCommand } from "../scheduler";
-import { entryFromDraft, scheduleStorePath, scheduleTrashStorePath } from "../../../lib/stores/schedule-store";
+import { scheduleStore, scheduleTrashStore } from "../../../lib/stores/schedule-store";
+import { entryFromDraft } from "../../../lib/stores/helper/schedule-entry";
 
 const testHome = mkdtempSync(join(tmpdir(), "scheduler-cmd-"));
 const originalHome = process.env.HOME;
@@ -33,7 +34,7 @@ function draftPayload(id = "sched-1", whatToDo = "Morning stretch") {
 
 function seed(entries = [entryFromDraft(draftPayload() as any)]) {
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(scheduleStorePath(), JSON.stringify({
+  writeFileSync(scheduleStore.path(), JSON.stringify({
     version: 1,
     generator: "use-code-cli",
     updatedAt: new Date().toISOString(),
@@ -77,8 +78,8 @@ describe("scheduler command (domain 1)", () => {
     expect(result.success).toBe(true);
     expect(result.data.deleted).toBe(true);
 
-    const activeRaw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
-    const trashRaw = JSON.parse(readFileSync(scheduleTrashStorePath(), "utf8"));
+    const activeRaw = JSON.parse(readFileSync(scheduleStore.path(), "utf8"));
+    const trashRaw = JSON.parse(readFileSync(scheduleTrashStore.path(), "utf8"));
     expect(activeRaw.entries).toHaveLength(0);
     expect(trashRaw.entries[0].deletedAt).toBeTruthy();
     expect(trashRaw.entries[0].updatedAt).toBe(trashRaw.entries[0].deletedAt);
@@ -105,8 +106,8 @@ describe("scheduler command (domain 1)", () => {
 
   it("refuses delete when store is corrupt and writes are paused", async () => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
-    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
+    writeFileSync(`${scheduleStore.path()}.bak`, "{ also broken");
 
     const result = await schedulerCommand.execute({ delete: "sched-1" } as any);
     expect(result.success).toBe(false);
@@ -115,8 +116,8 @@ describe("scheduler command (domain 1)", () => {
 
   it("reports corrupt store on list", async () => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
-    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
+    writeFileSync(`${scheduleStore.path()}.bak`, "{ also broken");
 
     const result = await schedulerCommand.execute({} as any);
     expect(result.success).toBe(false);
@@ -148,7 +149,7 @@ describe("scheduler command (domain 1)", () => {
     expect(result.data.entry.clientId).toBe("restore-1");
     expect(result.data.entry.completions["2026-11-22"].by).toBe("web");
 
-    const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    const raw = JSON.parse(readFileSync(scheduleStore.path(), "utf8"));
     expect(raw.entries[0].deletedAt).toBeNull();
   });
 
@@ -188,7 +189,7 @@ describe("scheduler command (domain 1)", () => {
     const result = await schedulerCommand.execute({ "delete-permanent": old.id } as any);
     expect(result.success).toBe(true);
     expect(result.data.permanent).toBe(true);
-    const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8"));
+    const raw = JSON.parse(readFileSync(scheduleStore.path(), "utf8"));
     expect(raw.entries.map((entry: { id: string }) => entry.id)).toEqual([active.id]);
   });
 
@@ -213,10 +214,10 @@ describe("scheduler command (domain 1)", () => {
 
   it("reports corrupt store for trash actions", async () => {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
-    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
-    writeFileSync(scheduleTrashStorePath(), "{ broken");
-    writeFileSync(`${scheduleTrashStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
+    writeFileSync(`${scheduleStore.path()}.bak`, "{ also broken");
+    writeFileSync(scheduleTrashStore.path(), "{ broken");
+    writeFileSync(`${scheduleTrashStore.path()}.bak`, "{ also broken");
 
     for (const args of [
       { "list-trash": true },
@@ -232,6 +233,6 @@ describe("scheduler command (domain 1)", () => {
 });
 
 function readScheduleStoreCount() {
-  const raw = JSON.parse(readFileSync(scheduleStorePath(), "utf8")) as { entries: unknown[] };
+  const raw = JSON.parse(readFileSync(scheduleStore.path(), "utf8")) as { entries: unknown[] };
   return raw.entries.length;
 }

@@ -9,8 +9,8 @@ import {
   readTrashScheduleStore,
   restoreEntryFromTrash,
   ScheduleStoreCorruptError,
-  type ScheduleEntry,
 } from "../../lib/stores/schedule-store";
+import type { ScheduleEntry } from "../../lib/stores/helper/schedule-entry";
 
 const SchedulerArgsSchema = z.object({
   delete: optionalValueFlag("").describe("Move a domain-1 schedule entry to trash by id"),

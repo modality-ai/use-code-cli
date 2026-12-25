@@ -2,7 +2,8 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryFromDraft, scheduleStorePath } from "../../../lib/stores/schedule-store";
+import { scheduleStore } from "../../../lib/stores/schedule-store";
+import { entryFromDraft } from "../../../lib/stores/helper/schedule-entry";
 
 const testHome = mkdtempSync(join(tmpdir(), "schedulers-cmd-"));
 const originalHome = process.env.HOME;
@@ -44,7 +45,7 @@ describe("schedulers command (approved naming)", () => {
   it("lists cronTasks, secondTasks, and schedule separately", async () => {
     const { schedulersCommand } = await import("../schedulers");
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), JSON.stringify({
+    writeFileSync(scheduleStore.path(), JSON.stringify({
       version: 1,
       generator: "use-code-cli",
       updatedAt: new Date().toISOString(),
@@ -70,7 +71,7 @@ describe("schedulers command (approved naming)", () => {
   it("does not leak transcript projections or code-task modules into schedule", async () => {
     const { schedulersCommand } = await import("../schedulers");
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), JSON.stringify({
+    writeFileSync(scheduleStore.path(), JSON.stringify({
       version: 1,
       generator: "use-code-cli",
       updatedAt: new Date().toISOString(),
@@ -93,8 +94,8 @@ describe("schedulers command (approved naming)", () => {
   it("reports schedule corruption without hiding code-task sections", async () => {
     const { schedulersCommand } = await import("../schedulers");
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), "{ broken");
-    writeFileSync(`${scheduleStorePath()}.bak`, "{ also broken");
+    writeFileSync(scheduleStore.path(), "{ broken");
+    writeFileSync(`${scheduleStore.path()}.bak`, "{ also broken");
 
     const result = await schedulersCommand.execute({} as any);
     expect(result.success).toBe(true);
@@ -109,7 +110,7 @@ describe("schedulers command (approved naming)", () => {
 describe("schedulers --run manual dispatch", () => {
   function writeEntry(entry: ReturnType<typeof entryFromDraft>) {
     mkdirSync(stateDir, { recursive: true });
-    writeFileSync(scheduleStorePath(), JSON.stringify({
+    writeFileSync(scheduleStore.path(), JSON.stringify({
       version: 3,
       generator: "use-code-cli",
       updatedAt: new Date().toISOString(),

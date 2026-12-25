@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
-import { getVapidKeys } from "../vapid";
+import { getVapidKeys } from "../vapid-store";
 
 const tmpHome = mkdtempSync(join(tmpdir(), "vp-"));
 

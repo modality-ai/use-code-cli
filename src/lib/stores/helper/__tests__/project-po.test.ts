@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { defaultProjectPo } from "../stores/project-store";
+import { defaultProjectPo } from "../project-po";
 
 describe("defaultProjectPo", () => {
   it("uses the last path segment of cwd", () => {

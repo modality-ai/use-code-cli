@@ -8,7 +8,7 @@ import {
   type SenderIdentity,
 } from "./peer";
 import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./reply";
-import { cleanRepliesForSender, findReply, recordReply } from "./stores/reply-ledger";
+import { cleanRepliesForSender, findReply, recordReply } from "./stores/reply-store";
 import { enqueueHold, readTargetHold, type HoldItem } from "./send-hold";
 import { startHoldDrainer } from "./send-hold-spawn";
 import { sessionLabel as label } from "./sessions";

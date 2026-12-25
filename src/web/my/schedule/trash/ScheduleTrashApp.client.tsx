@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { cronWeekdays, nextCronTime } from "../../../../lib/cron";
 import { WEEKDAYS } from "../../../../lib/schedule-date";
-import type { ScheduleEntry } from "../../../../lib/stores/schedule-store";
+import type { ScheduleEntry } from "../../../../lib/stores/helper/schedule-entry";
 import ConfirmDialog from "../ConfirmDialog";
 import { dash, formatDeletedAt } from "../schedule-model";
 

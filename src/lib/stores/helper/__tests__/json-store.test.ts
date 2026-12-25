@@ -1,14 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { useTempHome } from "../../__tests__/session-fixture";
-import { asJsonObject, jsonFile } from "../json-file";
+import { useTempHome } from "../../../__tests__/session-fixture";
+import { asJsonObject, createJsonStore } from "../json-store";
 
-const home = useTempHome("json-file-");
+const home = useTempHome("json-store-");
 const stateDir = () => join(home(), ".use-code-cli");
 
 function objectStore(onCorrupt?: "refuse" | "reset") {
-  return jsonFile<Record<string, unknown>>({
+  return createJsonStore<Record<string, unknown>>({
     name: "t.json",
     lock: "t.lock",
     parse: asJsonObject,
@@ -25,7 +25,7 @@ function seed(content: string): string {
   return file;
 }
 
-describe("jsonFile", () => {
+describe("createJsonStore", () => {
   it("reads a missing or blank file as empty", () => {
     const store = objectStore();
     expect(store.read()).toEqual({});
@@ -85,5 +85,53 @@ describe("jsonFile", () => {
     const store = objectStore();
     store.write({ k: "v" });
     expect(store.read()).toEqual({ k: "v" });
+  });
+
+  it("load reports the file's health", () => {
+    expect(objectStore().load()).toEqual({ data: {}, state: "ok" });
+    const file = seed("{ oops");
+    expect(objectStore().load()).toEqual({
+      data: {},
+      state: "corrupt",
+      problem: `${file} is not a JSON object; fix or delete it first`,
+    });
+  });
+
+  it("with backup: keeps .bak, recovers from it, and moves the corrupt file aside", async () => {
+    const store = createJsonStore<string[]>({
+      name: "t.json",
+      lock: "t.lock",
+      parse: (value) => (value as { items?: string[] }).items,
+      empty: () => [],
+      expected: "an item list",
+      encode: (items) => ({ items }),
+      backup: true,
+    });
+    store.write(["a"]);
+    store.write(["a", "b"]);
+    expect(JSON.parse(readFileSync(`${store.path()}.bak`, "utf8"))).toEqual({ items: ["a"] });
+
+    writeFileSync(store.path(), "{ oops");
+    expect(store.load()).toEqual({ data: ["a"], state: "recovered" });
+    expect(readdirSync(stateDir()).some((name) => name.startsWith("t.corrupt."))).toBe(true);
+
+    // The backup is restored in place: a second read still finds the data.
+    expect(store.load()).toEqual({ data: ["a"], state: "ok" });
+    expect(JSON.parse(readFileSync(`${store.path()}.bak`, "utf8"))).toEqual({ items: ["a"] });
+  });
+
+  it("with backup: a blank .bak is no recovery and leaves the corrupt file in place", () => {
+    const store = createJsonStore<Record<string, unknown>>({
+      name: "t.json",
+      lock: "t.lock",
+      parse: asJsonObject,
+      empty: () => ({}),
+      expected: "a JSON object",
+      backup: true,
+    });
+    const file = seed("{ oops");
+    writeFileSync(`${file}.bak`, "");
+    expect(store.load().state).toBe("corrupt");
+    expect(readFileSync(file, "utf8")).toBe("{ oops");
   });
 });

@@ -4,11 +4,8 @@ import {
   mutateActiveScheduleStore,
   readActiveScheduleStore,
 } from "../../lib/stores/schedule-store";
-import type {
-  ScheduleDispatch,
-  ScheduleEntry,
-  ScheduleStoreRead,
-} from "../../lib/stores/schedule-store";
+import type { ScheduleStoreRead } from "../../lib/stores/schedule-store";
+import type { ScheduleDispatch, ScheduleEntry } from "../../lib/stores/helper/schedule-entry";
 import {
   appendScheduleNote,
   formatMissedNote,

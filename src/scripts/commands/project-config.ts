@@ -5,13 +5,13 @@ import { ACTION_DESCRIPTION, configFail, parseConfigVerb, writeOrFail, type Conf
 import { resolveProject } from "../../lib/project-run";
 import type { ProjectInfo } from "../../lib/projects";
 import {
-  configString,
   getProjectConfig,
   getProjectPo,
-  projectsPoPath,
+  projectStore,
   setProjectConfigAsync,
   unsetProjectConfigKeysAsync,
 } from "../../lib/stores/project-store";
+import { configString } from "../../lib/stores/helper/config-string";
 
 /** Every key `use-code-cli project config` accepts, in display order. */
 const PROJECT_CONFIG_KEYS = ["po", "agentBin"] as const;
@@ -48,7 +48,7 @@ function getAll({ dir, cwd }: ProjectInfo): ConfigResult {
     data: {
       dir,
       cwd,
-      path: projectsPoPath(),
+      path: projectStore.path(),
       config: { po: stored.po ?? null, agentBin: stored.agentBin ?? null },
       effective: { po, agentBin: agentBin.bin, agentBinSource: agentBin.layer },
     },
@@ -66,7 +66,7 @@ async function projectConfig(args: ProjectConfigArgs): Promise<ConfigResult> {
 
   const { key } = verb;
   const { dir, cwd } = found.proj;
-  const data = { dir, cwd, path: projectsPoPath(), key };
+  const data = { dir, cwd, path: projectStore.path(), key };
   switch (verb.action) {
     case "get": {
       const value = configString(getProjectConfig(dir)[key]) ?? null;

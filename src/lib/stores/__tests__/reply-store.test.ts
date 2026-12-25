@@ -1,11 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import {
-  findRepliesForTarget,
-  pruneSelfReplies,
-  recordReply,
-  removeReply,
-  type ReplyRecord,
-} from "../reply-ledger";
+import { findRepliesForTarget, recordReply, removeReply } from "../reply-store";
+import { pruneSelfReplies, type ReplyRecord } from "../helper/reply-record";
 import { useTempHome } from "../../__tests__/session-fixture";
 
 useTempHome("rl-");

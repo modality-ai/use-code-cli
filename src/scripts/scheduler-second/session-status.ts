@@ -6,7 +6,7 @@ import { homedir } from "os";
 import { basename, join } from "path";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { deliver, liveSessions, type LiveSession } from "../../lib/peer";
-import { findRepliesForTarget, removeReply } from "../../lib/stores/reply-ledger";
+import { findRepliesForTarget, removeReply } from "../../lib/stores/reply-store";
 import { withLock } from "../../lib/file-lock";
 import { writeFileAtomicSync } from "../../lib/atomic-write";
 import { createTickLogger } from "../../lib/tick-logger";

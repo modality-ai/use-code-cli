@@ -7,8 +7,8 @@ import {
   readUserConfig,
   setUserConfigAsync,
   unsetUserConfigAsync,
-  userConfigPath,
-} from "../../lib/stores/user-config";
+  userConfigStore,
+} from "../../lib/stores/user-config-store";
 
 const ConfigArgsSchema = z.object({
   action: z.string().optional().describe(ACTION_DESCRIPTION),
@@ -22,7 +22,7 @@ const USAGE = "Usage: use-code-cli config get <key> | set <key> <value> | get-al
 
 /** The stored values plus the machine-wide agentBin actually in effect. */
 function getAll(): ConfigResult {
-  const path = userConfigPath();
+  const path = userConfigStore.path();
   const config = readUserConfig();
   const effective = resolveAgentBin();
   const lines = [path];
@@ -46,7 +46,7 @@ async function configCommandImpl(args: ConfigArgs): Promise<ConfigResult> {
   if (verb.action === "get-all") return getAll();
 
   const { key } = verb;
-  const path = userConfigPath();
+  const path = userConfigStore.path();
   switch (verb.action) {
     case "get": {
       const value = readUserConfig()[key]?.trim() || null;

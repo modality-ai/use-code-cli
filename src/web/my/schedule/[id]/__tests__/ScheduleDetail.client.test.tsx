@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanup } from "@testing-library/react";
 import React from "react";
 import { act, render, waitFor } from "reshow-unit";
-import type { ScheduleEntry } from "../../../../../lib/stores/schedule-store";
+import type { ScheduleEntry } from "../../../../../lib/stores/helper/schedule-entry";
 import { notesHtml } from "../../../../../lib/web/md-html";
 import { clickButton } from "../../__tests__/helpers";
 import ScheduleDetail, {

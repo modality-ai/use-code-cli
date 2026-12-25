@@ -1,5 +1,5 @@
-import { getVapidKeys } from "./stores/vapid";
-import { listSubscriptions, removeSubscription } from "./stores/push-subscriptions";
+import { getVapidKeys } from "./stores/vapid-store";
+import { pushSubscriptionStore, removeSubscription } from "./stores/push-subscription-store";
 import { isUploaded } from "./uploads";
 import { appendInboxRecord, type PushInboxRecordInput } from "./push-inbox";
 
@@ -74,7 +74,7 @@ export async function notifyAll(
 ): Promise<void> {
   // One inbox record per notify event, before any dispatch attempt.
   await recordInbox(inboxInput(title, body, image, options));
-  const subs = await listSubscriptions();
+  const subs = pushSubscriptionStore.read();
   if (subs.length === 0) return;
   await Promise.all(
     subs.map(async (sub) => {

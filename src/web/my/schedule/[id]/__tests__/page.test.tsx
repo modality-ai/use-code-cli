@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ScheduleEntry } from "../../../../../lib/stores/schedule-store";
+import type { ScheduleEntry } from "../../../../../lib/stores/helper/schedule-entry";
 import ScheduleDetailPage, { loadData } from "../page";
 
 const entry: ScheduleEntry = {

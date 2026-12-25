@@ -2,11 +2,8 @@ import { z } from "zod";
 import { isJsonMode, optionalValueFlag, renderTable, type CLICommand } from "modality-cli-kit";
 import { loadTasks } from "../../runner/scheduler";
 import { cronTime, scheduleLocalParts } from "../../lib/cron";
-import {
-  mutateActiveScheduleStore,
-  readScheduleStore,
-  type ScheduleEntry,
-} from "../../lib/stores/schedule-store";
+import { mutateActiveScheduleStore, readScheduleStore } from "../../lib/stores/schedule-store";
+import type { ScheduleEntry } from "../../lib/stores/helper/schedule-entry";
 import type {
   DispatchCandidate,
   DispatchDeps,

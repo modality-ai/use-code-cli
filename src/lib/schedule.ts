@@ -1,5 +1,5 @@
 import { cronMatchesDate, cronWeekdays, nextCronTime } from "./cron";
-import type { ScheduleEntry } from "./stores/schedule-store";
+import type { ScheduleEntry } from "./stores/helper/schedule-entry";
 import { dateKey, weekdayLong } from "./schedule-date";
 
 /**

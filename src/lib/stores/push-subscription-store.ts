@@ -1,4 +1,6 @@
-import { jsonFile } from "./json-file";
+/** Browsers subscribed to web push, one per endpoint: ~/.use-code-cli/push-subscriptions.json. */
+import { createJsonStore } from "./helper/json-store";
+import type { Store } from "./helper/store-type";
 
 export interface PushSubscriptionRecord {
   endpoint: string;
@@ -14,7 +16,7 @@ function parseRecords(value: unknown): PushSubscriptionRecord[] | undefined {
   return undefined;
 }
 
-const store = jsonFile<PushSubscriptionRecord[]>({
+export const pushSubscriptionStore: Store<PushSubscriptionRecord[]> = createJsonStore({
   name: "push-subscriptions.json",
   lock: "push-subscriptions.lock",
   parse: parseRecords,
@@ -22,19 +24,15 @@ const store = jsonFile<PushSubscriptionRecord[]>({
   expected: "a JSON array of push subscriptions",
 });
 
-export async function listSubscriptions(): Promise<PushSubscriptionRecord[]> {
-  return store.read();
+export async function isSubscribed(endpoint: string): Promise<boolean> {
+  if (!endpoint) return false;
+  return pushSubscriptionStore.read().some((r) => r.endpoint === endpoint);
 }
 
 export async function addSubscription(rec: PushSubscriptionRecord): Promise<void> {
-  await store.update((all) => [...all.filter((r) => r.endpoint !== rec.endpoint), rec]);
+  await pushSubscriptionStore.update((all) => [...all.filter((r) => r.endpoint !== rec.endpoint), rec]);
 }
 
 export async function removeSubscription(endpoint: string): Promise<void> {
-  await store.update((all) => all.filter((r) => r.endpoint !== endpoint));
-}
-
-export async function isSubscribed(endpoint: string): Promise<boolean> {
-  if (!endpoint) return false;
-  return store.read().some((r) => r.endpoint === endpoint);
+  await pushSubscriptionStore.update((all) => all.filter((r) => r.endpoint !== endpoint));
 }

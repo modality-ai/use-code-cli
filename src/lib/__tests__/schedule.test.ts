@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ScheduleDraft } from "../../web/my/schedule/schedule-model";
 import { buildScheduleData } from "../schedule";
-import { entryFromDraft } from "../stores/schedule-store";
+import { entryFromDraft } from "../stores/helper/schedule-entry";
 
 type DraftItem = ScheduleDraft["item"];
 

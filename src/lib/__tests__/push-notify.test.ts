@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
 import { cleanIt, hideConsoleError } from "reshow-unit-dom";
 import { isUploaded, uploadsDir } from "../uploads";
-import { listSubscriptions, type PushSubscriptionRecord } from "../stores/push-subscriptions";
+import { pushSubscriptionStore, type PushSubscriptionRecord } from "../stores/push-subscription-store";
 import { readStore } from "../push-inbox";
 
 // Keep VAPID key generation off the real state dir; web-push itself is mocked
@@ -140,7 +140,7 @@ describe("push-notify inbox wiring", () => {
     await notifyAll("cleanup", "body");
 
     expect((await readStore()).entries).toHaveLength(1);
-    expect((await listSubscriptions()).map((record) => record.endpoint)).toEqual(["https://e/live"]);
+    expect(pushSubscriptionStore.read().map((record) => record.endpoint)).toEqual(["https://e/live"]);
   });
 
   it("swallows partial per-sub failures and still creates one inbox item", async () => {

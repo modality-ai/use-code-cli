@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { notifyAll, notifyOne } from "../../lib/push-notify";
-import { listSubscriptions } from "../../lib/stores/push-subscriptions";
+import { pushSubscriptionStore } from "../../lib/stores/push-subscription-store";
 
 const PushWebArgsSchema = z.object({
   message: z
@@ -25,14 +25,14 @@ async function pushWeb(args: PushWebArgs) {
   const title = "use-code-cli";
   try {
     if (args.list) {
-      const subs = await listSubscriptions();
+      const subs = pushSubscriptionStore.read();
       const out = subs.map((s, i) => ({ index: i, endpoint: s.endpoint, userAgent: s.userAgent ?? null }));
       console.log(JSON.stringify(out, null, 2));
       return { success: true };
     }
     const body = args.message && args.message.trim() ? args.message : "Test notification from server";
     if (args.to) {
-      const subs = await listSubscriptions();
+      const subs = pushSubscriptionStore.read();
       let idx = -1;
       if (/^\d+$/.test(args.to)) {
         idx = Number(args.to);
