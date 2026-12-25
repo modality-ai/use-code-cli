@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { classifyWaiting, waitingSummary, WAITING_STALE_MS } from "../../../../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingSummary, WAITING_STALE_MS } from "../../../../../lib/waiting-text";
 import {
   filterSessions,
   hydrateCurrentPeer,
@@ -7,7 +7,6 @@ import {
   hasOthers,
   isSameSession,
   needsOwnTerminal,
-  needsYou,
   neighbors,
   needsYouCount,
   NO_TERMINAL_TITLE,

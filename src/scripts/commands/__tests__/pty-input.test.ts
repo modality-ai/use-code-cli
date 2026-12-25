@@ -41,7 +41,7 @@ describe("pty-input", () => {
         owner: "cli",
         live: true,
         status: "running",
-        approvable: true,
+        reachable: true,
       }] as any,
       sendInput: async (controlPath, data) => {
         expect(controlPath).toBe("/tmp/pty-control/pty-host-7.sock");

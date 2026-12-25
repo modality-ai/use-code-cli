@@ -3,8 +3,8 @@ import { mkdtempSync, realpathSync, writeFileSync, appendFileSync, utimesSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askedQuestion, clearAskedQuestionCache, finalReplyText, readAskedQuestion } from "../asks-user";
-import { classifyWaiting, waitingSummary } from "../waiting-text";
-import { filterSessions, needsYou, needsYouCount, hydrateCurrentPeer, statusDetail } from "../../web/my/session/[name]/project-sessions";
+import { classifyWaiting, needsYou, waitingSummary } from "../waiting-text";
+import { filterSessions, needsYouCount, hydrateCurrentPeer, statusDetail } from "../../web/my/session/[name]/project-sessions";
 
 const FENCE = "```";
 
@@ -180,24 +180,22 @@ describe("readAskedQuestion: tail read cached by mtime and size", () => {
 });
 
 describe("question vs waiting", () => {
-  it("a waiting permission prompt still classifies as permission and approvable", () => {
+  it("a waiting permission prompt still classifies as permission", () => {
     const w = classifyWaiting({ status: "waiting", waitingFor: "permission prompt", asksUser: "Which one?" });
     expect(w.kind).toBe("permission");
-    expect(w.approvable).toBe(true);
   });
 
-  it("an idle session that asked is a question, never approvable", () => {
+  it("an idle session that asked is a question that needs you", () => {
     const w = classifyWaiting({ status: "idle", asksUser: "Which commands come after session-info?" });
     expect(w.kind).toBe("question");
     expect(w.label).toBe("Asked you a question");
-    expect(w.approvable).toBe(false);
+    expect(needsYou({ status: "idle", asksUser: "Which commands come after session-info?" })).toBe(true);
     expect(waitingSummary(w)).toBe("Asked you a question · Which commands come after session-info?");
   });
 
-  it("a question whose text reads like a permission prompt is still not approvable", () => {
+  it("a question whose text reads like a permission prompt is still a question", () => {
     const w = classifyWaiting({ status: "idle", waitingFor: "permission prompt", asksUser: "permission prompt" });
     expect(w.kind).toBe("question");
-    expect(w.approvable).toBe(false);
   });
 
   it("a busy session's stale question does not count", () => {

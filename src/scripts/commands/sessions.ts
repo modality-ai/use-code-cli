@@ -4,7 +4,7 @@ import { formatTime, oneLine } from "../../lib/output/format";
 import { filterStatusField } from "../../lib/flags";
 import { listJobs } from "../../lib/pty";
 import { findPtyLaunch } from "../../lib/session-pty-id";
-import { classifyWaiting, waitingFull, type WaitingKind } from "../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingFull, type WaitingKind } from "../../lib/waiting-text";
 import { readAskedQuestion } from "../../lib/asks-user";
 import {
   describeSessionFilter,
@@ -47,7 +47,7 @@ const SessionsArgsSchema = z.object({
     .boolean()
     .optional()
     .default(false)
-    .describe("Only sessions in the waiting state; each row reports whether it is approvable"),
+    .describe("Only sessions in the waiting state, each with the PTY job to answer it in when there is one"),
   recent: optionalValueFlag("10")
     .refine(
       (v) => v === undefined || v === "" || (/^\d+$/.test(v) && Number(v) > 0),
@@ -116,7 +116,7 @@ interface Row {
   line?: number;
   snippet?: string;
   jobId?: string | null;
-  approvable: boolean;
+  needsYou: boolean;
   /** "pty" when the session's process tree belongs to a pty job, else null. */
   launchedBy?: "pty" | null;
   /**
@@ -147,7 +147,7 @@ function baseRow(s: SessionInfo, meta: TranscriptMeta = {}): Row {
     name: s.name ?? "",
     status: s.status ?? "",
     waitingFor: s.waitingFor ?? null,
-    approvable: false,
+    needsYou: false,
     cwd: s.cwd,
     sessionId: s.sessionId,
     version: s.version ?? "",
@@ -217,11 +217,11 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   const statusMatches = args.waiting ? matching.filter((s) => s.status === "waiting") : matching;
 
   // Only a job with a reachable control socket can accept a keystroke. The
-  // first one for a pid supplies the jobId the `approve` command needs.
+  // first one for a pid supplies the row's jobId.
   const jobList = await listJobsFn();
-  const approvableJobByPid = new Map<number, string>();
+  const liveJobByPid = new Map<number, string>();
   for (const job of jobList) {
-    if (job.approvable && !approvableJobByPid.has(job.pid)) approvableJobByPid.set(job.pid, job.jobId);
+    if (job.reachable && !liveJobByPid.has(job.pid)) liveJobByPid.set(job.pid, job.jobId);
   }
   // The same job list answers "which pty job was this launched from?", so the
   // match costs a parent walk per online session and no extra state read.
@@ -280,15 +280,14 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   );
   const now = Date.now();
   rows = rows.map((r) => {
-    const jobId = approvableJobByPid.get(r.pid) ?? null;
+    const jobId = liveJobByPid.get(r.pid) ?? null;
     const asksUser = askedBySessionId.get(r.sessionId) ?? null;
     const waiting = classifyWaiting({ status: r.status, waitingFor: r.waitingFor, statusUpdatedAt: r.statusUpdatedAt, updatedAt: r.updatedAt, now, asksUser });
-    const needs = r.status === "waiting" || waiting.kind === "question";
+    const needs = needsYou({ status: r.status, asksUser });
     return {
       ...r,
       jobId,
-      // Fail closed: a live PTY job AND a reason that reads as a permission prompt.
-      approvable: jobId !== null && waiting.approvable,
+      needsYou: needs,
       asksUser,
       waitingLabel: needs ? waiting.label : null,
       waitingKind: needs ? waiting.kind : null,
@@ -301,7 +300,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
   if (rows.length > 0 && wantsHumanOutput(args)) {
     let headers: string[];
     if (args.waiting) {
-      headers = ["state", "name", "hero", "status", "why", "pid", "jobId", "approvable"];
+      headers = ["state", "name", "hero", "status", "why", "pid", "jobId"];
     } else if (args.search !== undefined) {
       headers = ["state", "name", "hero", "status", "pid", "matches", "line"];
     } else {
@@ -311,7 +310,7 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
       const hero = r.hero ?? "-";
       const pid = String(r.pid);
       if (args.waiting) {
-        return [r.state, r.name || r.sessionId, hero, r.status, r.waitingLabel ?? "-", pid, r.jobId ?? "-", r.approvable ? "yes" : "no"];
+        return [r.state, r.name || r.sessionId, hero, r.status, r.waitingLabel ?? "-", pid, r.jobId ?? "-"];
       }
       if (args.search !== undefined) {
         return [r.state, r.name || r.sessionId, hero, r.status, pid, String(r.matches ?? 0), String(r.line ?? 0)];
@@ -343,10 +342,10 @@ async function sessions(args: SessionsArgs, deps?: SessionsDeps) {
           largeLines.push(`  needs you: ${oneLine(waitingFull(classifyWaiting({ status: r.status, asksUser: r.asksUser, now })), 1000)}`);
         }
         if (args.waiting) {
-          if (r.approvable) {
-            largeLines.push(`  approvable: yes — use-code-cli approve ${r.jobId} --blind`);
+          if (r.jobId) {
+            largeLines.push(`  answer in: PTY job ${r.jobId} — check the prompt first: use-code-cli pty-screen ${r.jobId}`);
           } else {
-            largeLines.push("  approvable: no — no live PTY job waiting on a permission prompt");
+            largeLines.push("  answer in: its own terminal (not a live use-code-cli PTY job)");
           }
         }
         largeLines.push(`  id:   ${r.sessionId}`);

@@ -6,7 +6,7 @@ let screen: string | null = null;
 let finalScreen: string | null = null;
 let screenError: unknown = null;
 let screenCalls: Array<{ full?: boolean } | undefined> = [];
-let target: { pid: number; controlPath: string; approvable: boolean; logPath?: string } | undefined;
+let target: { pid: number; controlPath: string; reachable: boolean; logPath?: string } | undefined;
 let remoteScreen: string | null = null;
 let remoteScreenCalls: string[] = [];
 let sidecar: { screen: string; at: number; exitCode?: number | null } | null = null;
@@ -139,7 +139,7 @@ describe("GET /my/api/pty/screen", () => {
 
   it("reads a job owned by a detached host over its control socket", async () => {
     // No local job: the owner is a pty-host process.
-    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: true, logPath: "/tmp/pty-9.log" };
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", reachable: true, logPath: "/tmp/pty-9.log" };
     remoteScreen = "host-owned frame";
     const res = await GET(request("pty-9-42"));
     expect(res.status).toBe(200);
@@ -153,7 +153,7 @@ describe("GET /my/api/pty/screen", () => {
   });
 
   it("marks a finished host-owned job as not live", async () => {
-    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", reachable: false, logPath: "/tmp/pty-9.log" };
     remoteScreen = "final host frame";
     const res = await GET(request("pty-9-42"));
     expect(await res.json()).toEqual({ success: true, screen: "final host frame", live: false });
@@ -161,7 +161,7 @@ describe("GET /my/api/pty/screen", () => {
 
   it("falls back to the pty-host final-frame sidecar once the owner has exited", async () => {
     // The socket is gone (owner exited) but the journal record remains.
-    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", reachable: false, logPath: "/tmp/pty-9.log" };
     remoteScreen = null;
     sidecar = { screen: "sidecar frame", at: Date.now(), exitCode: 0 };
     const res = await GET(request("pty-9-42"));
@@ -172,7 +172,7 @@ describe("GET /my/api/pty/screen", () => {
   });
 
   it("returns 404 when neither the owner nor the sidecar has a frame", async () => {
-    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", approvable: false, logPath: "/tmp/pty-9.log" };
+    target = { pid: 42, controlPath: "/tmp/pty-control/pty-9-42.sock", reachable: false, logPath: "/tmp/pty-9.log" };
     remoteScreen = null;
     sidecar = null;
     const res = await GET(request("pty-9-42"));

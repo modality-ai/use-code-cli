@@ -18,7 +18,7 @@ function deps(over: Partial<ResizeDeps> = {}) {
       getControlTarget: async () => ({
         pid: 42,
         controlPath: CONTROL_PATH,
-        approvable: true,
+        reachable: true,
       }),
       resizeJobTerminal: async (controlPath, cols, rows) => {
         calls.push({ controlPath, cols, rows });
@@ -106,7 +106,7 @@ describe("POST /my/api/pty/resize", () => {
     const d = deps({
       getControlTarget: async (jobId) => {
         expect(jobId).toBe("pty-host-1");
-        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", approvable: true };
+        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", reachable: true };
       },
     });
     const res = await resizeJob(post({ jobId: "pty-host-1", cols: 100, rows: 30 }), d.deps);

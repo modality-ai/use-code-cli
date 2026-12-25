@@ -86,7 +86,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - core", () =>
         throw new Error("listJobs must not run for a local job");
       });
       expect(listed).toBe(false);
-      expect(target).toEqual({ pid: controlProc.pid, controlPath, approvable: true });
+      expect(target).toEqual({ pid: controlProc.pid, controlPath, reachable: true });
     } finally {
       controlProc.kill();
       await controlProc.exited;

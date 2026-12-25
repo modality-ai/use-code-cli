@@ -20,8 +20,6 @@ export interface WaitingState {
   /** What the raw reason adds beyond the matched phrase (a prompt's command,
    *  a question): "" when the label already says everything it said. */
   detail: string;
-  /** Only a permission prompt may be approved from outside its terminal. */
-  approvable: boolean;
   /** The reason is older than WAITING_STALE_MS, so it may no longer hold. */
   stale: boolean;
 }
@@ -48,9 +46,17 @@ export function asksUserQuestion(s: { status?: string | null; asksUser?: string 
 }
 
 /**
+ * "Needs you" on every surface: a real wait, or an idle session whose last
+ * reply asked the user a question. Status stays "idle" for the latter, so
+ * sending it a message is never held as busy.
+ */
+export function needsYou(s: { status?: string | null; asksUser?: string | null }): boolean {
+  return s?.status === "waiting" || asksUserQuestion(s);
+}
+
+/**
  * Known waitingFor strings -> kind and wording. A permission prompt is not
- * listed: permission-prompt.ts owns that test, because it also decides who may
- * be approved from outside the terminal and both must never disagree.
+ * listed: permission-prompt.ts owns that test.
  */
 const KNOWN_REASONS = new Map<string, { kind: WaitingKind; label: string }>([
   ["input needed", { kind: "input", label: "Waiting for your input in the terminal" }],
@@ -58,7 +64,7 @@ const KNOWN_REASONS = new Map<string, { kind: WaitingKind; label: string }>([
   ["worker request", { kind: "worker", label: "Waiting on a worker request" }],
   ["sandbox request", { kind: "sandbox", label: "Waiting on a sandbox request" }],
   // Claude Code proposed a goal and holds until the person approves it in the
-  // terminal; an approval of a goal, never a permission prompt, so not approvable.
+  // terminal: an approval of a goal, never a permission prompt.
   ["goal proposal", { kind: "goal", label: "Waiting for you to approve a goal" }],
 ]);
 
@@ -105,7 +111,7 @@ export function isWaitStale(updatedAt?: number | string | null, now?: number | n
 /**
  * Turn one session's raw waitingFor into the wording every surface shows.
  * Unknown reasons stay generic and keep their raw text — never guessed into a
- * permission prompt, which is the only state `approve` may act on.
+ * permission prompt.
  */
 export function classifyWaiting(s: {
   status?: string | null;
@@ -120,15 +126,14 @@ export function classifyWaiting(s: {
   /** The question an idle session's last reply ended on (server-detected). */
   asksUser?: string | null;
 }): WaitingState {
-  // A real wait always wins; a question is only read off an idle session and
-  // is never approvable: there is no prompt in the terminal to answer.
+  // A real wait always wins; a question is only read off an idle session.
   if (asksUserQuestion(s)) {
     const raw = (s.asksUser || "").replace(/\s+/g, " ").trim();
-    return { kind: "question", label: QUESTION_LABEL, raw, detail: raw, approvable: false, stale: false };
+    return { kind: "question", label: QUESTION_LABEL, raw, detail: raw, stale: false };
   }
   const raw = (s.waitingFor || "").replace(/\s+/g, " ").trim();
   const key = lookupKey(raw);
-  // The text test alone, so wording does not depend on status; approvability does.
+  // The text test alone, so wording does not depend on status.
   const readsAsPermission = isPermissionPromptWaiting({ status: "waiting", waitingFor: raw });
   let matched: { kind: WaitingKind; label: string } = { kind: "other", label: GENERIC_LABEL };
   let phrase = "";
@@ -148,7 +153,6 @@ export function classifyWaiting(s: {
     raw,
     // Only the words the label does not already carry.
     detail: phrase && key === phrase ? "" : raw,
-    approvable: readsAsPermission && (s.status ?? "waiting") === "waiting",
     stale: isWaitStale(s.statusUpdatedAt ?? s.updatedAt, s.now),
   };
 }

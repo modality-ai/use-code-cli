@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { asksUserQuestion, classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
 import type { LiveSession } from "../../../../lib/live";
 import { terminalHref } from "../../../../lib/web/terminal-href";
 
@@ -139,11 +139,6 @@ export function neighbors(
     next: list[(index + 1) % n] ?? null,
   };
 }
-
-/** "Needs you" = server-reported waiting, or an idle session whose last reply
- *  asked the user a question (no unread/"New" dot). Status stays "idle" for
- *  the latter, so sending it a message is never held as busy. */
-export const needsYou = (s: ProjectSession): boolean => s?.status === "waiting" || asksUserQuestion(s);
 
 /** Title of a needs-you session that has no web terminal to open. */
 export const NO_TERMINAL_TITLE = "Started outside use-code-cli, answer in its own terminal";

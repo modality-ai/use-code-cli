@@ -495,7 +495,7 @@ describe("stopTurn", () => {
   const session = (extra: Partial<LiveSession> = {}): LiveSession =>
     ({ pid: 4242, sessionId: "s-stop", cwd: "/tmp", status: "busy", ...extra }) as LiveSession;
   const liveJob = (jobId: string, pid: number) =>
-    ({ jobId, pid, live: true, status: "running", approvable: true, controlPath: `/tmp/${jobId}.sock`, startedAt: 0 }) as any;
+    ({ jobId, pid, live: true, status: "running", reachable: true, controlPath: `/tmp/${jobId}.sock`, startedAt: 0 }) as any;
   const running = async (s: LiveSession) => ({ ...s, status: "busy" });
 
   it("writes Escape to the session's own terminal and never signals the process", async () => {
@@ -505,7 +505,7 @@ describe("stopTurn", () => {
       refresh: running,
       kill: (_pid, signal) => void signals.push(signal),
       listJobs: async () => [liveJob("pty-1-4242", 4242)],
-      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
       sendJobInput: async (controlPath, data) => {
         written.push({ controlPath, data });
         return true;
@@ -529,7 +529,7 @@ describe("stopTurn", () => {
   const terminalDeps = (confirms: Array<boolean | undefined>, written: string[], extra: Partial<StopTurnDeps> = {}): StopTurnDeps => ({
     refresh: running,
     listJobs: async () => [liveJob("pty-1-4242", 4242)],
-    getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+    getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
     sendJobInput: async (_path, data) => {
       written.push(data);
       return true;
@@ -787,7 +787,7 @@ describe("stopTurn", () => {
       refresh: running,
       kill: (_pid, signal) => void signals.push(signal),
       listJobs: async () => [liveJob("pty-1-4242", 4242)],
-      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
       // requestControlRaw rejects on a control timeout; it must not fail the stop.
       sendJobInput: async () => {
         throw new Error("PTY control request timed out");
@@ -833,7 +833,7 @@ describe("stopTurn", () => {
       refresh: running,
       kill: (_pid, signal) => void signals.push(signal),
       listJobs: async () => [liveJob("pty-1-4242", 4242)],
-      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
       sendJobInput: async () => false,
     });
     expect(outcome.via).toBe("sigstop");
@@ -862,7 +862,7 @@ describe("stopTurn", () => {
       refresh: async (s) => ({ ...s, status: "idle" }),
       kill: (_pid, signal) => void signals.push(signal),
       listJobs: async () => [liveJob("pty-1-4242", 4242)],
-      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
       sendJobInput: async (_p, data) => {
         written.push(data);
         return true;
@@ -880,7 +880,7 @@ describe("stopTurn", () => {
       refresh: async (s) => ({ ...s, status: "idle" }),
       kill: () => {},
       listJobs: async () => [liveJob("pty-1-4242", 4242)],
-      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, approvable: true }),
+      getControlTarget: async (jobId) => ({ pid: 4242, controlPath: `/tmp/${jobId}.sock`, reachable: true }),
       sendJobInput: async (_p, data) => {
         written.push(data);
         return true;

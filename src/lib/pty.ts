@@ -321,7 +321,6 @@ interface SpawnPtyOptions {
 // This socket lets a later process read the screen or deliver keystrokes to the
 // owning process.
 type ControlRequest =
-  | { type: "approve" }
   | { type: "screen" }
   | { type: "input"; data: string }
   | { type: "stream"; cursor: number }
@@ -359,7 +358,7 @@ interface JobResizeResult {
 export interface ControlTarget {
   pid: number;
   controlPath: string;
-  approvable: boolean;
+  reachable: boolean;
   // Job log beside which a detached host writes its final-frame sidecar.
   logPath?: string;
 }
@@ -1487,10 +1486,6 @@ async function startControlSocket(
               return reply(socket, { ok: false, reason: "resize-failed" });
             }
           }
-          if (request.type === "approve") {
-            proc.terminal.write("y\r");
-            return reply(socket, { ok: true });
-          }
           if (request.type === "stop") {
             // The owner knows the real pid and can kill the whole group; the
             // caller may only have the journal's bash child pid.
@@ -1627,17 +1622,6 @@ async function requestControl<T extends { ok: boolean }>(
 ): Promise<T | null> {
   const reply = await requestControlRaw<T>(controlPath, request);
   return reply?.ok ? reply : null;
-}
-
-export async function writeJobApproval(controlPath: string): Promise<boolean> {
-  try {
-    const result = await requestControl<{ ok: boolean }>(controlPath, {
-      type: "approve",
-    });
-    return result?.ok === true;
-  } catch {
-    return false;
-  }
 }
 
 export async function readJobScreen(
@@ -2117,7 +2101,7 @@ function evictStaleJobs(max = 50): void {
 }
 
 export async function listJobs(): Promise<
-  Array<PtyJobRecord & { live: boolean; status: string; approvable: boolean }>
+  Array<PtyJobRecord & { live: boolean; status: string; reachable: boolean }>
 > {
   const timing = perfStatsEnabled ? performance.now() : 0;
   if (perfStatsEnabled) perfStats.listJobsCalls++;
@@ -2144,7 +2128,7 @@ export async function listJobs(): Promise<
         ...r,
         live,
         status: live ? "running" : "exited",
-        approvable:
+        reachable:
           r.finishedAt === undefined &&
           r.controlPath !== undefined &&
           existsSync(r.controlPath),
@@ -2167,7 +2151,7 @@ export async function getControlTarget(
     return {
       pid: local.proc.pid,
       controlPath: local.control.path,
-      approvable: local.proc.exitCode === null,
+      reachable: local.proc.exitCode === null,
       logPath: local.log,
     };
   }
@@ -2177,7 +2161,7 @@ export async function getControlTarget(
   return {
     pid: record.pid,
     controlPath: record.controlPath,
-    approvable: record.approvable,
+    reachable: record.reachable,
     logPath: record.log,
   };
 }

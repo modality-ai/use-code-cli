@@ -55,7 +55,7 @@ describe("stopJob", () => {
         startedAt: 0,
         live: true,
         status: "running",
-        approvable: true,
+        reachable: true,
         controlPath: "/tmp/pty-control/pty-host-1.sock",
       }] as any,
       exists: () => true,
@@ -80,7 +80,7 @@ describe("stopJob", () => {
         startedAt: 0,
         live: true,
         status: "running",
-        approvable: true,
+        reachable: true,
         controlPath: "/tmp/pty-control/pty-host-2.sock",
       }] as any,
       exists: () => true,
@@ -105,7 +105,7 @@ describe("stopJob", () => {
     let polls = 0;
     const result = await stopJob("pty-remote", {
       localProc: () => undefined,
-      listJobs: async () => [{ jobId: "pty-remote", pid: 99, startedAt: 0, live: true, status: "running", approvable: false }],
+      listJobs: async () => [{ jobId: "pty-remote", pid: 99, startedAt: 0, live: true, status: "running", reachable: false }],
       kill: (_pid, signal) => {
         signals.push(String(signal));
         if (signal === 0) {

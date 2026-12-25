@@ -68,7 +68,7 @@ function attachDeps(overrides: Record<string, any> = {}) {
     getControlTarget: async () => ({
       pid: 4242,
       controlPath: "/tmp/pty.sock",
-      approvable: true,
+      reachable: true,
     }),
     // Hermetic: never read the real session files when a job id misses.
     findPtyLaunchForSession: async () => ({ error: "no session" }),
@@ -395,7 +395,7 @@ describe("ps", () => {
           controlPath: "/Users/hill/.use-code-cli/pty-control/pty-1-4242.sock",
           owner: "cli",
           live: true,
-          approvable: true,
+          reachable: true,
         }] as any,
       })({ target: "pty-1-4242" } as any);
       expect(result.success).toBe(true);
@@ -573,7 +573,7 @@ describe("ps", () => {
         getControlTarget: async () => ({
           pid: 4242,
           controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
+          reachable: ++checks === 1,
         }),
       });
       const pending = psCommand.create!(t.deps)({
@@ -659,7 +659,7 @@ describe("ps", () => {
         getControlTarget: async () => ({
           pid: 4242,
           controlPath: "/tmp/pty.sock",
-          approvable: false,
+          reachable: false,
         }),
       });
       const exitedResult = await psCommand.create!(exited.deps)({
@@ -673,7 +673,7 @@ describe("ps", () => {
 
     describe("by session name", () => {
       const knownJob = (jobId: string) =>
-        jobId === "pty-1-15736" ? { pid: 15736, controlPath: "/tmp/pty.sock", approvable: true } : undefined;
+        jobId === "pty-1-15736" ? { pid: 15736, controlPath: "/tmp/pty.sock", reachable: true } : undefined;
       const session = { name: "my-session", sessionId: "s-1", pid: 15920, cwd: "/w", online: true };
 
       it("attaches by job id without resolving a session", async () => {
@@ -865,7 +865,7 @@ describe("ps", () => {
         getControlTarget: async () => ({
           pid: 4242,
           controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
+          reachable: ++checks === 1,
         }),
       });
       const pending = psCommand.create!(t.deps)({
@@ -936,7 +936,7 @@ describe("ps", () => {
         getControlTarget: async () => ({
           pid: 4242,
           controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
+          reachable: ++checks === 1,
         }),
       });
       const result = await psCommand.create!(t.deps)({
@@ -986,7 +986,7 @@ describe("ps", () => {
         getControlTarget: async () => ({
           pid: 4242,
           controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
+          reachable: ++checks === 1,
         }),
       });
       const result = await psCommand.create!(t.deps)({

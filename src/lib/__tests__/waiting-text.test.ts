@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   classifyWaiting,
   isWaitStale,
+  needsYou,
   shortReason,
   STALE_MARKER,
   waitingFull,
@@ -9,29 +10,29 @@ import {
   WAITING_STALE_MS,
 } from "../waiting-text";
 
-/** reason -> [label, kind, approvable], the table every surface renders. */
-const TABLE: [string, string, string, boolean][] = [
-  ["permission prompt", "Waiting for approval in the terminal", "permission", true],
-  ["Permission requested", "Waiting for approval in the terminal", "permission", true],
-  ["input needed", "Waiting for your input in the terminal", "input", false],
-  ["dialog open", "Waiting on an open dialog in the terminal", "dialog", false],
-  ["worker request", "Waiting on a worker request", "worker", false],
-  ["sandbox request", "Waiting on a sandbox request", "sandbox", false],
-  ["goal proposal", "Waiting for you to approve a goal", "goal", false],
+/** reason -> [label, kind], the table every surface renders. */
+const TABLE: [string, string, string][] = [
+  ["permission prompt", "Waiting for approval in the terminal", "permission"],
+  ["Permission requested", "Waiting for approval in the terminal", "permission"],
+  ["input needed", "Waiting for your input in the terminal", "input"],
+  ["dialog open", "Waiting on an open dialog in the terminal", "dialog"],
+  ["worker request", "Waiting on a worker request", "worker"],
+  ["sandbox request", "Waiting on a sandbox request", "sandbox"],
+  ["goal proposal", "Waiting for you to approve a goal", "goal"],
 ];
 
 describe("classifyWaiting", () => {
-  it("maps every known reason to its wording, kind and approvability", () => {
-    for (const [reason, label, kind, approvable] of TABLE) {
+  it("maps every known reason to its wording and kind", () => {
+    for (const [reason, label, kind] of TABLE) {
       const w = classifyWaiting({ status: "waiting", waitingFor: reason });
-      expect([reason, w.label, w.kind, w.approvable]).toEqual([reason, label, kind, approvable]);
+      expect([reason, w.label, w.kind]).toEqual([reason, label, kind]);
       expect(w.raw).toBe(reason);
     }
   });
 
   it("keeps the words a known phrase does not already carry (the command, the question)", () => {
     const prompt = classifyWaiting({ status: "waiting", waitingFor: "permission prompt for Bash to run: rm -rf /tmp/x" });
-    expect([prompt.kind, prompt.approvable]).toEqual(["permission", true]);
+    expect(prompt.kind).toBe("permission");
     expect(waitingSummary(prompt)).toBe("Waiting for approval in the terminal · permission prompt for Bash to run: rm -rf /tmp/x");
     const input = classifyWaiting({ status: "waiting", waitingFor: "input needed: pick a branch" });
     expect(input.kind).toBe("input");
@@ -41,12 +42,12 @@ describe("classifyWaiting", () => {
     expect(classifyWaiting({ status: "waiting", waitingFor: "permission prompt" }).detail).toBe("");
   });
 
-  it("reads a goal proposal, bare or with detail, as its own never-approvable kind", () => {
+  it("reads a goal proposal, bare or with detail, as its own kind", () => {
     const bare = classifyWaiting({ status: "waiting", waitingFor: "goal proposal" });
-    expect([bare.kind, bare.label, bare.detail, bare.approvable]).toEqual(["goal", "Waiting for you to approve a goal", "", false]);
+    expect([bare.kind, bare.label, bare.detail]).toEqual(["goal", "Waiting for you to approve a goal", ""]);
     expect(waitingSummary(bare)).toBe("Waiting for you to approve a goal");
     const detailed = classifyWaiting({ status: "waiting", waitingFor: "goal proposal: ship the release notes" });
-    expect([detailed.kind, detailed.approvable]).toEqual(["goal", false]);
+    expect(detailed.kind).toBe("goal");
     expect(waitingSummary(detailed)).toBe("Waiting for you to approve a goal · goal proposal: ship the release notes");
   });
 
@@ -62,14 +63,14 @@ describe("classifyWaiting", () => {
 
   it("falls back to the generic label and keeps an unknown reason's own words", () => {
     const w = classifyWaiting({ status: "waiting", waitingFor: "AskUserQuestion" });
-    expect([w.kind, w.label, w.raw, w.approvable]).toEqual(["other", "Waiting for you", "AskUserQuestion", false]);
+    expect([w.kind, w.label, w.raw]).toEqual(["other", "Waiting for you", "AskUserQuestion"]);
     expect(waitingSummary(w)).toBe("Waiting for you · AskUserQuestion");
     expect(waitingFull(w)).toBe("Waiting for you · AskUserQuestion");
   });
 
   it("reads a waiting session with no reason at all as generic", () => {
     const w = classifyWaiting({ status: "waiting", waitingFor: null });
-    expect([w.kind, w.raw, w.approvable]).toEqual(["other", "", false]);
+    expect([w.kind, w.raw]).toEqual(["other", ""]);
     expect(waitingSummary(w)).toBe("Waiting for you");
   });
 
@@ -79,25 +80,24 @@ describe("classifyWaiting", () => {
     }
   });
 
-  it("fails closed: only a waiting permission prompt is approvable", () => {
-    const approvable = (s: { status?: string | null; waitingFor?: string | null }) => classifyWaiting(s).approvable;
-    expect([
-      approvable({ status: "waiting", waitingFor: "permission prompt" }),
-      approvable({ status: "waiting", waitingFor: "dialog open" }),
-      approvable({ status: "waiting", waitingFor: "input needed" }),
-      approvable({ status: "waiting", waitingFor: "sandbox request" }),
-      approvable({ status: "waiting", waitingFor: "worker request" }),
-      approvable({ status: "waiting", waitingFor: "goal proposal" }),
-      approvable({ status: "waiting", waitingFor: "something brand new" }),
-      // Not waiting any more: the reason may be left over from an earlier state.
-      approvable({ status: "busy", waitingFor: "permission prompt" }),
-      approvable({ status: "idle", waitingFor: "permission prompt" }),
-    ]).toEqual([true, false, false, false, false, false, false, false, false]);
-  });
-
-  it("still labels a reason whose session has moved on, without making it approvable", () => {
+  it("still labels a reason whose session has moved on", () => {
     const w = classifyWaiting({ status: "busy", waitingFor: "permission prompt" });
-    expect([w.kind, w.label, w.approvable]).toEqual(["permission", "Waiting for approval in the terminal", false]);
+    expect([w.kind, w.label]).toEqual(["permission", "Waiting for approval in the terminal"]);
+  });
+});
+
+describe("needsYou", () => {
+  it("is any real wait, or an idle session that asked a question", () => {
+    expect([
+      needsYou({ status: "waiting" }),
+      needsYou({ status: "waiting", asksUser: "Which one?" }),
+      needsYou({ status: "idle", asksUser: "Which one?" }),
+      needsYou({ status: "idle", asksUser: "   " }),
+      needsYou({ status: "idle" }),
+      // Busy means the question was answered; a leftover reason does not count.
+      needsYou({ status: "busy", asksUser: "Which one?" }),
+      needsYou({ status: null }),
+    ]).toEqual([true, true, true, false, false, false, false]);
   });
 });
 

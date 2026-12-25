@@ -9,7 +9,6 @@ import {
   isCurrent,
   isSameSession,
   needsOwnTerminal,
-  needsYou,
   NO_TERMINAL_TITLE,
   openTerminalHref,
   placeholderCount,
@@ -21,6 +20,7 @@ import {
   type LoadState,
   type ProjectSession,
 } from "./project-sessions";
+import { needsYou } from "../../../../lib/waiting-text";
 import { middleTruncate } from "../../../../lib/web/middle-truncate";
 
 /**

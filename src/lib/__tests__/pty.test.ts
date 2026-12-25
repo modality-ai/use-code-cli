@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,7 +34,6 @@ import {
   setTerminalConstructorForTests,
   spawnPty,
   subscribeJobStream,
-  writeJobApproval,
 } from "../pty";
 import type { PtyProc } from "../pty";
 
@@ -921,7 +920,7 @@ describe("control socket IPC", () => {
       throw new Error("listJobs must not run for a local job");
     });
     expect(listed).toBe(false);
-    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath!, approvable: true });
+    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath!, reachable: true });
   });
 
   it("serves the screen and accepts keystrokes from another caller", async () => {
@@ -998,53 +997,6 @@ describe("control socket IPC", () => {
       });
     });
     expect(reply).toBe("");
-  });
-
-  it("returns true when writeJobApproval receives an ok JSON reply", async () => {
-    await ensureShared();
-    expect(await writeJobApproval(sharedControlPath)).toBe(true);
-  });
-
-  it("returns false when writeJobApproval receives ok:false", async () => {
-    const path = join(tmpdir(), `fake-ok-false-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    const server = createServer((socket) => {
-      socket.on("data", () => socket.end(`${JSON.stringify({ ok: false })}\n`));
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(path, () => { server.off("error", reject); resolve(); });
-    });
-    try {
-      expect(await writeJobApproval(path)).toBe(false);
-    } finally {
-      server.close();
-      try { rmSync(path); } catch {}
-    }
-  });
-
-  it("returns false when writeJobApproval receives a malformed reply", async () => {
-    const path = join(tmpdir(), `fake-malformed-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    const server = createServer((socket) => {
-      socket.on("data", () => socket.end("garbage\n"));
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(path, () => { server.off("error", reject); resolve(); });
-    });
-    try {
-      expect(await writeJobApproval(path)).toBe(false);
-    } finally {
-      server.close();
-      try { rmSync(path); } catch {}
-    }
-  });
-
-  it("returns false when writeJobApproval cannot reach the control socket", async () => {
-    const path = join(tmpdir(), `missing-control-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    expect(await writeJobApproval(path)).toBe(false);
   });
 });
 

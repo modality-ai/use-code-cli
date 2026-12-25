@@ -25,7 +25,7 @@ function deps(over: Partial<StreamDeps> = {}) {
     get closedCount() { return closed; },
     emit: (event: JobStreamEvent) => emit(event),
     deps: {
-      getControlTarget: async () => ({ pid: 42, controlPath: CONTROL_PATH, approvable: true }),
+      getControlTarget: async () => ({ pid: 42, controlPath: CONTROL_PATH, reachable: true }),
       subscribeJobStream,
       ...over,
     } as StreamDeps,
@@ -147,7 +147,7 @@ describe("GET /my/api/pty/stream", () => {
     const d = deps({
       getControlTarget: async (jobId) => {
         expect(jobId).toBe("pty-host-1");
-        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", approvable: true };
+        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", reachable: true };
       },
     });
     const res = await streamJob(get("?jobId=pty-host-1&cursor=3"), d.deps);

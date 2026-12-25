@@ -14,7 +14,6 @@ import {
   isCurrent,
   PO_STRIPE,
   needsOwnTerminal,
-  needsYou,
   needsYouCount,
   NO_TERMINAL_TITLE,
   openTerminalHref,
@@ -32,6 +31,7 @@ import {
   type SwitcherState,
   type SwitcherTab,
 } from "./project-sessions";
+import { needsYou } from "../../../../lib/waiting-text";
 import { middleTruncate } from "../../../../lib/web/middle-truncate";
 
 /**

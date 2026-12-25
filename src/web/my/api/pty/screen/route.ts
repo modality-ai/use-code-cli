@@ -74,7 +74,7 @@ export async function screenJob(
     }
     if (target) {
       const screen = await deps.readJobScreen(target.controlPath);
-      if (screen !== null) return screenResponse(screen, target.approvable);
+      if (screen !== null) return screenResponse(screen, target.reachable);
     }
 
     const finalScreen = deps.getFinalScreen(jobId);

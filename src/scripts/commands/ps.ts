@@ -139,7 +139,7 @@ async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult
   if (!target) {
     return { success: false, message: `Unknown job: ${jobId}`, data: { statusCode: 404 } };
   }
-  if (!target.approvable) {
+  if (!target.reachable) {
     return { success: false, message: `Job ${jobId} is already exited.`, data: { statusCode: 409 } };
   }
 
@@ -165,7 +165,7 @@ async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult
   async function jobHasExited(): Promise<boolean> {
     try {
       const current = await findControlTarget(jobId, deps?.listJobs);
-      return !current || !current.approvable;
+      return !current || !current.reachable;
     } catch {
       return false;
     }
@@ -304,7 +304,7 @@ async function attachJob(jobId: string, deps?: AttachDeps): Promise<AttachResult
       if (screen === null) {
         try {
           const current = await findControlTarget(jobId, deps?.listJobs);
-          if (!current || !current.approvable) detached(`Job ${jobId} has exited.`);
+          if (!current || !current.reachable) detached(`Job ${jobId} has exited.`);
           else fail("PTY screen unavailable", 504);
         } catch (e) {
           fail(`PTY screen unavailable: ${String(e)}`, 500);
@@ -456,7 +456,7 @@ type PsJobDetail = {
   jobId?: string;
   status?: string;
   live?: boolean;
-  approvable?: boolean;
+  reachable?: boolean;
   startedAt?: number;
   finishedAt?: number;
   exitCode?: number | null;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingSummary } from "../../lib/waiting-text";
 import { readAskedQuestion } from "../../lib/asks-user";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
@@ -490,7 +490,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   // An idle session whose last reply asked the user something needs them too.
   const asksUser = s.online && s.status === "idle" ? await readAskedQuestion(rawFile) : null;
   const waiting =
-    s.status === "waiting" || asksUser
+    needsYou({ status: s.status, asksUser })
       ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now(), asksUser })
       : null;
   const state = s.online ? `${s.status ?? "unknown"}${waiting ? " — " + waitingSummary(waiting) : ""} · active` : "offline";

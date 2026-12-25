@@ -81,30 +81,30 @@ describe("sessions", () => {
     expect(result.message).toMatch(/alpha-fork|forked/i);
   });
 
-  it("--waiting lists only waiting sessions and flags PTY-backed ones approvable", async () => {
+  it("--waiting lists only waiting sessions, each needing you, with the PTY job when there is one", async () => {
     const waitingPty = { pid: 42001, sessionId: "s1", name: "waiting-pty", cwd: "/w/a", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const waitingExternal = { pid: 42002, sessionId: "s2", name: "waiting-external", cwd: "/w/b", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const idle = { pid: 42003, sessionId: "s3", name: "idle", cwd: "/w/c", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
     const result = await sessionsCommand.create!({
       readSessions: async () => [waitingPty, waitingExternal, idle],
-      listJobs: async () => [{ jobId: "pty-1-42001", pid: 42001, live: true, approvable: true }] as any,
+      listJobs: async () => [{ jobId: "pty-1-42001", pid: 42001, live: true, reachable: true }] as any,
     })({ waiting: true, json: true } as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
     const rows = result.data ?? [];
     expect(rows.map((r: any) => r.name)).toEqual(["waiting-pty", "waiting-external"]);
-    expect(rows[0]).toMatchObject({ approvable: true, jobId: "pty-1-42001" });
-    expect(rows[1]).toMatchObject({ approvable: false, jobId: null });
+    expect(rows[0]).toMatchObject({ needsYou: true, jobId: "pty-1-42001" });
+    expect(rows[1]).toMatchObject({ needsYou: true, jobId: null });
   });
 
-  it("reports an idle session that asked a question as needing you, never approvable", async () => {
+  it("reports an idle session that asked a question as needing you", async () => {
     const asked = { pid: 42010, sessionId: "q1", name: "asked", cwd: "/w/q", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "idle" } as any;
     const busy = { pid: 42011, sessionId: "q2", name: "busy", cwd: "/w/q", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "busy" } as any;
     const read: string[] = [];
     const result = await sessionsCommand.create!({
       readSessions: async () => [asked, busy],
       readTranscriptMeta: async () => ({}),
-      listJobs: async () => [{ jobId: "pty-1-42010", pid: 42010, live: true, approvable: true }] as any,
+      listJobs: async () => [{ jobId: "pty-1-42010", pid: 42010, live: true, reachable: true }] as any,
       readAskedQuestion: async (s: any) => {
         read.push(s.sessionId);
         return "Which commands come after session-info?";
@@ -114,11 +114,11 @@ describe("sessions", () => {
     // Only the idle session's transcript is read; busy means the turn moved on.
     expect(read).toEqual(["q1"]);
     const [a, b] = result.data;
-    expect(a).toMatchObject({ status: "idle", waitingKind: "question", waitingLabel: "Asked you a question", asksUser: "Which commands come after session-info?", approvable: false });
-    expect(b).toMatchObject({ status: "busy", waitingKind: null, asksUser: null });
+    expect(a).toMatchObject({ status: "idle", waitingKind: "question", waitingLabel: "Asked you a question", asksUser: "Which commands come after session-info?", needsYou: true });
+    expect(b).toMatchObject({ status: "busy", waitingKind: null, asksUser: null, needsYou: false });
   });
 
-  it("emits approvable in --json for every row", async () => {
+  it("emits needsYou in --json for every row", async () => {
     const sess = { pid: 42004, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
@@ -126,39 +126,39 @@ describe("sessions", () => {
     })({ json: true } as unknown as SessionsArgs);
 
     expect(result.success).toBe(true);
-    expect(Object.hasOwn(result.data[0], "approvable")).toBe(true);
-    expect(result.data[0].approvable).toBe(false);
+    expect(Object.hasOwn(result.data[0], "needsYou")).toBe(true);
+    expect(Object.hasOwn(result.data[0], "approvable")).toBe(false);
+    expect(result.data[0].needsYou).toBe(true);
   });
 
-  it("does not flag a waiting session whose reason is not a permission prompt", async () => {
+  it("a waiting session needs you whatever its reason", async () => {
     const sess = { pid: 42005, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "user input" } as any;
     const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
-      listJobs: async () => [{ jobId: "pty-1-42005", pid: 42005, live: true, approvable: true }] as any,
+      listJobs: async () => [{ jobId: "pty-1-42005", pid: 42005, live: true, reachable: true }] as any,
     })({ waiting: true, json: true } as unknown as SessionsArgs);
 
-    expect(result.data[0].approvable).toBe(false);
+    expect(result.data[0]).toMatchObject({ needsYou: true, jobId: "pty-1-42005" });
   });
 
-  it("does not flag a live job without a reachable control socket", async () => {
+  it("gives no jobId for a live job without a reachable control socket", async () => {
     const sess = { pid: 42008, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
-      listJobs: async () => [{ jobId: "pty-1-42008", pid: 42008, live: true, approvable: false }] as any,
+      listJobs: async () => [{ jobId: "pty-1-42008", pid: 42008, live: true, reachable: false }] as any,
     })({ waiting: true, json: true } as unknown as SessionsArgs);
 
-    expect(result.data[0].approvable).toBe(false);
     expect(result.data[0].jobId).toBeNull();
   });
 
-  it("does not flag a session whose PTY job has exited", async () => {
+  it("gives no jobId for a session whose PTY job has exited", async () => {
     const sess = { pid: 42006, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
     const result = await sessionsCommand.create!({
       readSessions: async () => [sess],
-      listJobs: async () => [{ jobId: "pty-1-42006", pid: 42006, live: false, approvable: false }] as any,
+      listJobs: async () => [{ jobId: "pty-1-42006", pid: 42006, live: false, reachable: false }] as any,
     })({ waiting: true, json: true } as unknown as SessionsArgs);
 
-    expect(result.data[0].approvable).toBe(false);
+    expect(result.data[0].jobId).toBeNull();
   });
 
   it("--waiting shows the shared waiting wording in the why column, not Claude Code's raw string", async () => {
@@ -197,23 +197,24 @@ describe("sessions", () => {
     expect(lines.join("\n")).toContain("waiting: Waiting for approval in the terminal · permission prompt (maybe stale)");
   });
 
-  it("shows the jobId and approvable column in --waiting human output", async () => {
+  it("shows the jobId and where to answer in --waiting human output", async () => {
     const sess = { pid: 42007, sessionId: "s1", name: "alpha", cwd: "/w/alpha", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "permission prompt" } as any;
+    const external = { pid: 42009, sessionId: "s2", name: "beta", cwd: "/w/beta", startedAt: Date.now(), updatedAt: Date.now(), online: true, status: "waiting", waitingFor: "input needed" } as any;
     const lines: string[] = [];
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
     try {
       await sessionsCommand.create!({
-        readSessions: async () => [sess],
-        listJobs: async () => [{ jobId: "pty-1-42007", pid: 42007, live: true, approvable: true }] as any,
+        readSessions: async () => [sess, external],
+        listJobs: async () => [{ jobId: "pty-1-42007", pid: 42007, live: true, reachable: true }] as any,
       })({ waiting: true, human: true } as unknown as SessionsArgs);
     } finally {
       console.log = originalLog;
     }
     const table = lines.join("\n");
-    expect(table).toContain("approvable");
-    expect(table).toContain("pty-1-42007");
-    expect(table).toContain("use-code-cli approve pty-1-42007");
+    expect(table).not.toContain("approvable");
+    expect(table).toContain("answer in: PTY job pty-1-42007 — check the prompt first: use-code-cli pty-screen pty-1-42007");
+    expect(table).toContain("answer in: its own terminal (not a live use-code-cli PTY job)");
   });
 
   it("shows each searched session's update time in machine-local time under the table", async () => {

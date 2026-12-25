@@ -9,7 +9,7 @@ Claude Code's built-in tooling only ever delivers a message to a single peer. `u
 - **`talk`** — deliver a message to one session (with reply instructions, `---` literal mode, `--one-way`, `--in-reply-to`).
 - **`talk-to-all`** — deliver one message to **every** matching session in a single shot. Filter by name, status, or hero. This is the killer feature: one command, N agents.
 - **`talk-permit`** — gate inbound cross-session messages: show or set `crossSessionInbound` (`accept` | `hold` | `refuse` | `unset`) in `~/.claude/settings.json`, so a session controls whether — and how — other sessions can reach it. Browsing also resolves the **effective** value the way Claude Code does: managed (organization) → `--settings` → user, with repository settings allowed only to tighten. Both the deciding source and any override are printed, so a user value that a repo or managed policy overrides is never mistaken for the live gate.
-- **`sessions --waiting` / `approve`** — see which sessions are waiting, then approve a permission prompt in a use-code-cli PTY job (blind keystrokes; see the limitation below).
+- **`sessions --waiting`** — see which sessions are waiting and, for use-code-cli PTY jobs, which job to answer each one in.
 
 ## Tech Stack
 
@@ -171,22 +171,7 @@ List active (and offline) sessions.
 use-code-cli sessions [--all] [--filter-status busy,waiting,idle] [--filter-name a,b] [--recent N] [--search text] [--waiting]
 ```
 
-`--waiting` keeps only sessions in the waiting state. Each row carries `approvable` and, when available, the `jobId` of a live use-code-cli PTY job. `approvable: true` requires a waiting permission prompt **and** a live job with a reachable control socket for that session's pid; everything else is `false`, including sessions started outside use-code-cli's PTY.
-
----
-
-## `approve`
-
-Send `y\r` to a permission prompt in a session that use-code-cli launched in a PTY.
-
-```bash
-use-code-cli sessions --waiting
-use-code-cli approve <jobId> --blind
-```
-
-The target must be an explicit, live PTY `jobId` whose session is currently waiting on a permission prompt. The keystroke is delivered through the job's per-job control socket, so it works even when the PTY is owned by another CLI process or the web server. Unknown, exited, non-terminal, non-waiting, and non-PTY targets all fail with the same `NOT APPROVABLE` message — no keystrokes are sent and there is no fallback to `talk`.
-
-**Blind-keystroke limitation:** the command writes to the terminal but cannot verify which dialog received `y\r`. `--blind` is the explicit confirmation that you checked the target with `sessions --waiting`; without it, no keystroke is sent. For automated consent, use the supported opt-in paths: a user-installed `PermissionRequest` hook with an allowlist (Phase B), or launching with `--permission-prompt-tool` (Phase C). A peer message must never install a hook or change permission settings on your behalf.
+`--waiting` keeps only sessions in the waiting state. Every row carries `needsYou` — `true` for a waiting session, or an idle one whose last reply asked you a question (the same rule as the web UI's "Needs you") — and, when available, the `jobId` of a live use-code-cli PTY job with a reachable control socket for that session's pid. The human output says where to answer each waiting session: that PTY job (with the `pty-screen` command to check the prompt before answering), or its own terminal when it was started outside use-code-cli's PTY.
 
 ---
 
