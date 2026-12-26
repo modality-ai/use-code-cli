@@ -52,7 +52,7 @@ export function stripToolResults(entries: any[]): void {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
     e.tools = e.tools.map((t: any) => {
-      const { input: _i, result: _r, resultHtml: _h, ...keep } = t ?? {};
+      const { input: _i, result: _r, resultHtml: _h, fileDiffs: _d, ...keep } = t ?? {};
       const nextInput = metadataInput(t);
       return { ...keep, ...(nextInput ? { input: nextInput } : {}) };
     });
@@ -113,12 +113,15 @@ function tailEntriesOf(path: string | undefined, tail: number | undefined): any[
 }
 
 /** Find the tool with the given id across all entries; returns its data or undefined. */
-export function findToolById(entries: any[], toolId: string): { input?: any; result?: string; resultHtml?: string } | undefined {
+export function findToolById(
+  entries: any[],
+  toolId: string,
+): { input?: any; result?: string; resultHtml?: string; fileDiffs?: (string | null)[] } | undefined {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
     for (const t of e.tools) {
       if (t?.id === toolId) {
-        return { input: t.input, result: t.result, resultHtml: t.resultHtml };
+        return { input: t.input, result: t.result, resultHtml: t.resultHtml, ...(t.fileDiffs && { fileDiffs: t.fileDiffs }) };
       }
     }
   }
@@ -173,6 +176,8 @@ export interface SessionData {
     hero?: string | null;
     /** Session identity: the same-project session switcher keys off it. */
     sessionId?: string | null;
+    /** The live process behind it (processId): stays the same over /clear. */
+    process?: string;
     cwd?: string | null;
     /** "pty" when the session's process was launched by our pty host. */
     launchedBy?: "pty" | null;
@@ -347,6 +352,7 @@ export async function fetchSessionData(
         stopped: s.stopped ?? false,
         hero: await sessionHero(s, libs.readTranscriptMeta),
         sessionId: s.sessionId ?? null,
+        ...(s.online && { process: libs.processId(s) }),
         cwd: s.cwd ?? null,
         launchedBy: await launchedByForPid(s.pid),
         ...sizeOf(s),
@@ -421,6 +427,8 @@ export interface ToolResultData {
   input?: any;
   result?: string;
   resultHtml?: string;
+  /** Bash file-change diff bodies, one per fileChanges row. */
+  fileDiffs?: (string | null)[];
   error?: string;
 }
 
@@ -451,7 +459,7 @@ export async function fetchToolResult(name: string, toolId: string): Promise<Too
   if ("error" in loaded) return { success: false, error: loaded.error };
   const tool = findToolById(loaded.entries, toolId);
   if (tool) {
-    return { success: true, input: tool.input, result: tool.result, resultHtml: tool.resultHtml };
+    return { success: true, input: tool.input, result: tool.result, resultHtml: tool.resultHtml, ...(tool.fileDiffs && { fileDiffs: tool.fileDiffs }) };
   }
   return { success: false, error: "tool not found" };
 }

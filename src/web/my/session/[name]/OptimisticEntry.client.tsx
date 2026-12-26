@@ -1,75 +1,99 @@
 import React from "react";
+import { senderLabel } from "../../../../lib/message-sender";
+import { MessageBody, MessageImage, MessageRow } from "./MessageRow";
 
 export interface OptimisticEntry {
   localId: string;
+  /** The UUID posted with this send, and again with every Retry of it. The
+   *  transcript entry of a socket send carries it back. */
+  sendId: string;
+  /** How the server said it went; absent until it answers. "sent" and "held"
+   *  went over the socket, so only an entry with this sendId is its message. */
+  outcome?: "terminal" | "sent" | "held" | "unsubmitted";
+  /** A held send: what the queue last said. "queued" is seen, not assumed: only
+   *  then does leaving the queue mean it was delivered. */
+  queue?: "queued" | "failed" | "discarded";
+  /** Sent 30s ago or more, and the transcript still does not show it. */
+  overdue?: "message" | "command";
+  /** A typed send: its message is recorded at this transcript line or later. */
+  afterLine?: number;
+  /** The transcript (session id) that afterLine and baseId count in. */
+  transcript?: string;
+  /** The transcript shows what is probably this message, but the server has not
+   *  said yet how it went. Not rendered; shown again if it went another way. */
+  hidden?: boolean;
   text: string;
   baseCount: number;
   /** Newest transcript entry id at send time. Preferred over baseCount: the
    *  SSR tail is later replaced by the full transcript, which shifts indexes. */
   baseId?: number;
   status: "sending" | "sent" | "failed";
-  /** The uploaded image sent with this message, if any. The server records its
-   *  marker on the user turn, so reconciliation accepts marker rewriting for it. */
+  /** The uploaded image sent with this message, if any. */
   imagePath?: string;
 }
 
-const STATUS_TEXT: Record<OptimisticEntry["status"], string> = {
-  sending: "sending…",
-  sent: "sent",
-  failed: "⚠ failed",
-};
+/** Held, and it will not be delivered: discarded, or the delivery gave up. */
+export const isNotDelivered = (o: OptimisticEntry): boolean =>
+  o.status === "sent" && o.outcome === "held" && (o.queue === "failed" || o.queue === "discarded");
+
+function statusText(o: OptimisticEntry): string {
+  if (o.status === "sending") return "sending…";
+  if (o.status === "failed") return "⚠ failed";
+  if (isNotDelivered(o)) return "⚠ not delivered";
+  return o.outcome === "held" ? "queued" : "sent";
+}
+
+/** The one short line under a row that needs explaining. */
+function noteOf(o: OptimisticEntry): string | null {
+  if (o.outcome === "unsubmitted")
+    return "Typed into the terminal, but Enter was not accepted. Press Enter there.";
+  if (o.overdue === "command") return "Sent. A command may leave nothing in the transcript.";
+  if (o.overdue) return "Sent, not shown in the transcript yet.";
+  return null;
+}
+
+const BUTTON =
+  "text-accent-collaboration border-border mt-1 ml-4 inline-flex min-h-10 cursor-pointer items-center rounded-sm border px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface";
 
 /** One locally-submitted (not yet reconciled) user message in the transcript. */
 export default function OptimisticEntryRow({
   entry: o,
   onRetry,
+  onDismiss,
 }: {
   entry: OptimisticEntry;
   onRetry: (localId: string) => void;
+  onDismiss: (localId: string) => void;
 }) {
-  const failed = o.status === "failed";
-  const imageName = o.imagePath?.split("/").pop();
+  const notDelivered = isNotDelivered(o);
+  const failed = o.status === "failed" || notDelivered;
+  const note = noteOf(o);
+  // The text already sits in the terminal's input box: sending it again would
+  // double it there.
+  const unsubmitted = o.outcome === "unsubmitted";
   return (
-    <div
-      className="mb-2 entry"
-      data-role="user"
-      data-optimistic={o.localId}
-      data-status={o.status}
+    <MessageRow
+      role="user"
+      label={senderLabel()}
+      pending={{ id: o.localId, status: o.status, failed, statusText: statusText(o) }}
     >
-      {/* Only the header dims while pending; the body keeps full contrast. */}
-      <div
-        className={
-          "text-accent-collaboration relative font-semibold " +
-          (failed ? "" : "opacity-60")
-        }
-      >
-        ❯ You{" "}
-        <span
-          className={
-            "ml-2 text-xs " +
-            (failed ? "text-orange font-semibold" : "text-text-muted")
-          }
-        >
-          {STATUS_TEXT[o.status]}
-        </span>
-      </div>
-      <div className="entry-body pl-4 whitespace-pre-wrap">{o.text}</div>
-      {imageName && (
-        <img
-          src={`/my/api/upload-list/${encodeURIComponent(imageName)}`}
-          alt="Attached image"
-          className="mt-1 ml-4 h-12 w-12 rounded-lg border border-border object-cover"
-        />
+      <MessageBody text={o.text} />
+      <MessageImage name={o.imagePath?.split("/").pop()} />
+      {note && (
+        <div data-pending-extra="" className="text-text-muted mt-1 pl-4 text-xs">
+          {note}
+        </div>
       )}
-      {failed && (
-        <button
-          type="button"
-          className="text-accent-collaboration border-border mt-1 ml-4 inline-flex min-h-10 cursor-pointer items-center rounded-sm border px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-          onClick={() => onRetry(o.localId)}
-        >
+      {failed && !unsubmitted && (
+        <button type="button" className={BUTTON} onClick={() => onRetry(o.localId)}>
           Retry
         </button>
       )}
-    </div>
+      {(notDelivered || unsubmitted || o.overdue) && (
+        <button type="button" className={BUTTON} onClick={() => onDismiss(o.localId)}>
+          Dismiss
+        </button>
+      )}
+    </MessageRow>
   );
 }

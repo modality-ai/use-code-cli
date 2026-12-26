@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { interruptFrame } from "../peer";
@@ -444,6 +444,18 @@ describe("promptFromLine", () => {
     const toolResult = JSON.stringify({ type: "user", toolUseResult: {}, origin: { kind: "human" }, message: { role: "user", content: "x" } });
     expect(promptFromLine(sidechain, 5)).toBeUndefined();
     expect(promptFromLine(toolResult, 6)).toBeUndefined();
+  });
+
+  it("C2: a command's output is not a typed prompt (real records); what was typed is", () => {
+    const records = readFileSync(join(import.meta.dir, "../../web/my/session/[name]/__tests__/fixtures/typed-records.jsonl"), "utf8")
+      .split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const listed = (kind: string) =>
+      records.filter((r) => r.case === kind).map((r) => promptFromLine(JSON.stringify(r), 1)?.text).filter(Boolean);
+    expect(listed("bash")).toEqual([]);
+    expect(listed("interrupt")).toEqual([]);
+    expect(listed("line")).toEqual(["sample"]);
+    const quoting = { type: "user", origin: { kind: "human" }, message: { content: "<bash-stdout>x</bash-stdout>" } };
+    expect(promptFromLine(JSON.stringify(quoting), 1)?.kind).toBe("typed");
   });
 
   it("skips entries whose cleaned text is empty", () => {

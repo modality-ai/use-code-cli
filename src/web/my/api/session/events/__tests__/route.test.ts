@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
+import { discardPending, enqueueHold } from "../../../../../../lib/send-hold";
 import { SESSION_EVENTS_POLL_INTERVAL_MS } from "../../../../../../config/constants";
 import {
   appendFileSync,
@@ -23,6 +24,9 @@ interface CapturedSseOptions {
 }
 
 const dir = mkdtempSync(join(tmpdir(), "session-events-route-"));
+// The stream reads the hold queue: a temp home, never the real one.
+const realHome = process.env.HOME;
+process.env.HOME = dir;
 const transcriptPath = join(dir, "transcript.jsonl");
 const line = (text: string) =>
   JSON.stringify({ type: "user", message: { content: text } });
@@ -124,6 +128,8 @@ afterAll(() => {
   resetSessionData();
   resetScripts();
   resetSse();
+  if (realHome === undefined) delete process.env.HOME;
+  else process.env.HOME = realHome;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -268,6 +274,78 @@ describe("session events route SSE options", () => {
     expect(second.appended).toEqual([]);
     expect(second.data.entries).toHaveLength(2);
     expect(second.data.entries[1].tools[0].name).toBe("Read");
+  });
+
+  it("T7: a Bash tool's file changes ride the snapshot and the tool-marker resync, and a reload shows the same", async () => {
+    const record = { files: [{ filePath: "/w/a.ts", hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] }], moreFiles: 0, changedFiles: ["/w/a.ts"] };
+    const use = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "tb", name: "Bash", input: { command: "sed" } }] } });
+    const res = JSON.stringify({ type: "user", cwd: "/w", message: { content: [{ type: "tool_result", tool_use_id: "tb", content: "ok" }] }, toolUseResult: { bashEditDiff: record } });
+    writeFileSync(transcriptPath, `${line("alpha")}\n`);
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    const options = captured!;
+    await options.payload();
+    appendFileSync(transcriptPath, `${use}\n${res}\n`);
+    const live = (await options.payload()) as any;
+    expect(live.append).toBe(false);
+    const liveTool = live.data.entries[1].tools[0];
+    expect(liveTool.fileChanges.rows).toEqual([{ kind: "updated", path: "a.ts", added: 1, removed: 1, diff: true }]);
+    // A fresh connect (a reload) shows the same.
+    await GET(new Request("http://localhost/api/session/events?name=demo"));
+    const reload = (await captured!.payload()) as any;
+    expect(reload.data.entries[1].tools[0].fileChanges).toEqual(liveTool.fileChanges);
+  });
+
+  describe("T1: web send ids reach the payloads", () => {
+    const ID = "330db70d-5bee-4446-932d-08ce5b6eb677";
+    const note = JSON.stringify({ type: "user", promptHistoryOnly: true, webSendId: ID, origin: { kind: "human" }, message: { content: "hi" } });
+    const peer = JSON.stringify({
+      type: "user",
+      isMeta: true,
+      origin: { kind: "peer", from: "unknown", msg_id: ID },
+      message: { content: "Another Claude session sent a message:\nhi\n\nThis came from another Claude session — not typed by your user." },
+    });
+
+    it("the connect snapshot carries sendId on the noted peer entry", async () => {
+      writeFileSync(transcriptPath, `${note}\n${peer}\n`);
+      await GET(new Request("http://localhost/api/session/events?name=demo"));
+      const snapshot = (await captured!.payload()) as any;
+      expect(snapshot.data.entries.map((e: any) => [e.text, e.sender, e.sendId])).toEqual([["hi", { kind: "human" }, ID]]);
+    });
+
+    it("an append carries sendId when the note came in an earlier push", async () => {
+      writeFileSync(transcriptPath, `${line("alpha")}\n${note}\n`);
+      await GET(new Request("http://localhost/api/session/events?name=demo"));
+      const options = captured!;
+      expect(((await options.payload()) as any).data.entries.map((e: any) => e.text)).toEqual(["alpha"]);
+      appendFileSync(transcriptPath, `${peer}\n`);
+      const second = (await options.payload()) as any;
+      expect(second.append).toBe(true);
+      expect(second.appended.map((e: any) => [e.text, e.sender, e.sendId])).toEqual([["hi", { kind: "human" }, ID]]);
+      // A replay in a later push is a duplicate: not shown, never as the user's.
+      appendFileSync(transcriptPath, `${peer}\n`);
+      const third = (await options.payload()) as any;
+      expect(third.appended).toEqual([]);
+    });
+  });
+
+  it("an image note that lands after its message gives that message its picture", async () => {
+    const uploads = mkdtempSync(join(tmpdir(), "route-uploads-"));
+    const saved = process.env.USE_CODE_CLI_UPLOADS_DIR;
+    process.env.USE_CODE_CLI_UPLOADS_DIR = uploads;
+    try {
+      writeFileSync(join(uploads, "shot.png"), "x");
+      writeFileSync(transcriptPath, `${line("alpha")}\n`);
+      await GET(new Request("http://localhost/api/session/events?name=demo"));
+      await captured!.payload();
+      appendFileSync(transcriptPath, JSON.stringify({ type: "user", origin: { kind: "human" }, message: { content: "[Image #1]look" } }) + "\n");
+      expect(((await captured!.payload()) as any).appended.map((e: any) => e.text)).toEqual(["[Image #1]look"]);
+      appendFileSync(transcriptPath, JSON.stringify({ type: "user", isMeta: true, message: { content: `[Image: source: ${join(uploads, "shot.png")}]` } }) + "\n");
+      const third = (await captured!.payload()) as any;
+      expect(third.data.entries.at(-1)).toMatchObject({ id: 1, text: "look", image: "shot.png" });
+    } finally {
+      if (saved === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+      else process.env.USE_CODE_CLI_UPLOADS_DIR = saved;
+    }
   });
 
   it("forces a full resync when appended raw text closes a think block", async () => {
@@ -576,6 +654,23 @@ describe("transcript-less session", () => {
       expect(p.data.status).toBe("idle");
       expect(Array.isArray(p.data.peers)).toBe(true);
       expect(captured!.ended?.()).toBe(false);
+    } finally {
+      sessionTranscript = transcriptPath;
+    }
+  });
+
+  it("every push says what the queue holds, with and without a transcript", async () => {
+    const { id } = await enqueueHold({ targetPid: process.pid, body: "held" });
+    await connect("peers=1&name=demo");
+    const stream = captured!;
+    expect(((await stream.payload()) as any).data.sends).toEqual({ [id]: "queued" });
+    // Discarded elsewhere: the next poll knows.
+    await discardPending(process.pid);
+    expect(((await stream.payload()) as any).data.sends).toEqual({ [id]: "discarded" });
+    sessionTranscript = null;
+    try {
+      await connect("peers=1&name=demo");
+      expect(((await captured!.payload()) as any).data.sends).toEqual({ [id]: "discarded" });
     } finally {
       sessionTranscript = transcriptPath;
     }

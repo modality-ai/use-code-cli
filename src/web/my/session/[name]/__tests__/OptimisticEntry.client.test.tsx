@@ -8,6 +8,7 @@ afterEach(() => cleanup());
 
 const entry = (over: Partial<OptimisticEntry> = {}): OptimisticEntry => ({
   localId: "optimistic-1",
+  sendId: "0a4e8c1e-4f7b-4a39-9d1c-3f0c5a7e2b11",
   text: "hello",
   baseCount: 0,
   status: "sending",
@@ -16,10 +17,11 @@ const entry = (over: Partial<OptimisticEntry> = {}): OptimisticEntry => ({
 
 const renderRow = (over: Partial<OptimisticEntry> = {}) => {
   const onRetry = mock((_id: string) => {});
+  const onDismiss = mock((_id: string) => {});
   const { container } = render(
-    <OptimisticEntryRow entry={entry(over)} onRetry={onRetry} />,
+    <OptimisticEntryRow entry={entry(over)} onRetry={onRetry} onDismiss={onDismiss} />,
   );
-  return { container, onRetry, row: () => container.querySelector("[data-optimistic]") as HTMLElement | null };
+  return { container, onRetry, onDismiss, row: () => container.querySelector("[data-optimistic]") as HTMLElement | null };
 };
 
 describe("OptimisticEntryRow", () => {
@@ -77,5 +79,45 @@ describe("OptimisticEntryRow", () => {
     expect(btn?.className).toContain("focus-visible:ring-2");
     await act(() => { btn.click(); });
     expect(failed.onRetry).toHaveBeenCalledWith("optimistic-1");
+  });
+
+  it("an unsubmitted send explains itself: Dismiss, and no Retry", async () => {
+    const { row, onDismiss } = renderRow({ status: "failed", outcome: "unsubmitted" });
+    await act();
+    expect(row()?.textContent).toContain("Typed into the terminal, but Enter was not accepted. Press Enter there.");
+    expect(Array.from(row()!.querySelectorAll("button"), (b) => b.textContent)).toEqual(["Dismiss"]);
+    await act(() => { row()!.querySelector("button")!.click(); });
+    expect(onDismiss).toHaveBeenCalledWith("optimistic-1");
+  });
+
+  it("each waiting state says what is true, with the buttons that help", async () => {
+    const show = async (over: Partial<OptimisticEntry>) => {
+      cleanup();
+      const { container, row } = renderRow(over);
+      await act();
+      const text = row()!.textContent!;
+      return { text, buttons: Array.from(container.querySelectorAll("button"), (b) => b.textContent) };
+    };
+    const held = { status: "sent", outcome: "held" } as const;
+    expect(await show({ ...held })).toEqual({ text: "❯ You queuedhello", buttons: [] });
+    expect(await show({ ...held, queue: "queued" })).toEqual({ text: "❯ You queuedhello", buttons: [] });
+    for (const queue of ["discarded", "failed"] as const) {
+      const lost = await show({ ...held, queue });
+      expect(lost.text).toContain("⚠ not delivered");
+      expect(lost.buttons).toEqual(["Retry", "Dismiss"]);
+      expect((await show({ ...held, queue, status: "sending" })).text).toContain("sending…");
+    }
+    const late = await show({ status: "sent", outcome: "terminal", overdue: "message" });
+    expect(late.text).toContain("Sent, not shown in the transcript yet.");
+    expect(late.buttons).toEqual(["Dismiss"]);
+    const command = await show({ status: "sent", outcome: "terminal", overdue: "command" });
+    expect(command.text).toContain("Sent. A command may leave nothing in the transcript.");
+    expect(command.buttons).toEqual(["Dismiss"]);
+  });
+
+  it("Dismiss names its row", async () => {
+    const { container, onDismiss } = renderRow({ status: "sent", overdue: "message" });
+    await act(() => { container.querySelector("button")!.click(); });
+    expect(onDismiss).toHaveBeenCalledWith("optimistic-1");
   });
 });

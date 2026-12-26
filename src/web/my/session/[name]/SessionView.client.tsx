@@ -9,9 +9,7 @@ import {
   useState,
 } from "react";
 import { normalizeText } from "../../../../lib/output/format";
-import { matchesSentText } from "../../../../lib/image-attach-text";
 import { isHumanSender, senderLabel, type Sender } from "../../../../lib/message-sender";
-import MdContent from "../../../../lib/ui/molecules/MdContent";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import { errorStatus, parseStatus } from "../../../../lib/chat-status";
@@ -19,8 +17,10 @@ import ChatInput from "./ChatInput.client";
 import { writeDraft } from "./chat-draft";
 import RunningIndicator from "./RunningIndicator.client";
 import OptimisticEntryRow, {
+  isNotDelivered,
   type OptimisticEntry,
 } from "./OptimisticEntry.client";
+import { MessageBody, MessageImage, MessageRow } from "./MessageRow";
 import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
@@ -146,6 +146,12 @@ interface Entry {
   truncated?: boolean;
   /** Who sent a user-role message; only "human" is the person. */
   sender?: Sender;
+  /** The page's own send id, on a message that went over the socket. */
+  sendId?: string;
+  /** The uploaded image it was sent with (file name). */
+  image?: string;
+  /** The record of a slash command that ran. */
+  command?: true;
   id?: number;
 }
 
@@ -206,14 +212,8 @@ function EntryBody({
         />
       )}
 
-      {e.html ? (
-        <MdContent
-          html={e.html}
-          className="entry-body md-content max-w-none pl-4"
-        />
-      ) : e.text ? (
-        <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
-      ) : null}
+      <MessageBody html={e.html} text={e.text} />
+      <MessageImage name={e.image} />
 
       {e.truncated && (
         <div
@@ -251,32 +251,10 @@ const Entry = memo(function Entry({
   /** Stable row key, exposed for scroll anchoring when older rows mount. */
   dataKey?: string;
 }) {
-  // Peer messages, reports and notices are user-role too, but never "You":
-  // a muted header and a quiet rule keep them apart, body in full.
-  const fromOther = e.role === "user" && !isHumanSender(e.sender);
   return (
-    <div
-      className={"entry mb-2" + (fromOther ? " border-l-2 border-border pl-2 text-text-muted" : "")}
-      data-role={e.role || ""}
-      data-sender={e.role === "user" ? e.sender?.kind || "human" : undefined}
-      data-entry-key={dataKey}
-    >
-      <div
-        className={
-          "relative font-semibold " +
-          (fromOther
-            ? " text-text-muted text-sm wrap-break-word"
-            : e.role === "user"
-              ? " text-accent-collaboration"
-              : e.role === "system"
-                ? " text-text-muted italic"
-                : " text-text-primary")
-        }
-      >
-        {label(e, hero)}
-      </div>
+    <MessageRow role={e.role || ""} sender={e.sender} label={label(e, hero)} entryKey={dataKey}>
       <EntryBody e={e} sessionName={sessionName} entryId={entryId} />
-    </div>
+    </MessageRow>
   );
 });
 
@@ -340,7 +318,7 @@ export function updateBar(
   for (let i = 0; i < els.length; i++) {
     const el = els.item(i);
     if (!el) continue;
-    // The bar reads "❯ You": only the person's own messages pin.
+    // The bar carries the person's label: only the person's own messages pin.
     const role = entries[i]?.role || el.dataset.role;
     const sender = entries[i]?.sender?.kind ?? el.dataset.sender;
     if (role !== "user" || (sender && sender !== "human")) continue;
@@ -363,6 +341,128 @@ function mergeAppendedEntries(current: Entry[], appended: Entry[]): Entry[] {
   for (const e of current) merged.set(keyOf(e), e);
   for (const e of appended) merged.set(keyOf(e), e);
   return Array.from(merged.values());
+}
+
+/**
+ * A v4 UUID for one send. crypto.randomUUID exists only on https and localhost;
+ * a phone on a plain-http LAN page has getRandomValues.
+ */
+function newSendId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+/** A typed slash command; a path ("/tmp/a.png is broken") is not one. */
+const SLASH_COMMAND = /^\/[\w:.-]+(?:\s|$)/;
+/** How long a sent message may take to show before its row says it has not. */
+const OVERDUE_MS = 30000;
+
+/** A bare command ("/clear") often leaves no trace, and holds no words of the
+ *  person's that could be lost. */
+const isBareCommand = (o: OptimisticEntry) => /^\S+$/.test(o.text) && SLASH_COMMAND.test(o.text);
+
+/** A bare command typed before /clear: it has run, and nothing can follow it now. */
+const isPastCommand = (o: OptimisticEntry, transcript: string | null) =>
+  o.status === "sent" && o.outcome === "terminal" && isBareCommand(o) &&
+  !!o.transcript && !!transcript && o.transcript !== transcript;
+
+/** Where an entry must stand to be this row's message. Entry ids are transcript
+ *  line numbers, the numbering of afterLine; indexes only serve entries without. */
+function isAfterSend(o: OptimisticEntry, e: Entry, idx: number): boolean {
+  if (typeof e.id !== "number") return idx >= o.baseCount;
+  if (o.afterLine !== undefined) return e.id >= o.afterLine;
+  return o.baseId !== undefined ? e.id > o.baseId : idx >= o.baseCount;
+}
+
+/**
+ * The pending rows, given what the transcript shows now. What was sent is never
+ * compared with what was recorded.
+ *
+ * - A send id clears exactly its own row, in any transcript of the session.
+ * - A row typed into the terminal has no id. In transcript order, each message
+ *   of the person's own without an id goes to the oldest such row sent before
+ *   it, and is `claimed`: it clears that one row and no other, ever.
+ * - A row whose outcome is not known yet is treated the same, but only hidden:
+ *   nothing is claimed. The reply then settles it, or shows it again.
+ * - A row known to be sent or held on the socket, or failed, waits.
+ *
+ * Some slash commands (/model) leave no message. So that such a row does not
+ * take a later message, a message prefers a row that is not a command's. And
+ * the record of a command that ran only ever goes to a command's row.
+ */
+function placeRows(
+  rows: OptimisticEntry[],
+  entries: Entry[],
+  claimed: Set<string>,
+  transcript: string | null
+): OptimisticEntry[] {
+  if (!rows.length) return rows;
+  const ids = new Set(entries.map((e) => e.sendId).filter(Boolean));
+  const left = rows.filter((o) => !ids.has(o.sendId) && !isPastCommand(o, transcript));
+  const waiting = left.filter(
+    (o) =>
+      (o.outcome ? o.outcome === "terminal" || o.outcome === "unsubmitted" : o.status !== "failed") &&
+      // After /clear, line numbers of the old transcript mean nothing.
+      (!o.transcript || !transcript || o.transcript === transcript)
+  );
+  const settled = new Set<OptimisticEntry>();
+  const hidden = new Set<OptimisticEntry>();
+  entries.forEach((e, idx) => {
+    if (!waiting.length || e.sendId || !isOwnMessage(e)) return;
+    const key = typeof e.id === "number" ? String(e.id) : `#${idx}`;
+    if (claimed.has(key)) return;
+    const older = waiting.filter((o) => isAfterSend(o, e, idx));
+    const isCommand = !!e.command;
+    const row =
+      older.find((o) => SLASH_COMMAND.test(o.text) === isCommand) ??
+      (isCommand ? undefined : older[0]);
+    if (!row) return;
+    waiting.splice(waiting.indexOf(row), 1);
+    if (row.outcome) {
+      claimed.add(key);
+      settled.add(row);
+    } else hidden.add(row);
+  });
+  const next = left
+    .filter((o) => !settled.has(o))
+    .map((o) => (!!o.hidden === hidden.has(o) ? o : { ...o, hidden: hidden.has(o) }));
+  return next.length === rows.length && next.every((o, i) => o === rows[i]) ? rows : next;
+}
+
+/**
+ * The rows, given what the hold queue says about each send. Only the queue
+ * decides what became of a held message: it may be discarded or fail while this
+ * page just watches. A request in flight decides for itself.
+ */
+function applyQueue(
+  rows: OptimisticEntry[],
+  sends: Record<string, OptimisticEntry["queue"]>
+): OptimisticEntry[] {
+  let changed = false;
+  const next = rows.map((o): OptimisticEntry => {
+    if (o.status === "sending") return o;
+    const queue = sends[o.sendId];
+    if (queue) {
+      if (o.status === "sent" && o.outcome === "held" && o.queue === queue) return o;
+      changed = true;
+      return { ...o, status: "sent", outcome: "held", queue, overdue: undefined };
+    }
+    // It was in the queue and has left it: delivered.
+    if (o.outcome !== "held" || o.queue !== "queued") return o;
+    changed = true;
+    return { ...o, outcome: "sent", queue: undefined };
+  });
+  return changed ? next : rows;
+}
+
+/** Which transcript a payload is about: its session id, which names the file. */
+function transcriptOf(data: any): string | null {
+  const file = typeof data?.transcriptPath === "string" ? data.transcriptPath.split("/").pop() : "";
+  return file?.replace(/\.jsonl$/, "") || data?.sessionId || null;
 }
 
 export default function SessionView(props: BootProps) {
@@ -422,6 +522,22 @@ export default function SessionView(props: BootProps) {
   });
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
+  // The rows as of now, not as of the last render: a stream push and a POST
+  // reply in one tick both build on it. Written only by updateRows.
+  const rowsRef = useRef<OptimisticEntry[]>(optimistic);
+  /** Entries that cleared a typed row, by line number in transcriptRef's file. */
+  const claimedRef = useRef<Set<string>>(new Set());
+  const transcriptRef = useRef<string | null>(transcriptOf(initial?.data));
+  // What the server is asked for. /clear gives the same process a new session
+  // id, so from then on it is that id, not the one the page was opened with.
+  const askRef = useRef<string>(name);
+  /** The live process and session the page follows, as last reported. */
+  const liveIdRef = useRef<{ process: string | null; sessionId: string | null }>({
+    process: initial?.data?.process ?? null,
+    sessionId: initial?.data?.sessionId ?? null,
+  });
+  /** The session the shown entries belong to: a fold loads its text by it. */
+  const [entriesOf, setEntriesOf] = useState<string>(name);
   const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
   );
@@ -433,6 +549,48 @@ export default function SessionView(props: BootProps) {
       optimisticTimers.current.clear();
     };
   }, []);
+  /** Every change to the rows, the entries or an outcome goes through here. */
+  const updateRows = (change: (rows: OptimisticEntry[]) => OptimisticEntry[]) => {
+    const next = placeRows(
+      change(rowsRef.current),
+      entriesRef.current,
+      claimedRef.current,
+      transcriptRef.current
+    );
+    // A row waits for its message for so long, then says it has not come. A
+    // held one waits for the queue instead, without a limit.
+    const waits = new Set(
+      next.filter((o) => o.status === "sent" && o.outcome !== "held" && !o.overdue).map((o) => o.localId)
+    );
+    for (const [id, t] of optimisticTimers.current) {
+      if (waits.has(id)) continue;
+      clearTimeout(t);
+      optimisticTimers.current.delete(id);
+    }
+    for (const id of waits) {
+      if (!optimisticTimers.current.has(id))
+        optimisticTimers.current.set(id, setTimeout(() => markOverdue(id), OVERDUE_MS));
+    }
+    if (next === rowsRef.current) return;
+    rowsRef.current = next;
+    setOptimistic(next);
+  };
+  const markOverdue = (localId: string) => {
+    optimisticTimers.current.delete(localId);
+    updateRows((rows) =>
+      rows.flatMap((o): OptimisticEntry[] => {
+        if (o.localId !== localId) return [o];
+        if (isBareCommand(o)) return [];
+        return [{ ...o, overdue: SLASH_COMMAND.test(o.text) ? "command" : "message" }];
+      })
+    );
+  };
+  const dismissRow = (localId: string) =>
+    updateRows((rows) => rows.filter((o) => o.localId !== localId));
+  const patchRow = (localId: string, patch: Partial<OptimisticEntry>) =>
+    updateRows((rows) =>
+      rows.map((o) => (o.localId === localId ? { ...o, ...patch } : o))
+    );
   const [sending, setSending] = useState(false);
   // Horizontal gutter the fixed bottom bar mirrors from the message window,
   // so the input lines up with the transcript at every breakpoint. null until
@@ -662,12 +820,12 @@ export default function SessionView(props: BootProps) {
   const applyMeta = (d: any) => {
     // Identity (session id + project cwd) may arrive with any meta refresh.
     if (d.data?.sessionId || d.data?.cwd) {
-      setIdentity((prev) => ({
-        sessionId: d.data?.sessionId
-          ? String(d.data.sessionId)
-          : prev.sessionId,
-        cwd: d.data?.cwd ? String(d.data.cwd) : prev.cwd,
-      }));
+      // Every push carries it: an unchanged one must not re-render the page.
+      setIdentity((prev) => {
+        const sessionId = d.data.sessionId ? String(d.data.sessionId) : prev.sessionId;
+        const cwd = d.data.cwd ? String(d.data.cwd) : prev.cwd;
+        return sessionId === prev.sessionId && cwd === prev.cwd ? prev : { sessionId, cwd };
+      });
     }
     // Only the session API carries `stopped`; SSE pushes omit it, so leave the
     // frozen flag alone when the field is absent.
@@ -700,49 +858,63 @@ export default function SessionView(props: BootProps) {
       setReconnecting((prev) => (prev ? false : prev));
   };
 
-  const reconcileOptimistic = (next: Entry[]) => {
-    setOptimistic((prev) =>
-      prev.filter((o) => {
-        // Only treat a server entry as the authoritative counterpart if it
-        // appears at/after the position the transcript had when we sent (sentAt
-        // ordering guard): otherwise a pre-existing identical user message would
-        // incorrectly evict an optimistic item that has not yet been persisted.
-        const matched = next.some((e: Entry, idx: number) => {
-          // Only the person's own message can be the one they just sent.
-          if (!isOwnMessage(e)) return false;
-          if (!matchesSentText(String(o.text ?? ""), String(e.text ?? e.html ?? ""), !!o.imagePath))
-            return false;
-          // Ids are physical transcript lines, so they stay valid when the SSR
-          // tail is replaced by the full transcript; indexes do not.
-          if (typeof o.baseId === "number" && typeof e.id === "number")
-            return e.id > o.baseId;
-          return idx >= (o.baseCount ?? 0);
-        });
-        if (matched) {
-          const t = optimisticTimers.current.get(o.localId);
-          if (t) {
-            clearTimeout(t);
-            optimisticTimers.current.delete(o.localId);
-          }
-        }
-        return !matched;
-      })
-    );
+  /** Note who the page talks to. The same process with another session id is
+   *  /clear: ask for the new one from now on, also after a reload. */
+  const followLive = (data: any) => {
+    const next = { process: data?.process ?? null, sessionId: data?.sessionId ?? null };
+    const last = liveIdRef.current;
+    if (!next.sessionId) return;
+    liveIdRef.current = next;
+    if (!next.process || next.process !== last.process || !last.sessionId || next.sessionId === last.sessionId) return;
+    const pathOf = (id: string) => "/my/session/" + encodeURIComponent(id);
+    const { pathname, search, hash } = window.location;
+    if (pathname === pathOf(askRef.current))
+      window.history.replaceState(window.history.state, "", pathOf(next.sessionId) + search + hash);
+    askRef.current = next.sessionId;
+  };
+
+  /** Forget how the last turn was stopped. */
+  const clearStop = () => {
+    setTurnStopped(false);
+    setStopUnconfirmed(false);
+    setDiscarded(0);
+    setInterruptError(null);
+  };
+
+  /** New entries and the rows they settle, in one batch: a row and its message
+   *  swap in one render. entriesRef moves now, so a second push in the same tick
+   *  merges onto this one. */
+  const showEntries = (next: Entry[], data?: unknown) => {
+    const transcript = transcriptOf(data);
+    if (transcript && transcript !== transcriptRef.current) {
+      if (transcriptRef.current) {
+        setEntriesOf(transcript);
+        // Both point at rows of the old transcript, whose numbers start over.
+        setPin(null);
+        setBarOpen(null);
+        // What became of a turn belongs to the conversation it was in. (Frozen
+        // is about the process, which stays the same one.)
+        clearStop();
+        setChatStatus("");
+      }
+      transcriptRef.current = transcript;
+      claimedRef.current.clear();
+    }
+    entriesRef.current = next;
+    setEntries(next);
+    updateRows((rows) => rows);
   };
 
   const applyEntries = (d: any) => {
-    if (d.success && Array.isArray(d.data?.entries)) {
-      const next = d.data.entries as Entry[];
-      setEntries(next);
-      reconcileOptimistic(next);
-    }
+    if (d.success && Array.isArray(d.data?.entries))
+      showEntries(d.data.entries as Entry[], d.data);
   };
 
   /** Full catch-up: reload entries + state (initial paint, and on re-enabling). */
   const catchUp = async () => {
     if (!liveRef.current) return;
     try {
-      const r = await fetch("/my/api/session?name=" + encodeURIComponent(name));
+      const r = await fetch("/my/api/session?name=" + encodeURIComponent(askRef.current));
       const d = await r.json();
       if (!liveRef.current) return;
       applyEntries(d);
@@ -752,11 +924,19 @@ export default function SessionView(props: BootProps) {
 
   useEffect(() => {
     if (!name) return;
+    const streamUrl = () => {
+      const { process } = liveIdRef.current;
+      return (
+        "/my/api/session/events?peers=1&name=" + encodeURIComponent(askRef.current) +
+        (process ? "&process=" + encodeURIComponent(process) : "")
+      );
+    };
     const close = connectSseStream(
-      "/my/api/session/events?peers=1&name=" + encodeURIComponent(name),
+      streamUrl(),
       {
         onMessage: (payload) => {
           setPeersSettled(true);
+          followLive((payload as { data?: unknown } | null)?.data);
           if (!liveRef.current) return;
           const d = payload as {
             error?: string;
@@ -771,20 +951,15 @@ export default function SessionView(props: BootProps) {
             if (d.append === true) {
               const appended = Array.isArray(d.appended) ? d.appended : [];
               if (appended.length) {
-                const next = mergeAppendedEntries(entriesRef.current, appended);
-                // React batches renders: keep the cursor in sync now so a second
-                // SSE message in the same tick merges onto this snapshot.
-                entriesRef.current = next;
-                setEntries(next);
-                reconcileOptimistic(next);
+                showEntries(mergeAppendedEntries(entriesRef.current, appended));
               }
             } else if (Array.isArray(d.data?.entries)) {
-              const next = d.data.entries;
               setSnapshotSeen(true);
-              entriesRef.current = next;
-              setEntries(next);
-              reconcileOptimistic(next);
+              showEntries(d.data.entries, d.data);
             }
+            const sends = (d.data as { sends?: unknown } | undefined)?.sends;
+            if (sends && typeof sends === "object")
+              updateRows((rows) => applyQueue(rows, sends as Record<string, OptimisticEntry["queue"]>));
             const peerList = (d.data as { peers?: unknown } | undefined)?.peers;
             // Peers are re-sent on every poll: keep the old array when equal so
             // an unchanged list does not re-render the whole view each push.
@@ -813,7 +988,9 @@ export default function SessionView(props: BootProps) {
         onDisconnect: () => {
           if (liveRef.current) setReconnecting(true);
         },
-      }
+      },
+      {},
+      streamUrl
     );
     return close;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -978,44 +1155,55 @@ export default function SessionView(props: BootProps) {
     }
   }, [meta.status]);
 
+  /** Where the transcript stands: a message sent now is recorded after it. */
+  const positionNow = () => {
+    const baseCount = entriesRef.current.length;
+    const lastId = entriesRef.current[baseCount - 1]?.id;
+    return {
+      baseCount,
+      baseId: typeof lastId === "number" ? lastId : undefined,
+      transcript: transcriptRef.current ?? undefined,
+    };
+  };
+
   const sendMessage = async (rawText: string) => {
     const text = String(rawText || "").trim();
     if (!text || sending) return;
-    const localId =
-      "optimistic-" +
-      (typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : String(Date.now()) + Math.random());
-    const baseCount = entriesRef.current.length;
-    const lastId = entriesRef.current[baseCount - 1]?.id;
-    const baseId = typeof lastId === "number" ? lastId : undefined;
-    const imagePath = uploadedImage || undefined;
-    setOptimistic((prev) => [
-      ...prev,
-      { localId, text, baseCount, baseId, status: "sending", imagePath },
-    ]);
-    // Optimistically flag reconnecting until the send finishes. Keep the mobile
-    // perf guard: don't flip state while the view is frozen.
-    if (liveRef.current) {
-      pendingSendRef.current = true;
-      setReconnecting(true);
-    }
+    const sendId = newSendId();
+    const row: OptimisticEntry = {
+      localId: "optimistic-" + sendId,
+      sendId,
+      text,
+      ...positionNow(),
+      status: "sending",
+      imagePath: uploadedImage || undefined,
+    };
+    updateRows((rows) => [...rows, row]);
     const input = chatRef.current;
     if (input) input.value = "";
     // The text now lives in the optimistic entry (with its retry), so the
     // stored draft must not restore it a second time after a remount.
     writeDraft(name, "");
     setSendCount((n) => n + 1);
+    await postRow(row);
+  };
+
+  /** POST one pending row, the first time or again: always its own id, text and image. */
+  const postRow = async (row: OptimisticEntry) => {
+    const { localId } = row;
+    // Optimistically flag reconnecting until the send finishes. Keep the mobile
+    // perf guard: don't flip state while the view is frozen.
+    if (liveRef.current) {
+      pendingSendRef.current = true;
+      setReconnecting(true);
+    }
     try {
       landBottom();
     } catch {}
     setSending(true);
     // The stop markers have done their job once a new message is on its way -
     // this message is the new turn the interrupt was clearing the way for.
-    setTurnStopped(false);
-    setStopUnconfirmed(false);
-    setDiscarded(0);
-    setInterruptError(null);
+    clearStop();
     try {
       // Submitting to a frozen session is exactly how it is thawed: delivery
       // SIGCONTs a stopped process, and the status stream clears the frozen
@@ -1025,44 +1213,32 @@ export default function SessionView(props: BootProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
-          message: text,
-          image: uploadedImage || undefined,
+          name: askRef.current,
+          process: liveIdRef.current.process ?? undefined,
+          message: row.text,
+          image: row.imagePath,
+          sendId: row.sendId,
         }),
       });
       const d = await r.json();
       const inner = d?.data;
+      const how: Partial<OptimisticEntry> = {
+        outcome: d.outcome,
+        ...(typeof d.afterLine === "number" && { afterLine: d.afterLine }),
+        ...(typeof inner?.sessionId === "string" && { transcript: inner.sessionId }),
+      };
       if (d.success && inner?.success !== false) {
         setChatStatus("sent");
-        setUploadedImage(null);
-        setOptimistic((prev) =>
-          prev.map((o) =>
-            o.localId === localId ? { ...o, status: "sent" } : o
-          )
-        );
-        // Fallback: clear a sent optimistic item after 30s if server batch never matches.
-        const timer = setTimeout(() => {
-          setOptimistic((prev) =>
-            prev.filter((o) => !(o.localId === localId && o.status === "sent"))
-          );
-          optimisticTimers.current.delete(localId);
-        }, 30000);
-        optimisticTimers.current.set(localId, timer);
+        // Only the image that went out: another may be attached by now.
+        setUploadedImage((cur) => (cur === row.imagePath ? null : cur));
+        patchRow(localId, { status: "sent", ...how });
       } else {
         setChatStatus(errorStatus(inner?.message || d.error || "failed"));
-        setOptimistic((prev) =>
-          prev.map((o) =>
-            o.localId === localId ? { ...o, status: "failed" } : o
-          )
-        );
+        patchRow(localId, { status: "failed", ...how });
       }
     } catch (e) {
       setChatStatus(errorStatus(String(e)));
-      setOptimistic((prev) =>
-        prev.map((o) =>
-          o.localId === localId ? { ...o, status: "failed" } : o
-        )
-      );
+      patchRow(localId, { status: "failed" });
     } finally {
       pendingSendRef.current = false;
       setReconnecting(false);
@@ -1077,15 +1253,19 @@ export default function SessionView(props: BootProps) {
   };
 
   const retryOptimistic = async (localId: string) => {
-    const item = optimistic.find((o) => o.localId === localId);
-    if (!item) return;
-    const t = optimisticTimers.current.get(localId);
-    if (t) {
-      clearTimeout(t);
-      optimisticTimers.current.delete(localId);
-    }
-    setOptimistic((prev) => prev.filter((o) => o.localId !== localId));
-    await sendMessage(item.text);
+    const item = rowsRef.current.find((o) => o.localId === localId);
+    if (!item || sending) return;
+    // The same send again, moved to the end. It keeps its id, so the server
+    // acts on it once, and its base, since the first try may have been recorded.
+    // One known not to be delivered was not, so it starts from here.
+    const row: OptimisticEntry = {
+      ...item,
+      ...(isNotDelivered(item) && positionNow()),
+      status: "sending",
+      queue: undefined,
+    };
+    updateRows((rows) => [...rows.filter((o) => o.localId !== localId), row]);
+    await postRow(row);
   };
 
   const interrupt = async () => {
@@ -1095,6 +1275,10 @@ export default function SessionView(props: BootProps) {
     // re-reads the live status and sends nothing when the session is already
     // idle ("nothing to stop"). Only one request is in flight at a time.
     if (interrupting) return;
+    const conversation = transcriptRef.current;
+    // The page may move on (/clear) before the answer comes: what it says about
+    // the old conversation's turn is then not this one's news.
+    const isHere = () => !conversation || conversation === transcriptRef.current;
     setInterrupting(true);
     setInterruptError(null);
     setChatStatus("interrupting...");
@@ -1104,17 +1288,29 @@ export default function SessionView(props: BootProps) {
       const r = await fetch("/my/api/session/interrupt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({
+          name: askRef.current,
+          process: liveIdRef.current.process ?? undefined,
+        }),
       });
       const d = await r.json();
       if (d?.success) {
         // Last resort: the ladder left the process SIGSTOP'd. Reported, not
         // acted on - the next message the user sends is what thaws it.
         setFrozen(d?.frozen === true || d?.via === "sigstop");
-        setTurnStopped(d?.idle !== true);
+        const here = isHere();
+        setTurnStopped(here && d?.idle !== true);
         // Only the "now" path reports confirmation; null means "not in doubt".
-        setStopUnconfirmed(d?.confirmed === false);
-        setDiscarded(Number(d?.discarded) || 0);
+        setStopUnconfirmed(here && d?.confirmed === false);
+        setDiscarded((here && Number(d?.discarded)) || 0);
+        if (Array.isArray(d?.discardedIds)) {
+          const gone = new Set<string>(d.discardedIds);
+          updateRows((rows) =>
+            applyQueue(rows, Object.fromEntries(
+              rows.map((o) => [o.sendId, gone.has(o.sendId) ? "discarded" : o.queue])
+            ))
+          );
+        }
         setChatStatus(
           d?.idle
             ? "nothing to stop"
@@ -1124,7 +1320,7 @@ export default function SessionView(props: BootProps) {
         );
         try {
           const metaRes = await fetch(
-            "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
+            "/my/api/session?statusOnly=1&name=" + encodeURIComponent(askRef.current)
           );
           const metaJson = await metaRes.json();
           if (metaJson?.success) {
@@ -1146,15 +1342,17 @@ export default function SessionView(props: BootProps) {
               setHero(normalizeText(String(metaJson.data.hero ?? "")) || null);
           }
         } catch {}
-      } else {
+      } else if (isHere()) {
         // Honest failure: nothing was stopped, so say so where the user is
         // looking (the running row) as well as in the status line.
         setInterruptError(String(d?.error || "could not stop the turn"));
         setChatStatus(errorStatus(d?.error || "failed"));
       }
     } catch (e) {
-      setInterruptError(String(e));
-      setChatStatus(errorStatus(String(e)));
+      if (isHere()) {
+        setInterruptError(String(e));
+        setChatStatus(errorStatus(String(e)));
+      }
     } finally {
       setInterrupting(false);
     }
@@ -1266,8 +1464,9 @@ export default function SessionView(props: BootProps) {
       >
         {barEntry && (
           <EntryBody
+            key={entriesOf}
             e={barEntry}
-            sessionName={name}
+            sessionName={entriesOf}
             entryId={barEntry?.id ?? bar?.index}
           />
         )}
@@ -1298,23 +1497,26 @@ export default function SessionView(props: BootProps) {
           {shown.map((e, i) => {
             // Stable transcript id: when the full SSE snapshot replaces the
             // SSR tail, or older rows mount, each row keeps its DOM and fold state.
+            // Another transcript numbers its lines from 0 again: its rows must
+            // not take over the fetched fold contents of the old ones.
             const key = entryKey(e, start + i);
             return (
               <Entry
-                key={key}
+                key={`${entriesOf}/${key}`}
                 dataKey={key}
                 e={e}
-                sessionName={name}
+                sessionName={entriesOf}
                 entryId={e.id ?? start + i}
                 hero={hero}
               />
             );
           })}
-          {optimistic.map((o) => (
+          {optimistic.filter((o) => !o.hidden).map((o) => (
             <OptimisticEntryRow
               key={o.localId}
               entry={o}
               onRetry={retryOptimistic}
+              onDismiss={dismissRow}
             />
           ))}
         </>
@@ -1344,8 +1546,10 @@ export default function SessionView(props: BootProps) {
             // the stop is the freshest fact and the header (#session-state)
             // keeps showing the server's status, so a lag is not hidden. A
             // waiting status is kept: it carries an actionable reason (a
-            // permission prompt) and never claims "Running". A frozen process
-            // keeps the busy presentation: its turn really is mid-flight.
+            // permission prompt) and never claims "Running". An unconfirmed
+            // stop says just that: never "turn stopped" beside "not confirmed".
+            // A frozen process keeps the busy presentation: its turn really is
+            // mid-flight.
             phase={
               turnStopped && !frozen && meta.status !== "waiting"
                 ? "stopped"
@@ -1353,6 +1557,7 @@ export default function SessionView(props: BootProps) {
                   ? "waiting"
                   : "busy"
             }
+            unconfirmed={stopUnconfirmed}
             reason={meta.waitingFor}
             updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
             error={chatStatusParsed.isError ? chatStatusParsed.message : null}

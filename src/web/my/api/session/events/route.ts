@@ -1,17 +1,21 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { SESSION_EVENTS_POLL_INTERVAL_MS, SESSION_PEERS_TTL_MS } from "../../../../../config/constants";
 import { sseResponse } from "../../../../../lib/sse";
 import { type TranscriptEntry } from "../../../../../lib/transcript";
 import { readTranscriptTail, type TranscriptTailState } from "../../../../../lib/transcript-tail";
 import { aiTool } from "../../../../../scripts/index";
-import { sessionsDir } from "../../../../../lib/sessions";
+import { processId, sessionOfProcess, sessionsDir, transcriptPath as transcriptPathOf, type SessionFile } from "../../../../../lib/sessions";
+import { sendStates } from "../../../../../lib/send-hold";
 import { projectPeers } from "../../../session/[name]/project-peers";
 import { fetchSessionData, fetchSessionStatus, resolveSessionTarget, stripRedundantText, stripToolResults, stripThinking, type SessionData } from "../../../session/[name]/session-data";
 import type { PeerSummary } from "../../../session/[name]/project-sessions";
 
 const TOOL_MARKER = /"type"\s*:\s*"(?:tool_use|tool_result)"/;
 const THINK_CLOSE_MARKER = /<\/think/;
+/** Names the image of the message before it, which may be in an earlier batch. */
+const IMAGE_NOTE_MARKER = /\[Image: source: /;
 
 /**
  * Check raw bytes appended since the last read for markers that force a full
@@ -29,7 +33,7 @@ function appendedNeedsResync(path: string, state: TranscriptTailState): boolean 
       const buf = Buffer.alloc(size - start);
       const read = readSync(fd, buf, 0, buf.length, start);
       const text = buf.toString("utf8", 0, read);
-      return TOOL_MARKER.test(text) || THINK_CLOSE_MARKER.test(text);
+      return TOOL_MARKER.test(text) || THINK_CLOSE_MARKER.test(text) || IMAGE_NOTE_MARKER.test(text);
     } finally {
       closeSync(fd);
     }
@@ -39,9 +43,41 @@ function appendedNeedsResync(path: string, state: TranscriptTailState): boolean 
 }
 
 /**
+ * What the hold queue says, by send id. A held message can be delivered, fail
+ * or be discarded by any process, so each push carries the state on disk and
+ * the page looks up its own. Ids only; undefined (unknown) if unreadable.
+ */
+const heldSends = () => sendStates().catch(() => undefined);
+
+let warnedNoMsgId = false;
+/** Once per server process: the one sign that web messages lost their label. */
+function warnNoMsgId(missing: TranscriptTailState["memory"]["idMissing"]): void {
+  if (!missing || warnedNoMsgId) return;
+  warnedNoMsgId = true;
+  console.warn("[web-send] Claude Code recorded a message without msg_id: web messages will read Automated", {
+    claudeCodeVersion: missing.version ?? "unknown",
+  });
+}
+
+/** The process behind a live session, as its own registry file names it. */
+async function processOf(pid: number | undefined): Promise<string | undefined> {
+  if (!pid) return undefined;
+  try {
+    return processId(JSON.parse(await readFile(join(sessionsDir(), `${pid}.json`), "utf8")) as SessionFile);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * SSE stream of live transcript entries and status for one session.
  * Full snapshot on connect/resync; later pushes carry appended entries only,
  * while each poll refreshes status even when the transcript is unchanged.
+ *
+ * /clear gives a running process a new session id and transcript. The stream
+ * follows its process there, and a page that reconnects names it (`?process=`),
+ * so a /clear made while the tab was hidden is found too. Without that name the
+ * session asked for is the one shown, also when it is an old one.
  */
 export async function GET(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -54,7 +90,8 @@ export async function GET(request: Request): Promise<Response> {
 
   // Resolve once: the same target feeds the `session` command and the status
   // snapshot, so a reconnect does not read the session list three times.
-  const target = (await resolveSessionTarget(name)) ?? name;
+  const followed = await sessionOfProcess(url.searchParams.get("process"));
+  const target = followed ? String(followed.pid) : ((await resolveSessionTarget(name)) ?? name);
   const readSession = async () =>
     (await aiTool.execute({ command: "session", target, json: true })) as {
       success?: boolean;
@@ -68,6 +105,8 @@ export async function GET(request: Request): Promise<Response> {
         statusUpdatedAt?: number | string | null;
         hero?: string | null;
         cwd?: string | null;
+        pid?: number;
+        sessionId?: string | null;
       };
       message?: string;
     };
@@ -76,6 +115,8 @@ export async function GET(request: Request): Promise<Response> {
   if (!result?.success) {
     return Response.json({ success: false, error: result?.message || "session not found" }, { status: 404 });
   }
+
+  const process = result.data?.online ? await processOf(result.data.pid) : undefined;
 
   // Peers are throttled to SESSION_PEERS_TTL_MS, independently of the poll,
   // and re-read at once when a session file changes (peersDirty): a sibling
@@ -117,7 +158,9 @@ export async function GET(request: Request): Promise<Response> {
         if (!first) {
           try {
             const next = await readSession();
-            if (next?.success) session = next;
+            // The target may be a pid: never show another process that got it.
+            const sameProcess = !process || !next?.data?.online || !!(await sessionOfProcess(process));
+            if (next?.success && sameProcess) session = next;
           } catch {
             // Keep the last known status; the stream itself must survive.
           }
@@ -133,6 +176,8 @@ export async function GET(request: Request): Promise<Response> {
           data: {
             name: d?.name || name,
             transcriptPath: null,
+            sessionId: d?.sessionId ?? null,
+            ...(process && { process }),
             entries: [],
             online: d?.online ?? false,
             status: d?.status ?? null,
@@ -140,6 +185,7 @@ export async function GET(request: Request): Promise<Response> {
             updatedAt: d?.updatedAt ?? null,
             statusUpdatedAt: d?.statusUpdatedAt ?? null,
             hero: d?.hero ?? null,
+            sends: await heldSends(),
             ...(peers ? { peers } : {}),
           },
         };
@@ -147,7 +193,10 @@ export async function GET(request: Request): Promise<Response> {
     });
   }
 
-  const transcriptPath = result.data.transcriptPath;
+  let transcriptPath = result.data.transcriptPath;
+  let sessionId = result.data.sessionId ?? null;
+  // What the status is asked by: the page's name, until the session moves on.
+  let statusName = followed ? (sessionId ?? name) : name;
 
   // Resolve status once at connect; pushes reuse this snapshot. A reconnect
   // runs GET again, so it always gets fresh session data.
@@ -162,7 +211,7 @@ export async function GET(request: Request): Promise<Response> {
       data: { name, online: false, status: null, waitingFor: null, updatedAt: null },
     };
   }
-  const resolvedName = statusResult.data?.name || name;
+  let resolvedName = statusResult.data?.name || name;
 
   let currentStatus = statusResult;
   let pushed = false;
@@ -180,6 +229,22 @@ export async function GET(request: Request): Promise<Response> {
     } catch {
       return null;
     }
+  };
+
+  /** After /clear: carry on with the new transcript, from its start. Until
+   *  that file exists the old one stays, with the live session's status. */
+  const followProcess = async () => {
+    const now = process ? await sessionOfProcess(process) : undefined;
+    if (!now || now.sessionId === sessionId) return;
+    statusName = now.sessionId;
+    const path = await transcriptPathOf(now);
+    if (!path) return;
+    transcriptPath = path;
+    sessionId = now.sessionId;
+    resolvedName = now.name || resolvedName;
+    tailState = undefined;
+    fullEntries = [];
+    cachedStat = null;
   };
 
   const sessionFiles = sessionsDir();
@@ -213,6 +278,7 @@ export async function GET(request: Request): Promise<Response> {
     payload: async () => {
       if (pushed) {
         try {
+          await followProcess();
           // Hero changes only when transcript bytes change; skip the reverse
           // scan on status-only polls.
           const stat = transcriptStat();
@@ -222,7 +288,7 @@ export async function GET(request: Request): Promise<Response> {
             stat.size === cachedStat.size &&
             stat.mtimeMs === cachedStat.mtimeMs
           );
-          const refreshed = await fetchSessionStatus(name, {
+          const refreshed = await fetchSessionStatus(statusName, {
             includeHero: !heroUnchanged,
           });
           if (refreshed.success && refreshed.data) {
@@ -258,6 +324,7 @@ export async function GET(request: Request): Promise<Response> {
           tail = readTranscriptTail(transcriptPath);
         }
         tailState = tail.state;
+        warnNoMsgId(tail.state.memory.idMissing);
         append = tail.append;
         appended = tail.append ? tail.entries : [];
         fullEntries = tail.append ? [...fullEntries, ...tail.entries] : tail.entries;
@@ -279,6 +346,8 @@ export async function GET(request: Request): Promise<Response> {
         data: {
           name: resolvedName,
           transcriptPath,
+          sessionId,
+          ...(process && { process }),
           // Append pushes carry only `appended`; the full array is for connect/resync.
           ...(append ? {} : { entries }),
           online: currentStatus.data?.online ?? false,
@@ -287,6 +356,7 @@ export async function GET(request: Request): Promise<Response> {
           updatedAt: currentStatus.data?.updatedAt ?? null,
           statusUpdatedAt: currentStatus.data?.statusUpdatedAt ?? null,
           hero: currentStatus.data?.hero ?? null,
+          sends: await heldSends(),
           ...(peers ? { peers } : {}),
         },
       };

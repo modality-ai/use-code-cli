@@ -7,6 +7,7 @@ import { liveSessionStatus, liveSessionWaitingFor } from "./status";
 import { prettyJsonFile } from "./output/json";
 import { matchesProjectFolder, splitFilterProjectTerms } from "./filterProject";
 import { claudeDir } from "./state-paths";
+import { classifySender, isHumanSender } from "./message-sender";
 import { isProcessStopped } from "./process-info";
 
 export function sessionsDir(): string {
@@ -138,7 +139,11 @@ export async function appendSessionTitle(s: SessionInfo, name: string): Promise<
  * the new entry landed on, or undefined if the transcript could not be
  * written.
  */
-export async function appendPrompt(s: SessionInfo, text: string): Promise<number | undefined> {
+export async function appendPrompt(
+  s: { cwd: string; sessionId: string },
+  text: string,
+  note?: { webSendId?: string },
+): Promise<number | undefined> {
   let path = await transcriptPath(s);
   if (!path) {
     const dir = join(projectsDir(), encodeProjectDir(s.cwd));
@@ -167,6 +172,10 @@ export async function appendPrompt(s: SessionInfo, text: string): Promise<number
     timestamp: new Date().toISOString(),
     cwd: s.cwd,
     promptHistoryOnly: true,
+    // The web chat's send id, which the message also carries as its msg_id:
+    // the reader shows that peer message as the person's own. Only the web
+    // talk route passes it.
+    ...(note?.webSendId && { webSendId: note.webSendId }),
   };
 
   try {
@@ -184,7 +193,7 @@ export async function appendPrompt(s: SessionInfo, text: string): Promise<number
  * create a duplicate entry in the chat window. Returns whether the write
  * succeeded.
  */
-export async function appendPromptHistory(s: SessionInfo, text: string): Promise<boolean> {
+export async function appendPromptHistory(s: { cwd: string; sessionId: string }, text: string): Promise<boolean> {
   const entry = {
     display: text,
     pastedContents: {},
@@ -502,6 +511,28 @@ export async function readTranscriptCwds(
  */
 export async function readTranscriptCwd(path: string): Promise<string | undefined> {
   return (await readTranscriptCwds(path)).start;
+}
+
+/**
+ * Names one process, unlike its pid alone, which another process may get later.
+ * /clear keeps the process and gives it a new session id, so this is what tells
+ * "the same session, cleared" from "a stranger under that pid".
+ */
+export function processId(s: { pid: number; procStart?: string; startedAt?: number }): string | undefined {
+  const start = s.procStart ?? s.startedAt;
+  return s.pid > 0 && start !== undefined ? `${s.pid}@${start}` : undefined;
+}
+
+/** The session a live process runs now; undefined when that very process is gone. Reads one small file. */
+export async function sessionOfProcess(id: unknown): Promise<SessionFile | undefined> {
+  const pid = typeof id === "string" ? /^(\d+)@/.exec(id)?.[1] : undefined;
+  if (!pid) return undefined;
+  try {
+    const s = JSON.parse(await readFile(join(sessionsDir(), `${pid}.json`), "utf8")) as SessionFile;
+    return processId(s) === id && isAlive(s.pid) ? s : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Every session file, live or stale — `online` tells them apart. */
@@ -995,6 +1026,7 @@ const PEER_PREFIX = "Another Claude session sent a message:\n";
 interface TranscriptUserEntry {
   type?: string;
   isSidechain?: boolean;
+  isMeta?: boolean;
   toolUseResult?: unknown;
   timestamp?: string;
   origin?: { kind?: string };
@@ -1047,6 +1079,9 @@ export function promptFromLine(raw: string, line: number): SessionPrompt | undef
 
   const text = contentText(entry.message?.content);
   if (!text) return undefined;
+  // turnOrigin says whose turn it is, not who wrote the line: the output of a
+  // command the person ran carries "human" too. The chat's own rule decides.
+  if (kind === "human" && !isHumanSender(classifySender({ origin: entry.origin, isMeta: entry.isMeta, text }))) return undefined;
   const cleaned = (
     kind === "peer"
       ? text.replace(PEER_PREFIX, "").replace(PEER_ENVELOPE_PATTERN, "").replace(PEER_WRAPPER_PATTERN, "")

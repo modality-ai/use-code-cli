@@ -207,19 +207,6 @@ describe("recon with an uploaded image", () => {
     expect(container.querySelector("[data-optimistic]")).toBeNull();
   });
 
-  it("a text-only send still needs an exact match", async () => {
-    const { initial } = setup([]);
-    const { container } = render(<SessionView name="alpha" initial={initial} />);
-    await act();
-    await send(container, "plain message");
-    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
-    // A different text that merely shares the prefix must not evict it.
-    await pushUser(2, "plain message with more words");
-    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
-    await pushUser(3, "plain message");
-    expect(container.querySelector("[data-optimistic]")).toBeNull();
-  });
-
   it("reconciles a text-only send whose typed path talk rewrote inline", async () => {
     const { initial } = setup([]);
     const { container } = render(<SessionView name="alpha" initial={initial} />);

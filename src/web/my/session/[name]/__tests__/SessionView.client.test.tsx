@@ -780,6 +780,54 @@ describe("SessionView tool fold refetch", () => {
     expect(marker.textContent).toContain("not confirmed");
     expect(marker.textContent).toContain("may still be working");
     expect(marker.textContent).not.toContain("turn stopped ·");
+    // The left side claims no more than that.
+    const indicator = container.querySelector("#chat-running") as HTMLElement;
+    expect(indicator.textContent).not.toContain("turn stopped");
+    expect(indicator.textContent).toContain("stop not confirmed");
+    expect(indicator.textContent).not.toContain("elapsed");
+  });
+
+  describe("after /clear the new conversation starts without the old turn's stop", () => {
+    const at = (transcript: string, over: object = {}) => ({ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", process: "1@a", sessionId: transcript, transcriptPath: `/p/${transcript}.jsonl`, ...over } });
+    const stopRow = (c: HTMLElement) => c.querySelector("[data-running-row]")?.textContent ?? "";
+    const stopThen = async (reply: object) => {
+      mockInterrupt(reply, "idle");
+      bootInitial = at("old", { status: "busy" });
+      const { container } = render(<SessionView name="alpha" initial={bootInitial} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+      return container;
+    };
+
+    it("a confirmed, an unconfirmed and a failed stop are all forgotten", async () => {
+      for (const [reply, says] of [
+        [{ success: true, turnStopped: true, idle: false, via: "terminal", discarded: 2 }, "turn stopped"],
+        [{ success: true, turnStopped: true, idle: false, via: "now", confirmed: false }, "not confirmed"],
+        [{ success: false, error: "no terminal" }, "Could not stop the turn"],
+      ] as const) {
+        const c = await stopThen(reply);
+        expect(stopRow(c)).toContain(says);
+        // The same transcript again changes nothing.
+        await act(() => { sse.current().push(at("old")); }, 10);
+        expect(stopRow(c)).toContain(says);
+        await act(() => { sse.current().push(at("new")); }, 10);
+        expect([says, stopRow(c)]).toEqual([says, ""]);
+        cleanup();
+      }
+    });
+
+    for (const reply of [{ success: true, turnStopped: true, idle: false, via: "terminal" }, { success: false, error: "no terminal" }])
+    it(`a stop still on its way when /clear lands says nothing in the new conversation (success: ${reply.success})`, async () => {
+      let answer!: (v: unknown) => void;
+      mockInterrupt(new Promise((r) => (answer = r)), "idle");
+      bootInitial = at("old", { status: "busy" });
+      const { container } = render(<SessionView name="alpha" initial={bootInitial} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 10);
+      await act(() => { sse.current().push(at("new")); }, 10);
+      await act(() => { answer(reply); }, 50);
+      expect(stopRow(container)).toBe("");
+    });
   });
 
   it("never offers Resume after an ordinary Interrupt, and says what it discarded", async () => {
@@ -905,7 +953,7 @@ describe("SessionView tool fold refetch", () => {
     input.value = "keep going with this";
     await act(() => { (container.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
     const talk = calls.find((c) => c.url.includes("/my/api/talk"));
-    expect(talk?.body).toEqual({ name: "alpha", message: "keep going with this" });
+    expect(talk?.body).toEqual({ name: "alpha", message: "keep going with this", sendId: expect.any(String) });
     // No silent resume round-trip: the message itself continues the session.
     expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
     // The stopped marker is cleared by the submit.

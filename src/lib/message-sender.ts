@@ -6,7 +6,7 @@
  * labels, the parser decides the kind).
  */
 
-export type SenderKind = "human" | "peer" | "status" | "checkin" | "task" | "automated";
+export type SenderKind = "human" | "peer" | "status" | "checkin" | "task" | "output" | "interrupt" | "automated";
 
 export interface Sender {
   kind: SenderKind;
@@ -36,6 +36,71 @@ const STATUS_AGENT = /^\s*\[Automated status report\]\s*Agent\s+"([^"]+)"/;
 const CHECK_IN = /^\s*Hourly check-in\b/;
 const CONTINUATION = /^\s*This session is being continued from a previous conversation/;
 
+/**
+ * What Claude Code writes under the person's name without a message of theirs:
+ * a command's output, and the mark an interrupt leaves. These records carry no
+ * origin, unlike a typed prompt, but neither do prompts of older versions, so
+ * the WHOLE text must be such a record: a prompt that mentions one stays theirs.
+ */
+const OUTPUT_TAG = /<((?:local-command|bash)-(?:stdout|stderr))>/y;
+const INTERRUPT_MARK = /^\s*\[Request interrupted by user[^\]\n]*\]\s*$/;
+
+const INPUT_TAG = /<(command-(?:name|message|args))>/y;
+const COMMAND_NAME = /<command-name>([\s\S]*?)<\/command-name>/;
+const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/;
+const BASH_INPUT = /^\s*<bash-input>([\s\S]*)<\/bash-input>\s*$/;
+const CAVEAT = /^\s*<local-command-caveat>[\s\S]*<\/local-command-caveat>\s*$/;
+
+/**
+ * Whether the whole text is one or more `<tag>…</tag>` records and nothing
+ * else. A scan and not one regex: a lazy body inside a repeat backtracks
+ * exponentially on repeated tags, and one such message would hang the server.
+ * A closing tag inside a body ends it only when a record or the end follows.
+ */
+function isOnlyRecords(text: string, openTag: RegExp): boolean {
+  const tagAt = (at: number): string | undefined => {
+    openTag.lastIndex = at;
+    return openTag.exec(text)?.[1];
+  };
+  const skipSpace = (at: number): number => {
+    while (at < text.length && /\s/.test(text[at]!)) at++;
+    return at;
+  };
+
+  let at = skipSpace(0);
+  let tag = tagAt(at);
+  while (tag) {
+    const close = `</${tag}>`;
+    const end = text.indexOf(close, at);
+    if (end < 0) return false;
+    at = skipSpace(end + close.length);
+    if (at === text.length) return true;
+    tag = tagAt(at) ?? tag;
+  }
+  return false;
+}
+
+/**
+ * What the person typed, where Claude Code recorded it as tags: "/clear" for a
+ * slash command (`command` is set), "!pwd" for a shell line. Null for anything
+ * else: like the records above, only a whole such record without an origin
+ * counts, so text that mentions a tag is left alone.
+ */
+export function typedInput(m: SenderInput): { text: string; command?: true } | null {
+  if (m.origin?.kind !== undefined) return null;
+  const text = String(m.text ?? "");
+  const bash = BASH_INPUT.exec(text);
+  if (bash) return { text: `!${bash[1]!.trim()}` };
+  if (!isOnlyRecords(text, INPUT_TAG)) return null;
+  const name = COMMAND_NAME.exec(text)?.[1]?.trim();
+  if (!name) return null;
+  const args = COMMAND_ARGS.exec(text)?.[1]?.trim();
+  return { text: (name.startsWith("/") ? name : `/${name}`) + (args ? ` ${args}` : ""), command: true };
+}
+
+/** The note Claude Code leaves for the model before a local command's records: nobody's message. */
+export const isCommandCaveat = (m: SenderInput): boolean => !!m.isMeta && CAVEAT.test(String(m.text ?? ""));
+
 /** Envelopes and boilerplate stripped, for the wording tests. */
 function bodyOf(text: string): string {
   return text
@@ -58,6 +123,10 @@ export function classifySender(m: SenderInput): Sender {
   const kind = typeof m.origin?.kind === "string" ? m.origin.kind : undefined;
   const text = String(m.text ?? "");
   if (kind === "human") return { kind: "human" };
+  if (kind === undefined) {
+    if (isOnlyRecords(text, OUTPUT_TAG)) return { kind: "output" };
+    if (INTERRUPT_MARK.test(text)) return { kind: "interrupt" };
+  }
 
   if (kind === "task-notification" || TASK_ENVELOPE.test(text)) {
     const summary = nameOf(TASK_SUMMARY.exec(text)?.[1]?.replace(/\s+/g, " "));
@@ -108,6 +177,10 @@ export function senderLabel(s?: Sender | null): string {
       return `⏱ Check-in${tail(s!.name)}`;
     case "task":
       return `⏱ Background task${tail(s!.summary)}`;
+    case "output":
+      return "⚙ Command output";
+    case "interrupt":
+      return "⏹ Interrupted";
     default:
       return "🤖 Automated";
   }
@@ -119,6 +192,8 @@ export function senderLabel(s?: Sender | null): string {
  */
 export function senderBody(s: Sender, text: string): string {
   if (s.kind === "human") return text;
+  // Bash output keeps its tags: they choose how it is rendered (preHtml).
+  if (s.kind === "output") return text.replace(/<\/?local-command-(?:stdout|stderr)>/g, "").trim();
   let out = text.replace(/<\/?agent-message[^>]*>/g, "");
   if (s.kind === "task") {
     out = out

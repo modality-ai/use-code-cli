@@ -26,6 +26,7 @@ export interface LiveSession {
   /** True when the live process is frozen (SIGSTOP); reported as idle. */
   stopped?: boolean;
   procStart?: string;
+  startedAt?: number;
   /** What this session's messaging socket advertises it serves (session file). */
   peerFeatures?: string[];
   peerProtocol?: number;

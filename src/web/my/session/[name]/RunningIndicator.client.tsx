@@ -57,12 +57,15 @@ function useElapsedSeconds(active: boolean): number {
  */
 export default function RunningIndicator({
   phase: workPhase = "busy",
+  unconfirmed = false,
   reason,
   updatedAt,
   error,
   className = "",
 }: {
   phase?: IndicatorPhase;
+  /** With phase "stopped": the stop was sent, but nobody saw the turn end. */
+  unconfirmed?: boolean;
   reason?: string | null;
   /** When the session file last changed, so an old reason can be marked. */
   updatedAt?: number | string | null;
@@ -84,7 +87,9 @@ export default function RunningIndicator({
     phase === "error"
       ? `⚠ ${error}`
       : stopped
-        ? "turn stopped"
+        ? unconfirmed
+          ? "stop not confirmed"
+          : "turn stopped"
         : phase === "waiting"
           ? waitingSummary(waiting)
           : "Running";

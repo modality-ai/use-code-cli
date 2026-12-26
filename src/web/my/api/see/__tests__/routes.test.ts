@@ -122,18 +122,19 @@ describe("POST /my/api/see/pick-capture", () => {
   const nodes = [[0, 0, 0, 1280, 2000, -1], [1, 0, 0, 1280, 2000, 0], [2, 1028, 1840, 228, 56, 1]];
 
   it("returns {capture, nodes, scrollAfter} in the spec shape", async () => {
-    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1150 }), JSON.stringify({ success: true, result: "* 2. A" }));
     seeApi.see = seeWith({ success: true, path: shotFile });
     const json = await (await post(pickCapture, { mode: "page" })).json();
     expect(json.success).toBe(true);
     // `tab` is present only when the tab list was readable (here it was).
-    expect(Object.keys(json.data).sort()).toEqual(["capture", "nodes", "scrollAfter", "tab"]);
+    expect(Object.keys(json.data).sort()).toEqual(["capture", "nodes", "scrollAfter", "tab", "tabTitle"]);
     expect(json.data.nodes).toEqual(nodes);
     expect(json.data.scrollAfter).toEqual({ x: 0, y: 1150 });
     expect(json.data.capture).toMatchObject({ mode: "page", ...meta });
     expect(json.data.capture.url).toStartWith("/my/api/upload-list/see-");
-    // The best-effort tab read comes first; the capture itself is the two evals.
-    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
+    // The best-effort tab read comes first; the capture itself is the two evals;
+    // the last read makes sure the same tab was in front all along.
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval", "tab"]);
     expect(json.data.tab).toBe(2);
   });
 
@@ -165,7 +166,7 @@ describe("POST /my/api/see/pick-capture", () => {
     expect(order[0]).toBe("connect");
     expect(connectCalls).toBe(1);
     // Connected now: the next action does not connect again.
-    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }), JSON.stringify({ success: true, result: "* 2. A" }));
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
     expect(connectCalls).toBe(1);
   });
@@ -177,7 +178,7 @@ describe("POST /my/api/see/pick-capture", () => {
       connectCalls++;
       return true;
     };
-    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }), JSON.stringify({ success: true, result: "* 2. A" }));
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
     // The tab read succeeds, then the dump is the action that drops: one reconnect,
     // then the whole operation retried from the start (tab read, dump, scroll).
@@ -187,6 +188,7 @@ describe("POST /my/api/see/pick-capture", () => {
       JSON.stringify({ success: true, result: "* 2. A" }),
       evalOut({ ...meta, nodes }),
       evalOut({ x: 0, y: 0 }),
+      JSON.stringify({ success: true, result: "* 2. A" }),
     );
     expect((await (await post(pickCapture, {})).json()).success).toBe(true);
     // One connect before the first action, one after the drop.
@@ -215,11 +217,12 @@ describe("POST /my/api/see/pick-capture", () => {
       JSON.stringify({ success: true, result: { result: "## Pages\n3: B [selected]" } }),
       evalOut({ ...meta, nodes }),
       evalOut({ x: 0, y: 1150 }),
+      JSON.stringify({ success: true, result: "  2. A\n* 3. B" }),
     );
     seeApi.see = seeWith({ success: true, path: shotFile });
     const json = await (await post(pickCapture, { tab: { index: 3, titleFragment: "B" } })).json();
     expect(json.success).toBe(true);
-    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "select-page", "eval", "eval"]);
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "select-page", "eval", "eval", "tab"]);
   });
 
   it("tab: a nested Error: No page found is a failure even though the outer success is true", async () => {
@@ -245,10 +248,10 @@ describe("POST /my/api/see/pick-capture", () => {
       expect([JSON.stringify(tab), (await post(pickCapture, { tab })).status]).toEqual([JSON.stringify(tab), 400]);
     }
     expect(cdpCalls).toEqual([]);
-    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }), JSON.stringify({ success: true, result: "* 2. A" }));
     seeApi.see = seeWith({ success: true, path: shotFile });
     expect((await (await post(pickCapture, { tab: null })).json()).success).toBe(true);
-    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
+    expect(cdpCalls.map((c) => c[0])).toEqual(["tab", "eval", "eval", "tab"]);
   });
 });
 
@@ -520,7 +523,7 @@ describe("task 3b: captures of this app's own pages carry their source folder", 
   const meta = { dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 800 } };
   const nodes = [[0, 0, 0, 1280, 800, -1]];
   const pickWith = async (pageUrl: string) => {
-    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 1. A" }), evalOut({ ...meta, pageUrl, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(JSON.stringify({ success: true, result: "* 1. A" }), evalOut({ ...meta, pageUrl, nodes }), evalOut({ x: 0, y: 0 }), JSON.stringify({ success: true, result: "* 1. A" }));
     seeApi.see = seeWith({ success: true, path: shotFile });
     return (await (await post(pickCapture, { mode: "page" })).json()).data.capture;
   };
@@ -606,7 +609,7 @@ describe("S3d: an aborted request stops the see route's work and keeps no file",
     seeApi.cdp = cdpAborting(ac, "-", { tab: JSON.stringify({ success: true, result: "* 2. A" }), dump: evalOut({ ...meta, nodes }), scroll: evalOut({ x: 0, y: 0 }) });
     const json = await (await abortable(pickCapture, { mode: "page" }, ac)).json();
     expect(json.success).toBe(true);
-    expect(cdpCalls.flat()).toEqual(["tab", "dump", "scroll"]);
+    expect(cdpCalls.flat()).toEqual(["tab", "dump", "scroll", "tab"]);
     expect(existsSync(json.data.capture.path)).toBe(true);
   });
 
@@ -825,8 +828,126 @@ describe("S10: a browser command that times out is \"timeout\", not \"unreachabl
 
   it("the unreachable path is unchanged: a dropped connection still reconnects once and retries", async () => {
     seeApi.see = seeWith({ success: true, path: shotFile });
-    seeApi.cdp = cdp(tabOut, JSON.stringify({ success: false, error: "No browser connected" }), tabOut, evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    seeApi.cdp = cdp(tabOut, JSON.stringify({ success: false, error: "No browser connected" }), tabOut, evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }), tabOut);
     expect((await (await post(pickCapture, { mode: "page" })).json()).success).toBe(true);
     expect(connectCalls).toBe(2);
+  });
+});
+
+describe("every picker request answers for the captured tab only", () => {
+  const P5 = { index: 5, titleFragment: "Addons (http://localhost/my/addon)" };
+  const LINES: Record<number, string> = { 2: "Session (http://localhost/my/session/a)", 5: P5.titleFragment };
+  /** A fake browser: tab lists name `front`, and a read runs on `front`, like the real tool. */
+  let front: number;
+  let lines: Record<number, string>;
+  /** Runs before the n-th read (eval / get count / screenshot): another session switching tabs. */
+  let duringRead: () => void;
+  const uploads = () => readdirSync(uploadsDir()).filter((f) => f.startsWith("see-"));
+  const answers: Record<string, unknown> = {
+    rect: { count: 3, rects: [] },
+    pick: { i: 1, selector: "#a", kind: "id", matchCount: 1, tag: "a", rect: { x: 0, y: 0, w: 1, h: 1 }, verified: true, adjusted: false },
+    rank: [{ i: 1, miss: true }],
+  };
+  let op: string;
+  beforeEach(() => {
+    front = 5;
+    lines = { ...LINES };
+    duringRead = () => {};
+    seeApi.connect = async () => true;
+    seeApi.cdp = async (args) => {
+      cdpCalls.push(args);
+      const ok = (result: unknown) => ({ stdout: JSON.stringify({ success: true, result }), stderr: "" });
+      if (args[0] === "tab") return ok(Object.entries(lines).map(([i, t]) => `${Number(i) === front ? "* " : "  "}${i}. ${t}`).join("\n"));
+      if (args[0] === "select-page") return (front = Number(args[2])), ok({ result: "## Pages" });
+      duringRead();
+      return args[0] === "get" ? ok({ count: 1 }) : { stdout: evalOut(answers[op]), stderr: "" };
+    };
+    seeApi.see = () => async (a) => {
+      duringRead();
+      return seeWith({ success: true, path: shotFile })()(a);
+    };
+  });
+  const steps = () => cdpCalls.map((c) => c[0]);
+  const reads: [string, typeof rect, Record<string, unknown>][] = [
+    ["rect", rect, { selector: "#a" }],
+    ["pick", pick, { i: 1 }],
+    ["rank", rank, { is: [1] }],
+  ];
+
+  for (const [name, handler, body] of reads) {
+    it(`${name}: the captured tab in front answers, with one list read on each side`, async () => {
+      op = name;
+      expect((await (await post(handler, { ...body, tab: P5 })).json()).success).toBe(true);
+      expect(steps()).toEqual(["tab", "eval", "tab"]);
+    });
+
+    it(`${name}: another tab in front is tab-not-front: nothing is read and no tab is switched`, async () => {
+      op = name;
+      front = 2;
+      const json = await (await post(handler, { ...body, tab: P5 })).json();
+      expect(json).toEqual({ success: false, error: "Tab 5 is not in front, so this can't be checked.", code: "tab-not-front" });
+      expect([steps(), front]).toEqual([["tab"], 2]);
+    });
+
+    it(`${name}: a switch while it runs drops the answer`, async () => {
+      op = name;
+      duringRead = () => (front = 2);
+      expect((await (await post(handler, { ...body, tab: P5 })).json()).code).toBe("tab-not-front");
+      expect(steps()).not.toContain("select-page");
+    });
+  }
+
+  it("a closed tab, or another page at its index, is tab-gone on every route", async () => {
+    for (const change of [() => delete lines[5], () => (lines[5] = "Other (http://localhost/other)")]) {
+      lines = { ...LINES };
+      change();
+      for (const [name, handler, body] of [...reads, ["count", count, { selector: "#a" }], ["capture", capture, {}]] as typeof reads) {
+        op = name;
+        cdpCalls = [];
+        const json = await (await post(handler, { ...body, tab: P5 })).json();
+        expect([name, json]).toEqual([name, { success: false, error: "Tab 5 is gone or changed.", code: "tab-gone" }]);
+        expect(steps()).toEqual(["tab"]);
+      }
+    }
+  });
+
+  it("count (Add to message) and capture are explicit: they bring the captured tab to the front first", async () => {
+    front = 2;
+    expect((await (await post(count, { selector: "#a", tab: P5 })).json()).data).toEqual({ count: 1 });
+    expect([steps(), front]).toEqual([["tab", "select-page", "get", "tab"], 5]);
+    front = 2;
+    let shotOn = 0;
+    duringRead = () => (shotOn = front);
+    expect((await (await post(capture, { selector: "#a", tab: P5 })).json()).success).toBe(true);
+    expect(shotOn).toBe(5);
+  });
+
+  it("capture: a picture taken while another tab came to the front is deleted, never returned", async () => {
+    const before = uploads();
+    duringRead = () => (front = 2);
+    expect((await (await post(capture, { full: true, tab: P5 })).json()).code).toBe("tab-not-front");
+    expect(uploads()).toEqual(before);
+  });
+
+  it("pick-capture: the same for the scan's own picture, with and without a chosen tab", async () => {
+    const before = uploads();
+    const run = seeApi.cdp;
+    seeApi.cdp = async (args) => (args[0] === "eval" ? { stdout: evalOut({ dpr: 1, scroll: { x: 0, y: 0 }, viewport: { w: 1, h: 1 }, doc: { w: 1, h: 1 }, nodes: [], x: 0, y: 0 }), stderr: "" } : run(args));
+    expect((await (await post(pickCapture, {})).json()).data).toMatchObject({ tab: 5, tabTitle: P5.titleFragment });
+    const kept = uploads();
+    duringRead = () => (front = 2);
+    for (const tab of [null, P5]) {
+      front = 5;
+      expect((await (await post(pickCapture, { tab })).json()).code).toBe("tab-not-front");
+    }
+    expect(uploads()).toEqual(kept);
+    expect(kept.length).toBe(before.length + 1);
+  });
+
+  it("a malformed tab is 400 on every route, before the browser is touched", async () => {
+    for (const [, handler, body] of [...reads, ["count", count, { selector: "#a" }], ["capture", capture, {}]] as typeof reads) {
+      expect((await post(handler, { ...body, tab: { index: 5 } })).status).toBe(400);
+    }
+    expect(cdpCalls).toEqual([]);
   });
 });

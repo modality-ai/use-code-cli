@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CDP_ABORTED, SEE_FLIGHT_HEADER, type PickCapture, type PickNode, type PickResult, type RankRow, type ShadowRect, type TabPin, type TabRow } from "../../../../lib/see-pick";
+import { CDP_ABORTED, SEE_FLIGHT_HEADER, TAB_NOT_FRONT, type PickCapture, type PickNode, type PickResult, type RankRow, type ShadowRect, type TabPin, type TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import { useDebounce } from "reshow-hooks";
 import {
@@ -173,6 +173,9 @@ const wasAborted = (r: { success: boolean; code?: string }) => !r.success && r.c
 type FlightKind = "rect" | "pick" | "rank" | "count" | "capture" | "desk-windows" | "desk-window-capture" | "desk-capture";
 /** S7: the kinds whose newer request also supersedes the older one on the server (the gated CDP routes). */
 const SERVER_SUPERSEDED: ReadonlySet<FlightKind> = new Set<FlightKind>(["rect", "pick", "count"]);
+
+/** A view in one line: what happened, then the next step. */
+const viewText = (v: ErrorView) => (v.hint ? `${v.title} ${v.hint}` : v.title);
 
 async function post<T>(url: string, body: unknown, signal?: AbortSignal, flight?: string): Promise<ApiResult<T>> {
   try {
@@ -1275,13 +1278,19 @@ export default function SelectorPicker({
   tabOpenRef.current = tabOpen;
   const [tabError, setTabError] = useState<{ title: string; detail: string } | null>(null);
   const [tabStale, setTabStale] = useState(false);
-  // The pin the loaded capture was made from (index + fragment), for the T4
-  // banner. Without a pin the capture's tab is derived from its pageUrl.
+  // The tab the loaded capture came from (index + fragment, chosen or not): it
+  // goes with every request about that capture, and names it in the T4 banner.
   const [capturePin, setCapturePin] = useState<TabPin | null>(null);
   // The tab the server says the capture really came from (the pin, else the
-  // focused tab it read). Beats both derivations above, so `--tab N` is right
+  // focused tab it read). Beats the pin and the pageUrl match, so `--tab N` is right
   // even when the tab list was never loaded in this view.
   const [captureTabIndex, setCaptureTabIndex] = useState<number | null>(null);
+  // Why the typed text could not be checked on the captured tab (another tab is
+  // in front, or that tab is gone). It belongs to the text, like the count.
+  const [refusal, setRefusal] = useState<ErrorView | null>(null);
+  // The captured tab is behind another one: Rescan brings it back even when no
+  // tab was ever chosen (it would follow the front tab otherwise).
+  const tabAway = useRef(false);
   const tabTriggerRef = useRef<HTMLButtonElement>(null);
   // §3d: the previewed row, coalesced to one update per animation frame.
   const [previewI, setPreviewI] = useState<number | null>(null);
@@ -1354,6 +1363,21 @@ export default function SelectorPicker({
       flights.current.get(kind)?.delete(c);
     }
   };
+  /** `body` naming the tab the shown capture came from: the server answers for that tab only. */
+  const onCapturedTab = (body: object | null) => (capture && capturePin ? { ...body, tab: capturePin } : body);
+  /**
+   * A reply about the captured tab: remembers whether it is behind another tab,
+   * and returns the view of a refusal (not in front / gone), else null.
+   */
+  const tabRefusal = (r: ApiResult<unknown>): ErrorView | null => {
+    if (r.success) tabAway.current = false;
+    if (r.success || (r.code !== TAB_NOT_FRONT && r.code !== "tab-gone" && r.code !== "no-page")) return null;
+    tabAway.current = r.code === TAB_NOT_FRONT;
+    const v = errorView(r.code, r.error);
+    // Another tab was chosen since: Rescan goes there, so do not promise this one.
+    if (tabAway.current && tabPin && tabPin.index !== capturePin?.index) delete v.hint;
+    return v;
+  };
   const pickSeq = useRef(0);
   // Bumped by every start-over (Rescan, Clear, field edit, close): a count check or
   // capture still in flight from before must not append or show its result (P3).
@@ -1369,12 +1393,20 @@ export default function SelectorPicker({
   const probe = useDebounce(async (text: string) => {
     const seq = liveCountSeq.current;
     setLiveChecking(true);
-    const r = await send<{ count: number; rects: ShadowRect[] }>("rect", "/my/api/see/rect", { selector: text });
+    const r = await send<{ count: number; rects: ShadowRect[] }>("rect", "/my/api/see/rect", onCapturedTab({ selector: text }));
     if (seq !== liveCountSeq.current || !mounted.current || wasAborted(r)) return; // old text: dropped, never applied
     setLiveChecking(false);
     if (r.success) {
+      tabAway.current = false;
       setCount({ selector: text, n: r.data.count });
       setRects({ selector: text, list: r.data.rects ?? [] });
+      return;
+    }
+    // Nothing was checked: say so, never "No element matches".
+    const refused = tabRefusal(r);
+    if (refused) {
+      setRefusal(refused);
+      announce(viewText(refused));
       return;
     }
     // D4: silent failures. Unreachable flips the P2 badge; invalid/server
@@ -1393,6 +1425,7 @@ export default function SelectorPicker({
     abortFlights(["rect"]);
     // §3a.2 D2: the advisory rects belong to the old text exactly like the count.
     setRects(null);
+    setRefusal(null);
   };
   const hoverRef = useRef<Hover | null>(null);
   hoverRef.current = hover;
@@ -1753,7 +1786,10 @@ export default function SelectorPicker({
     abortFlights(["rank"]);
     const controller = new AbortController();
     scanAbort.current = controller;
-    const r = await post<PickCapture>("/my/api/see/pick-capture", tabPin ? { mode, tab: tabPin } : { mode }, controller.signal, flightName("scan"));
+    // The chosen tab; else the captured one when a check found it behind another
+    // tab ("Rescan to bring it back"); else whatever is in front.
+    const pin = tabPin ?? (tabAway.current ? capturePin : null);
+    const r = await post<PickCapture>("/my/api/see/pick-capture", pin ? { mode, tab: pin } : { mode }, controller.signal, flightName("scan"));
     // scanSeq stays the guard: a newer scan (or the unmount) bumped it.
     if (seq !== scanSeq.current || controller.signal.aborted) return;
     scanAbort.current = null;
@@ -1765,7 +1801,10 @@ export default function SelectorPicker({
         setTabError(v);
         // T5: a gone/changed pin is dropped and the list refreshed; the
         // switch-failed pin stays put so the user can retry it.
-        if (r.code !== "switch-failed") setTabPin(null);
+        if (r.code !== "switch-failed") {
+          setTabPin(null);
+          tabAway.current = false;
+        }
         setTabOpen(true);
         void loadTabs();
         shout(v.title);
@@ -1790,10 +1829,11 @@ export default function SelectorPicker({
     pendingScroll.current = { x: 0, y: 0 };
     const isOld = isStale(r.data.capture, r.data.scrollAfter);
     setPageChanged(isOld);
-    // The capture's tab identity is derived at render time (captureTab below):
-    // the pin that made it, else its pageUrl matched to the list.
-    setCapturePin(tabPin);
+    // The tab the server named, else the pin asked for. With neither, captureTab
+    // below matches the pageUrl to the list.
+    setCapturePin(r.data.tab !== undefined && r.data.tabTitle !== undefined ? { index: r.data.tab, titleFragment: r.data.tabTitle } : pin);
     setCaptureTabIndex(r.data.tab ?? null);
+    tabAway.current = false;
     setTabStale(false);
     announce(isOld ? PAGE_CHANGED_ANNOUNCE : pageCutOff(r.data.capture) ? `Captured. ${CUT_OFF_TEXT}` : "Captured.");
   };
@@ -2055,7 +2095,7 @@ export default function SelectorPicker({
     setResult(null);
     setCaptureError(null);
     const body = i === null ? point : point ? { i, ...point } : { i };
-    const r = await send<PickResult>("pick", "/my/api/see/pick", body);
+    const r = await send<PickResult>("pick", "/my/api/see/pick", onCapturedTab(body));
     if (seq !== pickSeq.current || wasAborted(r)) return;
     setPickBusy(false);
     if (!r.success) {
@@ -2066,12 +2106,13 @@ export default function SelectorPicker({
         shout(PICK_MISS_TEXT);
         return;
       }
-      const v = errorView(r.code, r.error);
+      const v = tabRefusal(r) ?? errorView(r.code, r.error);
       if (v.state === "S8a") setBrowserDown(true);
       setPickError(v);
-      shout(v.title);
+      shout(viewText(v));
       return;
     }
+    tabAway.current = false;
     const res = r.data;
     const nextPath = path.some((n) => n.i === res.i) ? path : ancestry(nodes, res.i);
     setPicked({ result: res, path: nextPath, point });
@@ -2124,7 +2165,7 @@ export default function SelectorPicker({
     setPickError(null);
     setResult(null);
     setCaptureError(null);
-    const r = await send<PickResult>("pick", "/my/api/see/pick", req);
+    const r = await send<PickResult>("pick", "/my/api/see/pick", onCapturedTab(req));
     if (seq !== pickSeq.current || wasAborted(r)) return;
     setPickBusy(false);
     if (!r.success) {
@@ -2135,12 +2176,13 @@ export default function SelectorPicker({
         announce(PAGE_CHANGED_ANNOUNCE);
         return;
       }
-      const v = errorView(r.code, r.error);
+      const v = tabRefusal(r) ?? errorView(r.code, r.error);
       if (v.state === "S8a") setBrowserDown(true);
       setPickError(v);
-      shout(v.title);
+      shout(viewText(v));
       return;
     }
+    tabAway.current = false;
     const res = r.data;
     setPicked({ result: res, path: ancestry(nodes, res.i), point: null, listCaption: listPickCaption(res.verified, req.x !== undefined) });
     setHover(null);
@@ -2165,11 +2207,12 @@ export default function SelectorPicker({
     if (!want.length) return;
     want.forEach((i) => rankPending.current.add(i));
     const seq = scanSeq.current;
-    const r = await send<{ rows: RankRow[] }>("rank", "/my/api/see/rank", { is: want });
+    const r = await send<{ rows: RankRow[] }>("rank", "/my/api/see/rank", onCapturedTab({ is: want }));
     if (seq !== scanSeq.current || wasAborted(r)) return;
     if (!r.success) {
       // Free the rows so the next scroll asks again instead of leaving them unranked until Rescan.
       want.forEach((i) => rankPending.current.delete(i));
+      tabRefusal(r);
       return;
     }
     setSelectors((m) => {
@@ -2602,10 +2645,17 @@ export default function SelectorPicker({
       // P1: typed CSS + reachable browser -> get count first.
       setChecking(true);
       const seq = resetSeq.current;
-      const r = await send<{ count: number }>("count", "/my/api/see/count", { selector: sel });
+      const r = await send<{ count: number }>("count", "/my/api/see/count", onCapturedTab({ selector: sel }));
       setChecking(false);
       if (seq !== resetSeq.current || wasAborted(r)) return;
+      const refused = tabRefusal(r);
+      if (refused) {
+        setRefusal(refused);
+        shout(viewText(refused));
+        return;
+      }
       if (r.success) {
+        setRefusal(null);
         setCount({ selector: sel, n: r.data.count });
         if (r.data.count === 0) {
           shout(`No element matches selector "${sel}".`);
@@ -2649,16 +2699,19 @@ export default function SelectorPicker({
     announce("Capturing…");
     const body = k === "element" ? { selector: sel } : k === "full" ? { full: true } : {};
     const seq = resetSeq.current;
-    const r = await send<CaptureData>("capture", "/my/api/see/capture", body);
+    const r = await send<CaptureData>("capture", "/my/api/see/capture", onCapturedTab(body));
     setCapturing(null);
     if (seq !== resetSeq.current || wasAborted(r)) return;
     if (!r.success) {
-      const v = errorView(r.code, r.error, k === "element" ? sel : undefined);
+      const v = tabRefusal(r) ?? errorView(r.code, r.error, k === "element" ? sel : undefined);
       if (v.state === "S8a") setBrowserDown(true);
       setCaptureError(v);
       shout(v.title);
       return;
     }
+    // The capture brought its tab to the front.
+    tabAway.current = false;
+    setRefusal(null);
     const captured = { data: r.data, kind: k, ...(k === "element" ? { selector: sel } : {}) };
     setResult(captured);
     // A fresh capture is not edited: the badge and Edit again go away with it.
@@ -3490,6 +3543,21 @@ export default function SelectorPicker({
             <div data-state="S6" className="text-xs text-orange">
               No element matches selector "{sel}".{" "}
               <span className="text-text-muted">Scan the page again: the DOM may have changed since the snapshot.</span>
+            </div>
+          )}
+          {sel && !fromPick && refusal && (
+            <div data-state={refusal.state} className="flex flex-wrap items-center gap-2 rounded-lg border border-orange px-3 py-2 text-sm">
+              <b aria-hidden="true" className="text-orange">⚠</b>
+              <span>{viewText(refusal)}</span>
+              {refusal.state === "T10" ? (
+                <button type="button" className={BTN + " ml-auto min-h-8"} onClick={() => void rescan()} disabled={scan.status === "scanning"}>
+                  Rescan
+                </button>
+              ) : (
+                <button type="button" className={BTN + " ml-auto min-h-8"} onClick={openTabList}>
+                  Pick a tab
+                </button>
+              )}
             </div>
           )}
           {sel && contentOnlyNotice(sel) && (

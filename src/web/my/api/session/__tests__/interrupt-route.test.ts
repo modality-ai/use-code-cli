@@ -15,6 +15,7 @@ resetAiTool();
 
 const resetSessions = await bunMockModule("../../../../../lib/sessions", () => ({
   readSessions: async () => fixtureSessions,
+  sessionOfProcess: async (id: unknown) => (id === "30078@start" ? { sessionId: "alpha" } : undefined),
   // Fuzzy, like the real one: a URL slug goes stale when a session is
   // auto-titled, and resolving that is the whole reason this route matches
   // loosely while send-hold matches exactly.
@@ -62,6 +63,12 @@ describe("POST /my/api/session/interrupt", () => {
     expect(body).not.toHaveProperty("queueHeld");
   });
 
+  it("T8: after /clear, stops the process the page shows; without it, only the named session", async () => {
+    expect((await post({ name: "id-before-clear", process: "30078@start" })).status).toBe(200);
+    expect(calls[0]).toMatchObject({ target: "30078" });
+    expect((await post({ name: "id-before-clear", process: "30078@another" })).status).toBe(404);
+  });
+
   it("hands send-hold the pid it resolved, never the name it was given", async () => {
     aiToolImpl = async () => ({ success: true, data: { pid: 30078, name: "alpha", stopped: true, via: "terminal" } });
     // "alph" only matches fuzzily. send-hold resolves a target exactly and
@@ -90,13 +97,13 @@ describe("POST /my/api/session/interrupt", () => {
     aiToolImpl = async () => ({
       success: true,
       message: "Stopped the running turn ... Discarded 2 queued messages. Nothing is held: the next message sent starts a new turn.",
-      data: { pid: 30078, name: "alpha", stopped: true, via: "terminal", discarded: 2 },
+      data: { pid: 30078, name: "alpha", stopped: true, via: "terminal", discarded: 2, discardedIds: ["a", "b"] },
     });
     const res = await post({ name: "alpha" });
     const body = await res.json();
     // The user queued those messages themselves; dropping them silently is not
     // an option, so the count has to reach the client.
-    expect(body).toMatchObject({ success: true, discarded: 2 });
+    expect(body).toMatchObject({ success: true, discarded: 2, discardedIds: ["a", "b"] });
   });
 
   it("reports an unconfirmed \"now\" abort as unconfirmed, never as stopped", async () => {

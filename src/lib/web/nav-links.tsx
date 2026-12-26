@@ -1,5 +1,4 @@
 "use client";
-import React from "react";
 import { useShellPath } from "./shell-path";
 
 /**

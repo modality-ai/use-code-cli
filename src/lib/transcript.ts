@@ -1,5 +1,10 @@
+import { lstatSync } from "node:fs";
+import { basename } from "node:path";
+import { splitAttachedImage } from "./image-attach-text";
+import { isUploaded } from "./uploads";
+import { readBashFileChanges, type FileChanges } from "./bash-file-changes";
 import { cleanPrompt } from "./prompt";
-import { classifySender, senderBody, type Sender } from "./message-sender";
+import { classifySender, senderBody, type Sender, isCommandCaveat, isHumanSender, typedInput } from "./message-sender";
 import { colorDiffHtml, resolveEditStartLine } from "./output/color-diff";
 import { preHtml } from "./output/format";
 import { sanitizeHtml } from "./web/md-html";
@@ -10,6 +15,12 @@ export interface TranscriptTool {
   input?: any;
   result?: string;
   resultHtml?: string;
+  /** Bash only: the files the command changed (Claude Code's bashEditDiff).
+   *  Small, so it stays in every payload. */
+  fileChanges?: FileChanges;
+  /** One diff body per fileChanges row (null without hunks). Heavy: stripped
+   *  from payloads like resultHtml and fetched with the tool result. */
+  fileDiffs?: (string | null)[];
 }
 
 export interface TranscriptEntry {
@@ -26,6 +37,15 @@ export interface TranscriptEntry {
   /** Who sent a user-role message: only kind "human" is the person ("You").
    *  Set on every user entry, so a later view (folding) needs no re-parse. */
   sender?: Sender;
+  /** The web send id of a message the person sent from the chat page: the
+   *  page created it, our own note recorded it, and Claude Code recorded it as
+   *  the peer message's msg_id. Only on entries relabelled "human" that way. */
+  sendId?: string;
+  /** The one uploaded image the person sent with this message (file name in
+   *  uploads); the text then leaves out what only stands for that image. */
+  image?: string;
+  /** The record of a slash command that ran; `text` is the command as typed. */
+  command?: true;
   /** Stable-ish id: physical line index in the transcript file. Survives
    *  append-only growth (existing lines keep their positions); invalidates
    *  cleanly on rewrite/truncation. Used for lazy fetches instead of array
@@ -219,6 +239,30 @@ function isAbortedStep(message: any): boolean {
  */
 const IMAGE_SOURCE_NOTE = /^(?:\[Image: source: [^\]\n]*\]\s*)+$/;
 
+/** The path in a source note that names exactly one image. */
+const ONE_IMAGE_SOURCE = /^\[Image: source: ([^\]\n]*)\]\s*$/;
+/** Where a pasted image stands in the typed text. */
+const IMAGE_PLACE = /\[Image #\d+\]/g;
+
+/** The name to show an uploaded image by, or undefined when it is gone or not an upload. */
+function uploadedImageName(path: string): string | undefined {
+  try {
+    return isUploaded(path) && lstatSync(path).isFile() ? basename(path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A typed message's image, from the note that follows it. */
+function attachTypedImage(entry: TranscriptEntry | undefined, note: string): void {
+  if (entry?.role !== "user" || entry.sender?.kind !== "human" || entry.html) return;
+  const path = ONE_IMAGE_SOURCE.exec(note)?.[1];
+  const image = path && uploadedImageName(path);
+  if (!image || entry.text.match(IMAGE_PLACE)?.length !== 1) return;
+  entry.image = image;
+  entry.text = entry.text.replace(IMAGE_PLACE, "").trim();
+}
+
 /** The plain text of a queued prompt: a string, or text blocks (an image's
  *  blocks carry no text and are left out). */
 function queuedPromptText(prompt: unknown): string {
@@ -258,17 +302,81 @@ function isQueuedPrompt(obj: any): boolean {
  * then the shown body with wrappers removed. Null when nothing is left to show.
  */
 function userEntry(raw: string, meta: { origin?: any; isMeta?: boolean }, id: number): TranscriptEntry | null {
-  const sender = classifySender({ origin: meta.origin, isMeta: meta.isMeta, text: raw });
+  const facts = { origin: meta.origin, isMeta: meta.isMeta, text: raw };
+  if (isCommandCaveat(facts)) return null;
+  const sender = classifySender(facts);
+  const typed = isHumanSender(sender) ? typedInput(facts) : null;
+  if (typed) return { role: "user", ...typed, sender, id };
   const text = senderBody(sender, cleanPrompt(raw));
   if (!text) return null;
   const hasBashTags = /<bash-(stdout|stderr)>/.test(text);
   return { role: "user", text, html: hasBashTags ? preHtml(text) : undefined, sender, id };
 }
 
-export function parseTranscript(lines: string[]): TranscriptEntry[] {
+/**
+ * What one read remembers for the next, so reading a file in batches gives
+ * what one whole read gives. parseTranscript adds to these sets in place.
+ */
+export interface TranscriptMemory {
+  /** Web send ids our own notes recorded (`promptHistoryOnly` + `webSendId`). */
+  noted: Set<string>;
+  /** Peer msg_ids already given a label: each id counts once. */
+  used: Set<string>;
+  /** Delivered-message keys already shown (see messageKeys). */
+  shown: Set<string>;
+  /** Set when a message that may be a noted web send carries no msg_id: this
+   *  Claude Code (its version, if the record says) stopped recording it. */
+  idMissing?: { version: string | undefined };
+}
+
+export const emptyTranscriptMemory = (): TranscriptMemory => ({ noted: new Set(), used: new Set(), shown: new Set() });
+
+/** The web send id our own note carries: only a top-level string on a
+ *  `promptHistoryOnly` line counts, never anything in message text. */
+function notedSendId(obj: any): string | undefined {
+  return obj?.promptHistoryOnly === true && typeof obj.webSendId === "string" && obj.webSendId ? obj.webSendId : undefined;
+}
+
+/**
+ * Spots the day Claude Code no longer records msg_id: a web message can then
+ * not be told from a peer's, and reads "Automated". Only a line that may be a
+ * web send counts: a noted id is still open, and the sender has no name or
+ * address, as the chat page's has none. Other sessions carry both; a
+ * subagent's hand-back never has an id. Structured fields only.
+ */
+function checkMsgId(obj: any, origin: any, memory: TranscriptMemory): void {
+  if (origin?.kind !== "peer" || origin.msg_id || origin.name || origin.senderTaskId) return;
+  if (origin.from !== undefined && origin.from !== "unknown") return;
+  if (![...memory.noted].some((id) => !memory.used.has(id))) return;
+  const v = obj.version;
+  memory.idMissing = { version: typeof v === "string" && /^[\w.+-]{1,40}$/.test(v) ? v : undefined };
+}
+
+/**
+ * A peer message whose msg_id we noted is the person's own, sent from the
+ * chat page over the socket: label it "human" and keep the id. The decision
+ * reads only structured fields (origin.kind, origin.msg_id, the note), never
+ * the wording, and each id is used once: the first peer line with an id
+ * decides, so a replay or a note arriving later relabels nothing.
+ */
+function claimWebSend(entry: TranscriptEntry, origin: any, memory: TranscriptMemory): void {
+  const id = origin?.kind === "peer" && typeof origin.msg_id === "string" && origin.msg_id ? origin.msg_id : undefined;
+  if (!id || memory.used.has(id)) return;
+  memory.used.add(id);
+  if (!memory.noted.has(id)) return;
+  entry.sender = { kind: "human" };
+  entry.sendId = id;
+  const attached = splitAttachedImage(entry.text);
+  const image = attached && uploadedImageName(attached.path);
+  if (image) {
+    entry.image = image;
+    entry.text = attached.text;
+  }
+}
+
+export function parseTranscript(lines: string[], memory: TranscriptMemory = emptyTranscriptMemory()): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [];
-  // Delivered-message ids already shown (see messageKeys).
-  const shownMessages = new Set<string>();
+  const shownMessages = memory.shown;
   const seenBefore = (obj: any): boolean => {
     const keys = messageKeys(obj);
     const seen = keys.some((k) => shownMessages.has(k));
@@ -286,16 +394,26 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
     } catch {
       continue;
     }
-    if (obj?.promptHistoryOnly) continue;
+    if (obj?.promptHistoryOnly) {
+      // Our own note never renders; a web send id on it is remembered.
+      const sendId = notedSendId(obj);
+      if (sendId) memory.noted.add(sendId);
+      continue;
+    }
     if (isQueuedPrompt(obj)) {
       // Shown like the same message would be had it arrived between turns: a
       // user entry, peer envelopes cleaned the same way (cleanPrompt).
       const a = obj.attachment;
+      checkMsgId(obj, a.origin, memory);
       const entry = userEntry(queuedPromptText(a.prompt), { origin: a.origin, isMeta: a.isMeta }, lineIndex);
-      if (entry && !seenBefore(obj)) entries.push(entry);
+      if (entry && !seenBefore(obj)) {
+        claimWebSend(entry, a.origin, memory);
+        entries.push(entry);
+      }
       continue;
     }
     if (obj.type === "user" && obj.message) {
+      checkMsgId(obj, obj.origin, memory);
       const content = obj.message.content;
       if (Array.isArray(content) && content.some((b: any) => b?.type === "tool_result")) {
         for (const b of content) {
@@ -331,6 +449,15 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
                   toolObj.resultHtml = shown ? colorDiffHtml(shown, shown, { filePath: fp, lineNumbers: false }) : undefined;
                 } else if (tname === "bash") {
                   toolObj.resultHtml = shown ? preHtml(shown) : undefined;
+                  // The line's toolUseResult belongs to its one tool result;
+                  // with several on a line it cannot be told whose it is.
+                  const record = obj.toolUseResult?.bashEditDiff;
+                  const single = content.filter((x: any) => x?.type === "tool_result").length === 1;
+                  const changes = record && single ? readBashFileChanges(record, typeof obj.cwd === "string" ? obj.cwd : undefined) : null;
+                  if (changes) {
+                    toolObj.fileChanges = changes.changes;
+                    toolObj.fileDiffs = changes.diffs;
+                  }
                 } else {
                   toolObj.resultHtml = shown ? mdHtml(shown) : undefined;
                 }
@@ -343,16 +470,25 @@ export function parseTranscript(lines: string[]): TranscriptEntry[] {
           ? content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n")
           : "";
         const entry = userEntry(raw, obj, lineIndex);
-        if (entry) entries.push(entry);
+        if (entry) {
+          claimWebSend(entry, obj.origin, memory);
+          entries.push(entry);
+        }
       } else {
         let text = "";
         if (typeof content === "string") text = content;
         else if (Array.isArray(content)) {
           text = content.filter((b: any) => b && b.type === "text").map((b: any) => b.text || "").join("\n");
         }
-        if (obj.isMeta && IMAGE_SOURCE_NOTE.test(cleanPrompt(text))) continue;
+        if (obj.isMeta && IMAGE_SOURCE_NOTE.test(cleanPrompt(text))) {
+          attachTypedImage(entries.at(-1), cleanPrompt(text));
+          continue;
+        }
         const entry = userEntry(text, obj, lineIndex);
-        if (entry && !seenBefore(obj)) entries.push(entry);
+        if (entry && !seenBefore(obj)) {
+          claimWebSend(entry, obj.origin, memory);
+          entries.push(entry);
+        }
       }
     } else if (obj.type === "assistant" && obj.message) {
       const content = obj.message.content;

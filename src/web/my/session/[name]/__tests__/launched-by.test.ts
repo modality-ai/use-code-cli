@@ -14,6 +14,7 @@ const resetSessions = await bunMockModule(
     ],
     findSessionsFuzzy: (all: any[], name: string) => all.filter((s) => s.name === name),
     findOfflineTranscriptPath: async () => null,
+    processId: () => undefined,
     readTranscriptMeta: async () => ({}),
   }),
 );

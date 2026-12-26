@@ -7,7 +7,7 @@ import { z } from "zod";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { imageMarker, readInstruction } from "../../lib/image-attach-text";
 import { ancestorPids, liveSessions, type LiveSession } from "../../lib/peer";
-import { sendWithReply } from "../../lib/reply-send";
+import { sendWithReply, type WebSendInternal } from "../../lib/reply-send";
 import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session-candidates";
 import { readStdinMessageOrUndefined } from "../../lib/talk-argv";
 import { sessionLabel as label } from "../../lib/sessions";
@@ -57,9 +57,15 @@ export interface TalkDeps {
     oneWay?: boolean;
     inReplyTo?: string;
     force?: boolean;
+    internal?: WebSendInternal;
   }) => Promise<{ success: boolean; message: string }>;
   label?: (session: LiveSession) => string;
   uploadsDir?: () => string;
+  /**
+   * The web chat route's send id and note hook. Only code passes deps (via
+   * create), so no CLI option or aiTool argument can set them.
+   */
+  internal?: WebSendInternal;
 }
 
 const IMAGE_EXT = "png|jpe?g|gif|webp|bmp";
@@ -196,6 +202,7 @@ function autoTargets(sessions: LiveSession[], ancestors: Set<number>): LiveSessi
 }
 
 async function talk(args: TalkArgs, deps?: TalkDeps) {
+  const internal = deps?.internal;
   const liveSessionsFn = deps?.liveSessions ?? liveSessions;
   const ancestorPidsFn = deps?.ancestorPids ?? ancestorPids;
   const readStdinFn = deps?.readStdinMessageOrUndefined ?? readStdinMessageOrUndefined;
@@ -283,6 +290,7 @@ async function talk(args: TalkArgs, deps?: TalkDeps) {
     oneWay: args["one-way"],
     inReplyTo,
     force: args.force,
+    ...(internal && { internal }),
   });
 }
 

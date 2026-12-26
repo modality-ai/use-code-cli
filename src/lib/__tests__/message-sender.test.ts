@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { classifySender, isHumanSender, senderBody, senderLabel } from "../message-sender";
+import { classifySender, isCommandCaveat, isHumanSender, senderBody, senderLabel, typedInput } from "../message-sender";
 import { parseTranscript } from "../transcript";
 
 const PEER_TEXT =
@@ -57,6 +57,46 @@ describe("classifySender", () => {
     expect(classifySender({ text: "This session is being continued from a previous conversation that ran out of context." }).kind).toBe("automated");
   });
 
+  it("a command's output and an interrupt mark are nobody's message", () => {
+    for (const text of [
+      "<local-command-stdout>ok</local-command-stdout>",
+      "<local-command-stderr>no</local-command-stderr>",
+      "<bash-stdout>a\nb</bash-stdout><bash-stderr></bash-stderr>",
+    ]) expect(classifySender({ text })).toEqual({ kind: "output" });
+    for (const text of ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+      expect(classifySender({ text })).toEqual({ kind: "interrupt" });
+    expect(senderLabel({ kind: "output" })).toBe("⚙ Command output");
+    expect(senderLabel({ kind: "interrupt" })).toBe("⏹ Interrupted");
+    expect(isHumanSender({ kind: "output" })).toBe(false);
+  });
+
+  it("output that prints a closing tag itself is still output", () => {
+    const text = "<bash-stdout>grep: </bash-stdout> found\n</bash-stdout><bash-stderr></bash-stderr>";
+    expect(classifySender({ text })).toEqual({ kind: "output" });
+  });
+
+  it("many repeated tags are read in linear time (a backtracking regex would never finish)", () => {
+    const repeated = (tag: string) => `<${tag}>` + `</${tag}><${tag}>`.repeat(5000) + "x";
+    const start = performance.now();
+    expect(classifySender({ text: repeated("bash-stdout") })).toEqual({ kind: "human" });
+    expect(typedInput({ text: repeated("command-name") })).toBeNull();
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it("typed text that mentions them, or IS one with origin human, stays You; so does a typed command", () => {
+    for (const text of [
+      "why does it print <local-command-stdout>ok</local-command-stdout>?",
+      "<bash-stdout>x</bash-stdout> what does this mean",
+      "it said [Request interrupted by user] again",
+      "[Request interrupted by user] why?",
+      "<command-name>/mcp</command-name>\n<command-message>mcp</command-message>",
+      "<bash-input>ls</bash-input>",
+    ]) expect(classifySender({ text })).toEqual({ kind: "human" });
+    expect(classifySender({ origin: { kind: "human" }, text: "[Request interrupted by user]" })).toEqual({ kind: "human" });
+    // A peer that quotes one is still a peer.
+    expect(classifySender({ origin: { kind: "peer", name: "po" }, text: "[Request interrupted by user]" })).toEqual({ kind: "peer", name: "po" });
+  });
+
   it("isHumanSender: only human, or no sender at all", () => {
     expect(isHumanSender(undefined)).toBe(true);
     expect(isHumanSender({ kind: "human" })).toBe(true);
@@ -65,6 +105,12 @@ describe("classifySender", () => {
 });
 
 describe("senderBody", () => {
+  it("drops a local command's tags, and keeps the bash tags its renderer reads", () => {
+    expect(senderBody({ kind: "output" }, "<local-command-stdout>ok</local-command-stdout>")).toBe("ok");
+    const bash = "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>";
+    expect(senderBody({ kind: "output" }, bash)).toBe(bash);
+  });
+
   it("keeps every word; task tags read as lines", () => {
     expect(senderBody({ kind: "task" }, TASK_TEXT)).toBe('task-id: b6w7wuo7h\nstatus: completed\nsummary: Background command "Run tests" completed (exit code 0)');
     expect(senderBody({ kind: "automated" }, '<agent-message from="a1">\nreport\n</agent-message>')).toBe("report");
@@ -89,5 +135,39 @@ describe("parseTranscript sets the sender on every user entry", () => {
       ["task", "task-id: b6w7wuo7h"],
       ["human", "also this"],
     ]);
+  });
+});
+
+describe("typedInput: what the person typed, recorded as tags", () => {
+  const command = (name: string, args = "") => `<command-name>${name}</command-name>\n            <command-message>x</command-message>\n            <command-args>${args}</command-args>`;
+  it("a command record reads as typed, in any tag order, and says it is a command", () => {
+    expect(typedInput({ text: command("/clear") })).toEqual({ text: "/clear", command: true });
+    expect(typedInput({ text: command("/goal", " ship it\ntoday ") })).toEqual({ text: "/goal ship it\ntoday", command: true });
+    expect(typedInput({ text: "<command-message>x</command-message>\n<command-name>/a:b</command-name>" })).toEqual({ text: "/a:b", command: true });
+  });
+
+  it("a shell line reads as !line, and is not a slash command", () => {
+    expect(typedInput({ text: "<bash-input>pwd</bash-input>" })).toEqual({ text: "!pwd" });
+    expect(typedInput({ text: "<bash-input>cat <<E\na\nE</bash-input>" })).toEqual({ text: "!cat <<E\na\nE" });
+  });
+
+  it("only a WHOLE record counts: text that mentions a tag, or has an origin, is left alone", () => {
+    for (const text of [
+      `why does ${command("/clear")} show?`,
+      `${command("/clear")} is what I see`,
+      "<bash-input>pwd</bash-input> what is this",
+      "it says <bash-input>pwd</bash-input>",
+      "<command-message>x</command-message>",
+      "/clear",
+    ]) expect(typedInput({ text })).toBeNull();
+    expect(typedInput({ origin: { kind: "human" }, text: command("/clear") })).toBeNull();
+    expect(typedInput({ origin: { kind: "peer" }, text: "<bash-input>pwd</bash-input>" })).toBeNull();
+  });
+
+  it("the caveat is a whole isMeta note only", () => {
+    const text = "<local-command-caveat>x</local-command-caveat>";
+    expect(isCommandCaveat({ isMeta: true, text })).toBe(true);
+    expect(isCommandCaveat({ text })).toBe(false);
+    expect(isCommandCaveat({ isMeta: true, text: `${text} and more` })).toBe(false);
   });
 });

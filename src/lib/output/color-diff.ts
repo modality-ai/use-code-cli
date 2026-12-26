@@ -221,7 +221,25 @@ export function resolveEditStartLine(
 }
 
 export function colorDiff(oldText: string, newText: string, options?: ColorDiffOptions): string {
-  const changes = Diff.diffLines(oldText ?? "", newText ?? "");
+  return colorChanges(Diff.diffLines(oldText ?? "", newText ?? ""), options);
+}
+
+/** One run of lines in a diff: added, removed, or context (neither). */
+export interface DiffChange {
+  value: string;
+  added?: boolean;
+  removed?: boolean;
+  /** The run's lines as given; used instead of splitting value, so a run of
+   *  one empty line survives. */
+  lines?: string[];
+}
+
+/**
+ * Render an already computed diff (e.g. a recorded hunk) exactly as colorDiff
+ * renders one it computes: the same line format, numbering, colours and
+ * escaping, so there is one renderer for every diff.
+ */
+function colorChanges(changes: DiffChange[], options?: ColorDiffOptions): string {
   const lines: string[] = [];
   const hasPerSide = options?.oldStartLine !== undefined || options?.newStartLine !== undefined;
   const singleMode = !hasPerSide; // backward compat: single counter
@@ -233,7 +251,7 @@ export function colorDiff(oldText: string, newText: string, options?: ColorDiffO
   const mark = options?.markApproximate ? "~" : "";
 
   for (const change of changes) {
-    for (const line of splitLines(change.value)) {
+    for (const line of change.lines ?? splitLines(change.value)) {
       let num: number;
       if (singleMode) {
         num = singleNo;
@@ -276,6 +294,11 @@ export function colorDiff(oldText: string, newText: string, options?: ColorDiffO
 /** HTML variant (explicit). */
 export function colorDiffHtml(oldText: string, newText: string, options?: ColorDiffOptions): string {
   return `<pre class="color-diff">${colorDiff(oldText, newText, options)}</pre>`;
+}
+
+/** HTML variant of colorChanges. */
+export function colorChangesHtml(changes: DiffChange[], options?: ColorDiffOptions): string {
+  return `<pre class="color-diff">${colorChanges(changes, options)}</pre>`;
 }
 
 /** ANSI variant (explicit). */

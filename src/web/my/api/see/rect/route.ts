@@ -1,11 +1,12 @@
 import {
   ADVISORY_BOX_CAP,
   isShadowSelector,
+  onTab,
   resolveRects,
   resolveShadow,
   type ShadowRect,
 } from "../../../../../lib/see-pick";
-import { abortedResponse, badRequest, readBody, requestCdp, seeSignal, shadowFailureStatus } from "../see-runner";
+import { abortedResponse, badRequest, readBody, readTab, requestCdp, seeSignal, shadowFailureStatus } from "../see-runner";
 
 /** A well-formed body whose selector cannot be resolved: same code as a browser SyntaxError. */
 function invalidSelector(error: string): Response {
@@ -13,7 +14,7 @@ function invalidSelector(error: string): Response {
 }
 
 /**
- * POST /my/api/see/rect {selector} -> {count, rects} (OQ-25 advisory highlight).
+ * POST /my/api/see/rect {selector, tab?} -> {count, rects} (OQ-25 advisory highlight).
  *
  * Validation is identical to POST /my/api/see/count: a string, non-empty, `@ref`
  * rejected with the count route's message, a leading `-` rejected. The answer is
@@ -25,7 +26,8 @@ function invalidSelector(error: string): Response {
  * A `>>>` path reuses the resolver's per-root walk (never the host's rect);
  * plain CSS is one in-page eval over the document. Errors mirror the count
  * route: `invalid-selector` 400, `not-found` 404 for a `>>>` path, `unreachable`
- * passed through as today.
+ * passed through as today. `tab` is the captured tab: another one in front is
+ * `tab-not-front`, never a count of the wrong page, and typing never switches tabs.
  */
 export async function POST(request: Request): Promise<Response> {
   const body = await readBody(request);
@@ -35,8 +37,12 @@ export async function POST(request: Request): Promise<Response> {
   if (/^@e\d+$/.test(selector)) return invalidSelector("get count takes a CSS selector; @ref selectors are not count-checked");
   if (selector.startsWith("-")) return invalidSelector(`Invalid selector "${selector}": it must not start with "-".`);
 
+  const tab = readTab(body);
+  if (tab instanceof Response) return tab;
+  const cdp = requestCdp(request);
+
   if (isShadowSelector(selector)) {
-    const shadow = await resolveShadow(requestCdp(request), selector, ADVISORY_BOX_CAP);
+    const shadow = await onTab(cdp, tab, () => resolveShadow(cdp, selector, ADVISORY_BOX_CAP));
     if (seeSignal(request).aborted) return abortedResponse();
     if (!shadow.success) {
       return Response.json(shadow, {
@@ -47,7 +53,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ success: true, data: { count: shadow.value.count, rects } });
   }
 
-  const result = await resolveRects(requestCdp(request), selector);
+  const result = await onTab(cdp, tab, () => resolveRects(cdp, selector));
   if (seeSignal(request).aborted) return abortedResponse();
   // §3a.2 bindings: a bad selector is 400, an unreachable browser passes through as today.
   if (!result.success) {

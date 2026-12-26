@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withLock } from "../file-lock";
 import {
@@ -14,6 +14,8 @@ import {
   pruneTargetDir,
   readTargetHold,
   releaseTargetQueue,
+  forgetSend,
+  sendStates,
 } from "../send-hold";
 import { drainHoldQueue } from "../send-hold-drain";
 import { useTempHome } from "./session-fixture";
@@ -106,23 +108,52 @@ describe("drainHoldQueue", () => {
     expect((await listPending(pid)).map((i) => i.body)).toEqual(["kept"]);
   });
 
-  it("keeps the message queued when the pid now belongs to another session", async () => {
-    const pid = 204;
-    await enqueueHold({ targetPid: pid, body: "mine", targetSessionId: "s-mine" });
-    const delivered: string[] = [];
-    const result = await drainHoldQueue(pid, {
-      sleep,
-      pollMs: 0,
-      liveSessions: async () => [{ pid, sessionId: "s-stranger", cwd: "/tmp", status: "idle" }],
-      deliver: async (_s, body) => {
-        delivered.push(body);
-        return "ok";
-      },
+  describe("the target's session id changed while the message was held", () => {
+    const START = "Sat Dec 26 00:39:30 2026";
+    const drain = async (pid: number, now: { procStart?: string }) => {
+      const steps: string[] = [];
+      const result = await drainHoldQueue(pid, {
+        sleep,
+        pollMs: 0,
+        liveSessions: async () => [{ pid, sessionId: "s-new", cwd: "/tmp", status: "idle", ...now }],
+        deliver: async (s, body) => { steps.push(`deliver ${s.sessionId} ${body}`); return "ok"; },
+        note: async (s, body, id) => { steps.push(`note ${s.sessionId} ${body} ${id}`); },
+      });
+      return { steps, result };
+    };
+
+    it("T8: /clear keeps the process: delivered, a web message noted in the new transcript first", async () => {
+      const pid = 214;
+      const target = { targetPid: pid, targetSessionId: "s-old", targetProcess: `${pid}@${START}` };
+      await enqueueHold({ ...target, id: "w1", body: "from the page", webSend: true });
+      await enqueueHold({ ...target, id: "p1", body: "from a peer" });
+      const { steps, result } = await drain(pid, { procStart: START });
+      expect(steps).toEqual(["note s-new from the page w1", "deliver s-new from the page", "deliver s-new from a peer"]);
+      expect(result.outcome).toBe("drained");
+      expect(await sendStates()).toEqual({});
     });
-    expect(delivered).toEqual([]);
-    expect(result.outcome).toBe("target-gone");
-    expect((await listPending(pid)).map((i) => i.body)).toEqual(["mine"]);
-    expect((await listPending(pid))[0]!.lastError).toContain("s-stranger");
+
+    it("no second note when the session is the one it was sent to", async () => {
+      const pid = 215;
+      await enqueueHold({ targetPid: pid, targetSessionId: "s-new", targetProcess: `${pid}@${START}`, id: "w2", body: "x", webSend: true });
+      expect((await drain(pid, { procStart: START })).steps).toEqual(["deliver s-new x"]);
+    });
+
+    it("T8: another process reused the pid: not delivered, said at once, and the rest go on", async () => {
+      // A live pid, or the queue calls the message failed for that reason alone.
+      const pid = process.pid;
+      await enqueueHold({ targetPid: pid, targetSessionId: "s-old", targetProcess: `${pid}@earlier`, id: "x1", body: "mine" });
+      // Queued before processes were recorded: only the session id can tell.
+      await enqueueHold({ targetPid: pid, targetSessionId: "s-mine", id: "x2", body: "older" });
+      await enqueueHold({ targetPid: pid, targetSessionId: "s-new", targetProcess: `${pid}@${START}`, id: "x3", body: "theirs" });
+      const { steps, result } = await drain(pid, { procStart: START });
+      expect(steps).toEqual(["deliver s-new theirs"]);
+      expect(result.remaining).toBe(0);
+      expect(await sendStates()).toEqual({ x1: "failed", x2: "failed" });
+      const lost = await listFailed(pid);
+      expect(lost.map((i) => i.attempts)).toEqual([1, 1]);
+      expect(lost[0]!.lastError).toContain("s-new");
+    });
   });
 
   it("does not double-deliver when two drainers run at once", async () => {
@@ -147,6 +178,56 @@ describe("drainHoldQueue", () => {
     const results = await Promise.all([a, b]);
     expect(delivered).toEqual(["1", "2"]);
     expect(results.map((r) => r.outcome).sort()).toEqual(["already-draining", "drained"]);
+  });
+});
+
+describe("sendStates: what the disk says about each send", () => {
+  const live = process.pid;
+  const dead = 99999999;
+
+  it("queued, delivering, delivered", async () => {
+    const { id } = await enqueueHold({ targetPid: live, body: "x" });
+    expect(await sendStates()).toEqual({ [id]: "queued" });
+    const drainer = join(process.env.HOME!, ".use-code-cli", "hold", String(live), "drainer.json");
+    writeFileSync(drainer, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const claim = await claimNext(live);
+    if (!claim.claimed) throw new Error("expected a claim");
+    expect(await sendStates()).toEqual({ [id]: "queued" });
+    await claim.finish({ delivered: true });
+    expect(await sendStates()).toEqual({});
+  });
+
+  it("a delivery that gave up is failed; so is one whose drainer died, or whose session ended", async () => {
+    const a = await enqueueHold({ targetPid: live, body: "a" });
+    const gaveUp = await claimNext(live, 1);
+    if (!gaveUp.claimed) throw new Error("expected a claim");
+    await gaveUp.finish({ delivered: false, error: "socket down" });
+    const b = await enqueueHold({ targetPid: live, body: "b" });
+    await claimNext(live);
+    const c = await enqueueHold({ targetPid: dead, body: "c" });
+    expect(await sendStates()).toEqual({ [a.id]: "failed", [b.id]: "failed", [c.id]: "failed" });
+    for (const { id } of [a, b, c]) await forgetSend(id);
+    expect(await sendStates()).toEqual({});
+    expect(await listFailed(live)).toEqual([]);
+    expect(await listPending(dead)).toEqual([]);
+  });
+
+  it("a discard is remembered on disk by id only, until it is forgotten", async () => {
+    const { id } = await enqueueHold({ targetPid: live, body: "secret words" });
+    await discardPending(live);
+    expect(await sendStates()).toEqual({ [id]: "discarded" });
+    const dir = join(process.env.HOME!, ".use-code-cli", "hold", "discarded");
+    expect(readdirSync(dir).map((f) => readFileSync(join(dir, f), "utf8")).join("")).toBe("");
+    // The marker must not look like a target to the other readers of hold/.
+    expect(await listPendingByTarget()).toEqual([]);
+    await forgetSend(id);
+    expect(await sendStates()).toEqual({});
+  });
+
+  it("forgetSend leaves a send that is still queued alone", async () => {
+    const { id } = await enqueueHold({ targetPid: live, body: "x" });
+    await forgetSend(id);
+    expect(await sendStates()).toEqual({ [id]: "queued" });
   });
 });
 

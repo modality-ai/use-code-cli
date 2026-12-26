@@ -1,4 +1,5 @@
 import { readJsonBody } from "../../../../../lib/web/request";
+import { sessionOfProcess } from "../../../../../lib/sessions";
 import { resolveSessionFuzzy } from "../resolve-session";
 import { aiTool } from "../../../../../scripts/index";
 
@@ -17,7 +18,9 @@ import { aiTool } from "../../../../../scripts/index";
 
 export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);
-  const name = String(body?.name || "").trim();
+  // The process the page shows comes first: after /clear it has another session
+  // id, which the page may not know yet.
+  const name = (await sessionOfProcess(body?.process))?.sessionId ?? String(body?.name || "").trim();
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
   console.log("[interrupt] POST: name=%s", name);
 
@@ -34,7 +37,7 @@ export async function POST(request: Request): Promise<Response> {
   type InterruptResult = {
     success?: boolean;
     message?: string;
-    data?: { pid?: number; name?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; discarded?: number };
+    data?: { pid?: number; name?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; discarded?: number; discardedIds?: string[] };
   };
   // The pid, not the name. This route matches fuzzily on purpose (a URL slug
   // goes stale when the session is auto-titled later), while send-hold resolves
@@ -76,6 +79,8 @@ export async function POST(request: Request): Promise<Response> {
     // How many typed-ahead messages the interrupt threw away. The user queued
     // them, so they are told, not silently dropped.
     discarded: data?.discarded ?? 0,
+    // Which ones, so the chat can mark those very messages as not delivered.
+    discardedIds: data?.discardedIds ?? [],
     message: result.message,
     pid: data?.pid ?? s.pid,
     name: data?.name ?? s.name ?? name,

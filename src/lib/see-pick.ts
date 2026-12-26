@@ -815,6 +815,8 @@ export interface PickCapture {
   scrollAfter: { x: number; y: number };
   /** The browser tab this capture came from (the pin, else the focused tab); absent when the list could not be read. */
   tab?: number;
+  /** That tab's title text from the same list: with `tab` it names the captured page for every later request. */
+  tabTitle?: string;
 }
 
 type PickCaptureOutcome = { success: true; data: PickCapture } | { success: false; error: string; code: string };
@@ -849,16 +851,11 @@ export async function pickCapture(
   // The tab the capture really comes from: the pin when one was switched to,
   // else the focused tab named by the list read here. Reported with the
   // capture so the appended command can carry `--tab N`; never invented.
-  let capturedTab: number | null = null;
+  let capturedTab: TabPin | null = null;
   if (pin) {
-    const tabs = await listTabs(run);
-    if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
-    if (tabPinMismatch(pin, tabs.value)) {
-      return { success: false, error: `Tab ${pin.index} is gone or changed.`, code: "tab-gone" };
-    }
-    const switched = await selectTab(run, pin.index);
-    if (!switched.success) return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
-    capturedTab = pin.index;
+    const failed = await bringTabToFront(run, pin);
+    if (failed) return failed;
+    capturedTab = pin;
   }
   // S7: with no pin, the tab list is best effort (a missing list only means
   // the tab is unknown) and independent of the dump: both read the focused
@@ -867,7 +864,8 @@ export async function pickCapture(
   const dump = await evalInPage<PageDump>(run, { op: "dump" });
   if (unpinnedTabs) {
     const tabs = await unpinnedTabs;
-    if (tabs.success) capturedTab = focusedTabIndex(tabs.value);
+    const front = tabs.success ? tabs.value.find((r) => r.focused) : undefined;
+    if (front) capturedTab = { index: front.index, titleFragment: front.titleFragment };
   }
   if (!dump.success) return dump;
   // The screenshot is the one step that writes a file (the uploads copy): never
@@ -893,12 +891,22 @@ export async function pickCapture(
     if (after.code === CDP_ABORTED) discard(shot.data.path);
     return after;
   }
+  // The browser may have been switched to another tab while this ran: then the
+  // picture, or part of the data, is that tab's. Never hand it out as this one.
+  if (capturedTab) {
+    const tabs = await listTabs(run, false);
+    const failed = !tabs.success ? tabs : focusedTabIndex(tabs.value) === capturedTab.index ? null : tabNotFront(capturedTab.index);
+    if (failed) {
+      discard(shot.data.path);
+      return { success: false, error: failed.error, code: failed.code };
+    }
+  }
   const { nodes, ...meta } = dump.value;
   const { path, url, marker, jpegQuality } = shot.data;
   const quality = typeof jpegQuality === "number" ? { jpegQuality } : {};
   return {
     success: true,
-    data: { capture: { path, url, marker, mode, ...quality, ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter: after.value, ...(capturedTab === null ? {} : { tab: capturedTab }) },
+    data: { capture: { path, url, marker, mode, ...quality, ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter: after.value, ...(capturedTab ? { tab: capturedTab.index, tabTitle: capturedTab.titleFragment } : {}) },
   };
 }
 
@@ -973,12 +981,22 @@ export function focusedTabIndex(rows: readonly TabRow[]): number | null {
 /**
  * Why a pin no longer matches a fresh list, or null when it does. A different
  * title at the same index means the index now holds another page (a closed
- * tab shifted the list): treated as gone, never captured silently.
+ * tab shifted the list): treated as gone, never captured silently. A page that
+ * only renamed itself ("(1) Inbox") is still the same page: the list line ends
+ * with its URL, and no other tab may show that URL.
  */
 export function tabPinMismatch(pin: TabPin, rows: readonly TabRow[]): "gone" | "changed" | null {
   const row = rows.find((r) => r.index === pin.index);
   if (!row) return "gone";
-  return row.titleFragment === pin.titleFragment ? null : "changed";
+  if (row.titleFragment === pin.titleFragment) return null;
+  const url = lineUrl(pin.titleFragment);
+  const sameUrl = url ? rows.filter((r) => lineUrl(r.titleFragment) === url) : [];
+  return sameUrl.length === 1 && sameUrl[0] === row ? null : "changed";
+}
+
+/** The URL of a `Title (url)` (or bare `url`) list line, or null. */
+function lineUrl(text: string): string | null {
+  return /(?:^|\()([a-z][a-z0-9+.-]*:[^\s]+?)\)?$/i.exec(text)?.[1] ?? null;
 }
 
 /** The nested select_page result's failure text, or null. Outer success must never be trusted (1d). */
@@ -1002,13 +1020,17 @@ export function tabSwitchError(result: unknown): string | null {
 
 type TabOutcome<T> = { success: true; value: T } | { success: false; error: string; code: CdpErrorCode | "switch-failed" };
 
-/** `use-cdp-cli tab --json` as rows; `tab focused` is the fallback when no line carries `*`. */
-export async function listTabs(run: CdpRunner): Promise<TabOutcome<TabRow[]>> {
+/**
+ * `use-cdp-cli tab --json` as rows; `tab focused` is the fallback when no line
+ * carries `*`. That command may select a tab itself, so a read-only check
+ * passes `fallback: false` and treats "no line marked" as "not in front".
+ */
+export async function listTabs(run: CdpRunner, fallback = true): Promise<TabOutcome<TabRow[]>> {
   const list = await cdpResult(run, ["tab"]);
   if (!list.success) return list;
   if (typeof list.value !== "string") return unreachable(`${CDP_BIN} tab returned no list`);
   const rows = parseTabList(list.value);
-  if (rows.length && !rows.some((r) => r.focused)) {
+  if (fallback && rows.length && !rows.some((r) => r.focused)) {
     const focused = await cdpResult(run, ["tab", "focused"]);
     const m = focused.success && typeof focused.value === "string" ? /Focused tab (\d+)/.exec(focused.value) : null;
     if (m) for (const r of rows) r.focused = r.index === Number(m[1]);
@@ -1027,6 +1049,58 @@ export async function selectTab(run: CdpRunner, index: number): Promise<TabOutco
   const error = tabSwitchError(result.value);
   if (error) return { success: false, error, code: "switch-failed" };
   return { success: true, value: null };
+}
+
+/** The code of a read refused because another tab is in front (not "no match": nothing was checked). */
+export const TAB_NOT_FRONT = "tab-not-front";
+type TabFailure = { success: false; error: string; code: string };
+const tabNotFront = (index: number): TabFailure => ({ success: false, error: `Tab ${index} is not in front, so this can't be checked.`, code: TAB_NOT_FRONT });
+const tabGone = (index: number): TabFailure => ({ success: false, error: `Tab ${index} is gone or changed.`, code: "tab-gone" });
+
+/** Null when `pin` is still open and in front; else why not. Read-only: it never switches tabs. */
+async function tabProblem(run: CdpRunner, pin: TabPin): Promise<TabFailure | null> {
+  const tabs = await listTabs(run, false);
+  if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
+  if (tabPinMismatch(pin, tabs.value)) return tabGone(pin.index);
+  return focusedTabIndex(tabs.value) === pin.index ? null : tabNotFront(pin.index);
+}
+
+/** Show `pin`'s tab, after checking it is still that page. Null when done. For explicit actions only. */
+async function bringTabToFront(run: CdpRunner, pin: TabPin): Promise<TabFailure | null> {
+  const tabs = await listTabs(run, false);
+  if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
+  if (tabPinMismatch(pin, tabs.value)) return tabGone(pin.index);
+  const switched = await selectTab(run, pin.index);
+  if (switched.success) return null;
+  return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
+}
+
+/** Failures of the browser itself: they say nothing about a page, so which tab is in front does not matter. */
+const NO_ANSWER: ReadonlySet<string> = new Set(["unreachable", CDP_TIMEOUT, CDP_ABORTED]);
+
+/**
+ * Run `read` for `pin`'s tab only. use-cdp-cli has no way to address a page
+ * without selecting it (eval, get and screenshot always run on its selected
+ * tab), so the front tab is compared with the pin before AND after the read: a
+ * different one means the answer is about another page, and it is dropped.
+ * `bring` (explicit actions) shows the tab first instead of refusing; typing
+ * never passes it. No pin (the captured tab is unknown) reads as is.
+ */
+export async function onTab<T extends { success: boolean; code?: string }>(
+  run: CdpRunner,
+  pin: TabPin | null,
+  read: () => Promise<T>,
+  opts: { bring?: boolean; drop?: (result: T) => void } = {},
+): Promise<T | TabFailure> {
+  if (!pin) return read();
+  const before = await (opts.bring ? bringTabToFront(run, pin) : tabProblem(run, pin));
+  if (before) return before;
+  const result = await read();
+  if (!result.success && NO_ANSWER.has(result.code ?? "")) return result;
+  const after = await tabProblem(run, pin);
+  if (!after) return result;
+  opts.drop?.(result);
+  return after;
 }
 
 /** The focused page's URL via `get url`, or null when unavailable (never fetched per row). */

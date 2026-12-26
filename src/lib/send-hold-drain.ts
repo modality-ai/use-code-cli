@@ -3,6 +3,7 @@ import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { deliver, liveSessions, type LiveSession } from "./peer";
 import { claimNext, listPending, pruneTargetDir, readTargetHold, type HoldItem } from "./send-hold";
+import { appendPrompt, processId } from "./sessions";
 import { useCodeCliDir } from "./state-paths";
 
 /**
@@ -18,6 +19,8 @@ import { useCodeCliDir } from "./state-paths";
 export interface DrainDeps {
   liveSessions?: () => Promise<LiveSession[]>;
   deliver?: typeof deliver;
+  /** Writes the chat page's note (its send id) into a session's transcript. */
+  note?: (session: LiveSession, body: string, sendId: string) => Promise<unknown>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   pollMs?: number;
@@ -107,6 +110,16 @@ async function releaseDrainer(pid: number): Promise<void> {
   try { await unlink(drainerFile(pid)); } catch {}
 }
 
+/**
+ * Whether `s` is who the message was queued for. The process decides: /clear
+ * gives it a new session id, and a reused pid is another process. An item
+ * without one (queued by an older version) only has the session id to go by.
+ */
+function isTargetOf(item: HoldItem, s: LiveSession): boolean {
+  if (item.targetProcess) return processId(s) === item.targetProcess;
+  return !item.targetSessionId || s.sessionId === item.targetSessionId;
+}
+
 export interface DrainResult {
   targetPid: number;
   delivered: HoldItem[];
@@ -121,6 +134,9 @@ export interface DrainResult {
 export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): Promise<DrainResult> {
   const sessionsFn = deps.liveSessions ?? liveSessions;
   const deliverFn = deps.deliver ?? deliver;
+  const noteFn = deps.note ?? ((s: LiveSession, body: string, id: string) => appendPrompt(s, body, { webSendId: id }));
+  /** Notes written by this drain, so a failed delivery's retry adds no second one. */
+  const noted = new Set<string>();
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   const now = deps.now ?? Date.now;
   const pollMs = deps.pollMs ?? DEFAULTS.pollMs;
@@ -186,15 +202,25 @@ export async function drainHoldQueue(targetPid: number, deps: DrainDeps = {}): P
         if (claim.reason === "empty") break;
         continue;
       }
-      // The queue is keyed by pid: a pid reused by another session would deliver
-      // this message to a stranger. Keep it queued instead of guessing.
-      if (claim.item.targetSessionId && idle.sessionId !== claim.item.targetSessionId) {
-        await claim.finish({ delivered: false, error: `pid ${targetPid} now belongs to session ${idle.sessionId}, not ${claim.item.targetSessionId}` });
-        log(`[hold] ${claim.item.id} kept: target identity changed under pid ${targetPid}`);
+      // The queue is keyed by pid: a pid reused by another process would deliver
+      // this message to a stranger. Its own target is gone for good, so it is
+      // reported as not delivered now; what is queued behind it may be fine.
+      if (!isTargetOf(claim.item, idle)) {
+        await claim.finish({ delivered: false, final: true, error: `pid ${targetPid} now belongs to session ${idle.sessionId}, not ${claim.item.targetSessionId}` });
+        log(`[hold] ${claim.item.id} not delivered: another process has pid ${targetPid}`);
         outcome = "target-gone";
-        break;
+        continue;
       }
+      outcome = "drained";
       try {
+        // After /clear the page's note stands in the old transcript; the new
+        // one needs it before the message, to show it as the person's own.
+        const noteKey = `${idle.sessionId}/${claim.item.id}`;
+        if (claim.item.webSend && claim.item.targetSessionId !== idle.sessionId && !noted.has(noteKey)) {
+          noted.add(noteKey);
+          // Only the label depends on it: the message goes out either way.
+          await noteFn(idle, claim.item.body, claim.item.id).catch(() => {});
+        }
         await deliverFn(idle, claim.item.body, claim.item.id, {
           sender: claim.item.sender ?? null,
         });

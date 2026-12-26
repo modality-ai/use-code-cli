@@ -1,5 +1,5 @@
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { parseTranscript, type TranscriptEntry } from "./transcript";
+import { emptyTranscriptMemory, parseTranscript, type TranscriptEntry, type TranscriptMemory } from "./transcript";
 
 /** Byte-level cursor for one transcript file. */
 export interface TranscriptTailState {
@@ -12,6 +12,9 @@ export interface TranscriptTailState {
   /** Device + inode identify the file; a change means it was rotated. */
   dev: number;
   ino: number;
+  /** Noted web send ids, used msg_ids and shown message keys read so far,
+   *  so later batches label and dedupe exactly as one whole read would. */
+  memory: TranscriptMemory;
 }
 
 interface TranscriptTailResult {
@@ -27,11 +30,16 @@ const emptyState = (): TranscriptTailState => ({
   lineCount: 0,
   dev: 0,
   ino: 0,
+  memory: emptyTranscriptMemory(),
 });
 
-function parseCompleted(text: string, lineCount: number): { entries: TranscriptEntry[]; lines: number } {
+/** A copy to add to: the caller may pass the same state object again. */
+const copyMemory = (m: TranscriptMemory | undefined): TranscriptMemory =>
+  m ? { noted: new Set(m.noted), used: new Set(m.used), shown: new Set(m.shown) } : emptyTranscriptMemory();
+
+function parseCompleted(text: string, lineCount: number, memory: TranscriptMemory): { entries: TranscriptEntry[]; lines: number } {
   const lines = text.split("\n").filter(Boolean);
-  const entries = parseTranscript(lines);
+  const entries = parseTranscript(lines, memory);
   if (lineCount > 0) {
     // parseTranscript ids are indices into `lines`; shift them to file-wide
     // indices so entries appended later keep the ids earlier reads returned.
@@ -76,11 +84,12 @@ export function readTranscriptTail(path: string, state?: TranscriptTailState): T
   if (needsResync) {
     const bytes = readFileSync(path);
     const { text, pending, consumed } = splitCompleted(bytes);
-    const { entries, lines } = parseCompleted(text, 0);
+    const memory = emptyTranscriptMemory();
+    const { entries, lines } = parseCompleted(text, 0, memory);
     return {
       entries,
       append: false,
-      state: { offset: consumed, pending: Buffer.from(pending), lineCount: lines, dev: stat.dev, ino: stat.ino },
+      state: { offset: consumed, pending: Buffer.from(pending), lineCount: lines, dev: stat.dev, ino: stat.ino, memory },
     };
   }
 
@@ -104,7 +113,8 @@ export function readTranscriptTail(path: string, state?: TranscriptTailState): T
   }
 
   const { text, pending, consumed } = splitCompleted(Buffer.concat([state.pending, appended]));
-  const { entries, lines } = parseCompleted(text, state.lineCount);
+  const memory = copyMemory(state.memory);
+  const { entries, lines } = parseCompleted(text, state.lineCount, memory);
   return {
     entries,
     append: true,
@@ -114,6 +124,7 @@ export function readTranscriptTail(path: string, state?: TranscriptTailState): T
       lineCount: state.lineCount + lines,
       dev: stat.dev,
       ino: stat.ino,
+      memory,
     },
   };
 }

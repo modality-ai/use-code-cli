@@ -1818,6 +1818,17 @@ describe("Element list (§3c)", () => {
     return { ...p, list, key, options, activeLabel };
   }
 
+  it("a rank batch names the captured tab, also when none was chosen", async () => {
+    const scan = routes["/my/api/see/pick-capture"]!;
+    routes["/my/api/see/pick-capture"] = (b) => {
+      const r = scan(b);
+      return { ...r, data: { ...(r.data as object), tab: 5, tabTitle: "Addons" } };
+    };
+    await openList();
+    await wait(200);
+    expect(calls.filter((c) => c.url === "/my/api/see/rank").at(-1)!.body.tab).toEqual({ index: 5, titleFragment: "Addons" });
+  });
+
   it("renders the segmented control when the dump has roles; the screenshot label names the list", async () => {
     const p = await open();
     const tabs = Array.from(document.querySelectorAll("[role=tab]")).map((t) => [t.textContent, t.getAttribute("aria-selected")]);
@@ -3692,6 +3703,111 @@ describe("§3h browser tab selector", () => {
     await act(() => { (document.querySelector("[data-picker-tab-scrim]") as HTMLElement).click(); });
     expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
     expect(document.activeElement).toBe(chip());
+  });
+});
+
+describe("the picker checks the captured tab, never the one in front", () => {
+  const P2 = { index: 2, titleFragment: "Session (http://localhost/my/session/abc)" };
+  const P5 = { index: 5, titleFragment: "Addons (http://localhost/my/addon)" };
+  const away = { success: false, error: "Tab 5 is not in front, so this can't be checked.", code: "tab-not-front" };
+  const AWAY_TEXT = "Tab 5 is not in front, so this can't be checked. Rescan to bring it back.";
+  const last = (url: string) => calls.filter((c) => c.url === `/my/api/see/${url}`).at(-1);
+  beforeEach(() => {
+    // The server names the tab it captured; no tab was ever chosen here.
+    routes["/my/api/see/pick-capture"] = () => {
+      const r = pickCapture();
+      return { ...r, data: { ...(r.data as object), tab: 5, tabTitle: P5.titleFragment } };
+    };
+  });
+
+  it("rect, count, pick and capture all name the captured tab, also when none was chosen", async () => {
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i ?? 0);
+    routes["/my/api/see/count"] = () => ({ success: true, data: { count: 1 } });
+    const p = await open({ liveCountDebounceMs: 5 });
+    await p.clickAt(1100, 1860);
+    await p.type("#x");
+    await settle();
+    expect(last("pick")!.body.tab).toEqual(P5);
+    expect(last("rect")!.body).toEqual({ selector: "#x", tab: P5 });
+    await act(() => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(last("count")!.body).toEqual({ selector: "#x", tab: P5 });
+    await act(() => { p.button("Capture full")!.click(); });
+    await settle();
+    expect(last("capture")!.body).toEqual({ full: true, tab: P5 });
+  });
+
+  it("another tab in front: says so, never 'No element matches', and Rescan asks for the captured tab", async () => {
+    routes["/my/api/see/rect"] = () => away;
+    const p = await open({ liveCountDebounceMs: 5 });
+    await p.type('[data-column="main"]');
+    await settle();
+    const box = p.$("[data-state='T10']")!;
+    expect(box.textContent).toContain(AWAY_TEXT);
+    expect(p.live()).toBe(AWAY_TEXT);
+    expect(p.$("[data-state='S6']")).toBeNull();
+    expect(p.$("[data-live-count]")).toBeNull();
+    await act(() => { (box.querySelector("button") as HTMLElement).click(); });
+    await settle();
+    expect(last("pick-capture")!.body).toEqual({ mode: "page", tab: P5 });
+  });
+
+  it("the message belongs to the text: an edit drops it, and a good answer replaces it", async () => {
+    routes["/my/api/see/rect"] = (b) => (b.selector === "#a" ? away : { success: true, data: { count: 2, rects: [] } });
+    const p = await open({ liveCountDebounceMs: 5 });
+    await p.type("#a");
+    await settle();
+    expect(p.$("[data-state='T10']")).toBeTruthy();
+    await p.type("#b");
+    await settle();
+    expect(p.$("[data-state='T10']")).toBeNull();
+    expect(p.$("[data-live-count]")!.textContent).toContain("2 matches");
+    // Nothing is behind now, so a plain Rescan follows the front tab as before.
+    await act(() => { p.button("Rescan")!.click(); });
+    await settle();
+    expect(last("pick-capture")!.body).toEqual({ mode: "page" });
+  });
+
+  it("a pick on a page behind another tab says the same, in the pick's own error box", async () => {
+    routes["/my/api/see/pick"] = () => away;
+    const p = await open();
+    await p.clickAt(1100, 1860);
+    const box = p.$("[data-error-state='T10']")!;
+    expect(box.textContent).toContain("Tab 5 is not in front, so this can't be checked.");
+    expect(box.textContent).toContain("Rescan to bring it back.");
+  });
+
+  it("a captured tab that is gone gives the tab-gone answer for typing, Add and Capture", async () => {
+    const gone = () => ({ success: false, error: "Tab 5 is gone or changed.", code: "tab-gone" });
+    for (const url of ["rect", "count", "capture"]) routes[`/my/api/see/${url}`] = gone;
+    const p = await open({ liveCountDebounceMs: 5 });
+    await p.type("#x");
+    await settle();
+    expect(p.$("[data-state='T5']")!.textContent).toContain("That tab is gone or changed. Pick a tab again.");
+    await act(() => { p.button("Add to message")!.click(); });
+    await settle();
+    expect(p.onAppend).not.toHaveBeenCalled();
+    await act(() => { p.button("Capture full")!.click(); });
+    await settle();
+    expect(p.$("[data-error-state='T5']")!.textContent).toContain("That tab is gone or changed.");
+  });
+
+  it("a tab chosen after the capture is not the captured one: requests keep the captured tab until Rescan", async () => {
+    routes["/my/api/see/tabs"] = () => ({ success: true, data: { tabs: [{ ...P2, focused: false }, { ...P5, focused: true }], focused: 5, focusedUrl: null } });
+    routes["/my/api/see/rect"] = () => away;
+    const p = await open({ liveCountDebounceMs: 5 });
+    await act(() => { (document.querySelector("[data-picker-tab-chip]") as HTMLElement).click(); });
+    await settle();
+    await act(() => { (document.querySelector("[data-tab-row='2']") as HTMLElement).click(); });
+    await settle();
+    await p.type("#x");
+    await settle();
+    expect(last("rect")!.body.tab).toEqual(P5);
+    // Rescan goes to tab 2 now, so tab 5 is not promised back.
+    expect(p.$("[data-state='T10']")!.textContent).not.toContain("bring it back");
+    await act(() => { p.button("Rescan")!.click(); });
+    await settle();
+    expect(last("pick-capture")!.body).toEqual({ mode: "page", tab: P2 });
   });
 });
 

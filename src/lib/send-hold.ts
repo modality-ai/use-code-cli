@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withLock } from "./file-lock";
 import { useCodeCliDir } from "./state-paths";
@@ -20,6 +20,7 @@ import { useCodeCliDir } from "./state-paths";
  *   <targetPid>/lock               serialises enqueue and drain for one target
  *   <targetPid>/hold.json          the hold gate: no delivery while it exists
  *   <targetPid>/drainer.json       the current drainer's ownership claim
+ *   discarded/<msgId>              empty marker: this message was thrown away
  */
 
 export type HoldStatus = "queued" | "delivering" | "failed";
@@ -30,6 +31,11 @@ export interface HoldItem {
   seq: number;
   targetPid: number;
   targetSessionId?: string;
+  /** The process it is for (processId): the same one after /clear, never one
+   *  that got the pid later. Absent on items queued before this was recorded. */
+  targetProcess?: string;
+  /** The person sent it from the chat page: `id` is the page's send id. */
+  webSend?: true;
   targetName?: string;
   /** Envelope body, already carrying the reply instruction. */
   body: string;
@@ -95,6 +101,31 @@ async function listFiles(dir: string): Promise<string[]> {
       .sort();
   } catch {
     return [];
+  }
+}
+
+/** Long enough that no chat page still waits for the message. */
+const DISCARD_MARK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function discardedDir(): string {
+  return join(rootDir(), "discarded");
+}
+
+function discardMark(id: string): string {
+  return join(discardedDir(), encodeURIComponent(id));
+}
+
+/** Leave the marker, and drop the old ones. Best effort: a discard goes on without it. */
+async function markDiscarded(id: string): Promise<void> {
+  try {
+    await mkdir(discardedDir(), { recursive: true });
+    await writeFile(discardMark(id), "");
+    for (const file of await readdir(discardedDir())) {
+      const path = join(discardedDir(), file);
+      if (Date.now() - (await stat(path)).mtimeMs > DISCARD_MARK_MS) await unlink(path);
+    }
+  } catch (err) {
+    console.error("[hold] could not record the discard of %s: %s", id, (err as Error)?.message ?? String(err));
   }
 }
 
@@ -326,21 +357,105 @@ export async function discardPending(targetPid: number): Promise<HoldItem[]> {
   // It does not prune: pruning takes this same lock, and the gate is still up.
   // interruptTarget prunes the empty shell after releasing the gate.
   return withTargetLock(targetPid, async () => {
-    const items = await listPending(targetPid);
-    for (const item of items) {
+    const dropped: HoldItem[] = [];
+    for (const item of await listPending(targetPid)) {
+      // The marker first: a reader must never find the message in neither
+      // place, which is what a delivered one looks like.
+      await markDiscarded(item.id);
       try {
         await unlink(join(dir, itemName(item.seq, item.id)));
+        dropped.push(item);
       } catch {
-        // Already gone (a drainer claimed it mid-discard): nothing to drop.
+        // Not dropped by us, so it is not reported as dropped.
+        await unlink(discardMark(item.id)).catch(() => {});
       }
     }
-    return items;
+    return dropped;
   });
+}
+
+/**
+ * Where a message stands that was held: "queued" (or being delivered),
+ * "failed" (no longer going to be delivered by itself) or "discarded". One that
+ * is in none of these places was delivered, or never held.
+ */
+type SendState = "queued" | "failed" | "discarded";
+
+/** A claimed item whose drainer died will never be finished. */
+async function drainerAlive(targetPid: number): Promise<boolean> {
+  try {
+    const { pid } = JSON.parse(await readFile(join(targetDir(targetPid), "drainer.json"), "utf8")) as { pid?: number };
+    return typeof pid === "number" && isTargetAlive(pid);
+  } catch {
+    return false;
+  }
+}
+
+async function eachHeld(visit: (id: string, state: SendState, path: string, targetPid: number) => void): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(rootDir());
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(name);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const dir = targetDir(pid);
+    // Items move from the queue to claimed/, so read in that order.
+    for (const file of await listFiles(dir)) {
+      const item = await readItem(join(dir, file));
+      // Queues belong to a process: one that has exited never drains.
+      if (item) visit(item.id, isTargetAlive(pid) ? "queued" : "failed", join(dir, file), pid);
+    }
+    for (const file of await listFiles(join(dir, "claimed"))) {
+      const path = join(dir, "claimed", file);
+      const item = await readItem(path);
+      if (!item) continue;
+      let state: SendState = item.status === "failed" ? "failed" : "queued";
+      if (state === "queued" && !(await drainerAlive(pid))) {
+        // The drainer removes the item, then its own claim: look again, or a
+        // delivery that just finished would read as failed.
+        if (!(await access(path).then(() => true, () => false))) continue;
+        state = "failed";
+      }
+      visit(item.id, state, path, pid);
+    }
+  }
+}
+
+/** Every held message this machine knows of, by id. The disk is the truth: a
+ *  discard or a failure may come from another process, or before a restart. */
+export async function sendStates(): Promise<Record<string, SendState>> {
+  const states: Record<string, SendState> = {};
+  await eachHeld((id, state) => {
+    if (states[id] !== "queued") states[id] = state;
+  });
+  for (const file of await readdir(discardedDir()).catch(() => [] as string[])) {
+    states[decodeURIComponent(file)] ??= "discarded";
+  }
+  return states;
+}
+
+/** Forget that a message failed or was discarded, so it can be sent again. A
+ *  message still on its way is left alone. */
+export async function forgetSend(id: string): Promise<void> {
+  const failed: { path: string; pid: number }[] = [];
+  await eachHeld((held, state, path, pid) => {
+    if (held === id && state === "failed") failed.push({ path, pid });
+  });
+  for (const { path, pid } of failed) {
+    await unlink(path).catch(() => {});
+    await pruneTargetDir(pid);
+  }
+  await unlink(discardMark(id)).catch(() => {});
 }
 
 export interface EnqueueHoldInput {
   targetPid: number;
   targetSessionId?: string;
+  targetProcess?: string;
+  webSend?: true;
   targetName?: string;
   body: string;
   id?: string;
@@ -373,6 +488,8 @@ export async function enqueueHold(input: EnqueueHoldInput): Promise<HoldItem> {
       seq,
       targetPid: input.targetPid,
       targetSessionId: input.targetSessionId,
+      targetProcess: input.targetProcess,
+      webSend: input.webSend,
       targetName: input.targetName,
       body: input.body,
       sender: input.sender,
@@ -389,7 +506,7 @@ export type ClaimResult =
   | { claimed: true; item: HoldItem; finish: (outcome: FinishOutcome) => Promise<void> }
   | { claimed: false; reason: string };
 
-export type FinishOutcome = { delivered: true } | { delivered: false; error: string };
+export type FinishOutcome = { delivered: true } | { delivered: false; error: string; /** Trying again cannot help. */ final?: true };
 
 /**
  * Atomically claim the oldest queued item for a target: under the target's
@@ -425,7 +542,7 @@ export async function claimNext(targetPid: number, maxAttempts = 5): Promise<Cla
       // Failed: put it back at the head of the queue (same seq keeps order) so a
       // later drain retries it, unless it has exhausted its attempts.
       const failed: HoldItem = { ...claimed, status: "failed", lastError: outcome.error };
-      if (claimed.attempts >= maxAttempts) {
+      if (outcome.final || claimed.attempts >= maxAttempts) {
         await writeItem(claimedDir, failed);
         return;
       }

@@ -10,7 +10,7 @@ import { createCdpGate } from "../../../../lib/cdp-gate";
 import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
 import { captureWindow, listWindows, spaceWindows, type SpaceWindowsResult } from "../../../../lib/desktop-windows";
-import { abortableRunner, CDP_ABORTED, defaultCdpRunner, SEE_FLIGHT_HEADER, type CdpRunner, type SeeRunner } from "../../../../lib/see-pick";
+import { abortableRunner, CDP_ABORTED, defaultCdpRunner, SEE_FLIGHT_HEADER, type CdpRunner, type SeeRunner, type TabPin } from "../../../../lib/see-pick";
 import { isUploaded } from "../../../../lib/uploads";
 import { pageRouteTable, selfOriginsFor, sourceFolderFor } from "../../../../lib/web/route-source";
 
@@ -212,6 +212,19 @@ export async function readBody(request: Request): Promise<Record<string, unknown
 
 export function badRequest(error: string): Response {
   return Response.json({ success: false, error, code: "invalid-args" }, { status: 400 });
+}
+
+/**
+ * The body's `tab: {index, titleFragment}`: the tab the shown capture came from
+ * (or, for a scan, the chosen one). Null when absent; a Response (400) when malformed.
+ */
+export function readTab(body: Record<string, unknown>): TabPin | null | Response {
+  if (body.tab === undefined || body.tab === null) return null;
+  const tab = body.tab as { index?: unknown; titleFragment?: unknown };
+  if (typeof tab !== "object" || Array.isArray(tab)) return badRequest("tab must be {index, titleFragment} or null");
+  if (typeof tab.index !== "number" || !Number.isInteger(tab.index) || tab.index < 0) return badRequest("tab.index must be a non-negative integer");
+  if (typeof tab.titleFragment !== "string") return badRequest("tab.titleFragment must be a string");
+  return { index: tab.index, titleFragment: tab.titleFragment };
 }
 
 /** One connect attempt at a time: the picker's capture and tab list fail together, and share it (one Allow dialog). */

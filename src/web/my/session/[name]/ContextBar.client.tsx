@@ -1,3 +1,4 @@
+import { senderLabel } from "../../../../lib/message-sender";
 import type { KeyboardEvent, ReactNode } from "react";
 
 /** Pinned context indicator: most recent user entry fully scrolled past. */
@@ -40,7 +41,7 @@ export default function ContextBar({
       }}
     >
       <span className="text-accent-collaboration shrink-0 font-semibold">
-        ❯ You
+        {senderLabel()}
       </span>
       <span className="text-text-muted min-w-0 flex-1 truncate font-normal">
         {bar ? bar.teaser : " "}

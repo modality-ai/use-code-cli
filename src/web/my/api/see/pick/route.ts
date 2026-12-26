@@ -1,14 +1,15 @@
-import { pickElement, type PickRequest } from "../../../../../lib/see-pick";
-import { abortedResponse, badRequest, readBody, requestCdp, withReconnect, seeSignal } from "../see-runner";
+import { onTab, pickElement, type PickRequest } from "../../../../../lib/see-pick";
+import { abortedResponse, badRequest, readBody, readTab, requestCdp, withReconnect, seeSignal } from "../see-runner";
 
 const isCoord = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 /**
- * POST /my/api/see/pick {i?, x?, y?, keep?} -> {i, selector, kind, matchCount, tag, rect, verified, adjusted}
+ * POST /my/api/see/pick {i?, x?, y?, keep?, tab?} -> {i, selector, kind, matchCount, tag, rect, verified, adjusted}
  * (selector-picker V3/V3a). x/y are document CSS px; send them on a click so
  * elementFromPoint verifies the pick, omit them for Parent/Child steps and
  * off-view list rows. keep:true (list picks, §3c) returns row i verify-only:
- * never adjusted to the element on top.
+ * never adjusted to the element on top. `tab` is the captured tab: indexes and
+ * points mean nothing on another page, so one in front is `tab-not-front`.
  */
 export async function POST(request: Request): Promise<Response> {
   const body = await readBody(request);
@@ -24,8 +25,10 @@ export async function POST(request: Request): Promise<Response> {
     ...(hasPoint ? { x: x as number, y: y as number } : {}),
     ...(keep === true ? { keep: true } : {}),
   };
+  const tab = readTab(body);
+  if (tab instanceof Response) return tab;
   const cdp = requestCdp(request);
-  const result = await withReconnect(() => pickElement(cdp, pickRequest));
+  const result = await withReconnect(() => onTab(cdp, tab, () => pickElement(cdp, pickRequest)));
   if (seeSignal(request).aborted) return abortedResponse();
   return Response.json(result);
 }

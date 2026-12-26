@@ -1,4 +1,8 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readInstruction } from "../image-attach-text";
 import { parseTranscript } from "../transcript";
 
 describe("parseTranscript", () => {
@@ -26,6 +30,38 @@ describe("parseTranscript", () => {
     ];
     const out = parseTranscript(lines);
     expect(out.map((e) => e.text)).toEqual(["[Image #8]這個呢？", "[Image: source: /tmp/x.png]"]);
+  });
+
+  describe("one uploaded image sent with a message", () => {
+    const uploads = mkdtempSync(join(tmpdir(), "transcript-uploads-"));
+    const shot = join(uploads, "shot.png");
+    writeFileSync(shot, "x");
+    let saved: string | undefined;
+    beforeEach(() => { saved = process.env.USE_CODE_CLI_UPLOADS_DIR; process.env.USE_CODE_CLI_UPLOADS_DIR = uploads; });
+    afterEach(() => {
+      if (saved === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
+      else process.env.USE_CODE_CLI_UPLOADS_DIR = saved;
+    });
+    const pasted = (text: string, note: string) => parseTranscript([
+      JSON.stringify({ type: "user", origin: { kind: "human" }, message: { content: [{ type: "text", text }, { type: "image", source: {} }] } }),
+      JSON.stringify({ type: "user", isMeta: true, message: { content: [{ type: "text", text: note }] } }),
+    ]).map((e) => [e.text, e.image]);
+
+    it("is named on the entry, and its place in the text goes", () => {
+      expect(pasted("[Image #8]look", `[Image: source: ${shot}]`)).toEqual([["look", "shot.png"]]);
+    });
+
+    it("leaves every other text as it is: file gone, not an upload, several images", () => {
+      expect(pasted("[Image #8]look", `[Image: source: ${join(uploads, "gone.png")}]`)).toEqual([["[Image #8]look", undefined]]);
+      expect(pasted("[Image #8]look", "[Image: source: /etc/hosts]")).toEqual([["[Image #8]look", undefined]]);
+      expect(pasted("[Image #1][Image #2]look", `[Image: source: ${shot}] [Image: source: ${shot}]`)).toEqual([["[Image #1][Image #2]look", undefined]]);
+    });
+
+    it("another session's message keeps the Read instruction it was sent", () => {
+      const text = `look\n\n[image: ${shot}]\n\n${readInstruction([shot])}`;
+      const [e] = parseTranscript([JSON.stringify({ type: "user", origin: { kind: "peer", name: "po", msg_id: "m1" }, message: { content: text } })]);
+      expect([e!.text, e!.image]).toEqual([text, undefined]);
+    });
   });
 
   it("parses a user message with text blocks", () => {
@@ -690,5 +726,23 @@ describe("parseTranscript: prompts absorbed mid-turn (queued_command)", () => {
     const bash = J({ type: "attachment", attachment: { type: "queued_command", prompt: "ls", commandMode: "bash", source_uuid: "c9" } });
     const other = J({ type: "attachment", attachment: { type: "todo_reminder", content: [] } });
     expect(parseTranscript([blocks, bash, other]).map((e) => e.text)).toEqual(["see this"]);
+  });
+});
+
+describe("parseTranscript: commands and shell lines read as typed", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  const user = (content: string, extra: object = {}) => J({ type: "user", message: { role: "user", content }, ...extra });
+  it("shows /clear and !pwd as You, skips the caveat, and keeps every id", () => {
+    const out = parseTranscript([
+      user("<local-command-caveat>for the model</local-command-caveat>", { isMeta: true }),
+      user("<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"),
+      user("<bash-input>pwd</bash-input>"),
+      user("what is <command-name>/clear</command-name>?", { origin: { kind: "human" } }),
+    ]);
+    expect(out).toEqual([
+      { role: "user", text: "/clear", command: true, sender: { kind: "human" }, id: 1 },
+      { role: "user", text: "!pwd", sender: { kind: "human" }, id: 2 },
+      { role: "user", text: "what is <command-name>/clear</command-name>?", html: undefined, sender: { kind: "human" }, id: 3 },
+    ]);
   });
 });

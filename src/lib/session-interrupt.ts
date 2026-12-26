@@ -30,8 +30,8 @@ import { sessionLabel as label, type SessionInfo } from "./sessions";
  * The queue is discarded rather than kept because an interrupt's whole promise
  * is that what you send next is what runs next. A message typed ahead while the
  * session was busy would otherwise be delivered the instant the stop lands.
- * Those are the user's own messages, so the count is reported, never dropped in
- * silence.
+ * Those are the user's own messages, so their count and ids are reported, never
+ * dropped in silence.
  */
 
 export interface InterruptResult {
@@ -188,9 +188,9 @@ export async function interruptTarget(s: SessionInfo, deps?: InterruptDeps): Pro
   // anything, and the recovery this codebase names for a stuck gate is another
   // interrupt - which reaches this same discard and would fail the same way,
   // so the queue would stay held with nothing able to release it.
-  let discarded = 0;
+  let discardedIds: string[] = [];
   try {
-    discarded = (await (deps?.discardQueue ?? discardPending)(s.pid)).length;
+    discardedIds = (await (deps?.discardQueue ?? discardPending)(s.pid)).map((item) => item.id);
   } finally {
     await (deps?.releaseQueue ?? releaseTargetQueue)(s.pid);
   }
@@ -204,6 +204,7 @@ export async function interruptTarget(s: SessionInfo, deps?: InterruptDeps): Pro
     (deps?.startDrainer ?? startHoldDrainer)(s.pid);
   }
 
+  const discarded = discardedIds.length;
   const frozen = gated.stopped && gated.frozen;
   const dropped = discarded === 0 ? "" : ` Discarded ${discarded} queued message${discarded === 1 ? "" : "s"}.`;
   const head = gated.stopped ? gated.head : `No turn is running on session ${label(s)} (pid ${s.pid}).`;
@@ -220,6 +221,7 @@ export async function interruptTarget(s: SessionInfo, deps?: InterruptDeps): Pro
       stopped: gated.stopped,
       frozen,
       discarded,
+      discardedIds,
       ...(gated.stopped
         ? { via: gated.via, ...(gated.confirmed !== undefined && { confirmed: gated.confirmed }) }
         : { idle: true }),

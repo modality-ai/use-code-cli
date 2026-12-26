@@ -52,6 +52,7 @@ const {
 // re-evaluate it, and a static import would hold the stale copy, so a spy on
 // its aiTool would never reach the aiTool session-data calls.
 const scripts = await import("../../../../../scripts/index");
+const { parseTranscript: parseTranscriptForTest } = await import("../../../../../lib/transcript");
 
 const tmpDir = mkdtempSync(join(tmpdir(), "session-data-hero-"));
 
@@ -543,6 +544,42 @@ describe("SSR transcript tail", () => {
     expect(last.html).toContain("<strong>done</strong>");
     expect("text" in last).toBe(false);
     expect(readBrowserEntries(path, 0)).toEqual([]);
+  });
+
+  it("T1: readBrowserEntries keeps sendId on a noted peer entry", () => {
+    const id = "330db70d-5bee-4446-932d-08ce5b6eb677";
+    const path = join(tmpDir, "web-send.jsonl");
+    writeFileSync(
+      path,
+      [
+        JSON.stringify({ type: "user", promptHistoryOnly: true, webSendId: id, origin: { kind: "human" }, message: { content: "hi" } }),
+        JSON.stringify({ type: "user", isMeta: true, origin: { kind: "peer", from: "unknown", msg_id: id }, message: { content: "Another Claude session sent a message:\nhi" } }),
+      ].join("\n") + "\n",
+    );
+    for (const entries of [readBrowserEntries(path), readBrowserEntries(path, 50)]) {
+      expect(entries.map((e: any) => [e.text, e.sender, e.sendId])).toEqual([["hi", { kind: "human" }, id]]);
+    }
+  });
+
+  it("T7: Bash file changes: rows stay in every payload, diff bodies only with the tool result", () => {
+    const path = join(tmpDir, "bash-diff.jsonl");
+    const record = {
+      files: [{ filePath: "/work/p/a.ts", hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] }],
+      moreFiles: 0,
+      changedFiles: ["/work/p/a.ts"],
+    };
+    const lines = [
+      JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "tb", name: "Bash", input: { command: "sed", description: "d" } }] } }),
+      JSON.stringify({ type: "user", cwd: "/work/p", message: { content: [{ type: "tool_result", tool_use_id: "tb", content: "ok" }] }, toolUseResult: { stdout: "ok", bashEditDiff: record } }),
+    ];
+    writeFileSync(path, lines.join("\n") + "\n");
+    const tool = readBrowserEntries(path)[0].tools[0];
+    expect(tool.fileChanges).toEqual({ rows: [{ kind: "updated", path: "a.ts", added: 1, removed: 1, diff: true }], notShown: 0 });
+    expect("fileDiffs" in tool).toBe(false);
+    expect("resultHtml" in tool).toBe(false);
+    const full = findToolById(parseTranscriptForTest(lines), "tb")!;
+    expect(full.fileDiffs).toHaveLength(1);
+    expect(full.fileDiffs![0]).toContain('class="diff-add"');
   });
 
   it("status-only path returns the tail when tailEntries is set", async () => {

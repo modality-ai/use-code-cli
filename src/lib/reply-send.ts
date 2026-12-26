@@ -11,7 +11,7 @@ import { appendReplyInstruction, hasReplyInstruction, isAutoReply } from "./repl
 import { cleanRepliesForSender, findReply, recordReply } from "./stores/reply-store";
 import { enqueueHold, readTargetHold, type HoldItem } from "./send-hold";
 import { startHoldDrainer } from "./send-hold-spawn";
-import { sessionLabel as label } from "./sessions";
+import { processId, sessionLabel as label } from "./sessions";
 
 type ReplyHint =
   | "appended"
@@ -35,8 +35,24 @@ interface SendWithReplyArgs {
    * interrupts, because aborting can discard the turn's queued work.
    */
   priority?: MessagePriority;
+  /** Internal web-chat hooks; never set from a CLI option (see WebSendInternal). */
+  internal?: WebSendInternal;
   /** Injectable dependencies for testing. */
   deps?: SendWithReplyDeps;
+}
+
+/**
+ * Only the web chat route passes these, in process. No command schema carries
+ * them, so `talk`, `talk-hero` and agents cannot set a message's id or note.
+ */
+export interface WebSendInternal {
+  /** The msg_id to send under (the page's send id) instead of a fresh one. */
+  msgId?: string;
+  /**
+   * Runs once the target and id are fixed, right before the message is
+   * delivered or queued. A throw is ignored: the message still goes out.
+   */
+  beforeSend?: (session: LiveSession, msgId: string) => Promise<void>;
 }
 
 export interface SendWithReplyDeps {
@@ -89,6 +105,7 @@ export async function sendWithReply({
   inReplyTo,
   force,
   priority,
+  internal,
   deps,
 }: SendWithReplyArgs) {
   const findReplyFn = deps?.findReply ?? findReply;
@@ -131,7 +148,7 @@ export async function sendWithReply({
     replyHint = "appended";
   }
 
-  const msgId = randomUUID();
+  const msgId = internal?.msgId ?? randomUUID();
   const body =
     replyHint === "appended"
       ? appendReplyInstruction(message, senderName!, { msgId, inReplyTo })
@@ -155,6 +172,13 @@ export async function sendWithReply({
   // already queued.
   const targetHeld = targetBusy ? false : (await readTargetHoldFn(session.pid)) !== undefined;
   let held: HoldItem | undefined;
+  if (internal?.beforeSend) {
+    try {
+      await internal.beforeSend(session, msgId);
+    } catch {
+      // Only the label depends on it: the message is sent either way.
+    }
+  }
   if (targetBusy || targetHeld) {
     // A busy turn folds a queued message into itself (the CLI logs
     // absorbed_mid_turn) and may never answer it: hold it until the session is
@@ -163,6 +187,8 @@ export async function sendWithReply({
       held = await enqueueHoldFn({
         targetPid: session.pid,
         targetSessionId: session.sessionId,
+        targetProcess: processId(session),
+        ...(internal?.msgId && { webSend: true as const }),
         targetName: labelFn(session),
         body,
         id: msgId,

@@ -13,6 +13,7 @@ import {
   type PickNode,
   type TabPin,
   type TabRow,
+  TAB_NOT_FRONT,
 } from "../../../../lib/see-pick";
 
 // The client derives its `+N more` cap from the same constant the route applies.
@@ -682,7 +683,8 @@ export function verdictOf(data: CaptureData): Verdict {
 /** S8a's title, shared by the scan/capture box and the tab alert (dedupe key). */
 export const BROWSER_UNREACHABLE_TITLE = "Can't reach the browser.";
 
-type ErrorState = "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e" | "S8f";
+/** T5: the captured tab is gone; T10: it is open but behind another tab. */
+type ErrorState = "T5" | "T10" | "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e" | "S8f";
 
 /**
  * S11: the scan's page reported document.visibilityState "hidden" (a background
@@ -732,6 +734,12 @@ export function errorView(code: string | undefined, error: string, selector?: st
       return { state: "S8e", title: "This element has zero width or height, so there is nothing to capture. Try ↑ Parent.", detail: error };
     case "too-large":
       return { state: "S8d", title: "Capture failed.", detail: error };
+    // The captured tab itself: nothing was read, so never "no match" or "failed".
+    case TAB_NOT_FRONT:
+      return { state: "T10", title: error, detail: "", hint: TAB_BRING_BACK_HINT };
+    case "tab-gone":
+    case "no-page":
+      return { state: "T5", ...tabErrorView(code, error) };
     default: {
       const refHint = code === "no-image" && selector && classify(selector) === "ref" ? "If this is an @ref, try a CSS selector for a clearer error." : undefined;
       return { state: "S8c", title: "Capture failed.", detail: error, ...(refHint ? { hint: refHint } : {}) };
@@ -1157,6 +1165,8 @@ export function staleTabBanner(captureTab: number | null, captureFragment: strin
 
 /** §4 T5/T6 copy, shared because both mean "the pin can't be trusted any more". */
 export const TAB_GONE_TEXT = "That tab is gone or changed. Pick a tab again.";
+/** What follows "Tab 5 is not in front, so this can't be checked." */
+const TAB_BRING_BACK_HINT = "Rescan to bring it back.";
 /** §4 T1. */
 export const TABS_EMPTY_TEXT = "No open tabs. Open a page in your browser, then Rescan.";
 /** §4 T9. */

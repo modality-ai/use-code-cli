@@ -82,7 +82,7 @@ describe("interruptTarget", () => {
     expect(result.success).toBe(true);
     // Nothing held and nothing to resume: the next message the user sends is
     // simply the next turn. Nothing is left for the user to undo.
-    expect(result.data).toMatchObject({ stopped: true, via: "terminal", frozen: false, discarded: 1 });
+    expect(result.data).toMatchObject({ stopped: true, via: "terminal", frozen: false, discarded: 1, discardedIds: ["m0"] });
     expect(result.data).not.toHaveProperty("queueHeld");
     expect(result.message).toContain("Discarded 1 queued message.");
     expect(result.message).toContain("the next message sent starts a new turn");

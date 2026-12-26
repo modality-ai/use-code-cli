@@ -768,7 +768,7 @@ describe("S3d: pickCapture stops when its web request is aborted", () => {
     const t = setup();
     const out = await t.run();
     expect(out.success).toBe(true);
-    expect(t.log).toEqual(["tab", "dump", "see", "scroll"]);
+    expect(t.log).toEqual(["tab", "dump", "see", "scroll", "tab"]);
     expect(t.discarded).toEqual([]);
   });
 
@@ -882,7 +882,7 @@ describe("pickCapture / pickElement", () => {
 
   it("passes see's jpegQuality into capture only when the JPEG retry was used", async () => {
     const jpeg: SeeRunner = async () => ({ success: true, data: { path: "/u/see-2.jpg", url: "/my/api/upload-list/see-2.jpg", marker: "[image: /u/see-2.jpg]", mode: "full", jpegQuality: 60 } });
-    const r = runner(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1200 }));
+    const r = runner(JSON.stringify({ success: true, result: "* 2. A" }), evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 1200 }), JSON.stringify({ success: true, result: "* 2. A" }));
     const out = await pickCapture("full", r, jpeg);
     if (!out.success) throw new Error(out.error);
     expect(out.data.capture.jpegQuality).toBe(60);
@@ -955,6 +955,13 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
     expect(tabPinMismatch({ index: 3, titleFragment: "B" }, parseTabList("  2. A\n  3. C"))).toBe("changed");
   });
 
+  it("a page that only renamed itself is the same page; another URL, or the same URL twice, is not a guess", () => {
+    const pin = { index: 3, titleFragment: "Inbox (https://mail.test/a)" };
+    expect(tabPinMismatch(pin, parseTabList("  2. A (https://a.test/)\n* 3. (1) Inbox (https://mail.test/a)"))).toBeNull();
+    expect(tabPinMismatch(pin, parseTabList("* 3. Inbox (https://mail.test/b)"))).toBe("changed");
+    expect(tabPinMismatch(pin, parseTabList("* 2. Inbox (https://mail.test/a)\n  3. (1) Inbox (https://mail.test/a)"))).toBe("changed");
+  });
+
   it("the nested error decides, never the outer success: No page found", () => {
     const nested = { success: true, operation: "execute", tool: "select_page", params: { pageId: 99 }, result: "Error: No page found" };
     expect(tabSwitchError(nested)).toBe("No page found");
@@ -998,6 +1005,7 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
       JSON.stringify({ success: true, result: { result: "## Pages\n3: B [selected]" } }), // select-page
       evalOut({ ...meta, nodes }), // dump
       evalOut({ x: 0, y: 0 }), // scroll
+      JSON.stringify({ success: true, result: "  2. A\n* 3. B" }), // still in front
     ];
     const r = (async (args: string[]) => {
       order.push(args[0]!);
@@ -1005,7 +1013,7 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
     }) as CdpRunner;
     const out = await pickCapture("page", r, shot, { index: 3, titleFragment: "B" });
     expect(out.success).toBe(true);
-    expect(order).toEqual(["tab", "select-page", "eval", "eval"]);
+    expect(order).toEqual(["tab", "select-page", "eval", "eval", "tab"]);
   });
 
   it("pickCapture refuses a pin that no longer matches (tab-gone), before any capture", async () => {
@@ -1036,9 +1044,9 @@ describe("browser tab selector (parseTabList / pin / selectTab)", () => {
       return { stdout: args[0] === "eval" ? evalOut({ ...meta, nodes }) : evalOut({ x: 0, y: 0 }), stderr: "" };
     }) as CdpRunner;
     const out = await pickCapture("page", r, shot);
-    expect(out.success && out.data.tab).toBe(2);
+    expect(out.success && [out.data.tab, out.data.tabTitle]).toEqual([2, "A"]);
     // The list is read, never switched: no select-page without a pin.
-    expect(calls.map((c) => c[0])).toEqual(["tab", "eval", "eval"]);
+    expect(calls.map((c) => c[0])).toEqual(["tab", "eval", "eval", "tab"]);
   });
 
   it("pickCapture with NO pin and an unreadable list: no tab key at all (never invented)", async () => {
