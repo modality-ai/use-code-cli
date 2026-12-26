@@ -201,6 +201,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       setTimeout(() => { if (copyBtn) copyBtn.textContent = "Copy"; }, 1500);
     } catch {
       const ta = document.createElement("textarea");
+      ta.name = "clipboard-fallback";
       ta.value = text;
       document.body.appendChild(ta);
       ta.select();

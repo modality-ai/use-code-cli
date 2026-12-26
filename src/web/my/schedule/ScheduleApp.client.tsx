@@ -544,6 +544,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
             </div>
             {shownView === "day" && (
               <input
+                id="schedule-date-picker"
                 type="date"
                 aria-label="Choose schedule date"
                 data-testid="schedule-date-picker"

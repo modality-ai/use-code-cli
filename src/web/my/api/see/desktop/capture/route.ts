@@ -1,6 +1,6 @@
 import { parseDisplay, parseRegion } from "../../../../../../lib/desktop-capture";
 import { imageSize } from "../../../../../../lib/image-size";
-import { badRequest, readBody, seeApi } from "../../see-runner";
+import { abortedResponse, badRequest, discardCapture, readBody, seeApi } from "../../see-runner";
 
 /**
  * POST /my/api/see/desktop/capture {region?, display?} -> one desktop capture
@@ -27,7 +27,13 @@ export async function POST(request: Request): Promise<Response> {
   }
   const display = rawDisplay === undefined ? undefined : parseDisplay(rawDisplay);
   if (display === null) return badRequest("display must be a positive whole number (1 is the main display)");
+  // A one-shot screencapture: never started for an aborted request, deleted if aborted meanwhile.
+  if (request.signal.aborted) return abortedResponse();
   const result = await seeApi.desktop()({ ...(region !== undefined ? { region } : {}), ...(display !== undefined ? { display } : {}) });
+  if (request.signal.aborted) {
+    if (result.success) discardCapture(result.data.path);
+    return abortedResponse();
+  }
   if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
   // Undefined when the file is unreadable or not a PNG/JPEG: omit the field
   // rather than send a fake 0x0 (the picker treats a missing size as unknown).

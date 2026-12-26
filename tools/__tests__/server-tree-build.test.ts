@@ -11,6 +11,7 @@ import {
   isServerTreePage,
   moduleExports,
   planClientBuild,
+  readLibSources,
   readWebSources,
   serverTreeManifest,
   type SourceFiles,
@@ -123,9 +124,71 @@ describe("moduleExports", () => {
   });
 });
 
+describe("H1: \"use client\" modules in src/lib are server-tree boundaries", () => {
+  // A server page in src/web imports a src/lib client component directly, and
+  // a src/lib server component that imports another src/lib client module.
+  const WEB: SourceFiles = {
+    "src/web/shop/page.tsx":
+      'import { Rail } from "../../lib/web/Rail";\nimport { Shelf } from "../../lib/web/Shelf";\n' +
+      "export default function Page() { return <><Rail /><Shelf /></>; }\n",
+  };
+  const LIB: SourceFiles = {
+    "src/lib/web/Rail.tsx": '"use client";\nimport { useState } from "react";\nexport function Rail() { useState(0); return <nav />; }\nexport default Rail;\n',
+    "src/lib/web/Shelf.tsx": 'import { Item } from "./Item";\nexport function Shelf() { return <ul><Item /></ul>; }\n',
+    "src/lib/web/Item.tsx": '"use client";\nimport { useRef } from "react";\nexport function Item() { useRef(null); return <li />; }\n',
+    // Never a route, even if a page.tsx sits in src/lib.
+    "src/lib/web/page.tsx": 'import { Rail } from "./Rail";\nexport default function Page() { return <Rail />; }\n',
+    // A hook module no route reaches: src/lib is not part of the hook check.
+    "src/lib/web/use-thing.ts": 'import { useState } from "react";\nexport function useThing() { return useState(0); }\n',
+  };
+
+  test("the page's registry holds the src/lib client modules, reached directly and through a src/lib server component", () => {
+    const graph = buildClientGraph(WEB, LIB);
+    const shop = graph.routes.find((r) => r.routeDir === "shop")!;
+    expect(shop.serverTree).toBe(true);
+    expect(shop.clientModules).toEqual([
+      { file: "src/lib/web/Item.tsx", exports: ["Item"] },
+      { file: "src/lib/web/Rail.tsx", exports: ["Rail", "default"] },
+    ]);
+    // The generated browser root registers them by the same ids.
+    const root = buildServerTreeRootEntry("shop", shop.clientModules!).generatedSource!;
+    expect(root).toContain('"src/lib/web/Rail.tsx#Rail"');
+    expect(root).toContain('"src/lib/web/Item.tsx#Item"');
+  });
+
+  test("no src/lib module becomes a route or trips the hook check", () => {
+    const graph = buildClientGraph(WEB, LIB);
+    expect(graph.routes.map((r) => r.routeDir)).toEqual(["shop"]);
+    expect(graph.serverOnlyPages).toEqual([]);
+    expect(graph.hooksOutsideGraph).toEqual([]);
+    expect(graph.orphanClientFiles).toEqual([]);
+    expect(Object.keys(serverTreeManifest(graph, WEB, LIB).pages!)).toEqual(["shop"]);
+  });
+
+  test("the app-wide index lists src/lib client modules beside src/web's", () => {
+    expect(serverTreeManifest(buildClientGraph(WEB, LIB), WEB, LIB).clients.map((m) => m.file)).toEqual([
+      "src/lib/web/Item.tsx",
+      "src/lib/web/Rail.tsx",
+    ]);
+  });
+
+  test("without src/lib sources the page reaches nothing client (the old src/web-only walk)", () => {
+    expect(buildClientGraph(WEB).routes).toEqual([]);
+    expect(buildClientGraph(WEB).serverOnlyPages).toEqual(["src/web/shop/page.tsx"]);
+  });
+
+  test("readLibSources reads src/lib without its tests", () => {
+    const lib = readLibSources();
+    // A real "use client" module that lives in src/lib (SideBarColumn moved to addon/, M1).
+    expect(lib["src/lib/web/nav-links.tsx"]).toContain("use client");
+    expect(Object.keys(lib).some((f) => f.includes("/__tests__/"))).toBe(false);
+    expect(Object.keys(lib).every((f) => f.startsWith("src/lib/"))).toBe(true);
+  });
+});
+
 describe("server-tree routes in the client graph", () => {
   let real: ReturnType<typeof buildClientGraph> | undefined;
-  const realGraph = () => (real ??= buildClientGraph(readWebSources()));
+  const realGraph = () => (real ??= buildClientGraph(readWebSources(), readLibSources()));
   const route = () => buildClientGraph(SERVER_PAGE).routes.find((r) => r.routeDir === "shop")!;
 
   test("uses the client modules as the generated root's registry, with their exports", () => {
@@ -198,13 +261,13 @@ describe("server-tree routes in the client graph", () => {
 
   test("the page index covers every page of the real tree, server-only ones included", () => {
     const sources = readWebSources();
-    const pages = serverTreeManifest(realGraph(), sources).pages!;
+    const pages = serverTreeManifest(realGraph(), sources, readLibSources()).pages!;
     const pageDirs = Object.keys(sources).filter((f) => /(^|\/)page\.tsx$/.test(f)).map((f) => f.replace(/^src\/web\//, "").replace(/\/page\.tsx$/, ""));
     expect(Object.keys(pages).sort()).toEqual(pageDirs.sort());
     expect(pages).toMatchObject({ "help": "server-only", "my/addon": "server-tree", "my/sessions": "client-entry" });
   });
 
-  test("A1: /my/addon is a server-tree route whose registry is exactly its two client columns", () => {
+  test("A1: /my/addon is a server-tree route whose registry is exactly its client modules", () => {
     // Every page without "use client" and off the client-entry API is a server component.
     expect(realGraph().routes.filter((r) => r.serverTree).map((r) => r.routeDir)).toEqual([
       "my/addon",
@@ -217,8 +280,13 @@ describe("server-tree routes in the client graph", () => {
     expect(addon.serverTree).toBe(true);
     expect(addon.rootEntry).toBe("src/web/my/addon/__ClientRoot.tsx");
     expect(addon.clientModules).toEqual([
+      // Phase 20 B: the page's human label for the way back ("Addon").
+      { file: "src/web/my/ReturnLabel.tsx", exports: ["ReturnLabel", "default"] },
       { file: "src/web/my/addon/MainColumn.tsx", exports: ["MainColumn", "default"] },
       { file: "src/web/my/addon/RightColumn.tsx", exports: ["RightColumn", "default"] },
+      // Phase 21 T5: the page's own left column, SideBarColumn, which lives
+      // beside RightColumn since M1 (AppShell imports it for the default too).
+      { file: "src/web/my/addon/SideBarColumn.tsx", exports: ["SideBarColumn", "default"] },
     ]);
   });
 
@@ -276,12 +344,17 @@ describe("A4: the real /my/addon build output (needs a current bun run build:cli
     const manifest = JSON.parse(readFileSync(join(DIST, "client-manifest.json"), "utf8"));
     expect(manifest["my/addon"]).toEqual([expect.stringMatching(/^\/dist\/my\/addon\/__ClientRoot\.js\?v=\w+$/)]);
     const tree = JSON.parse(readFileSync(join(DIST, "server-tree.json"), "utf8"));
-    expect(tree.routes["my/addon"]).toEqual(buildClientGraph(readWebSources()).routes.find((r) => r.routeDir === "my/addon")!.clientModules);
+    expect(tree.routes["my/addon"]).toEqual(
+      buildClientGraph(readWebSources(), readLibSources()).routes.find((r) => r.routeDir === "my/addon")!.clientModules,
+    );
+    // The app-wide index lists src/lib's "use client" modules too.
+    expect(tree.clients.map((m: { file: string }) => m.file)).toContain("src/web/my/addon/SideBarColumn.tsx");
     expect(existsSync(join(DIST, "my/addon/page.js"))).toBe(false);
   });
 
-  test("the entry decodes the payload with both registry ids and carries none of the server page", () => {
+  test("the entry decodes the payload with every registry id and carries none of the server page", () => {
     const code = entry();
+    expect(code).toContain("src/web/my/addon/SideBarColumn.tsx#SideBarColumn");
     expect(code).toContain("src/web/my/addon/MainColumn.tsx#MainColumn");
     expect(code).toContain("src/web/my/addon/RightColumn.tsx#RightColumn");
     expect(code).toContain("__tree");

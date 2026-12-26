@@ -13,6 +13,7 @@ import { registerServerAutoLazy } from "../lib/server/server-auto-lazy";
 import React from "react";
 import RootLayout, { renderDocument } from "../web/layout";
 import AppShell from "../lib/web/app-shell";
+import { isSidebarCollapsed } from "../lib/web/sidebar-state";
 import {
   isClientEntryPage,
   readServerTreeManifest,
@@ -332,6 +333,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           Component: withLayouts(PageView, layouts),
           props: data || {},
           location,
+          // Phase 21 §4: SSR emits the collapsed sidebar in the first paint.
+          sidebarCollapsed: isSidebarCollapsed(c.req.header("cookie")),
         });
       } else {
         // Server-only page: compose every layout from the root dir down to the

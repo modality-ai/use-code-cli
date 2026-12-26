@@ -91,16 +91,47 @@ export function readServerTreeManifest(path: string): ServerTreeManifest {
 }
 
 /**
- * Where a module id's file is: "src/web/x/Y.tsx" under `webDir`, as .tsx / .ts
- * from a source checkout or .js from the dist/ build.
+ * Where a module id's file is: "src/web/x/Y.tsx" under `webDir`, and
+ * "src/lib/x/Y.tsx" (a shared "use client" component a page imports) under
+ * its sibling lib dir, as .tsx / .ts from a source checkout or .js from the
+ * dist/ build.
  */
 export function resolveWebModule(webDir: string, file: string): string {
-  const rel = file.replace(/^src\/web\//, "").replace(/\.tsx?$/, "");
+  const lib = /^src\/lib\//.test(file);
+  const base = lib ? join(webDir, "..", "lib") : webDir;
+  const rel = file.replace(/^src\/(?:web|lib)\//, "").replace(/\.tsx?$/, "");
   for (const ext of [".tsx", ".ts", ".js"]) {
-    const candidate = join(webDir, rel + ext);
+    const candidate = join(base, rel + ext);
     if (existsSync(candidate)) return candidate;
   }
   throw new Error(`server tree: client module ${file} not found under ${webDir}`);
+}
+
+/**
+ * The module instances a registry or index was built from: resolved path ->
+ * the namespace its components came from. The components are matched by
+ * identity, so they are only valid while these instances are the live ones.
+ */
+type LoadedModules = Map<string, object>;
+
+/**
+ * Whether every module is still the instance it was loaded as. A module can
+ * be evaluated again in a running process: bun --hot re-runs an edited client
+ * module and its importers (the page), but not this file, and bun test runs a
+ * file again when it is reached twice (through a symlinked source dir; the
+ * repo's own is ignored in bunfig.toml). The page then
+ * passes components the registry has never seen, and they would run as
+ * server components ("Invalid hook call"). import() of a loaded path is cheap.
+ */
+async function stillLoaded(loaded: LoadedModules): Promise<boolean> {
+  for (const [path, namespace] of loaded) {
+    try {
+      if ((await import(path)) !== namespace) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -110,7 +141,7 @@ export function resolveWebModule(webDir: string, file: string): string {
 export async function loadClientRegistry(
   modules: ClientModule[],
   resolveFile: (file: string) => string,
-  options: { skipUnloadable?: boolean } = {},
+  options: { skipUnloadable?: boolean; loaded?: LoadedModules } = {},
 ): Promise<ClientRegistry> {
   const registry: ClientRegistry = {};
   for (const { file, exports } of modules) {
@@ -121,7 +152,9 @@ export async function loadClientRegistry(
       console.warn(`server tree: skipped ${reason} in the unregistered-component check`);
     let mod: Record<string, unknown>;
     try {
-      mod = await import(resolveFile(file));
+      const path = resolveFile(file);
+      mod = await import(path);
+      options.loaded?.set(path, mod);
     } catch (error) {
       if (!options.skipUnloadable) throw error;
       skip(`client module ${file}: ${(error as Error).message}`);
@@ -159,6 +192,9 @@ export function serverTreeView(registry: ClientRegistry): React.ComponentType<{ 
 export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: string) => string): ClientIndex {
   const ids = new Map<unknown, string>();
   const unchecked = new Map(modules.map((module) => [module.file, module]));
+  // Per indexed module, the instance it was indexed from: a re-evaluated
+  // module (see stillLoaded) is indexed again, so its new components are known.
+  const indexed = new Map<string, { module: ClientModule; loaded: LoadedModules }>();
   // require.cache keys a module by the path it was imported with or by its
   // real path (seen both ways: /var vs /private/var), so check both spellings.
   const paths = new Map<string, string[]>();
@@ -173,6 +209,19 @@ export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: str
     }
     return paths.get(file)!;
   };
+  const index = async (ready: ClientModule[]) => {
+    for (const module of ready) {
+      const loaded: LoadedModules = new Map();
+      const registry = await loadClientRegistry([module], resolveFile, { skipUnloadable: true, loaded });
+      indexed.set(module.file, { module, loaded });
+      for (const [id, component] of Object.entries(registry)) if (!ids.has(component)) ids.set(component, id);
+    }
+  };
+  const reevaluated = async () => {
+    const stale: ClientModule[] = [];
+    for (const { module, loaded } of indexed.values()) if (!(await stillLoaded(loaded))) stale.push(module);
+    return stale;
+  };
   // Every lookup waits for all loads started so far, so a lookup racing
   // another one never misses a module the other took off `unchecked`.
   let loaded = Promise.resolve();
@@ -183,12 +232,11 @@ export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: str
       unchecked.delete(file);
       ready.push(module);
     }
-    if (ready.length > 0) {
-      loaded = loaded.then(async () => {
-        const registry = await loadClientRegistry(ready, resolveFile, { skipUnloadable: true });
-        for (const [id, component] of Object.entries(registry)) if (!ids.has(component)) ids.set(component, id);
-      });
-    }
+    if (ready.length > 0) loaded = loaded.then(() => index(ready));
+    await loaded;
+    if (ids.has(type)) return ids.get(type);
+    // A miss: it may be a new instance of an indexed component.
+    loaded = loaded.then(async () => index(await reevaluated()));
     await loaded;
     return ids.get(type);
   };
@@ -201,12 +249,13 @@ interface ServerTreeRoute {
 }
 
 /** One entry per route dir: a rebuild replaces it instead of adding another. */
-const routes = new Map<string, { key: string; route: Promise<ServerTreeRoute> }>();
+const routes = new Map<string, { key: string; route: Promise<ServerTreeRoute>; loaded: LoadedModules }>();
 let allClients: { key: string; index: ClientIndex } | undefined;
 
 /**
  * A server-tree route's registry, the app-wide client index and its view,
- * loaded once per manifest content (a rebuild with different modules reloads).
+ * loaded once per manifest content (a rebuild with different modules reloads)
+ * and again when one of its modules was evaluated again (see stillLoaded).
  */
 export function serverTreeRoute(
   routeDir: string,
@@ -221,13 +270,20 @@ export function serverTreeRoute(
   }
   const key = `${JSON.stringify(modules)}\n${clientsKey}`;
   const cachedRoute = routes.get(routeDir);
-  if (cachedRoute?.key === key) return cachedRoute.route;
+  if (cachedRoute?.key === key) {
+    return cachedRoute.route.then(async (route) => {
+      if (await stillLoaded(cachedRoute.loaded)) return route;
+      if (routes.get(routeDir) === cachedRoute) routes.delete(routeDir);
+      return serverTreeRoute(routeDir, manifest, resolveFile)!;
+    });
+  }
   const clientComponents = allClients.index;
+  const loaded: LoadedModules = new Map();
   const route = (async () => {
-    const registry = await loadClientRegistry(modules, resolveFile);
+    const registry = await loadClientRegistry(modules, resolveFile, { loaded });
     return { registry, clientComponents, View: serverTreeView(registry) };
   })();
-  const entry = { key, route };
+  const entry = { key, route, loaded };
   // Never cache a failure: the next request retries (e.g. after a rebuild).
   route.catch(() => {
     if (routes.get(routeDir) === entry) routes.delete(routeDir);

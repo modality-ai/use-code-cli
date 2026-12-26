@@ -2,9 +2,8 @@ import { readSessions } from "../../../../../lib/sessions";
 import { readJsonBody } from "../../../../../lib/web/request";
 import { resolveProject } from "../../../../../lib/project-run";
 import { looksLikeAgentBin } from "../../../../../lib/agent-command";
+import { isSessionId } from "../../../../../lib/session-id";
 import { aiTool } from "../../../../../scripts/index";
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type ReopenExecuteResult = {
   success?: boolean;
@@ -38,7 +37,7 @@ function validate(body: unknown): ReopenInput | Response {
   // id, so a create-only caller sends just the project.
   const name = String(fields.name || "").trim();
   const id = String(fields.id || "").trim();
-  if (id && !UUID_RE.test(id)) return Response.json({ success: false, error: "session id must be a valid UUID" }, { status: 400 });
+  if (id && !isSessionId(id)) return Response.json({ success: false, error: "session id must be a valid UUID" }, { status: 400 });
   const project = String(fields.project || "").trim();
   if (!project) return Response.json({ success: false, error: "missing project" }, { status: 400 });
   const agentBin = String(fields.agentBin || "").trim();

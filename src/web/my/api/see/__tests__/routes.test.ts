@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../../../../config/constants";
 import type { CdpRunner } from "../../../../../lib/see-pick";
 import type { ScreenshotResult, SeeDeps } from "../../../../../scripts/commands/see";
-import { ADVISORY_BOX_CAP } from "../../../../../lib/see-pick";
+import { ADVISORY_BOX_CAP, BACKGROUND_TAB_NOTE, DAEMON_RECOVERING_NOTE, SEE_FLIGHT_HEADER } from "../../../../../lib/see-pick";
+import { uploadsDir } from "../../../../../lib/uploads";
 import { POST as capture } from "../capture/route";
 import { POST as count } from "../count/route";
 import { POST as pick } from "../pick/route";
@@ -13,7 +14,7 @@ import { POST as rect } from "../rect/route";
 import { POST as pickCapture } from "../pick-capture/route";
 import { POST as rank } from "../rank/route";
 import { POST as tabs } from "../tabs/route";
-import { resetBrowserConnectionForTests, seeApi, seeAsJson } from "../see-runner";
+import { cdpGate, resetBrowserConnectionForTests, seeApi, seeAsJson, seeSignal } from "../see-runner";
 
 // Uploads already point into the preload's temp HOME; the screenshot source is a temp PNG too.
 const shotFile = join(mkdtempSync(join(tmpdir(), "see-routes-")), "shot.png");
@@ -540,5 +541,292 @@ describe("task 3b: captures of this app's own pages carry their source folder", 
     expect(json.data.source).toEndWith("/src/web/my/tunnel/");
     seeApi.see = seeWith({ success: true, path: shotFile });
     expect((await (await post(capture, { full: true })).json()).data.source).toBeUndefined();
+  });
+});
+
+describe("S3d: an aborted request stops the see route's work and keeps no file", () => {
+  const meta = { dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const nodes = [[0, 0, 0, 1280, 2000, -1]];
+  const uploads = () => readdirSync(uploadsDir()).filter((f) => f.startsWith("see-"));
+  /** A POST whose client goes away: the controller aborts request.signal. */
+  const abortable = (handler: (r: Request) => Promise<Response>, body: unknown, ac: AbortController) =>
+    handler(new Request("http://localhost/my/api/see/x", { method: "POST", body: JSON.stringify(body), signal: ac.signal }));
+  /** A CDP log that aborts `ac` while the named step runs (and checks each step got the signal). */
+  function cdpAborting(ac: AbortController, at: string, outs: Record<string, string>): CdpRunner {
+    return async (args, signal) => {
+      const step = args[0] === "eval" ? /"op":"(\w+)"/.exec(args[1]!)?.[1] ?? "eval" : args[0]!;
+      cdpCalls.push([step]);
+      expect(signal).toBe(ac.signal);
+      if (step === at) ac.abort();
+      return { stdout: outs[step] ?? "", stderr: "" };
+    };
+  }
+  beforeEach(() => {
+    // A connected browser: no connect step in the logs.
+    seeApi.connect = async () => true;
+  });
+
+  it("pick-capture aborted during the dump: no screenshot, no scroll read, no uploads file", async () => {
+    const ac = new AbortController();
+    const before = uploads();
+    let sees = 0;
+    const real = seeWith({ success: true, path: shotFile });
+    seeApi.see = () => async (a) => (sees++, real()(a));
+    seeApi.cdp = cdpAborting(ac, "dump", { tab: JSON.stringify({ success: true, result: "* 2. A" }), dump: evalOut({ ...meta, nodes }) });
+    const res = await abortable(pickCapture, { mode: "page" }, ac);
+    expect([res.status, (await res.json()).code]).toEqual([499, "aborted"]);
+    expect(cdpCalls.flat()).toEqual(["tab", "dump"]);
+    expect(sees).toBe(0);
+    expect(uploads()).toEqual(before);
+  });
+
+  it("pick-capture aborted while the screenshot ran: the uploads copy see wrote is deleted", async () => {
+    const ac = new AbortController();
+    const before = uploads();
+    const real = seeWith({ success: true, path: shotFile });
+    let wrote = "";
+    seeApi.see = () => async (a) => {
+      const r = await real()(a);
+      if (r.success) wrote = r.data.path;
+      ac.abort();
+      return r;
+    };
+    seeApi.cdp = cdpAborting(ac, "-", { tab: JSON.stringify({ success: true, result: "* 2. A" }), dump: evalOut({ ...meta, nodes }) });
+    const res = await abortable(pickCapture, { mode: "page" }, ac);
+    expect((await res.json()).code).toBe("aborted");
+    expect(wrote).not.toBe("");
+    expect(existsSync(wrote)).toBe(false);
+    expect(cdpCalls.flat()).toEqual(["tab", "dump"]);
+    expect(uploads()).toEqual(before);
+  });
+
+  it("pick-capture that is never aborted is unchanged (and keeps its file)", async () => {
+    const ac = new AbortController();
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    seeApi.cdp = cdpAborting(ac, "-", { tab: JSON.stringify({ success: true, result: "* 2. A" }), dump: evalOut({ ...meta, nodes }), scroll: evalOut({ x: 0, y: 0 }) });
+    const json = await (await abortable(pickCapture, { mode: "page" }, ac)).json();
+    expect(json.success).toBe(true);
+    expect(cdpCalls.flat()).toEqual(["tab", "dump", "scroll"]);
+    expect(existsSync(json.data.capture.path)).toBe(true);
+  });
+
+  it("tabs aborted during the list: the focused-URL read never runs", async () => {
+    const ac = new AbortController();
+    seeApi.cdp = cdpAborting(ac, "tab", { tab: JSON.stringify({ success: true, result: "* 2. A" }) });
+    const res = await abortable(tabs, {}, ac);
+    expect((await res.json()).code).toBe("aborted");
+    expect(cdpCalls.flat()).toEqual(["tab"]);
+  });
+
+  it("an aborted request is never retried as unreachable (no reconnect)", async () => {
+    const ac = new AbortController();
+    let connects = 0;
+    seeApi.connect = async () => (connects++, true);
+    seeApi.cdp = cdpAborting(ac, "pick", {});
+    const res = await abortable(pick, { i: 1 }, ac);
+    expect((await res.json()).code).toBe("aborted");
+    // One connect (the first use) and one pick call: no reconnect-and-retry.
+    expect([connects, cdpCalls.flat()]).toEqual([1, ["pick"]]);
+  });
+
+  it("rect, count and rank pass the signal and answer aborted", async () => {
+    for (const [handler, body, step] of [[rect, { selector: "a" }, "eval"], [count, { selector: "a" }, "get"], [rank, { is: [1] }, "rank"]] as const) {
+      const ac = new AbortController();
+      cdpCalls = [];
+      seeApi.cdp = cdpAborting(ac, step, {});
+      expect((await (await abortable(handler, body, ac)).json()).code).toBe("aborted");
+      expect(cdpCalls.flat()).toEqual([step]);
+    }
+  });
+
+  it("capture: an aborted request never takes the screenshot; one aborted meanwhile deletes its file", async () => {
+    const before = uploads();
+    let shots = 0;
+    seeApi.see = () => seeAsJson({ screenshot: async () => (shots++, { success: true, path: shotFile }), pageUrl: async () => null });
+    const gone = new AbortController();
+    gone.abort();
+    expect((await (await abortable(capture, {}, gone)).json()).code).toBe("aborted");
+    expect(shots).toBe(0);
+    const ac = new AbortController();
+    const real = seeWith({ success: true, path: shotFile });
+    seeApi.see = () => async (a) => {
+      const r = await real()(a);
+      ac.abort();
+      return r;
+    };
+    expect((await (await abortable(capture, {}, ac)).json()).code).toBe("aborted");
+    expect(uploads()).toEqual(before);
+  });
+});
+
+describe("S7: a newer picker request supersedes the older one on the server (x-see-flight)", () => {
+  const one = { x: 10, y: 20, w: 100, h: 40 };
+  /** A request as the quick tunnel delivers it: the client's abort never reaches request.signal. */
+  const flightPost = (handler: (r: Request) => Promise<Response>, body: unknown, flight?: string) =>
+    handler(new Request("http://localhost/my/api/see/x", { method: "POST", body: JSON.stringify(body), headers: flight ? { [SEE_FLIGHT_HEADER]: flight } : {} }));
+  /**
+   * A browser whose calls are held until released; like runCdpCli, a held call
+   * whose signal aborts ends at once as "aborted".
+   */
+  function heldBrowser() {
+    const started: string[] = [];
+    const releases: Array<() => void> = [];
+    const run: CdpRunner = (args, signal) =>
+      new Promise((resolve) => {
+        started.push(args[0] === "eval" ? /"(#[\w-]+)"/.exec(args[1] ?? "")?.[1] ?? "eval" : args.join(" "));
+        const done = () => resolve({ stdout: evalOut({ count: 1, rects: [one] }), stderr: "" });
+        releases.push(done);
+        signal?.addEventListener("abort", () => resolve({ stdout: "", stderr: "aborted" }), { once: true });
+      });
+    return { run, started, releaseAll: () => releases.splice(0).forEach((r) => r()) };
+  }
+  const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+  it("seeSignal: no header is request.signal; the same name aborts the older; another name or kind does not; junk is ignored", () => {
+    const req = (flight?: string) => new Request("http://localhost/x", { method: "POST", headers: flight ? { [SEE_FLIGHT_HEADER]: flight } : {} });
+    const plain = req();
+    expect(seeSignal(plain)).toBe(plain.signal);
+    const a1 = req("pA:rect");
+    const s1 = seeSignal(a1);
+    expect(seeSignal(a1)).toBe(s1);
+    const otherKind = seeSignal(req("pA:count"));
+    const otherPicker = seeSignal(req("pB:rect"));
+    const junk = req("pA:rect; drop");
+    expect(seeSignal(junk)).toBe(junk.signal);
+    expect(s1.aborted).toBe(false);
+    seeSignal(req("pA:rect"));
+    expect(s1.aborted).toBe(true);
+    expect([otherKind.aborted, otherPicker.aborted]).toEqual([false, false]);
+  });
+
+  it("seeSignal: a request that arrives after a newer one is the stale one: it is aborted, the newer is not", () => {
+    const req = (flight: string) => new Request("http://localhost/x", { method: "POST", headers: { [SEE_FLIGHT_HEADER]: flight } });
+    const newer = seeSignal(req("pLate:rect:2"));
+    expect(seeSignal(req("pLate:rect:1")).aborted).toBe(true);
+    expect(newer.aborted).toBe(false);
+    seeSignal(req("pLate:rect:3"));
+    expect(newer.aborted).toBe(true);
+  });
+
+  it("rect: a running probe is stopped by the next probe of the same picker (499), the newer one answers", async () => {
+    const browser = heldBrowser();
+    seeApi.cdp = browser.run;
+    const first = flightPost(rect, { selector: "#old" }, "p1:rect");
+    await tick();
+    const second = flightPost(rect, { selector: "#new" }, "p1:rect");
+    await tick();
+    const r1 = await first;
+    expect([r1.status, (await r1.json()).code]).toEqual([499, "aborted"]);
+    browser.releaseAll();
+    const r2 = await second;
+    expect([r2.status, await r2.json()]).toEqual([200, { success: true, data: { count: 1, rects: [one] } }]);
+    expect(browser.started).toEqual(["#old", "#new"]);
+  });
+
+  it("stale probes waiting at the gate never reach the browser; another picker's calls are untouched", async () => {
+    const browser = heldBrowser();
+    seeApi.cdp = browser.run;
+    // Every slot (3) busy with other pickers' calls.
+    const busy = [flightPost(rect, { selector: "#b1" }, "pB:rect"), flightPost(count, { selector: "#b2" }, "pB:count"), flightPost(rect, { selector: "#c1" }, "pC:rect")];
+    await tick();
+    expect(cdpGate.active).toBe(3);
+    // Three keystrokes of picker A queue behind them; each supersedes the one before.
+    const probes = ["#a1", "#a2", "#a3"].map((selector) => flightPost(rect, { selector }, "pA:rect"));
+    await tick();
+    expect(cdpGate.waiting).toBe(1);
+    browser.releaseAll();
+    await tick(5);
+    browser.releaseAll();
+    const statuses = await Promise.all(probes.map(async (p) => (await p).status));
+    expect(statuses).toEqual([499, 499, 200]);
+    expect((await Promise.all(busy)).map((r) => r.status)).toEqual([200, 200, 200]);
+    // a1 and a2 were dropped before spawning anything.
+    expect(browser.started).toEqual(["#b1", "get count #b2", "#c1", "#a3"]);
+    expect([cdpGate.active, cdpGate.waiting]).toEqual([0, 0]);
+  });
+
+  it("no header: requests are never superseded (each one answers)", async () => {
+    const browser = heldBrowser();
+    seeApi.cdp = browser.run;
+    const probes = ["#x1", "#x2"].map((selector) => flightPost(rect, { selector }));
+    await tick();
+    browser.releaseAll();
+    expect((await Promise.all(probes)).map((r) => r.status)).toEqual([200, 200]);
+  });
+});
+
+describe("S10: a browser command that times out is \"timeout\", not \"unreachable\": no reconnect, no retry", () => {
+  const meta = { dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const nodes = [[0, 0, 0, 1280, 2000, -1]];
+  const timedOut = JSON.stringify({ success: false, error: "Operation timeout after 10000ms" });
+  const tabOut = JSON.stringify({ success: true, result: "* 2. A" });
+  beforeEach(() => {
+    seeApi.connect = async () => {
+      connectCalls++;
+      return true;
+    };
+  });
+
+  it("pick-capture: a dump that times out is ONE attempt (no reconnect) and answers code timeout", async () => {
+    seeApi.see = () => async () => {
+      throw new Error("no screenshot after a failed dump");
+    };
+    seeApi.cdp = cdp(tabOut, timedOut, tabOut, evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    const json = await (await post(pickCapture, { mode: "page" })).json();
+    expect(json).toEqual({ success: false, error: "Operation timeout after 10000ms", code: "timeout" });
+    // Only the first-use connect; the tab read and the dump ran once each.
+    expect(connectCalls).toBe(1);
+    expect(cdpCalls.map((a) => a[0])).toEqual(["tab", "eval"]);
+  });
+
+  it("pick-capture: a screenshot that times out answers timeout (no 'connect' advice); a hidden tab says so", async () => {
+    for (const hidden of [false, true]) {
+      cdpCalls = [];
+      connectCalls = 0;
+      resetBrowserConnectionForTests();
+      seeApi.see = seeWith({ success: false, error: "Operation timeout after 10000ms" });
+      seeApi.cdp = cdp(tabOut, evalOut({ ...meta, ...(hidden ? { hidden: true } : {}), nodes }));
+      const json = await (await post(pickCapture, { mode: "page" })).json();
+      expect(json.code).toBe("timeout");
+      expect(json.error).toContain("The browser didn't respond in time: Operation timeout after 10000ms");
+      expect(json.error).not.toContain("connect");
+      expect(json.error.includes(BACKGROUND_TAB_NOTE)).toBe(hidden);
+      expect(connectCalls).toBe(1);
+    }
+  });
+
+  it("a recovering daemon (stuck call, chrome-devtools-mcp restarted) is a timeout too: one attempt, no reconnect, the note says so", async () => {
+    const recovering = "call 'evaluate_script' timed out after 28s \u2014 daemon is recovering, retry the command";
+    seeApi.see = () => async () => {
+      throw new Error("no screenshot after a failed dump");
+    };
+    seeApi.cdp = cdp(tabOut, JSON.stringify({ success: false, error: recovering }), tabOut, evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    const json = await (await post(pickCapture, { mode: "page" })).json();
+    expect(json.code).toBe("timeout");
+    expect(json.error).toBe(`${recovering} ${DAEMON_RECOVERING_NOTE}`);
+    expect(connectCalls).toBe(1);
+    expect(cdpCalls).toHaveLength(2);
+  });
+
+  it("rect: a probe that times out answers code timeout, once", async () => {
+    seeApi.cdp = cdp(timedOut, evalOut({ count: 1, rects: [] }));
+    const json = await (await post(rect, { selector: "#x" })).json();
+    expect(json.code).toBe("timeout");
+    expect(cdpCalls).toHaveLength(1);
+  });
+
+  it("count and rect: a >>> selector that times out is not a bad request (200, code timeout)", async () => {
+    for (const handler of [count, rect]) {
+      seeApi.cdp = cdp(timedOut);
+      const response = await post(handler, { selector: "#host >>> .x" });
+      expect([response.status, (await response.json()).code]).toEqual([200, "timeout"]);
+    }
+  });
+
+  it("the unreachable path is unchanged: a dropped connection still reconnects once and retries", async () => {
+    seeApi.see = seeWith({ success: true, path: shotFile });
+    seeApi.cdp = cdp(tabOut, JSON.stringify({ success: false, error: "No browser connected" }), tabOut, evalOut({ ...meta, nodes }), evalOut({ x: 0, y: 0 }));
+    expect((await (await post(pickCapture, { mode: "page" })).json()).success).toBe(true);
+    expect(connectCalls).toBe(2);
   });
 });

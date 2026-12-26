@@ -192,6 +192,7 @@ export default function CreateSessionPage({
       // default stays in charge when the field was not touched.
       ...(agentBin.trim() !== initialAgentBin.trim() ? { agentBin: agentBin.trim() } : {}),
       ...(trimmedArgs ? { args: trimmedArgs } : {}),
+      // A session id goes as the name too: the server looks it up as either.
       ...(trimmedName ? { name: trimmedName } : {}),
     };
     try {
@@ -326,7 +327,7 @@ export default function CreateSessionPage({
 
           <div className="mt-4 flex items-center justify-between gap-2">
             <label htmlFor="session-name" className={eyebrow}>
-              Session name (optional)
+              Session name or ID (optional)
             </label>
             <button
               type="button"
@@ -347,9 +348,13 @@ export default function CreateSessionPage({
             placeholder={namePlaceholder}
             disabled={disabled}
             aria-busy={creating}
+            aria-describedby="session-name-hint"
             onInput={(event) => setName(event.currentTarget.value)}
             className={`${fieldClass} font-code disabled:opacity-60`}
           />
+          <p id="session-name-hint" className="mt-1 text-xs text-text-muted">
+            An existing name or ID in this project opens that session; anything else names a new one.
+          </p>
 
           <button
             type="submit"

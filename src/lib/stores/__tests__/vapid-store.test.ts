@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
 import { getVapidKeys } from "../vapid-store";
+import { keepEnv } from "../../testing/keep-env";
+
+// The preload's HOME and any VAPID_* come back after this file (S6: HOME leaked into later files).
+keepEnv("HOME", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT");
 
 const tmpHome = mkdtempSync(join(tmpdir(), "vp-"));
 

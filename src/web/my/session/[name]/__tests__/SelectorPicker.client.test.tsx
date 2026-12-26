@@ -9,7 +9,7 @@ import { nodes, pickBlock, selectors } from "./selector-picker-fixture";
 import { contextImageApi } from "../context-image";
 
 type Reply = Record<string, unknown>;
-let calls: { url: string; body: any }[] = [];
+let calls: { url: string; body: any; signal?: AbortSignal | null }[] = [];
 let routes: Record<string, (body: any) => Reply> = {};
 let originalFetch: typeof fetch;
 let originalMatchMedia: unknown;
@@ -54,10 +54,28 @@ beforeEach(() => {
     // JSON routes get a parsed body; a FormData body (the editor upload) passes through as is.
     const raw = init?.body;
     const body = typeof raw === "string" ? JSON.parse(raw) : raw;
-    calls.push({ url, body });
+    // The signal rides along non-enumerable: the StrictMode test reads it, and
+    // every toEqual({ url, body }) on a call stays exact.
+    const call = { url, body } as (typeof calls)[number];
+    Object.defineProperty(call, "signal", { value: init?.signal, enumerable: false });
+    // S7: the x-see-flight name rides along the same way.
+    Object.defineProperty(call, "flight", { value: (init?.headers as Record<string, string> | undefined)?.["x-see-flight"], enumerable: false });
+    calls.push(call);
     const route = routes[url];
     const reply = route ? route(body) : { success: false, error: "no route", code: "server" };
-    return { ok: true, status: 200, json: async () => reply } as Response;
+    // Like a real fetch: an aborted request rejects with an AbortError, also
+    // while its (possibly pending) reply is still being read.
+    const signal = init?.signal;
+    const aborted = () => new DOMException("The operation was aborted.", "AbortError");
+    if (signal?.aborted) throw aborted();
+    const json = () =>
+      signal
+        ? new Promise((resolve, reject) => {
+            signal.addEventListener("abort", () => reject(aborted()), { once: true });
+            Promise.resolve(reply).then(resolve, reject);
+          })
+        : Promise.resolve(reply);
+    return { ok: true, status: 200, json } as unknown as Response;
   }) as typeof fetch;
   originalMatchMedia = win().matchMedia;
   win().matchMedia = (query: string) => ({ matches: query === "(min-width: 1024px)", media: query, addEventListener() {}, removeEventListener() {} });
@@ -113,10 +131,26 @@ function fakeViewport(region: HTMLElement, opts: { w?: number; h?: number; ratio
   return layout;
 }
 
+/**
+ * Set by inStrictMode: open() renders the picker inside <React.StrictMode>, as
+ * the app's hydrate entry does, so dev's double-invoked effects and updaters
+ * run (an effect re-run after its cleanup must leave the picker working).
+ */
+let strictMode = false;
+const inStrictMode = async (run: () => Promise<void>) => {
+  strictMode = true;
+  try {
+    await run();
+  } finally {
+    strictMode = false;
+  }
+};
+
 async function open(props: Partial<React.ComponentProps<typeof SelectorPicker>> = {}, viewport: { w?: number; h?: number; ratio?: number } = {}) {
   const onClose = mock(() => {});
   const onAppend = mock((_text: string, _what: "selector" | "image") => {});
-  const { container } = render(<SelectorPicker onClose={onClose} onAppend={onAppend} {...props} />);
+  const picker = <SelectorPicker onClose={onClose} onAppend={onAppend} {...props} />;
+  const { container } = render(strictMode ? <React.StrictMode>{picker}</React.StrictMode> : picker);
   await settle();
   const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T | null;
   const button = (label: string) => Array.from(document.querySelectorAll("#selector-picker button")).find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
@@ -196,6 +230,43 @@ describe("SelectorPicker V1 → V2 → V3", () => {
     expect(p.$<HTMLElement>("[data-picker-box]")!.style.width).toBe("228px");
     await p.clickAt(1100, 1860);
     expect(calls.at(-1)).toEqual({ url: "/my/api/see/pick", body: { i: send, x: 1100, y: 1860 } });
+  });
+
+  it("S3e: a newer click aborts the pick still in flight; the aborted one shows no error", async () => {
+    const p = await open();
+    const send = idx('[data-testid="send"]');
+    let n = 0;
+    routes["/my/api/see/pick"] = (b) => (n++ === 0 ? (new Promise<Reply>(() => {}) as unknown as Reply) : pickReply(b.i ?? send));
+    await p.clickAt(1100, 1860);
+    await p.clickAt(1100, 1860);
+    const picks = calls.filter((c) => c.url === "/my/api/see/pick");
+    expect(picks.map((c) => c.signal?.aborted)).toEqual([true, false]);
+    expect(p.$("[data-picker-box]")!.getAttribute("data-picker-box")).toBe("locked");
+    // No error box, no "aborted" text anywhere: an aborted request is silent.
+    expect(document.body.textContent).not.toContain("aborted");
+    expect(p.$('[data-state="S8a"]')).toBeNull();
+  });
+
+  it("S3e (StrictMode): closing the picker aborts every see call still in flight", async () => {
+    await inStrictMode(async () => {
+      const p = await open({ liveCountDebounceMs: 20 });
+      const pending = () => new Promise<Reply>(() => {}) as unknown as Reply;
+      routes["/my/api/see/pick"] = pending;
+      routes["/my/api/see/rect"] = pending;
+      routes["/my/api/see/capture"] = pending;
+      await p.clickAt(1100, 1860);
+      await p.type("#x");
+      await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+      await act(async () => { p.button("Capture page")!.click(); });
+      const inFlight = (url: string) => calls.filter((c) => c.url === url && !c.signal?.aborted);
+      expect(inFlight("/my/api/see/pick")).toHaveLength(1);
+      expect(inFlight("/my/api/see/rect")).toHaveLength(1);
+      expect(inFlight("/my/api/see/capture")).toHaveLength(1);
+      cleanup();
+      for (const url of ["/my/api/see/pick", "/my/api/see/rect", "/my/api/see/capture"]) {
+        expect([url, inFlight(url).length]).toEqual([url, 0]);
+      }
+    });
   });
 
   it("V3: click picks with i+x+y, locks the box and fills the field", async () => {
@@ -897,6 +968,105 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBeNull();
   });
 
+  it("S3e: a superseded live-count probe is ABORTED (not just ignored), and shows no error", async () => {
+    const p = await openFast();
+    routes["/my/api/see/rect"] = () => new Promise<Reply>(() => {}) as unknown as Reply;
+    await p.type("#old");
+    await waitForProbe();
+    const first = probeCalls()[0]!;
+    expect(first.signal?.aborted).toBe(false);
+    routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [] } });
+    await p.type("#new");
+    // The keystroke aborts the old probe at once, before the new window closes.
+    expect(first.signal?.aborted).toBe(true);
+    await waitForProbe(2);
+    expect(probeCalls().map((c) => [c.body.selector, c.signal?.aborted])).toEqual([["#old", true], ["#new", false]]);
+    expect(note()).toContain("2 matches");
+    expect(p.$("#selector-picker-field")!.getAttribute("aria-invalid")).toBeNull();
+    expect(p.$('[data-state="S8a"]')).toBeNull();
+  });
+
+  // T20: the Selector field layers Escape like the List filter (§3j.4): with
+  // text it clears the text (the picker stays, the old text's probe is
+  // aborted); empty, Escape falls through and closes the picker.
+  const escField = () => {
+    const f = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    return act(() => { f.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  };
+
+  it("T20: Escape in the Selector field with text clears it, keeps the picker, aborts its probe; a second Escape closes", async () => {
+    const p = await openFast();
+    routes["/my/api/see/rect"] = () => new Promise<Reply>(() => {}) as unknown as Reply;
+    await p.type("#old");
+    await waitForProbe();
+    const first = probeCalls()[0]!;
+    expect(first.signal?.aborted).toBe(false);
+    await escField();
+    const field = p.$<HTMLInputElement>("#selector-picker-field")!;
+    expect(field.value).toBe("");
+    expect(document.querySelector("#selector-picker")).toBeTruthy();
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(first.signal?.aborted).toBe(true);
+    // Nothing new is probed for the empty field.
+    await act(async () => { await new Promise((r) => setTimeout(r, FAST_DEBOUNCE * 3)); });
+    expect(probeCalls()).toHaveLength(1);
+    await escField();
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
+  it("T20 (P3): with a locked pick, Escape clears the field first, then closes", async () => {
+    const p = await openFast();
+    routes["/my/api/see/pick"] = (b) => pickReply(b.i);
+    await p.clickAt(1100, 1860);
+    const field = p.$<HTMLInputElement>("#selector-picker-field")!;
+    expect(field.value).not.toBe("");
+    await escField();
+    expect(field.value).toBe("");
+    expect(p.onClose).not.toHaveBeenCalled();
+    await escField();
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("T20: an IME-composing Escape in the field is the IME's, not a clear", async () => {
+    const p = await openFast();
+    await p.type("#x");
+    const field = p.$<HTMLInputElement>("#selector-picker-field")!;
+    await act(() => { field.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true })); });
+    expect(field.value).toBe("#x");
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
+  it("S7: see calls name their picker and kind (x-see-flight) so the server supersedes too; rank and other pickers' names differ", async () => {
+    routes["/my/api/see/rank"] = () => ({ success: true, data: [] });
+    routes["/my/api/see/tabs"] = () => ({ success: true, data: { tabs: [], focused: null, focusedUrl: null } });
+    const p = await openFast();
+    await p.type("#a");
+    await waitForProbe();
+    const numbered = (c: (typeof calls)[number]) => (c as unknown as { flight?: string }).flight;
+    const flight = (c: (typeof calls)[number]) => numbered(c)?.replace(/:\d+$/, "");
+    const byUrl = (url: string) => calls.filter((c) => c.url === url).map(flight);
+    const scan = byUrl("/my/api/see/pick-capture");
+    expect(scan.length).toBeGreaterThan(0);
+    const id = scan[0]!.split(":")[0]!;
+    expect(id).toMatch(/^[a-z0-9]{6,64}$/);
+    expect(scan.every((f) => f === `${id}:scan`)).toBe(true);
+    expect(byUrl("/my/api/see/rect")).toEqual([`${id}:rect`]);
+    for (const f of byUrl("/my/api/see/tabs")) expect(f).toBe(`${id}:tabs`);
+    const numbers = calls.map(numbered).filter(Boolean).map((f) => Number(f!.split(":")[2]));
+    expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
+    // rank batches never supersede one another: no name.
+    for (const f of byUrl("/my/api/see/rank")) expect(f).toBeUndefined();
+    cleanup();
+    calls = [];
+    const q = await openFast();
+    await q.type("#b");
+    await waitForProbe();
+    const other = calls.filter((c) => c.url === "/my/api/see/rect").map(flight);
+    expect(other).toHaveLength(1);
+    expect(other[0]!.startsWith(id + ":")).toBe(false);
+  });
+
   it("§3a.2 D2: rects for old text are dropped with the count (one answer, one text)", async () => {
     const p = await openFast();
     let release: (reply: Reply) => void = () => {};
@@ -922,6 +1092,33 @@ describe("§3a.1 live count + §3a.2 advisory boxes while typing (OQ-24, OQ-25)"
     await settle();
     expect(note()).toContain("2 matches");
     expect(p.$('[data-state="S5"]')!.textContent).toContain("This selector matches 2 elements. Every match is boxed on the screenshot; the capture takes the first match.");
+  });
+
+  it("StrictMode (dev remount): opening sends exactly ONE live pick-capture and ONE see/tabs; the first run's are aborted", async () => {
+    await inStrictMode(async () => {
+      await open();
+      const live = (url: string) => calls.filter((c) => c.url === url && !c.signal?.aborted);
+      const aborted = (url: string) => calls.filter((c) => c.url === url && c.signal?.aborted);
+      expect(live("/my/api/see/pick-capture")).toHaveLength(1);
+      expect(live("/my/api/see/tabs")).toHaveLength(1);
+      // The mount -> cleanup -> mount run: the first of each was cancelled, not left to finish.
+      expect(aborted("/my/api/see/pick-capture")).toHaveLength(1);
+      expect(aborted("/my/api/see/tabs")).toHaveLength(1);
+      // The capture that landed is the live one: the page is shown, no error.
+      expect(document.querySelector("#selector-picker img")).toBeTruthy();
+    });
+  });
+
+  it("StrictMode (dev remount): the live count still lands; the picker is not left marked unmounted", async () => {
+    await inStrictMode(async () => {
+      const p = await openFast();
+      routes["/my/api/see/rect"] = () => ({ success: true, data: { count: 2, rects: [] } });
+      await p.type("nav a");
+      await waitForProbe();
+      await settle();
+      expect(note()).toContain("2 matches");
+      expect(note()).not.toContain("Checking…");
+    });
   });
 
   it("D4: N=0 shows the S6 block from the live count; Add anyway stays footer-only", async () => {
@@ -1181,6 +1378,69 @@ describe("S8a browser unreachable (P2)", () => {
     await act(() => { p.button("Retry")!.click(); });
     await settle();
     expect(p.$('[data-error-state="S8a"]')).toBeNull();
+    expect(p.$("[data-picker-region]")).toBeTruthy();
+  });
+});
+
+describe("S11: a scan of a background tab shows a gentle 'tab isn't in front' note", () => {
+  const hiddenScan = (): Reply => {
+    const r = pickCapture() as { success: true; data: { capture: Record<string, unknown> } };
+    return { ...r, data: { ...r.data, capture: { ...r.data.capture, hidden: true } } } as Reply;
+  };
+
+  it("shows the note (not an error) when the scan's page was hidden; a visible rescan clears it", async () => {
+    routes["/my/api/see/pick-capture"] = hiddenScan;
+    const p = await open();
+    const note = () => p.$("[data-tab-not-in-front]");
+    expect(note()).toBeTruthy();
+    expect(note()!.getAttribute("role")).toBe("note");
+    expect(note()!.textContent).toBe("This tab isn't in front in your browser. Bring it forward before capturing: a background tab may not be drawn, and the capture can time out.");
+    // A note, not an error: no error box, the capture is usable.
+    expect(p.$("[data-error-state]")).toBeNull();
+    expect(p.$("[data-picker-region]")).toBeTruthy();
+    expect(p.button("Rescan")!.disabled).toBe(false);
+    routes["/my/api/see/pick-capture"] = () => pickCapture();
+    await act(() => { p.button("Rescan")!.click(); });
+    await settle();
+    expect(note()).toBeNull();
+  });
+
+  it("no note for a visible page", async () => {
+    const p = await open();
+    expect(p.$("[data-tab-not-in-front]")).toBeNull();
+  });
+});
+
+describe("S10: a scan that times out (S8f), not 'Can't reach the browser.'", () => {
+  beforeEach(() => {
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "timeout", error: "Operation timeout after 10000ms" });
+  });
+
+  it("shows the timeout box at once with Retry; the browser is not marked down (Rescan, Capture and live checks stay on)", async () => {
+    const p = await open();
+    const box = p.$('[data-error-state="S8f"]')!;
+    expect(box.textContent).toContain("The browser didn't respond in time.");
+    expect(box.textContent).toContain("Operation timeout after 10000ms");
+    expect(box.textContent).toContain("Try again (Retry or Rescan).");
+    expect(box.textContent).not.toContain("Can't reach the browser.");
+    expect(p.$('[data-error-state="S8a"]')).toBeNull();
+    expect(p.button("Rescan")!.disabled).toBe(false);
+    // Not "browser unreachable": a typed selector is still checked when added.
+    await p.type("#a");
+    expect(p.$('[data-kind-badge="css"]')!.textContent).not.toContain("browser unreachable");
+    // One scan request: the client never retries a timeout by itself.
+    expect(calls.filter((c) => c.url === "/my/api/see/pick-capture")).toHaveLength(1);
+    // A timeout can come with a daemon restart that renumbers tabs: the list is re-read.
+    const tabsBefore = calls.filter((c) => c.url === "/my/api/see/tabs").length;
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, code: "timeout", error: "x timed out after 28s \u2014 daemon is recovering, retry the command" });
+    await act(() => { p.button("Retry")!.click(); });
+    await settle();
+    expect(calls.filter((c) => c.url === "/my/api/see/tabs").length).toBe(tabsBefore + 1);
+    expect(p.$('[data-error-state="S8f"]')).toBeTruthy();
+    routes["/my/api/see/pick-capture"] = () => pickCapture();
+    await act(() => { p.button("Retry")!.click(); });
+    await settle();
+    expect(p.$('[data-error-state="S8f"]')).toBeNull();
     expect(p.$("[data-picker-region]")).toBeTruthy();
   });
 });
@@ -1595,6 +1855,22 @@ describe("Element list (§3c)", () => {
     expect(right()).toEqual(["#r1", "#r2", "#r3", "#r4", "#r5"]);
   });
 
+  it("S3e: a Rescan aborts the /rank batch still in flight; its rows are not applied", async () => {
+    let release: (r: Reply) => void = () => {};
+    routes["/my/api/see/rank"] = () => new Promise<Reply>((r) => (release = r)) as unknown as Reply;
+    const p = await openList();
+    await wait(200);
+    const ranks = () => calls.filter((c) => c.url === "/my/api/see/rank");
+    expect(ranks()).toHaveLength(1);
+    expect(ranks()[0]!.signal?.aborted).toBe(false);
+    routes["/my/api/see/rank"] = () => new Promise<Reply>(() => {}) as unknown as Reply;
+    await act(async () => { p.button("Rescan")!.click(); });
+    expect(ranks()[0]!.signal?.aborted).toBe(true);
+    await act(async () => { release({ success: true, data: { rows: [{ i: 1, tag: "div", selector: "#stale", kind: "id", matchCount: 1 }] } }); });
+    await settle();
+    expect(document.body.textContent).not.toContain("#stale");
+  });
+
   it("keyboard: ↓/End/Home move aria-activedescendant, type-ahead jumps, Enter picks verify-only with the row centre", async () => {
     const p = await openList();
     await p.key("ArrowDown");
@@ -1728,6 +2004,15 @@ describe("Element list (§3c)", () => {
       await act(() => { img.dispatchEvent(new (win().Event)("load")); });
       await settle();
     };
+
+    it("StrictMode (dev double-invoke): the active row is previewed on open, not reset away", async () => {
+      await inStrictMode(async () => {
+        await openList();
+        expect(pane().dataset.previewState).toBe("loading");
+        await loadImg();
+        expect(pane().dataset.previewState).toBe("crop");
+      });
+    });
 
     it("decorative: aria-hidden, nothing focusable, no new live region; shows the active row's crop after load", async () => {
       const p = await openList();
@@ -2386,6 +2671,30 @@ describe("§3i element list floors in the sheet", () => {
     /** The 200ms debounce plus the deferred render. */
     const settleFilter = () => act(async () => { await new Promise((r) => setTimeout(r, 260)); });
 
+    it("T20 (T31): list open + filter text: focusing the filter closes the tab list (text kept), Escape clears the text, then closes the picker", async () => {
+      const p = await asSheet();
+      const el = input(p);
+      await typeIn(el, "send");
+      const chip = () => document.querySelector("[data-picker-tab-chip]") as HTMLButtonElement;
+      await act(() => { chip().click(); });
+      await settle();
+      expect(document.querySelector("[data-picker-tab-list]")).toBeTruthy();
+      // T23: Escape goes to whatever has focus; focus is never put back by hand.
+      const esc = () => act(() => { (document.activeElement ?? document.body).dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      await act(() => { el.focus(); });
+      // T31: focus left the list, so it is already closed; the text survives.
+      expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+      expect(el.value).toBe("send");
+      expect(document.activeElement).toBe(el);
+      expect(p.onClose).not.toHaveBeenCalled();
+      await esc();
+      expect(el.value).toBe("");
+      expect(document.activeElement).toBe(el);
+      expect(p.onClose).not.toHaveBeenCalled();
+      await esc();
+      expect(p.onClose).toHaveBeenCalledTimes(1);
+    });
+
     it("is a plain searchbox: type=search, aria-controls on the listbox's new id, described by the hint", async () => {
       const p = await asSheet();
       const el = input(p);
@@ -2889,6 +3198,490 @@ describe("§3h browser tab selector", () => {
     await act(() => { lb.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Enter", bubbles: true })); });
     await settle();
     expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 3 of 2");
+  });
+
+  // T15: Escape closes the topmost layer only. The tab list (z-60) sits over
+  // the picker: the first Escape closes the list, a second one the picker.
+  const escapeOn = (target: EventTarget) =>
+    act(() => { target.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+
+  it("T15: Escape in the open tab list closes only the list (focus to the chip); a second Escape closes the picker", async () => {
+    const p = await open();
+    // Let the dialog's opening focus (a 0ms timer onto the region) land first,
+    // as it always has by the time a person opens the list; else it takes
+    // focus back out of the freshly opened list.
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    await act(() => { chip().click(); });
+    await settle();
+    const lb = document.querySelector("[data-picker-tab-list]")!;
+    expect(lb).toBeTruthy();
+    // T23: this case is Escape with focus INSIDE the list (on its active option).
+    expect(lb.contains(document.activeElement)).toBe(true);
+    const before = calls.length;
+    await escapeOn(document.activeElement ?? lb);
+    await settle();
+    expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+    expect(document.querySelector("#selector-picker")).toBeTruthy();
+    expect(p.onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(chip());
+    expect(chip().getAttribute("aria-expanded")).toBe("false");
+    // Nothing was torn down: no request since was aborted, none restarted.
+    expect(calls.slice(0, before).filter((c) => c.signal?.aborted)).toEqual([]);
+    expect(calls.length).toBe(before);
+    await escapeOn(document.activeElement!);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
+  it("T15/T23 (T31): focus leaving the list for the picker closes the list and stays put; Escape then closes the picker", async () => {
+    const p = await open();
+    await act(() => { chip().click(); });
+    await settle();
+    // Focus moved out of the list (e.g. Tab-ing on, or a click on the selector field).
+    const field = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => { field.focus(); });
+    // T31: leaving the list completely closes it; T23: focus is not pulled to the chip.
+    expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(p.onClose).not.toHaveBeenCalled();
+    await escapeOn(document.activeElement!);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("T15/T23: list open with focus dropped to BODY (a press that focuses nothing): Escape closes only the list, then the picker", async () => {
+    const p = await open();
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    await act(() => { chip().click(); });
+    await settle();
+    // No destination (relatedTarget null): T31 keeps the list open.
+    await act(() => { (document.activeElement as HTMLElement).blur(); });
+    expect(document.activeElement).toBe(document.body);
+    expect(document.querySelector("[data-picker-tab-list]")).toBeTruthy();
+    await escapeOn(document.body);
+    expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+    expect(p.onClose).not.toHaveBeenCalled();
+    // The focus that would be lost with the list goes to the chip (T23).
+    expect(document.activeElement).toBe(chip());
+    await escapeOn(document.activeElement!);
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("T20 (T31): list open + text in the Selector field: focusing the field closes the list (text kept), Escape clears the text, then closes the picker", async () => {
+    const p = await open();
+    await p.type("#keep");
+    await act(() => { chip().click(); });
+    await settle();
+    const field = document.querySelector("#selector-picker-field") as HTMLInputElement;
+    await act(() => { field.focus(); });
+    // T23: every Escape goes to whatever has focus, as a real keyboard does;
+    // the test never puts focus back by hand.
+    const esc = () => escapeOn(document.activeElement ?? document.body);
+    // 1: T31: focus left the list, so the list is already closed; the typed
+    // text survives and focus stays in the field.
+    expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+    expect(field.value).toBe("#keep");
+    expect(document.activeElement).toBe(field);
+    expect(p.onClose).not.toHaveBeenCalled();
+    // 2: the text; the picker stays.
+    await esc();
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(p.onClose).not.toHaveBeenCalled();
+    // 3: the picker.
+    await esc();
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // T27: Enter/Space on the list's own buttons must activate that button, not
+  // select the active tab row and close the list.
+  const rescanButtons = () => Array.from(document.querySelectorAll("[data-picker-tab-list] button")) as HTMLButtonElement[];
+  const keyOn = (el: Element, k: string) => {
+    const e = new (win().KeyboardEvent)("keydown", { key: k, bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    // The browser's native button activation on Enter/Space: happy-dom does not
+    // synthesize a click from these keys, so drive the default action explicitly
+    // when our handler did not preventDefault it (the bug was preventing it).
+    if (!e.defaultPrevented) el.dispatchEvent(new (win().MouseEvent)("click", { bubbles: true, cancelable: true }));
+    return e;
+  };
+
+  it("T27: Enter and Space on 'Rescan list' click Rescan and keep the list open", async () => {
+    await open();
+    for (const k of ["Enter", " "]) {
+      await act(() => { chip().click(); });
+      await settle();
+      const before = calls.filter((c) => c.url === "/my/api/see/tabs").length;
+      const button = rescanButtons().find((b) => b.textContent === "Rescan list")!;
+      expect(button).toBeTruthy();
+      await act(() => { button.focus(); });
+      await act(() => { keyOn(button, k); });
+      await settle();
+      // Rescan ran, the chip did not switch tabs, and the list stayed open.
+      expect(calls.filter((c) => c.url === "/my/api/see/tabs").length).toBeGreaterThan(before);
+      expect(document.querySelector("[data-picker-tab-list]")).toBeTruthy();
+      expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 2 of 2");
+      expect(document.activeElement).toBe(button);
+      await escapeOn(button);
+    }
+  });
+
+  it("T27: Enter and Space on the empty-state 'Rescan' button click Rescan and keep the list open", async () => {
+    routes["/my/api/see/tabs"] = () => tabsReply([]);
+    for (const k of ["Enter", " "]) {
+      // A fresh picker per key: the earlier key's Rescan has already scheduled
+      // its own re-read, so keeping the same dialog open would race the next
+      // assertion about the empty state.
+      await act(() => { cleanup(); });
+      await open();
+      await act(() => { chip().click(); });
+      await settle();
+      const before = calls.filter((c) => c.url === "/my/api/see/tabs").length;
+      const button = rescanButtons().find((b) => b.textContent === "Rescan")!;
+      expect(button).toBeTruthy();
+      expect(document.querySelector("[data-state='T1']")).toBeTruthy();
+      await act(() => { button.focus(); });
+      await act(() => { keyOn(button, k); });
+      await settle();
+      expect(calls.filter((c) => c.url === "/my/api/see/tabs").length).toBeGreaterThan(before);
+      expect(document.querySelector("[data-picker-tab-list]")).toBeTruthy();
+      expect(document.querySelector("[data-state='T1']")).toBeTruthy();
+      await escapeOn(button);
+      const close = document.querySelector('#selector-picker button[aria-label="Close"]') as HTMLButtonElement;
+      await act(() => { close.click(); });
+    }
+  });
+
+  it("T27: Enter and Space on a role=option row still select the tab and close the list", async () => {
+    await open();
+    for (const k of ["Enter", " "]) {
+      await act(() => { chip().click(); });
+      await settle();
+      // Focus the second option, then send the key to the listbox container
+      // (the same shape as the existing "keyboard: Up/Down" test).
+      await act(() => { rows()[1]!.focus(); });
+      await act(() => { document.querySelector("[data-picker-tab-list]")!.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "ArrowDown", bubbles: true })); });
+      const e = await act(() => keyOn(document.querySelector("[data-picker-tab-list]")!, k));
+      await settle();
+      expect(e.defaultPrevented).toBe(true);
+      expect(document.querySelector("[data-picker-tab-list]")).toBeNull();
+      expect(chip().getAttribute("aria-label")).toBe("Browser tab: tab 3 of 2");
+    }
+  });
+
+  // ---- T31: leaving the list --------------------------------------------
+  // happy-dom never moves focus on Tab, so each case checks two things: what
+  // the list's own handlers do with the key (intercept or leave it native),
+  // and how the list reacts to the focus move a browser then makes - a REAL
+  // focus() call, which fires focusout with the true relatedTarget.
+  const FOCUSABLE_T31 =
+    'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+  const list = () => document.querySelector("[data-picker-tab-list]") as HTMLElement | null;
+  const rescanList = () => Array.from(list()!.querySelectorAll("button")).find((b) => b.textContent === "Rescan list") as HTMLButtonElement;
+  const tabKey = (el: Element, shiftKey = false) =>
+    act(() => {
+      const e = new (win().KeyboardEvent)("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      el.dispatchEvent(e);
+      return e;
+    });
+  /** A press as a browser starts it: pointerdown first (capture listeners see it), then the click. */
+  const press = async (el: Element, { click = true } = {}) => {
+    await act(() => { el.dispatchEvent(new (win().MouseEvent)("pointerdown", { bubbles: true, cancelable: true })); });
+    if (click) await act(() => { (el as HTMLElement).click(); });
+  };
+  /** Open the list the way a person does, after the dialog's opening focus has landed. */
+  const openList = async () => {
+    const p = await open();
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    await act(() => { chip().click(); });
+    await settle();
+    expect(list()).toBeTruthy();
+    expect(document.activeElement?.getAttribute("role")).toBe("option");
+    return p;
+  };
+  const expectOpen = (open: boolean) => {
+    expect(!!list()).toBe(open);
+    expect(chip().getAttribute("aria-expanded")).toBe(String(open));
+  };
+
+  it("T31: Tab from a row closes the list and moves on to the next control after it (not the chip, not BODY)", async () => {
+    await openList();
+    const lb = list()!;
+    const dialog = lb.closest('[role="dialog"]')!;
+    const outside = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_T31)).filter((el) => !lb.contains(el));
+    const expected = outside.find((el) => !!(lb.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))!;
+    expect(expected).toBeTruthy();
+    expect(expected).not.toBe(chip());
+    const e = await tabKey(document.activeElement!);
+    await settle();
+    // The list moved focus itself (no native Tab in a test DOM) and the
+    // dialog's trap left it there.
+    expect(e.defaultPrevented).toBe(true);
+    expectOpen(false);
+    expect(document.activeElement).toBe(expected);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it("T31: Shift+Tab from a row is native and reaches Rescan list (open); Tab from Rescan list goes back to the row (open); Shift+Tab again leaves upward and closes", async () => {
+    await openList();
+    const row = document.activeElement as HTMLElement;
+    // Shift+Tab from the row: not intercepted, so the browser moves to Rescan list.
+    const back = await tabKey(row, true);
+    expect(back.defaultPrevented).toBe(false);
+    expect(rescanList().compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(() => { rescanList().focus(); });
+    await settle();
+    expectOpen(true);
+    // Tab from Rescan list: native too (the active row, tabIndex 0, is next).
+    const fwd = await tabKey(rescanList());
+    expect(fwd.defaultPrevented).toBe(false);
+    expect(row.tabIndex).toBe(0);
+    await act(() => { row.focus(); });
+    await settle();
+    expectOpen(true);
+    // Back up to Rescan list, then Shift+Tab out of the list: the browser
+    // lands on the control above it (the chip). A keyboard move, so it closes.
+    await act(() => { rescanList().focus(); });
+    const up = await tabKey(rescanList(), true);
+    expect(up.defaultPrevented).toBe(false);
+    await act(() => { chip().focus(); });
+    await settle();
+    expectOpen(false);
+    expect(document.activeElement).toBe(chip());
+  });
+
+  for (const desktop of [true, false]) {
+    it(`T31: ${desktop ? "desktop" : "mobile"}: the list closes when focus leaves it completely`, async () => {
+      if (!desktop) win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+      const p = await openList();
+      const elsewhere = p.$<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+      await act(() => { elsewhere.focus(); });
+      await settle();
+      expectOpen(false);
+      expect(document.activeElement).toBe(elsewhere);
+    });
+  }
+
+  it("T31: desktop: a press outside closes the list AND still does its job in the same click (Zoom in zooms)", async () => {
+    const p = await openList();
+    const zoomIn = p.$<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    await press(zoomIn);
+    await settle();
+    expectOpen(false);
+    expect(p.$("[data-zoom]")!.textContent).toBe("125%");
+  });
+
+  it("T31: desktop: a press on blank space (or the screenshot) outside the list closes it", async () => {
+    const p = await openList();
+    await press(p.$("[data-picker-view-bar]")!, { click: false });
+    await settle();
+    expectOpen(false);
+    await act(() => { chip().click(); });
+    await settle();
+    expectOpen(true);
+    await press(p.$("[data-picker-canvas]")!, { click: false });
+    await settle();
+    expectOpen(false);
+  });
+
+  it("T31: desktop: a press inside the list does not close it", async () => {
+    await openList();
+    await press(list()!.querySelector("span")!, { click: false });
+    await settle();
+    expectOpen(true);
+  });
+
+  it("T31: mobile: a stray press outside is the scrim's job; the scrim closes the list and returns focus to the chip", async () => {
+    win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+    const p = await openList();
+    await press(p.$("[data-picker-view-bar]")!, { click: false });
+    await settle();
+    expectOpen(true);
+    await press(document.querySelector("[data-picker-tab-scrim]")!);
+    await settle();
+    expectOpen(false);
+    expect(document.activeElement).toBe(chip());
+  });
+
+  it("T31: stays open while Rescan list reloads the rows (keyboard Enter on Rescan list)", async () => {
+    await openList();
+    await act(() => { rescanList().focus(); });
+    const before = calls.filter((c) => c.url === "/my/api/see/tabs").length;
+    await act(() => { rescanList().dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await act(() => { rescanList().click(); });
+    await settle();
+    expect(calls.filter((c) => c.url === "/my/api/see/tabs").length).toBeGreaterThan(before);
+    expectOpen(true);
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("T31: stays open on a mouse Rescan list in a browser that does not focus buttons on click (focus drops to BODY)", async () => {
+    await openList();
+    const row = document.activeElement as HTMLElement;
+    await act(() => { rescanList().dispatchEvent(new (win().MouseEvent)("pointerdown", { bubbles: true, cancelable: true })); });
+    // Safari: the press focuses nothing, so focus leaves the row for BODY (no relatedTarget).
+    await act(() => { row.blur(); });
+    expect(document.activeElement).toBe(document.body);
+    await act(() => { rescanList().click(); });
+    await settle();
+    expectOpen(true);
+  });
+
+  it("T31: stays open when the browser window loses focus and regains it", async () => {
+    await openList();
+    const row = document.activeElement as HTMLElement;
+    await act(() => {
+      row.blur();
+      window.dispatchEvent(new (win().FocusEvent)("blur"));
+    });
+    await settle();
+    expectOpen(true);
+    await act(() => {
+      window.dispatchEvent(new (win().FocusEvent)("focus"));
+      row.focus();
+    });
+    await settle();
+    expectOpen(true);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("T31: stays open when it opens by itself after a tab-gone error", async () => {
+    const p = await open();
+    routes["/my/api/see/pick-capture"] = () => ({ success: false, error: "Tab 3 is gone or changed.", code: "tab-gone" });
+    await act(() => { chip().click(); });
+    await settle();
+    await act(() => { rows()[1]!.click(); });
+    await settle();
+    expectOpen(false);
+    const rescan = Array.from(document.querySelectorAll("[data-state='T4'] button")).find((b) => b.textContent === "Rescan") as HTMLElement;
+    await press(rescan);
+    await settle();
+    expect(p.$("[data-state='T5']")).toBeTruthy();
+    expectOpen(true);
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expectOpen(true);
+  });
+
+  it("T31: a press on the chip while the list is open closes it once, with no close-then-reopen", async () => {
+    await openList();
+    const loads = calls.filter((c) => c.url === "/my/api/see/tabs").length;
+    // The press: pointerdown, then the browser focuses the chip (focus leaves the list for it)...
+    await act(() => { chip().dispatchEvent(new (win().MouseEvent)("pointerdown", { bubbles: true, cancelable: true })); });
+    await act(() => { chip().focus(); });
+    // ...which alone must not close it: the click is what closes.
+    expectOpen(true);
+    await act(() => { chip().click(); });
+    await settle();
+    expectOpen(false);
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expectOpen(false);
+    // No reopen: the list was not read again.
+    expect(calls.filter((c) => c.url === "/my/api/see/tabs").length).toBe(loads);
+  });
+
+  it("T31: keyboard activation of the chip (a click with no press) still toggles the list", async () => {
+    await openList();
+    await act(() => { chip().click(); });
+    await settle();
+    expectOpen(false);
+    await act(() => { chip().click(); });
+    await settle();
+    expectOpen(true);
+  });
+
+  // ---- T31b: only controls that can really take focus --------------------
+  // happy-dom focuses display:none elements (a browser does not) and loads no
+  // Tailwind, so these tests add the CSS that hides them; checkVisibility()
+  // then reports them as not rendered. What this proves: the code skips what
+  // checkVisibility() calls hidden. What it does not: that a browser's real
+  // Tab order matches (WANDA), or the no-checkVisibility fallback path.
+  const withCss = async (css: string, run: () => Promise<void>) => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    try {
+      await run();
+    } finally {
+      style.remove();
+    }
+  };
+  const isRendered = (el: Element) => (el as HTMLElement).checkVisibility();
+  const pickerDialog = () => document.querySelector("#selector-picker") as HTMLElement;
+  const renderedFocusables = () =>
+    Array.from(pickerDialog().querySelectorAll<HTMLElement>(FOCUSABLE_T31)).filter(isRendered);
+
+  it("T31b: Element list view at 390: Tab from a row skips the controls the view hides and lands on the next rendered one", async () => {
+    await withCss(".hidden{display:none}", async () => {
+      win().matchMedia = (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+      const p = await open();
+      await act(async () => { p.$<HTMLButtonElement>("#selector-picker-tab-list")!.click(); });
+      await settle();
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      await act(() => { chip().click(); });
+      await settle();
+      const lb = list()!;
+      expect(lb).toBeTruthy();
+      expect(document.activeElement?.getAttribute("role")).toBe("option");
+      const after = Array.from(pickerDialog().querySelectorAll<HTMLElement>(FOCUSABLE_T31)).filter(
+        (el) => !lb.contains(el) && !!(lb.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+      const firstShown = after.findIndex(isRendered);
+      // The case is real: hidden matches (the page panel's screenshot) come first.
+      expect(firstShown).toBeGreaterThan(0);
+      const expected = after[firstShown]!;
+      const e = await tabKey(document.activeElement!);
+      await settle();
+      expect(e.defaultPrevented).toBe(true);
+      expectOpen(false);
+      expect(document.activeElement).toBe(expected);
+      expect(isRendered(document.activeElement!)).toBe(true);
+      expect(document.activeElement).not.toBe(document.body);
+    });
+  });
+
+  it("T31b: when nothing else can take focus, Tab from a row falls back to the chip", async () => {
+    // Every control in the picker hidden except the chip (and the rows, which are skipped anyway).
+    const css =
+      "#selector-picker button:not([data-picker-tab-chip]), #selector-picker input, #selector-picker [href], #selector-picker [tabindex]:not([role=option]) { display: none }";
+    await withCss(css, async () => {
+      await openList();
+      const e = await tabKey(document.activeElement!);
+      await settle();
+      expect(e.defaultPrevented).toBe(true);
+      expectOpen(false);
+      expect(document.activeElement).toBe(chip());
+    });
+  });
+
+  it("T31b: the dialog's Tab trap wraps between the RENDERED ends when a hidden control sits at either end", async () => {
+    await withCss(".t31b-hidden{display:none}", async () => {
+      await open();
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      const dialog = pickerDialog();
+      // A hidden control at each end, as a view's display:none group would be.
+      const head = document.createElement("button");
+      const tail = document.createElement("button");
+      head.className = tail.className = "t31b-hidden";
+      dialog.insertBefore(head, dialog.firstChild);
+      dialog.appendChild(tail);
+      try {
+        const shown = renderedFocusables();
+        const first = shown[0]!;
+        const last = shown.at(-1)!;
+        expect(first).not.toBe(head);
+        expect(last).not.toBe(tail);
+        await act(() => { last.focus(); });
+        const fwd = await tabKey(last);
+        expect(fwd.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(first);
+        const back = await tabKey(first, true);
+        expect(back.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(last);
+      } finally {
+        head.remove();
+        tail.remove();
+      }
+    });
   });
 
   it("below 1024px a tap on the scrim closes the list and hands focus back to the chip", async () => {
@@ -3509,6 +4302,21 @@ describe("Desktop source tab (Phase B)", () => {
     expect(p.onAppend).toHaveBeenCalledWith("Desktop capture (from the desktop preview):\n- Screenshot: [image: /u/desk.png]\n- Re-capture: to take this picture again, run: use-code-cli see --desktop --display 1 --region 151,98,605,393\n- Where: display 1", "image");
   });
 
+  it("S3e: closing the picker aborts a desktop capture in flight; nothing is appended for it", async () => {
+    routes["/my/api/see/desktop/capture"] = () => new Promise<Reply>(() => {}) as unknown as Reply;
+    const p = await openDesktop();
+    await act(() => { desk!.push(frame()); });
+    await settle();
+    await act(() => { (document.querySelector("[data-desktop-add]") as HTMLButtonElement).click(); });
+    await settle();
+    const deskCaps = () => calls.filter((c) => c.url === "/my/api/see/desktop/capture");
+    expect(deskCaps().map((c) => c.signal?.aborted)).toEqual([false]);
+    cleanup();
+    expect(deskCaps().map((c) => c.signal?.aborted)).toEqual([true]);
+    // Nothing was appended for the aborted capture (no DESKTOP_ATTACH_FAILED line either).
+    expect(p.onAppend).not.toHaveBeenCalled();
+  });
+
   it("Add to message appends the capture's [image: …] marker", async () => {
     routes["/my/api/see/desktop/capture"] = () => ({ success: true, data: { marker: "[image: /u/desk.png]", path: "/u/desk.png", url: "/my/api/upload-list/desk.png" } });
     const p = await openDesktop();
@@ -3920,6 +4728,19 @@ describe("Desktop source tab (Phase B)", () => {
         expect(deskUrls).toEqual(["/my/api/see/desktop/stream?display=1"]);
       });
 
+      it("S3e: closing the picker aborts a window capture in flight (the window buttons wait while it runs)", async () => {
+        spacesListing();
+        listWindows(twoWindows);
+        routes["/my/api/see/desktop/window-capture"] = () => new Promise<Reply>(() => {}) as unknown as Reply;
+        await openDesktop();
+        await choose("1:2");
+        await pick(501);
+        const caps = () => calls.filter((c) => c.url === "/my/api/see/desktop/window-capture");
+        expect(caps().map((c) => [c.body.window, c.signal?.aborted])).toEqual([[501, false]]);
+        cleanup();
+        expect(caps().map((c) => [c.body.window, c.signal?.aborted])).toEqual([[501, true]]);
+      });
+
       it("choosing another Space lists its windows: no confirmation, no switch, no capture", async () => {
         spacesListing();
         listWindows(twoWindows);
@@ -4186,6 +5007,41 @@ describe("Edit chip (4a)", () => {
     expect(p.$('[data-state="S7c"]')).toBeNull();
     win().localStorage.removeItem(EDIT_KEY);
   });
+
+  it("T28: opening the editor focuses its stage, and Esc returns focus to the Edit control", async () => {
+    win().localStorage.removeItem(EDIT_KEY);
+    const p = await open();
+    routes["/my/api/see/capture"] = () => capture({ mode: "page", pixels: { width: 400, height: 300 } });
+    await toggleChip();
+    await act(async () => { p.button("Capture page")!.click(); });
+    await settle();
+    const editorStage = p.$("[data-editor-stage]");
+    expect(editorStage).not.toBeNull();
+    expect(document.activeElement).toBe(editorStage);
+    await act(() => { document.dispatchEvent(new (win().KeyboardEvent)("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect(p.$("[data-picker-editor]")).toBeNull();
+    expect(document.activeElement).toBe(p.$("[data-picker-edit]"));
+    win().localStorage.removeItem(EDIT_KEY);
+  });
+
+  for (const button of ["cancel", "done"] as const) {
+    it(`T28: ${button === "cancel" ? "Cancel" : "Done"} returns focus to the picker's Edit control, never BODY`, async () => {
+      win().localStorage.removeItem(EDIT_KEY);
+      const p = await open();
+      routes["/my/api/see/capture"] = () => capture({ mode: "page", pixels: { width: 400, height: 300 } });
+      await toggleChip();
+      await act(async () => { p.button("Capture page")!.click(); });
+      await settle();
+      expect(document.activeElement).toBe(p.$("[data-editor-stage]"));
+      await act(async () => { (p.$(`[data-editor-${button}]`) as HTMLButtonElement).click(); });
+      await settle();
+      expect(p.$("[data-picker-editor]")).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(p.$("[data-picker-edit]"));
+      win().localStorage.removeItem(EDIT_KEY);
+    });
+  }
 
   it("F2: Esc with the editor open never closes the dialog (the marks are not dropped)", async () => {
     win().localStorage.removeItem(EDIT_KEY);

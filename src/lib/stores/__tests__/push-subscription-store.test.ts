@@ -1,10 +1,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { addSubscription, isSubscribed, pushSubscriptionStore, removeSubscription } from "../push-subscription-store";
 
 const tmpHome = mkdtempSync(join(tmpdir(), "ps-"));
+// The preload's test HOME, put back afterwards: left pointing here, every file
+// that ran after this one in a full run saw this HOME instead (found by the S4
+// stop-log test, which checks it writes under the preload's HOME).
+const preloadHome = process.env.HOME;
+
+afterAll(() => {
+  if (preloadHome === undefined) delete process.env.HOME;
+  else process.env.HOME = preloadHome;
+});
 
 beforeEach(() => {
   process.env.HOME = tmpHome;

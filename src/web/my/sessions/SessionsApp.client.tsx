@@ -8,6 +8,7 @@ import { ChatPlusIcon } from "../../../lib/web/icons";
 // Same waiting vocabulary as the transcript indicator: one source of truth.
 import { asksUserQuestion, classifyWaiting, waitingFull, waitingSummary } from "../../../lib/waiting-text";
 import PathTail from "./PathTail.client";
+import { StopSessionConfirm } from "./stop-confirm";
 import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
 // Client-side enhancement for the sessions page, Next.js style: page.tsx
@@ -52,6 +53,8 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
   // 0 until the first live tick: keeps markup deterministic across SSR and hydration.
   const [lastUpdated, setLastUpdated] = useState(0);
   const [stopping, setStopping] = useState<string | null>(null);
+  // S5: Stop asks first; the stop runs only on "Stop session".
+  const [confirming, setConfirming] = useState<Session | null>(null);
 
   useEffect(() => {
     return connectSseStream("/my/api/sessions/events", {
@@ -73,7 +76,8 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
       const r = await fetch("/my/api/session/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        // Only the confirm dialog calls this: the server log records it (S5).
+        body: JSON.stringify({ name, confirmed: true }),
       });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d?.success !== false) {
@@ -174,7 +178,11 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                 <button
                   type="button"
                   className="shrink-0 cursor-pointer rounded-sm border border-border bg-surface px-3 py-1 text-text-primary hover:bg-border/30 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration"
-                  onClick={() => stopSession(s)}
+                  onClick={(e) => {
+                    // Focused first (Safari does not on click): the confirm returns focus here.
+                    e.currentTarget.focus();
+                    setConfirming(s);
+                  }}
                   disabled={stopping === (s.sessionId || s.name)}
                   aria-label={"Stop session " + name}
                   aria-busy={stopping === (s.sessionId || s.name)}
@@ -202,6 +210,15 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
           );
         })}
       </div>
+      <StopSessionConfirm
+        name={confirming ? confirming.name || confirming.sessionId || "" : null}
+        onConfirm={() => {
+          const s = confirming;
+          setConfirming(null);
+          if (s) void stopSession(s);
+        }}
+        onCancel={() => setConfirming(null)}
+      />
     </div>
   );
 }

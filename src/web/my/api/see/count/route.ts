@@ -1,5 +1,5 @@
 import { countMatches, isShadowSelector, resolveShadow } from "../../../../../lib/see-pick";
-import { badRequest, readBody, seeApi } from "../see-runner";
+import { abortedResponse, badRequest, readBody, requestCdp, seeSignal, shadowFailureStatus } from "../see-runner";
 
 /** A well-formed body whose selector cannot be counted: same code as a browser SyntaxError. */
 function invalidSelector(error: string): Response {
@@ -20,12 +20,14 @@ export async function POST(request: Request): Promise<Response> {
   if (/^@e\d+$/.test(selector)) return invalidSelector("get count takes a CSS selector; @ref selectors are not count-checked");
   if (selector.startsWith("-")) return invalidSelector(`Invalid selector "${selector}": it must not start with "-".`);
   if (isShadowSelector(selector)) {
-    const shadow = await resolveShadow(seeApi.cdp, selector);
+    const shadow = await resolveShadow(requestCdp(request), selector);
+    if (seeSignal(request).aborted) return abortedResponse();
     // A `>>>` failure is its own honest code: 400 for a bad path, 404 for a missing host/tree.
-    if (!shadow.success) return Response.json(shadow, { status: shadow.code === "unreachable" ? 200 : shadow.code === "not-found" ? 404 : 400 });
+    if (!shadow.success) return Response.json(shadow, { status: shadowFailureStatus(shadow.code) });
     return Response.json({ success: true, data: { count: shadow.value.count } });
   }
-  const result = await countMatches(seeApi.cdp, selector);
+  const result = await countMatches(requestCdp(request), selector);
+  if (seeSignal(request).aborted) return abortedResponse();
   if (!result.success) return Response.json(result);
   return Response.json({ success: true, data: { count: result.value } });
 }

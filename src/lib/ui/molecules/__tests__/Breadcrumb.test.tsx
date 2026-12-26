@@ -319,3 +319,34 @@ describe("Breadcrumb way back (returnFor)", () => {
     expect(container.querySelectorAll("h1").length).toBe(1);
   });
 });
+
+describe("compact: a narrow column title (Phase 21 T5b)", () => {
+  beforeEach(() => installFakeStorage());
+
+  it("the Back chip is icon-only with the full label as aria-label and title; the trail never wraps", async () => {
+    recordNavigation("/my/addon", "/my/see-desktop");
+    const items: BreadcrumbItem[] = [{ label: "Home", href: "/" }, { label: "Desktop" }];
+    const { container } = render(<Breadcrumb items={items} currentAs="span" returnFor="/my/see-desktop" compact />);
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]") as HTMLAnchorElement;
+    expect(chip).not.toBeNull();
+    expect(chip.hasAttribute("data-crumb-chip-compact")).toBe(true);
+    expect(chip.textContent).toBe("←");
+    expect(chip.getAttribute("aria-label")).toMatch(/^Back to /);
+    expect(chip.getAttribute("title")).toBe(chip.getAttribute("aria-label"));
+    const ol = container.querySelector("ol")!;
+    expect(ol.className).toContain("flex-nowrap");
+    expect(ol.className).toContain("overflow-hidden");
+    expect(ol.className).not.toContain("flex-wrap ");
+    expect(ol.className).not.toContain("sm:flex-wrap");
+  });
+
+  it("without compact the page-header chip is unchanged (labelled, no aria-label)", async () => {
+    recordNavigation("/my/notifications", "/my/terminal/pty-1-9");
+    const { container } = await mount(TERMINAL);
+    const chip = container.querySelector("[data-crumb-chip]") as HTMLAnchorElement;
+    expect(chip.textContent!.startsWith("←Back to ")).toBe(true);
+    expect(chip.hasAttribute("aria-label")).toBe(false);
+    expect(chip.hasAttribute("data-crumb-chip-compact")).toBe(false);
+  });
+});

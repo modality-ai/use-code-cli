@@ -682,7 +682,17 @@ export function verdictOf(data: CaptureData): Verdict {
 /** S8a's title, shared by the scan/capture box and the tab alert (dedupe key). */
 export const BROWSER_UNREACHABLE_TITLE = "Can't reach the browser.";
 
-type ErrorState = "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e";
+type ErrorState = "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e" | "S8f";
+
+/**
+ * S11: the scan's page reported document.visibilityState "hidden" (a background
+ * tab): a gentle note, not an error. The browser may not draw such a tab, so a
+ * capture of it can stall until it times out (S10).
+ */
+export const TAB_NOT_IN_FRONT_NOTE = "This tab isn't in front in your browser. Bring it forward before capturing: a background tab may not be drawn, and the capture can time out.";
+
+/** S8f (S10): the browser is connected but a command ran out of time. */
+const BROWSER_TIMEOUT_TITLE = "The browser didn't respond in time.";
 
 export interface ErrorView {
   state: ErrorState;
@@ -713,6 +723,9 @@ export function errorView(code: string | undefined, error: string, selector?: st
       return { state: "S6", title: error, detail: "", hint: "Scan the page again: the DOM may have changed since the snapshot." };
     case "unreachable":
       return { state: "S8a", title: BROWSER_UNREACHABLE_TITLE, detail: error, hint: "Tried use-cdp-cli connect. Open Chrome (click Allow if it asks), then retry." };
+    case "timeout":
+      // Not S8a: the connection is fine, so capture stays possible and Rescan is offered.
+      return { state: "S8f", title: BROWSER_TIMEOUT_TITLE, detail: error, hint: "Try again (Retry or Rescan). If it keeps happening, bring the browser tab to the front first." };
     case "not-rendered":
       return { state: "S8b", title: "This element is hidden (display:none, visibility:hidden or a hidden parent), so there is nothing to capture.", detail: error };
     case "zero-size":
@@ -1103,16 +1116,27 @@ export function railOverflow(scrollWidth: number, clientWidth: number, scrollLef
 
 // ---- browser tab selector (selector-picker-tab-selector.md §3-§4) -----------
 
+/**
+ * The row the chip represents: a pin only when its index is still in the freshly
+ * read list, else the focused row. After a browser reconnect / tab close the
+ * list can shrink while `tabPin` still holds an old index (T26), so using an
+ * unvalidated pin would label e.g. "tab 2 of 1".
+ */
+export function tabChipRow(rows: readonly TabRow[], selected: TabPin | null): TabRow | null {
+  const pinned = selected ? rows.find((r) => r.index === selected.index) ?? null : null;
+  return pinned ?? rows.find((r) => r.focused) ?? null;
+}
+
 /** §7: the trigger's accessible name always states the index and the total, even when the chip is just `2 ▾`. */
 export function tabChipLabel(rows: readonly TabRow[], selected: TabPin | null): string {
-  const row = selected ?? rows.find((r) => r.focused) ?? null;
+  const row = tabChipRow(rows, selected);
   if (!row) return "Browser tab";
   return `Browser tab: tab ${row.index} of ${rows.length}`;
 }
 
 /** The visible chip: `Tab 2` in the dialog, the bare index on the sheet (§2a/§2b). */
 export function tabChipText(rows: readonly TabRow[], selected: TabPin | null, desktop: boolean): string {
-  const row = selected ?? rows.find((r) => r.focused) ?? null;
+  const row = tabChipRow(rows, selected);
   if (!row) return desktop ? "Tab" : "";
   return desktop ? `Tab ${row.index}` : String(row.index);
 }

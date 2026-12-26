@@ -1,5 +1,5 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PickCapture, PickNode, PickResult, RankRow, ShadowRect, TabPin, TabRow } from "../../../../lib/see-pick";
+import { CDP_ABORTED, SEE_FLIGHT_HEADER, type PickCapture, type PickNode, type PickResult, type RankRow, type ShadowRect, type TabPin, type TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import { useDebounce } from "reshow-hooks";
 import {
@@ -78,11 +78,13 @@ import {
   railOverflow,
   type RailOverflow,
   tabChipLabel,
+  tabChipRow,
   tabChipText,
   capturedTabIndex,
   staleTabBanner,
   tabErrorView,
   BROWSER_UNREACHABLE_TITLE,
+  TAB_NOT_IN_FRONT_NOTE,
   tabSelectedAnnouncement,
   tabsAnnouncement,
   TAB_GONE_TEXT,
@@ -165,13 +167,23 @@ const CENTRE_SEED_TEXT = "Keyboard picking starts at the centre; use ↑/↓ to 
 
 type ApiResult<T> = { success: true; data: T } | { success: false; error: string; code?: string };
 
-async function post<T>(url: string, body: unknown): Promise<ApiResult<T>> {
+/** True for the reply of a request its caller aborted (S3a/S3e): never shown. */
+const wasAborted = (r: { success: boolean; code?: string }) => !r.success && r.code === CDP_ABORTED;
+/** The see calls the picker tracks for abort (S3e). */
+type FlightKind = "rect" | "pick" | "rank" | "count" | "capture" | "desk-windows" | "desk-window-capture" | "desk-capture";
+/** S7: the kinds whose newer request also supersedes the older one on the server (the gated CDP routes). */
+const SERVER_SUPERSEDED: ReadonlySet<FlightKind> = new Set<FlightKind>(["rect", "pick", "count"]);
+
+async function post<T>(url: string, body: unknown, signal?: AbortSignal, flight?: string): Promise<ApiResult<T>> {
   try {
-    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (flight) headers[SEE_FLIGHT_HEADER] = flight;
+    const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
     const d = await r.json().catch(() => null);
     if (d && typeof d === "object" && typeof d.success === "boolean") return d as ApiResult<T>;
     return { success: false, error: `The server answered ${r.status} without a result.`, code: "server" };
   } catch (err) {
+    if (signal?.aborted) return { success: false, error: CDP_ABORTED, code: CDP_ABORTED };
     return { success: false, error: String(err), code: "server" };
   }
 }
@@ -229,6 +241,26 @@ function writeAttach(on: boolean) {
 
 const FOCUSABLE =
   'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * T31b: FOCUSABLE matches by attributes only; controls the current view hides
+ * (display:none, e.g. the Zoom group and the page panel on Element list) still
+ * match, and focus() on them does nothing. Rendered = not hidden by display or
+ * visibility, itself or by an ancestor. Without checkVisibility, focusInOrder's
+ * own check (did focus land?) still catches them.
+ */
+const rendered = (el: HTMLElement): boolean =>
+  typeof el.checkVisibility === "function" ? el.checkVisibility({ visibilityProperty: true }) : true;
+
+/** Focus the first candidate that really takes focus; null when none does. */
+function focusInOrder(candidates: Iterable<HTMLElement>): HTMLElement | null {
+  for (const el of candidates) {
+    if (!rendered(el)) continue;
+    el.focus();
+    if (el.ownerDocument.activeElement === el) return el;
+  }
+  return null;
+}
 
 const BTN =
   "inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-surface px-3.5 text-sm text-text-primary hover:enabled:bg-border/30 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface";
@@ -297,6 +329,7 @@ function CtlBtn({ c, mobile }: { c: Ctl; mobile?: boolean }) {
     return (
       <label className={(mobile ? "" : (c.deskCls ?? "")) + " inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-surface px-2.5 text-sm text-text-primary has-checked:border-accent-collaboration"} data-picker-edit-chip={c.id}>
         <input
+          name={`picker-${c.id}`}
           type="checkbox"
           checked={!!c.checked}
           onChange={() => c.onToggle?.()}
@@ -374,41 +407,139 @@ function TabListbox({
   triggerRef: React.RefObject<HTMLButtonElement | null>;
 }) {
   const optionRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const selectedIndex = selected ? rows.findIndex((r) => r.index === selected.index) : rows.findIndex((r) => r.focused);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** T31: a pointer press on the trigger is in progress; its click closes the list. */
+  const triggerPress = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // T31: leaving the list. Every press is seen first (capture phase) and never
+  // stopped, so it still does its own job in the same click (Zoom in zooms, a
+  // pick lands). A press on the trigger is only noted: the trigger's click
+  // closes the list, once. Desktop: any other press outside closes it. Mobile:
+  // the scrim covers the rest and closes it (handing focus to the chip).
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      // The press's focus change (at mousedown) comes before its pointerup.
+      triggerPress.current = !!target && !!triggerRef.current?.contains(target);
+      if (triggerPress.current) return;
+      if (mobile || !target || listRef.current?.contains(target)) return;
+      onCloseRef.current();
+    };
+    // Over by the release: a later keyboard Shift+Tab onto the trigger closes.
+    const onPointerEnd = () => {
+      triggerPress.current = false;
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerEnd, true);
+    document.addEventListener("pointercancel", onPointerEnd, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerEnd, true);
+      document.removeEventListener("pointercancel", onPointerEnd, true);
+    };
+  }, [mobile]);
+
+  /**
+   * T31: focus left the list completely, on both breakpoints. Only a real
+   * destination outside counts: no relatedTarget is the window losing focus,
+   * the rows unmounting while Rescan list reloads them, or a press that
+   * focuses nothing (Safari buttons) - the list stays open for all of those.
+   * Focus moving to the trigger by a pointer press is the trigger's click.
+   */
+  const onBlurList = (e: React.FocusEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Node | null;
+    if (!next || listRef.current?.contains(next)) return;
+    if (triggerPress.current && triggerRef.current?.contains(next)) return;
+    onClose();
+  };
+
+  /**
+   * T31: Tab from a row: on to the next control after the list that really
+   * takes focus (T31b: hidden ones are skipped), wrapping like the dialog's
+   * trap; the chip if nothing else can. Then close: never onto BODY.
+   */
+  const tabOut = () => {
+    const list = listRef.current;
+    const dialog = list?.closest<HTMLElement>('[role="dialog"]');
+    if (!list || !dialog) return;
+    const all = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => !list.contains(el));
+    const at = all.findIndex((el) => !!(list.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const ordered = at < 0 ? all : [...all.slice(at), ...all.slice(0, at)];
+    const chip = triggerRef.current;
+    focusInOrder(chip ? [...ordered.filter((el) => el !== chip), chip] : ordered);
+    onClose();
+  };
+  // A stale pin (T26) must not highlight a row that is no longer in the list.
+  const chipRow = tabChipRow(rows, selected);
+  const selectedIndex = rows.findIndex((r) => r === chipRow);
   const [active, setActive] = useState(selectedIndex >= 0 ? selectedIndex : 0);
   const captured = capturedTabIndex(rows, captureUrl, focusedUrl);
 
   // rows.length: the list arrives after the popover opens, and the first row
-  // only exists once it does.
+  // only exists once it does. loaded (T23): opening re-reads the list, and
+  // while it loads the rows are unmounted; they come back with the SAME
+  // length (the list read at open), so without it focus never entered the
+  // list. A focus already on the list's own controls (Rescan list) stays.
   useEffect(() => {
-    optionRefs.current[active]?.focus();
-  }, [active, rows.length]);
+    if (!loaded) return;
+    const el = optionRefs.current[active];
+    if (!el) return;
+    const current = el.ownerDocument.activeElement;
+    if (current && current !== el && current.closest("[data-picker-tab-list]") && current.getAttribute("role") !== "option") return;
+    el.focus();
+  }, [active, rows.length, loaded]);
 
   const move = (next: number) => setActive(Math.max(0, Math.min(rows.length - 1, next)));
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const keys: Record<string, () => void> = {
+    // T27: Enter / Space on a focused button (Rescan list, empty-state Rescan)
+    // must activate that button natively, not select the active tab and close
+    // the list. The listbox owns these keys only when focus is on a role=option
+    // row (or the listbox container itself, where a test or browser may target
+    // the active row through the container).
+    const target = e.target as HTMLElement | null;
+    const onOption = target?.getAttribute?.("role") === "option" || (target === e.currentTarget && !!rows[active]);
+    const keys: Record<string, (() => void) | undefined> = {
       ArrowDown: () => move(active + 1),
       ArrowUp: () => move(active - 1),
       Home: () => move(0),
       End: () => move(rows.length - 1),
-      Enter: () => {
+      Enter: onOption ? () => {
         const row = rows[active];
         if (row) onSelect(row);
-      },
-      " ": () => {
+      } : undefined,
+      " ": onOption ? () => {
         const row = rows[active];
         if (row) onSelect(row);
-      },
+      } : undefined,
       Escape: () => {
+        // T15: the topmost layer only. Like the filter field and the region
+        // drag, it must not reach the dialog's own Escape (which closes all).
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         triggerRef.current?.focus();
       },
     };
+    // T31: Tab from a row leaves the list forward and closes it. Shift+Tab
+    // stays native: from a row it reaches Rescan list (above the rows, list
+    // open), and from there it leaves upward, which the blur handler closes.
+    // Tab from Rescan list is native too: the active row is next.
+    if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && onOption && target !== e.currentTarget) {
+      e.preventDefault();
+      tabOut();
+      return;
+    }
     const act = keys[e.key];
     if (act) {
       e.preventDefault();
       act();
+    } else if ((e.key === "Enter" || e.key === " ") && !onOption) {
+      // Stop Enter/Space on a button from bubbling to the picker's own handlers
+      // (e.g. Escape/Enter on the dialog), while leaving the button's default
+      // click intact.
+      e.stopPropagation();
     }
   };
 
@@ -434,7 +565,9 @@ function TabListbox({
       id={id}
       aria-label="Browser tabs"
       aria-busy={!loaded || undefined}
+      ref={listRef}
       onKeyDown={onKeyDown}
+      onBlur={onBlurList}
       data-picker-tab-list=""
       className={
         // Mobile: a fixed full-width sheet above the picker sheet. Desktop: anchored
@@ -468,7 +601,7 @@ function TabListbox({
       ) : (
         <div className={(mobile ? "min-h-0 flex-1 " : "max-h-[50dvh] ") + "overflow-y-auto overscroll-contain p-1"} role="presentation">
           {rows.map((row, k) => {
-            const isSelected = selected ? selected.index === row.index : row.focused;
+            const isSelected = row === chipRow;
             const markers = [row.focused ? "Focused" : null, captured === row.index ? "Captured" : null].filter(Boolean).join(", ");
             return (
               <div
@@ -674,12 +807,13 @@ function ElementList({
   const [hoverI, setHoverI] = useState<number | null>(null);
   // Clear focuses the listbox right after resetting it; that focus must not bring the preview back.
   const skipFocusEngage = useRef(false);
-  const firstReset = useRef(true);
+  // The reset runs when resetKey CHANGES, never on mount. Keyed on the value
+  // (not a first-run flag), so an effect re-run with the same key (StrictMode's
+  // dev double-invoke) is a no-op instead of a reset of the fresh list.
+  const resetKeyAt = useRef(resetKey);
   useEffect(() => {
-    if (firstReset.current) {
-      firstReset.current = false;
-      return;
-    }
+    if (resetKeyAt.current === resetKey) return;
+    resetKeyAt.current = resetKey;
     setActive(0);
     setEngaged(false);
     setHoverI(null);
@@ -1136,6 +1270,9 @@ export default function SelectorPicker({
   const [focusedUrl, setFocusedUrl] = useState<string | null>(null);
   const [tabPin, setTabPin] = useState<TabPin | null>(null);
   const [tabOpen, setTabOpen] = useState(false);
+  // Read by the dialog's document Escape (T15): an open list closes first.
+  const tabOpenRef = useRef(tabOpen);
+  tabOpenRef.current = tabOpen;
   const [tabError, setTabError] = useState<{ title: string; detail: string } | null>(null);
   const [tabStale, setTabStale] = useState(false);
   // The pin the loaded capture was made from (index + fragment), for the T4
@@ -1155,8 +1292,10 @@ export default function SelectorPicker({
     if (previewFrame.current !== null) return;
     const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (f: FrameRequestCallback) => setTimeout(() => f(0), 16) as unknown as number;
     previewFrame.current = raf(() => {
-      if (previewFrame.current === -1) return;
       previewFrame.current = null;
+      // Read when the frame fires, not when it is queued: a child may queue one
+      // during a remount before this picker's own effect re-arms `mounted`.
+      if (!mounted.current) return; // a frame left over after unmount sets no state
       setPreviewI(previewNext.current);
     });
   };
@@ -1170,6 +1309,51 @@ export default function SelectorPicker({
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
   const scanSeq = useRef(0);
+  // The capture and the tab list in flight: a newer call, or the picker's
+  // unmount (StrictMode's dev remount included), aborts them, so opening the
+  // picker never sends a second capture whose result is thrown away.
+  const scanAbort = useRef<AbortController | null>(null);
+  const tabsAbort = useRef<AbortController | null>(null);
+  // S3e: every other see call in flight, by kind. A newer call of the same kind
+  // aborts the older (except "rank": its batches are for different rows and all
+  // stand until a Rescan); start-overs abort theirs (Rescan: rank; reset: count
+  // and capture; a keystroke: rect) and the unmount aborts all. An aborted
+  // result is dropped silently; the sequence guards stay as the backstop.
+  const flights = useRef(new Map<FlightKind, Set<AbortController>>());
+  // S7: this picker's name for the server: a newer request of the same kind
+  // supersedes the older one there too (see SEE_FLIGHT_HEADER). Per mount;
+  // not crypto.randomUUID, which a plain-http LAN page does not have.
+  const pickerId = useRef("");
+  if (!pickerId.current) pickerId.current = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  // Numbered: requests can reach the server out of order, and the newest must win.
+  const flightNumber = useRef(0);
+  const flightName = (kind: string) => `${pickerId.current}:${kind}:${++flightNumber.current}`;
+  const abortFlights = (kinds?: readonly FlightKind[]) => {
+    for (const [kind, set] of flights.current) {
+      if (kinds && !kinds.includes(kind)) continue;
+      for (const c of set) c.abort();
+      set.clear();
+    }
+  };
+  /** A controller for one call of `kind`; supersedes the kind's older calls unless it is "rank". */
+  const startFlight = (kind: FlightKind) => {
+    if (kind !== "rank") abortFlights([kind]);
+    let set = flights.current.get(kind);
+    if (!set) flights.current.set(kind, (set = new Set()));
+    const c = new AbortController();
+    set.add(c);
+    return c;
+  };
+  /** post() through the registry: the call is tracked until it settles. */
+  const send = async <T,>(kind: FlightKind, url: string, body: unknown): Promise<ApiResult<T>> => {
+    const c = startFlight(kind);
+    try {
+      // Only kinds that supersede (not "rank") and reach the gated CDP routes.
+      return await post<T>(url, body, c.signal, SERVER_SUPERSEDED.has(kind) ? flightName(kind) : undefined);
+    } finally {
+      flights.current.get(kind)?.delete(c);
+    }
+  };
   const pickSeq = useRef(0);
   // Bumped by every start-over (Rescan, Clear, field edit, close): a count check or
   // capture still in flight from before must not append or show its result (P3).
@@ -1185,8 +1369,8 @@ export default function SelectorPicker({
   const probe = useDebounce(async (text: string) => {
     const seq = liveCountSeq.current;
     setLiveChecking(true);
-    const r = await post<{ count: number; rects: ShadowRect[] }>("/my/api/see/rect", { selector: text });
-    if (seq !== liveCountSeq.current || !mounted.current) return; // old text: dropped, never applied
+    const r = await send<{ count: number; rects: ShadowRect[] }>("rect", "/my/api/see/rect", { selector: text });
+    if (seq !== liveCountSeq.current || !mounted.current || wasAborted(r)) return; // old text: dropped, never applied
     setLiveChecking(false);
     if (r.success) {
       setCount({ selector: text, n: r.data.count });
@@ -1200,11 +1384,13 @@ export default function SelectorPicker({
   const resetFlight = () => {
     resetSeq.current++;
     appendAbort.current?.controller.abort();
+    abortFlights(["count", "capture"]);
   };
   /** §3a.1 D2 / §3a.2: every keystroke/reset cancels the pending probe and drops any in-flight one. */
   const cancelLiveCount = () => {
     liveCountSeq.current++;
     probe.cancel();
+    abortFlights(["rect"]);
     // §3a.2 D2: the advisory rects belong to the old text exactly like the count.
     setRects(null);
   };
@@ -1228,6 +1414,22 @@ export default function SelectorPicker({
     setDeskEditMarks({ marks: [] });
     setDeskEditWindow(null);
   };
+  // T28: the editor's unmount drops focus to BODY. Once the picker's own
+  // controls are back, hand focus to the Edit control (else the first control),
+  // unless something inside the dialog already took it.
+  const wasEditingRef = useRef(false);
+  useEffect(() => {
+    const was = wasEditingRef.current;
+    wasEditingRef.current = !!editing;
+    if (!was || editing) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && dialog.contains(active)) return;
+    const edit = dialog.querySelector<HTMLInputElement>("[data-picker-edit]");
+    // T31b: only a control that really takes focus (the first match may be hidden on this view).
+    if (!(edit && !edit.disabled && focusInOrder([edit]))) focusInOrder(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+  }, [editing]);
   /** The backdrop and the X: the open editor's discard prompt, else close the dialog. */
   const requestClose = () => (editing && editorCancelRef.current ? editorCancelRef.current() : onClose());
 
@@ -1367,14 +1569,17 @@ export default function SelectorPicker({
     const display = deskDisplayRef.current;
     if (space === null) return;
     setDeskWindows({ status: "loading", space });
+    const flight = startFlight("desk-windows");
     const reply = await fetch("/my/api/see/desktop/windows", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ display, space }),
+      signal: flight.signal,
     })
       .then((r) => r.json())
-      .catch(() => null);
-    if (!mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
+      .catch(() => null)
+      .finally(() => flights.current.get("desk-windows")?.delete(flight));
+    if (flight.signal.aborted || !mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
     const r = parseSpaceWindowsReply(reply);
     if (r?.success) setDeskWindows({ status: "ready", space, windows: r.windows });
     else setDeskWindows({ status: "unavailable", space, error: r?.error ?? "The window list could not be read." });
@@ -1387,8 +1592,8 @@ export default function SelectorPicker({
     const label = windowLabel(w);
     deskRetry.current = () => void captureDeskWindow(w);
     setDeskShot({ status: "capturing", space, window: label });
-    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/window-capture", { window: w.id });
-    if (!mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
+    const r = await send<{ marker: string; path: string; url: string }>("desk-window-capture", "/my/api/see/desktop/window-capture", { window: w.id });
+    if (wasAborted(r) || !mounted.current || deskSpaceRef.current !== space || deskDisplayRef.current !== display) return;
     const next: SpaceShot = r.success
       ? { status: "captured", space, display, path: r.data.path, url: r.data.url, window: label, app: w.app }
       : { status: "failed", space, error: r.error, window: label };
@@ -1428,7 +1633,9 @@ export default function SelectorPicker({
       return;
     }
     setAttaching(true);
-    const r = await post<{ marker: string; path: string; url: string }>("/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+    const r = await send<{ marker: string; path: string; url: string }>("desk-capture", "/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+    // Aborted by a newer capture (it owns the busy flag now) or the unmount.
+    if (wasAborted(r)) return;
     setAttaching(false);
     if (!mounted.current) return;
     if (r.success) onAppend(desktopMessage(region, display, null, r.data.path), "image");
@@ -1454,7 +1661,8 @@ export default function SelectorPicker({
     } else {
       setDeskEditWindow(null);
       setDeskEditingCapture(true);
-      const r = await post<{ marker: string; path: string; url: string; pixels?: { width: number; height: number } }>("/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+      const r = await send<{ marker: string; path: string; url: string; pixels?: { width: number; height: number } }>("desk-capture", "/my/api/see/desktop/capture", desktopCaptureBody(region, display));
+      if (wasAborted(r)) return;
       setDeskEditingCapture(false);
       if (!mounted.current) return;
       if (!r.success) {
@@ -1540,8 +1748,15 @@ export default function SelectorPicker({
     // Rescan is the T4 banner's fix: the capture is refreshed from the chosen tab.
     setTabStale(false);
     announce("Capturing the page…");
-    const r = await post<PickCapture>("/my/api/see/pick-capture", tabPin ? { mode, tab: tabPin } : { mode });
-    if (seq !== scanSeq.current) return;
+    scanAbort.current?.abort();
+    // The rows being ranked belong to the old dump.
+    abortFlights(["rank"]);
+    const controller = new AbortController();
+    scanAbort.current = controller;
+    const r = await post<PickCapture>("/my/api/see/pick-capture", tabPin ? { mode, tab: tabPin } : { mode }, controller.signal, flightName("scan"));
+    // scanSeq stays the guard: a newer scan (or the unmount) bumped it.
+    if (seq !== scanSeq.current || controller.signal.aborted) return;
+    scanAbort.current = null;
     if (!r.success) {
       // §4 T5/T6/T9: a bad pin is its own alert (never a silent capture of the
       // wrong page); everything else keeps the existing scan-error states.
@@ -1559,6 +1774,9 @@ export default function SelectorPicker({
       const v = errorView(r.code, r.error, undefined, mode);
       setScan({ status: "error", view: v });
       if (v.state === "S8a") setBrowserDown(true);
+      // S10: a timeout can come with a daemon restart that renumbers the tabs:
+      // re-read the list (read-only), so the chip and a pin check see the new one.
+      if (v.state === "S8f") void loadTabs();
       shout(v.title);
       // S8a: the type-and-append fallback starts in the Selector field (P2).
       setTimeout(() => fieldRef.current?.focus(), 0);
@@ -1585,7 +1803,13 @@ export default function SelectorPicker({
   // tab's URL. Opening the list is read-only: no select-page happens here.
   const loadTabs = async () => {
     setTabsLoaded(false);
-    const r = await post<{ tabs: TabRow[]; focused: number | null; focusedUrl: string | null }>("/my/api/see/tabs", {});
+    tabsAbort.current?.abort();
+    const controller = new AbortController();
+    tabsAbort.current = controller;
+    const r = await post<{ tabs: TabRow[]; focused: number | null; focusedUrl: string | null }>("/my/api/see/tabs", {}, controller.signal, flightName("tabs"));
+    // A newer list request, or the unmount, superseded this one: drop it.
+    if (controller.signal.aborted) return;
+    tabsAbort.current = null;
     if (!r.success) {
       setTabRows([]);
       setTabsLoaded(true);
@@ -1614,6 +1838,11 @@ export default function SelectorPicker({
 
   // ---- modal mechanics: focus in, trap, Esc, scroll lock ---------------------
   useEffect(() => {
+    // Re-arm what the cleanup below disarms: React may run this effect again
+    // after its cleanup on the same instance (StrictMode's dev remount, or a
+    // reused instance), and a picker still marked unmounted would drop every
+    // async result (live count, upload, Desktop sources) and every preview frame.
+    mounted.current = true;
     void rescan();
     // §3h: the list is read once on open so the chip and the capture's tab
     // identity are known before the user ever opens the popover. Read-only.
@@ -1621,44 +1850,74 @@ export default function SelectorPicker({
     const body = document.body;
     const prevOverflow = body.style.overflow;
     body.style.overflow = "hidden";
-    const focusTimer = window.setTimeout(() => regionRef.current?.focus(), 0);
+    // T28: if the editor mounted immediately (Edit on + capture), let its own
+    // mount focus take precedence over the picker's initial region focus.
+    const focusTimer = window.setTimeout(() => {
+      if (!editingRef.current) regionRef.current?.focus();
+    }, 0);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (event.isComposing) return;
         // The editor, while it is open, owns Esc: it deselects a mark, or asks
         // before discarding the marks. Closing here would drop them silently.
         if (editingRef.current) return;
-        // P3: Esc always closes, even with a locked pick. No two-stage Esc.
+        // T15: Esc closes the TOPMOST layer only. A nested layer that took
+        // this Esc (the tab list, the filter field, a region edit) handled it.
+        if (event.defaultPrevented) return;
+        // The tab list is open but focus is elsewhere in the dialog: close
+        // the list, not the dialog. T23: focus stays where it is (the
+        // Selector field, the List filter...), so the next Escape there
+        // reaches that layer (clear the text) before the dialog. Only focus
+        // that would be lost with the list (inside it, or nowhere) goes to
+        // the chip. Esc inside the list itself is TabListbox's (T15).
+        if (tabOpenRef.current) {
+          event.preventDefault();
+          const active = document.activeElement as HTMLElement | null;
+          const lost = !active || active === document.body || !!active.closest?.("[data-picker-tab-list]");
+          setTabOpen(false);
+          if (lost) tabTriggerRef.current?.focus();
+          return;
+        }
+        // P3: otherwise Esc always closes, even with a locked pick.
         event.preventDefault();
         onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
+      // T31: the tab list's own Tab already moved focus to the control after it.
+      if (event.defaultPrevented) return;
       const dialog = dialogRef.current;
       if (!dialog) return;
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+      // T31b: first/last are the rendered ends. A hidden control at either
+      // end (display:none on this view) would never be the active element, so
+      // the wrap would never fire and native Tab would leave the dialog.
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(rendered);
       if (focusable.length === 0) return;
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
       const active = document.activeElement;
       if (event.shiftKey && (active === first || !dialog.contains(active))) {
         event.preventDefault();
-        last.focus();
+        focusInOrder([...focusable].reverse());
       } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
         event.preventDefault();
-        first.focus();
+        focusInOrder(focusable);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
       scanSeq.current++;
       pickSeq.current++;
+      scanAbort.current?.abort();
+      tabsAbort.current?.abort();
+      abortFlights();
       mounted.current = false;
       resetFlight();
       window.clearTimeout(focusTimer);
       if (touch.current) clearTimeout(touch.current.timer);
       if (previewFrame.current !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(previewFrame.current);
-      previewFrame.current = -1; // a frame already queued must not set state after unmount
+      // Free the slot: a remount queues afresh, and a frame that still fires sees mounted false.
+      previewFrame.current = null;
       document.removeEventListener("keydown", onKeyDown);
       body.style.overflow = prevOverflow;
     };
@@ -1796,8 +2055,8 @@ export default function SelectorPicker({
     setResult(null);
     setCaptureError(null);
     const body = i === null ? point : point ? { i, ...point } : { i };
-    const r = await post<PickResult>("/my/api/see/pick", body);
-    if (seq !== pickSeq.current) return;
+    const r = await send<PickResult>("pick", "/my/api/see/pick", body);
+    if (seq !== pickSeq.current || wasAborted(r)) return;
     setPickBusy(false);
     if (!r.success) {
       if (r.code === "miss") {
@@ -1865,8 +2124,8 @@ export default function SelectorPicker({
     setPickError(null);
     setResult(null);
     setCaptureError(null);
-    const r = await post<PickResult>("/my/api/see/pick", req);
-    if (seq !== pickSeq.current) return;
+    const r = await send<PickResult>("pick", "/my/api/see/pick", req);
+    if (seq !== pickSeq.current || wasAborted(r)) return;
     setPickBusy(false);
     if (!r.success) {
       if (r.code === "miss") {
@@ -1906,8 +2165,8 @@ export default function SelectorPicker({
     if (!want.length) return;
     want.forEach((i) => rankPending.current.add(i));
     const seq = scanSeq.current;
-    const r = await post<{ rows: RankRow[] }>("/my/api/see/rank", { is: want });
-    if (seq !== scanSeq.current) return;
+    const r = await send<{ rows: RankRow[] }>("rank", "/my/api/see/rank", { is: want });
+    if (seq !== scanSeq.current || wasAborted(r)) return;
     if (!r.success) {
       // Free the rows so the next scroll asks again instead of leaving them unranked until Rescan.
       want.forEach((i) => rankPending.current.delete(i));
@@ -2343,9 +2602,9 @@ export default function SelectorPicker({
       // P1: typed CSS + reachable browser -> get count first.
       setChecking(true);
       const seq = resetSeq.current;
-      const r = await post<{ count: number }>("/my/api/see/count", { selector: sel });
+      const r = await send<{ count: number }>("count", "/my/api/see/count", { selector: sel });
       setChecking(false);
-      if (seq !== resetSeq.current) return;
+      if (seq !== resetSeq.current || wasAborted(r)) return;
       if (r.success) {
         setCount({ selector: sel, n: r.data.count });
         if (r.data.count === 0) {
@@ -2390,9 +2649,9 @@ export default function SelectorPicker({
     announce("Capturing…");
     const body = k === "element" ? { selector: sel } : k === "full" ? { full: true } : {};
     const seq = resetSeq.current;
-    const r = await post<CaptureData>("/my/api/see/capture", body);
+    const r = await send<CaptureData>("capture", "/my/api/see/capture", body);
     setCapturing(null);
-    if (seq !== resetSeq.current) return;
+    if (seq !== resetSeq.current || wasAborted(r)) return;
     if (!r.success) {
       const v = errorView(r.code, r.error, k === "element" ? sel : undefined);
       if (v.state === "S8a") setBrowserDown(true);
@@ -2636,7 +2895,9 @@ export default function SelectorPicker({
         return tabRows.find((t) => t.index === i) ?? null;
       })()
     : null;
-  const nowTab = tabPin?.index ?? tabRows.find((r) => r.focused)?.index ?? null;
+  // T26: a stale pin from a reconnect / closed tab must not name a tab that is
+  // no longer in the list (the chip and the T4 banner share one resolved row).
+  const nowTab = tabChipRow(tabRows, tabPin)?.index ?? null;
   const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   // §2c: the desktop sentences run 55-88 characters; below 1024px the hint is one
   // truncated line, so every state also has a short form (PO-approved copy). The
@@ -2819,6 +3080,7 @@ export default function SelectorPicker({
             once the server listed displays (macOS); a failed list leaves it out. */}
         {!!deskMenu?.groups.length && desk.status !== "unsupported" && (
           <select
+            id="picker-capture-screen"
             ref={deskMenuRef}
             aria-label="Capture screen"
             value={deskValue}
@@ -3011,6 +3273,7 @@ export default function SelectorPicker({
         {/* §1b opt-out, left of the append action: off = the selector line alone. */}
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-primary">
           <input
+            name="picker-attach-context"
             type="checkbox"
             checked={attachContext}
             onChange={(e) => toggleAttach(e.target.checked)}
@@ -3062,6 +3325,7 @@ export default function SelectorPicker({
         </span>
         <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-text-primary">
           <input
+            name="picker-attach-context"
             type="checkbox"
             checked={attachContext}
             onChange={(e) => toggleAttach(e.target.checked)}
@@ -3171,6 +3435,18 @@ export default function SelectorPicker({
               // carry the same value, and onInput also fires under test DOMs.
               onChange={(e) => onFieldChange(e.target.value)}
               onInput={(e) => onFieldChange(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                // T20: Escape layers like the List filter (§3j.4). With text it
+                // clears the text (a field edit: the old text's probe is
+                // aborted, a locked pick dropped) and stops here, so the picker
+                // stays. It falls through to the dialog's handler while an IME
+                // composes, while the tab list is open (the topmost layer closes
+                // first, T15), or with an empty field (then it closes, P3).
+                if (e.key !== "Escape" || e.nativeEvent.isComposing || tabOpenRef.current || !field) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onFieldChange("");
+              }}
               placeholder="CSS selector or @ref (e.g. [data-testid=send], #id, @e5)"
               autoComplete="off"
               autoCorrect="off"
@@ -3327,6 +3603,12 @@ export default function SelectorPicker({
               </>
             )}
           </div>
+          )}
+          {/* S11: the last scan came from a background tab; it clears once a scan of a visible page lands. */}
+          {capture?.hidden && tab !== "desktop" && !editing && (
+            <div data-tab-not-in-front="" role="note" className="text-xs text-text-muted">
+              {TAB_NOT_IN_FRONT_NOTE}
+            </div>
           )}
           {capture && tab === "page" && !editing && pageCutOff(capture) && (
             <div data-cut-off="" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -3537,8 +3819,9 @@ export default function SelectorPicker({
                       onKeyDown={(e) => {
                         // §3j.4: Escape clears the text and must not reach the dialog's close
                         // handler; with empty text it closes as today, so it propagates.
+                        // T20: an open tab list is the topmost layer, so it closes first.
                         if (e.key === "Escape") {
-                          if (!filterText) return;
+                          if (!filterText || tabOpenRef.current || e.nativeEvent.isComposing) return;
                           e.preventDefault();
                           e.stopPropagation();
                           setFilterText("");

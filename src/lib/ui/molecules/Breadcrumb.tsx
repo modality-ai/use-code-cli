@@ -30,6 +30,13 @@ export interface BreadcrumbProps {
    * the static trail.
    */
   returnFor?: string;
+  /**
+   * For a narrow slot such as a 288px column title: the trail stays on one
+   * row and truncates instead of wrapping, and the Back chip is icon-only
+   * ("←", with the full "Back to …" as its aria-label and title). Page
+   * headers leave it off and keep the labelled chip.
+   */
+  compact?: boolean;
 }
 
 const TRUNCATE_DESKTOP = 22;
@@ -124,6 +131,7 @@ export default function Breadcrumb({
   currentClassName,
   children,
   returnFor,
+  compact = false,
 }: BreadcrumbProps) {
   const live = !!returnFor;
   // Read after mount: the server (and the hydrating first render) has no
@@ -155,9 +163,11 @@ export default function Breadcrumb({
   const navClassName = live
     ? "flex min-h-11 min-w-0 items-center gap-2" + (className ? ` ${className}` : "")
     : className;
-  const olClassName = live
-    ? "flex min-w-0 items-center gap-2 max-sm:flex-nowrap sm:flex-wrap"
-    : "flex flex-wrap items-center gap-2";
+  const olClassName = compact
+    ? "flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden"
+    : live
+      ? "flex min-w-0 items-center gap-2 max-sm:flex-nowrap sm:flex-wrap"
+      : "flex flex-wrap items-center gap-2";
 
   return (
     <nav aria-label="Breadcrumb" className={navClassName}>
@@ -251,11 +261,13 @@ export default function Breadcrumb({
           href={outside.from}
           className={CHIP_CLASSES}
           title={`Back to ${outside.label}`}
+          aria-label={compact ? `Back to ${outside.label}` : undefined}
           data-crumb-chip=""
+          data-crumb-chip-compact={compact ? "" : undefined}
           onClick={markOnPlainClick(outside.from)}
         >
           <span aria-hidden="true">←</span>
-          <span className="truncate">Back to {outside.label}</span>
+          {compact ? null : <span className="truncate">Back to {outside.label}</span>}
         </a>
       )}
     </nav>

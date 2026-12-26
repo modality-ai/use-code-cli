@@ -1,5 +1,5 @@
 import { pickCapture, type TabPin } from "../../../../../lib/see-pick";
-import { badRequest, pageSource, readBody, seeApi, withReconnect } from "../see-runner";
+import { abortedResponse, badRequest, discardCapture, pageSource, readBody, requestCdp, seeApi, withReconnect, seeSignal } from "../see-runner";
 
 /**
  * POST /my/api/see/pick-capture {mode?: "page"|"full", tab?: {index, titleFragment} | null}
@@ -19,7 +19,11 @@ export async function POST(request: Request): Promise<Response> {
     if (typeof tab.titleFragment !== "string") return badRequest("tab.titleFragment must be a string");
     pin = { index: tab.index, titleFragment: tab.titleFragment };
   }
-  const result = await withReconnect(() => pickCapture(mode, seeApi.cdp, seeApi.see(), pin));
+  // The client aborts a capture it no longer wants (a newer Rescan, the picker
+  // closing): stop at the next CDP step and keep no screenshot.
+  const cdp = requestCdp(request);
+  const result = await withReconnect(() => pickCapture(mode, cdp, seeApi.see(), pin, { signal: seeSignal(request), discard: (p) => discardCapture(p) }));
+  if (seeSignal(request).aborted) return abortedResponse();
   if (result.success) {
     // This app's own page carries the folder that renders it.
     const source = pageSource(request, result.data.capture.pageUrl);

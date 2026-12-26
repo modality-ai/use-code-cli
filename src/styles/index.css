@@ -45,8 +45,17 @@
   padding-inline: 1rem;
 }
 
+/* Native scrollbars and form controls follow the active theme. The app has
+   no theme switch: it follows the OS through prefers-color-scheme (the dark
+   palette below), so color-scheme flips on the same query. "light" draws
+   like the UA default ("normal"), so light-mode controls keep their look. */
+:root {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
+    color-scheme: dark;
     --color-paper: #1a1b1e;
     --color-surface: #22252a;
     --color-shell: #2d3138;
@@ -77,33 +86,154 @@ details {
 
 @source "../**/*.{ts,tsx,html}";
 
-/* The /my/addon rails' default widths. The resizer (use-addon-resize.ts)
-   overrides them inline while dragging; keeping the defaults here instead of
-   in a style attribute means the server and client markup agree. */
+/* Column widths. --sidebar-w is the left SideBarColumn's (Phase 21; min 80,
+   max 360, written by sidebar-resize.ts); --addon-aside-w is /my/addon's right
+   column (use-addon-resize.ts).
+   The resizers override them inline on :root; keeping the defaults here
+   instead of in a style attribute means the server and client markup agree. */
 :root {
-  --addon-nav-w: 112px;
+  --sidebar-w: 112px;
   --addon-aside-w: 288px;
 }
 
-/* At lg the nav is a fixed rail, so the document reserves its width: these
-   read the variables the /my/addon resizer writes (112/288 = the previous
-   w-28/w-72). Below lg the nav is a top bar and keeps its own layout. */
+/* At lg the left column is fixed, so the document reserves its edge:
+   --sidebar-edge is the column's current width, the 44px rail when collapsed
+   (#sidebar-toggle, rendered once by AppShell). Anything that must start at
+   the left column's edge reads it. */
 @media (min-width: 64rem) {
-  #side-nav {
-    width: var(--addon-nav-w);
-  }
   body {
-    padding-left: var(--addon-nav-w);
+    --sidebar-edge: var(--sidebar-w);
+    padding-left: var(--sidebar-edge);
   }
-  /* /my/addon's right column is reserved the same way as the nav, so the app
-     column centers between the two rails and dragging either one shrinks the
-     margins beside main first (half from each side), then main itself.
-     Collapsed to its rail, it reserves the rail's 2.75rem (44px). */
+  body:has(#sidebar-toggle:checked) {
+    --sidebar-edge: 2.75rem;
+  }
+  body:has(#sidebar-toggle:checked) [data-sidebar] {
+    width: 2.75rem;
+    padding: 0;
+  }
+  /* Collapsed: only the rail; open: everything but the rail. Desktop only
+     (T36): below lg every left column is always open, whatever the state. */
+  body:has(#sidebar-toggle:checked) :is([data-sidebar-header], [data-sidebar-body], [data-sidebar-resize]) {
+    display: none;
+  }
+  body:not(:has(#sidebar-toggle:checked)) [data-sidebar-rail] {
+    display: none;
+  }
+  /* /my/addon's right column is reserved the same way, so the app column
+     centers between the two and dragging either one shrinks the margins
+     beside main first (half from each side), then main itself. Collapsed to
+     its rail, it reserves the rail's 2.75rem (44px). */
   body:has([data-addon-shell]) {
     padding-right: var(--addon-aside-w);
   }
   body:has(#addon-aside-toggle:checked) {
     padding-right: 2.75rem;
+  }
+}
+
+/* A page's own left column replaces the default (which stays in the DOM). */
+body:has([data-sidebar="page"]) [data-sidebar="default"] {
+  display: none;
+}
+/* The phone row's links fade out on whichever edge is cut (SideBarColumn
+   sets data-fade from the scroll position). */
+[data-sidebar-body][data-fade="end"] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+[data-sidebar-body][data-fade="start"] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 24px), transparent);
+}
+[data-sidebar-body][data-fade="both"] {
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+/* Phones: the column is a block in the flow. AppShell renders the default
+   after the page (#root's first content must stay the hydration marker), so
+   #root is a flex column there and the default moves above the page. */
+@media (max-width: 63.98rem) {
+  /* The pinned bar's height (Phase 21 T8): an untitled row (the default
+     nav row, or an untitled page column) 48px, a titled page column without
+     a body 46px, an empty page column (no title, no body: hidden) 0. No left
+     column collapses on phones (D1, T36), so the collapsed state never
+     changes it. Page-level sticky things below it (the session context bar)
+     and in-page jumps offset by it. */
+  :root {
+    --sidebar-pin-h: 3rem;
+    scroll-padding-top: calc(var(--sidebar-pin-h) + 0.75rem);
+  }
+  :root:has(aside[data-sidebar="page"][data-sidebar-bodyless]) {
+    --sidebar-pin-h: 2.875rem;
+  }
+  :root:has(aside[data-sidebar="page"][data-sidebar-empty]) {
+    --sidebar-pin-h: 0px;
+  }
+  /* T36: the one collapse state is a desktop control. Its checkbox is never
+     reachable on a phone (it is sr-only with tabindex -1 at lg); :checked
+     still matches while it is not rendered, so the state is kept for lg. */
+  #sidebar-toggle {
+    display: none;
+  }
+  /* T19 (D1 Q4 for /my/addon's right column): collapsed on a phone it is one
+     strip, its title (truncated; title= holds the full text) with the expand
+     chevron at the right, so it never looks empty. The header's own title
+     node is shown, never a copy, so a breadcrumb title keeps one <nav>; the
+     markup is the same in both states. Unlayered, so these beat the
+     peer-checked:hidden utilities. lg+ keeps the vertical rail (no title). */
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) {
+    flex-direction: row;
+    align-items: center;
+    /* T22: one strip height whatever the title. A breadcrumb keeps its 44px
+       tap target, which under p-3 made the strip 70px (50px with a plain
+       title). A fixed min-height (border-box, borders included), no block
+       padding, items centred: 50px both ways; the nav is never shrunk. */
+    min-height: 50px;
+    padding-block: 0;
+  }
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) > [data-aside-header] {
+    display: block;
+    flex: 1 1 0%;
+    min-width: 0;
+  }
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) > [data-aside-header] > div {
+    margin-bottom: 0;
+  }
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) [data-aside-controls] {
+    display: none;
+  }
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) [data-aside-title] {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  [data-column="aside"]:has(> #addon-aside-toggle:checked) > [data-aside-rail] {
+    width: auto;
+  }
+  #root > [data-sidebar="default"] {
+    order: -1;
+    /* Its gap to the page below. A page's own column gets its spacing from
+       the page's flex shell instead (a margin there doubled the gap). */
+    margin-bottom: 0.75rem;
+  }
+  /* Pinned to the top while the page scrolls, like the old fixed phone bar,
+     but sticky: it keeps its place in the flow, so nothing needs a magic top
+     margin and the first content line is never under it at scroll 0, and the
+     terminal's measured fit-height still adds up. z 30: over page content and
+     its z-10/z-20 bars, under every overlay (switcher, pickers, dialogs: 40+).
+     The paper-coloured shadow fills the #root gutters beside and above the
+     bar (1rem, .container's padding-inline), so scrolled content never shows
+     there; its offset keeps it off the content below. */
+  aside[data-sidebar] {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    box-shadow: 0 -1rem 0 1rem var(--color-paper);
+  }
+  /* A page column with a long body must not eat the screen when pinned: it
+     is capped and its body scrolls inside (the body is min-h-0 flex-1
+     overflow-y-auto already). */
+  aside[data-sidebar="page"] {
+    max-height: 40dvh;
   }
 }
 

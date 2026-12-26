@@ -37,6 +37,10 @@ export default function ConfirmDialog({
     }, 0);
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The topmost modal owns the keyboard: no handler under it (a dialog it
+      // was opened from, such as the session switcher, or a page shortcut)
+      // sees the key. Native defaults still happen (Enter/Space on a button).
+      event.stopPropagation();
       if (event.key === "Escape") {
         event.preventDefault();
         onCancelRef.current();
@@ -60,10 +64,12 @@ export default function ConfirmDialog({
       }
     };
 
-    document.addEventListener("keydown", handleKeyDown);
+    // Capture on window: runs before every document/bubble listener, also
+    // those registered before this dialog opened.
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.clearTimeout(focusTimer);
-      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
       previousFocusRef.current?.focus();
     };
   }, [open]);

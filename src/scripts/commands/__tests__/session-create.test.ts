@@ -338,6 +338,40 @@ describe("sessionCreate", () => {
     expect(verifyId).toBe(sid);
   });
 
+  it("a name that is an existing session's id resumes that session under its own name", async () => {
+    const sid = "123e4567-e89b-42d3-a456-426614174001";
+    const offline = { pid: 0, sessionId: sid, name: "existing-name", cwd, online: false, status: "offline", updatedAt: 10 } as SessionInfo;
+    let spawnInput: { id: string; name: string; resume?: boolean } | undefined;
+    const res = await sessionCreateCommand.create!({
+      ...depsBase,
+      readSessions: async () => [offline],
+      spawnSession: async (input) => { spawnInput = input; return { success: true }; },
+      waitForSpawnedSession: async () => ({ success: true, session: { ...offline, online: true } }),
+    })({ name: sid.toUpperCase() });
+
+    expect(res.data).toMatchObject({ resumed: true, sessionId: sid, name: "existing-name" });
+    expect(spawnInput).toMatchObject({ id: sid, name: "existing-name", resume: true });
+  });
+
+  it("a name shaped like an id with no session in this project (unknown, or another project's) is a plain name", async () => {
+    const sid = "123e4567-e89b-42d3-a456-426614174001";
+    const elsewhere = { pid: 0, sessionId: sid, name: "other", cwd: "/some/other/project", online: false, status: "offline", updatedAt: 10 } as SessionInfo;
+    for (const sessions of [[], [elsewhere]]) {
+      let spawnInput: { id: string; name: string; resume?: boolean } | undefined;
+      const res = await sessionCreateCommand.create!({
+        ...depsBase,
+        readSessions: async () => sessions,
+        uuid: () => "new-id",
+        spawnSession: async (input) => { spawnInput = input; return { success: true }; },
+        waitForSpawnedSession: async () => ({ success: true, session: { pid: 1, sessionId: "new-id", name: sid, cwd, online: true, status: "idle" } as SessionInfo }),
+      })({ name: sid });
+
+      expect(res.data).toMatchObject({ created: true, sessionId: "new-id", name: sid });
+      expect(spawnInput).toMatchObject({ id: "new-id", name: sid });
+      expect(spawnInput!.resume).toBeUndefined();
+    }
+  });
+
   it("created session carries the spawner's jobId into --json and the message", async () => {
     const verifiedSession = { pid: 6112, sessionId: "gen-id", name: "demo", cwd, online: true, status: "idle", updatedAt: 10 } as SessionInfo;
     const res = await sessionCreateCommand.create!({

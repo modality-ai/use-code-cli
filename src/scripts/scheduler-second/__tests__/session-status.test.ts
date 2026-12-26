@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
+import { keepEnv } from "../../../lib/testing/keep-env";
+
+// The preload's HOME comes back after this file (S6: it leaked into later files).
+keepEnv("HOME");
 
 const tmpHome = mkdtempSync(join(tmpdir(), "ss-"));
 process.env.HOME = tmpHome;

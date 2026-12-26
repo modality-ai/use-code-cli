@@ -17,6 +17,9 @@ export default function ClaudeLoginApp({ status }: ClaudeLoginPageProps = {}) {
 
   useEffect(() => {
     let currentSessionId: string | null = null;
+    // This mount's requests (login start, its output stream, the code submit):
+    // the cleanup aborts them, so an unmounted page leaves no stream running.
+    const life = new AbortController();
     function refreshStatus() {
       const el = document.getElementById(CLAUDE_STATUS);
       if (!el) return;
@@ -48,12 +51,12 @@ export default function ClaudeLoginApp({ status }: ClaudeLoginPageProps = {}) {
       appendOutput("Starting login...\n");
       try {
         const mode = sel ? sel.value : "claudeai";
-        const r = await fetch("/api/claude-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start", mode }) });
+        const r = await fetch("/api/claude-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "start", mode }), signal: life.signal });
         const d = await r.json();
         if (!d.success) { appendOutput("Failed to start: " + (d.error || "unknown") + "\n"); return; }
         if (!d.sessionId) { appendOutput("Failed to start: no session id returned\n"); return; }
         currentSessionId = d.sessionId;
-        fetch("/api/claude-login?stream=" + encodeURIComponent(currentSessionId!))
+        fetch("/api/claude-login?stream=" + encodeURIComponent(currentSessionId!), { signal: life.signal })
           .then(async (res) => {
             if (!res.body) return;
             const reader = res.body.getReader();
@@ -87,7 +90,7 @@ export default function ClaudeLoginApp({ status }: ClaudeLoginPageProps = {}) {
       const value = input.value.trim();
       if (!value) return;
       try {
-        const r = await fetch("/api/claude-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "input", sessionId: currentSessionId, value }) });
+        const r = await fetch("/api/claude-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "input", sessionId: currentSessionId, value }), signal: life.signal });
         const d = await r.json();
         if (d.success) { appendOutput("\n[code sent]\n"); input.value = ""; }
         else { appendOutput("\nSend failed: " + (d.error || "unknown") + "\n"); }
@@ -102,6 +105,15 @@ export default function ClaudeLoginApp({ status }: ClaudeLoginPageProps = {}) {
     if (statusBtn) statusBtn.addEventListener("click", refreshStatus);
     if (sendBtn) sendBtn.addEventListener("click", sendCode);
     refreshStatus();
+    // Remove what this run added: an effect that runs again (StrictMode's dev
+    // remount) would otherwise attach a second set, and one click on Login
+    // would POST "start" twice (two login sessions).
+    return () => {
+      loginBtn?.removeEventListener("click", startLogin);
+      statusBtn?.removeEventListener("click", refreshStatus);
+      sendBtn?.removeEventListener("click", sendCode);
+      life.abort();
+    };
   }, []);
 
   return (

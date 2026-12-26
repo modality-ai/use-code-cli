@@ -18,6 +18,11 @@ import {
 } from "../tunnel";
 import { resolveNamedSpec } from "../tunnel-named";
 import { ownIntent, readTunnelIntent, tunnelIntentFile, writeTunnelIntent } from "../tunnel-intent";
+import { keepEnv } from "../testing/keep-env";
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+keepEnv("CLOUDFLARED_BIN");
 
 const PORT = 41234;
 const HOST = "app.example.com";

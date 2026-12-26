@@ -12,6 +12,8 @@ export function DesktopCrumb() {
   const here = useHerePath("/my/see-desktop");
   useReturnPoint(here, DESKTOP_LABEL);
   return (
-    <Breadcrumb className="normal-case tracking-normal" items={DESKTOP_CRUMBS} currentAs="span" returnFor={here} />
+    // compact: the 288px aside title has no room for the labelled Back chip
+    // or a wrapping trail (it wrapped and overflowed sideways before).
+    <Breadcrumb className="normal-case tracking-normal" items={DESKTOP_CRUMBS} currentAs="span" returnFor={here} compact />
   );
 }

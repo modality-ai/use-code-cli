@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { seeCommand, type SeeDeps } from "../../../../scripts/commands/see";
 import { aiTool } from "../../../../scripts/index";
-import { connectAuto } from "../../../../lib/cdp-cli";
+import { CDP_ABORTED_STDERR, connectAuto, type CdpCliOutput } from "../../../../lib/cdp-cli";
+import { createCdpGate } from "../../../../lib/cdp-gate";
 import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
 import { captureWindow, listWindows, spaceWindows, type SpaceWindowsResult } from "../../../../lib/desktop-windows";
-import { defaultCdpRunner, type CdpRunner, type SeeRunner } from "../../../../lib/see-pick";
+import { abortableRunner, CDP_ABORTED, defaultCdpRunner, SEE_FLIGHT_HEADER, type CdpRunner, type SeeRunner } from "../../../../lib/see-pick";
+import { isUploaded } from "../../../../lib/uploads";
 import { pageRouteTable, selfOriginsFor, sourceFolderFor } from "../../../../lib/web/route-source";
 
 /** This app's web dir (src/web, or dist/web when built): where the server's page routes live. */
@@ -116,6 +118,88 @@ export const seeApi: {
   windowDesktop: () => windowDesktopAsJson(),
 };
 
+/**
+ * seeApi.cdp bound to the request's seeSignal (read at call time, so tests can
+ * swap seeApi.cdp): once it aborts, no further CDP step starts, a running
+ * use-cdp-cli is killed, and the step reports code "aborted".
+ */
+export function requestCdp(request: Request): CdpRunner {
+  const signal = seeSignal(request);
+  return abortableRunner((args, step) => cdpGate.run(step, () => seeApi.cdp(args, step), abortedOutput), signal);
+}
+
+/** S7: the picker's CDP calls share three slots (see lib/cdp-gate.ts); waiting calls that abort never start. */
+export const cdpGate = createCdpGate(3);
+const abortedOutput = (): CdpCliOutput => ({ stdout: "", stderr: CDP_ABORTED_STDERR, exitCode: null });
+
+/**
+ * S7: the picker names each request `<pickerId>:<kind>:<number>` in this header. A
+ * newer request with the same name supersedes the older one ON THE SERVER: its
+ * signal aborts, so it stops at its next CDP step (S3d) or never leaves the
+ * gate. The client already aborts the older request itself, but over the quick
+ * tunnel that abort never reaches the server (request.signal stays live), so
+ * without this every stale rect probe and capture still ran in the browser.
+ * The number grows with every request: one that arrives after a newer request
+ * is itself the stale one, and must not cancel the one the user waits for.
+ */
+const FLIGHT_NAME = /^([A-Za-z0-9_-]{1,64}:[a-z-]{1,32})(?::(\d{1,9}))?$/;
+const FLIGHTS_MAX = 256;
+const flights = new Map<string, { controller: AbortController; number: number }>();
+const signals = new WeakMap<Request, AbortSignal>();
+
+/** `base`, plus an abort by the next request named `name`; already aborted when a newer one came first. */
+function flightSignal(base: AbortSignal, name: string, number: number): AbortSignal {
+  const latest = flights.get(name);
+  if (latest && latest.number > number) return AbortSignal.abort();
+  latest?.controller.abort();
+  const controller = new AbortController();
+  flights.delete(name);
+  flights.set(name, { controller, number });
+  // Picker ids are per mount: keep only the most recent flights.
+  if (flights.size > FLIGHTS_MAX) flights.delete(flights.keys().next().value!);
+  return AbortSignal.any([base, controller.signal]);
+}
+
+/**
+ * The request's signal for the see routes: request.signal, plus a supersede
+ * by a newer request of the same flight. The same signal for every call with
+ * the same request (the supersede happens once, on the first call).
+ */
+export function seeSignal(request: Request): AbortSignal {
+  const known = signals.get(request);
+  if (known) return known;
+  const flight = FLIGHT_NAME.exec(request.headers.get(SEE_FLIGHT_HEADER) ?? "");
+  const signal = flight ? flightSignal(request.signal, flight[1]!, Number(flight[2] ?? 0)) : request.signal;
+  signals.set(request, signal);
+  return signal;
+}
+
+/** HTTP status of a failed `>>>` selector: a bad path is the caller's (400/404); the browser failing or timing out is not. */
+export function shadowFailureStatus(code: string): number {
+  if (code === "invalid-selector") return 400;
+  if (code === "not-found") return 404;
+  return 200;
+}
+
+/** The reply to an aborted request (nobody reads it; the status says what happened). */
+export function abortedResponse(): Response {
+  return Response.json({ success: false, error: "The request was cancelled.", code: CDP_ABORTED }, { status: 499 });
+}
+
+/**
+ * Delete a capture the aborted client will never see. Only a file inside the
+ * uploads dir is removed (see's own copy); anything else is left alone.
+ * `remove` is for tests.
+ */
+export function discardCapture(path: string, remove: (path: string) => void = (p) => rmSync(p, { force: true })): void {
+  if (!isUploaded(path)) return;
+  try {
+    remove(path);
+  } catch {
+    /* already gone */
+  }
+}
+
 /** Request body as an object; anything unparsable becomes {} so validation reports it. */
 export async function readBody(request: Request): Promise<Record<string, unknown>> {
   try {
@@ -169,6 +253,9 @@ export async function withReconnect<T extends { success: boolean; code?: string 
     // Not connected: run it anyway so its own error reaches the picker.
     if (!connected) return op();
   }
+  // An aborted op is never retried ("aborted" is not "unreachable"), and
+  // neither is a "timeout" (S10): the browser is connected but did not answer
+  // in time, so a reconnect cannot help and a retry would double the wait.
   const first = await op();
   if (first.success || first.code !== "unreachable") return first;
   // The connection dropped: reconnect once (shared with any other failing request).

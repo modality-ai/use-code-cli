@@ -1,5 +1,6 @@
 import { readSessions, type SessionInfo } from "./sessions";
 import { sameProject } from "./session-create";
+import { isSessionId } from "./session-id";
 
 export interface WaitForSpawnedSessionInput {
   expectedId: string;
@@ -101,6 +102,13 @@ export async function findExistingSession(
       return { found: false, reason: "id-conflict" };
     }
     return { found: false, reason: "not-found" };
+  }
+
+  // A name may be a session id. One that matches no session of this project
+  // is treated as a plain name.
+  if (isSessionId(name)) {
+    const idMatch = inProject.find((s) => s.sessionId === name.toLowerCase());
+    if (idMatch) return { found: true, session: idMatch, reason: "id-found" };
   }
 
   const nameMatches = inProject.filter((s) => s.name === name);

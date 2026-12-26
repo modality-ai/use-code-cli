@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderToString } from "react-dom/server";
@@ -97,6 +97,19 @@ describe("resolveWebModule", () => {
     writeFileSync(join(dist, "Counter.js"), "export {};\n");
     expect(resolveWebModule(dist, "src/web/Counter.tsx")).toBe(join(dist, "Counter.js"));
     expect(() => resolveWebModule(WEB, "src/web/Nope.tsx")).toThrow(/client module src\/web\/Nope\.tsx not found/);
+  });
+
+  test("a src/lib module id resolves under the web dir's sibling lib dir (source and dist)", () => {
+    const root = mkdtempSync(join(tmp, "root-"));
+    mkdirSync(join(root, "web"));
+    mkdirSync(join(root, "lib", "web"), { recursive: true });
+    writeFileSync(join(root, "lib", "web", "Column.tsx"), "export {};\n");
+    expect(resolveWebModule(join(root, "web"), "src/lib/web/Column.tsx")).toBe(join(root, "lib", "web", "Column.tsx"));
+    writeFileSync(join(root, "lib", "web", "Rail.js"), "export {};\n");
+    expect(resolveWebModule(join(root, "web"), "src/lib/web/Rail.tsx")).toBe(join(root, "lib", "web", "Rail.js"));
+    // The real tree: the runner's web dir finds a real src/lib client module.
+    const realWeb = join(import.meta.dir, "..", "..", "..", "web");
+    expect(resolveWebModule(realWeb, "src/lib/web/nav-links.tsx")).toBe(join(realWeb, "..", "lib", "web", "nav-links.tsx"));
   });
 });
 
@@ -233,6 +246,49 @@ describe("serverTreeRoute + renderServerTreeProps", () => {
     await expect(serverTreeRoute("broken", manifest, counting)!).rejects.toThrow(/browser only/);
     // The second request loaded the module again instead of replaying the failure.
     expect(resolves).toBeGreaterThan(afterFirst);
+  });
+});
+
+describe("a client module evaluated again (bun --hot, or a test file run twice)", () => {
+  // Deleting the require.cache entry makes the next import evaluate the file
+  // again: a new namespace and new component functions, as after a hot edit.
+  const reevaluate = async (path: string) => {
+    delete require.cache[path];
+    delete require.cache[realpathSync(path)];
+    return await import(path);
+  };
+  const tempWeb = (name: string) => {
+    const web = mkdtempSync(join(tmp, "reeval-web-"));
+    writeFileSync(join(web, `${name}.tsx`), `"use client";\nexport function ${name}() { return null; }\n`);
+    return { web, path: join(web, `${name}.tsx`), resolve: (file: string) => resolveWebModule(web, file) };
+  };
+
+  test("the route's registry is rebuilt with the new instance, so the page's component still matches", async () => {
+    const { path, resolve } = tempWeb("Hot");
+    const HOT = { file: "src/web/Hot.tsx", exports: ["Hot"] };
+    const manifest: ServerTreeManifest = { routes: { hot: [HOT] }, clients: [HOT] };
+    const before = (await serverTreeRoute("hot", manifest, resolve))!;
+    const { Hot } = await reevaluate(path);
+    const after = (await serverTreeRoute("hot", manifest, resolve))!;
+    expect(after).not.toBe(before);
+    expect(after.registry["src/web/Hot.tsx#Hot"]).toBe(Hot);
+    // Rendered as a client reference, never called as a server component.
+    const HotPage = () => React.createElement("main", null, React.createElement(Hot));
+    const props = await renderServerTreeProps(HotPage, { params: {}, searchParams: {} }, after);
+    expect(JSON.stringify(props)).toContain("src/web/Hot.tsx#Hot");
+    // Unchanged modules: served from the cache again.
+    expect(await serverTreeRoute("hot", manifest, resolve)!).toBe(after);
+  });
+
+  test("the app-wide index knows the new instance of a module it already indexed", async () => {
+    const { path, resolve } = tempWeb("Warm");
+    const index = lazyClientIndex([{ file: "src/web/Warm.tsx", exports: ["Warm"] }], resolve);
+    const first = await import(path);
+    expect(await index(first.Warm)).toBe("src/web/Warm.tsx#Warm");
+    const second = await reevaluate(path);
+    expect(second.Warm).not.toBe(first.Warm);
+    expect(await index(second.Warm)).toBe("src/web/Warm.tsx#Warm");
+    expect(await index(() => null)).toBeUndefined();
   });
 });
 

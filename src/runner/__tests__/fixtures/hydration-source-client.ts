@@ -1,6 +1,6 @@
 // Subprocess fixture for hydration.test.ts: hydrate a server-tree route's
 // server HTML from SOURCE, untransformed (what the dev bundle ships), composed
-// exactly as the built wrapper does: AppShell > layouts > the generated root
+// exactly as the built wrapper does: StrictMode > AppShell > layouts > the generated root
 // (tools/build-client.ts buildServerTreeRootEntry, written to a temp file).
 //
 //   bun hydration-source-client.ts <routeDir> <layoutAbs,...> <generatedRootAbs>   (server HTML on stdin)
@@ -42,7 +42,12 @@ const Page = (p: Record<string, unknown>) =>
 const bootProps = JSON.parse(document.getElementById("__CLIENT_PROPS__")?.textContent || "{}");
 hydrateRoot(
   document.getElementById("root")!,
-  React.createElement(AppShell, { themePath: routeDir!, Component: Page, props: bootProps, location: `/${routeDir}` }),
+  // As hydrateClient (tools/build-client.ts): the whole app in StrictMode.
+  React.createElement(
+    React.StrictMode,
+    null,
+    React.createElement(AppShell, { themePath: routeDir!, Component: Page, props: bootProps, location: `/${routeDir}` }),
+  ),
   {
     onRecoverableError: (e: unknown) => errors.push(`recoverable: ${String((e as Error)?.message ?? e).slice(0, 300)}`),
     onUncaughtError: (e: unknown) => errors.push(`uncaught: ${String((e as Error)?.message ?? e).slice(0, 300)}`),

@@ -282,7 +282,7 @@ const Entry = memo(function Entry({
 
 /**
  * Context-bar detection (was updateStuck): the most recent user entry that has
- * fully scrolled past the container's padding edge feeds the sticky indicator
+ * fully scrolled past the covered edge (the sticky stack's bottom) feeds the sticky indicator
  * React state. Guarded set — the post-paint effect runs every render.
  */
 
@@ -302,17 +302,31 @@ export function updateBar(
       els: null as NodeList | null,
       len: -1,
       entries: null as Entry[] | null,
+      bar: undefined as BarState | undefined,
     });
+  // Same bar for the same inputs: the throttle hit returns what the last pass
+  // computed, not the caller's `last`. This runs inside setBar's updater, which
+  // React may call twice (StrictMode, dev): returning `last` there handed the
+  // second call the stale state and the bar never showed.
+  const settle = (next: BarState): BarState => {
+    cache.bar = next;
+    return (next?.index ?? -1) === (last?.index ?? -1) && (next?.teaser ?? "") === (last?.teaser ?? "") ? last : next;
+  };
   if (
     cache.scrollY === scrollY &&
     cache.len === entries.length &&
     cache.entries === entries
   )
-    return last;
+    return cache.bar === undefined ? last : settle(cache.bar);
   cache.scrollY = scrollY;
   // The page (viewport) is the scroll container, so an entry is "fully
-  // scrolled past" once its bottom is at/above the viewport top.
-  const edge = 0;
+  // scrolled past" once its bottom is at/above the covered edge: the bottom
+  // of the sticky stack over the viewport top. That is the context bar's
+  // bottom (it keeps its box while hidden): stuck under the pinned nav bar
+  // below lg (--sidebar-pin-h), at the top from lg (T12). Read from layout,
+  // once per pass after the throttle; no bar (or above the viewport) -> 0.
+  const contextBar = root.querySelector?.<HTMLElement>("#context-bar");
+  const edge = Math.max(0, contextBar ? contextBar.getBoundingClientRect().bottom : 0);
   if (!cache.els || cache.entries !== entries || cache.len !== entries.length) {
     // Transcript rows only. The RunningIndicator and optimistic rows reuse the
     // .entry class for its CSS wrap rules; counting them shifted the index
@@ -338,12 +352,7 @@ export function updateBar(
   const next: BarState = picked
     ? { index: candidate, teaser: teaserOf(picked) }
     : null;
-  if (
-    (next?.index ?? -1) === (last?.index ?? -1) &&
-    (next?.teaser ?? "") === (last?.teaser ?? "")
-  )
-    return last;
-  return next;
+  return settle(next);
 }
 
 /** Merge appended transcript lines by stable transcript id, keeping file order. */
@@ -1443,7 +1452,7 @@ export default function SessionView(props: BootProps) {
       )}
       <div
         ref={bottomBarRef}
-        className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-28"
+        className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-(--sidebar-edge)"
         style={{
           paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))",
         }}

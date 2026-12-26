@@ -234,3 +234,43 @@ describe("no global response compression", () => {
     expect(res.headers.get("content-encoding")).toBeNull();
   });
 });
+
+describe("Phase 21: the sidebar's collapse state is in the first paint", () => {
+  const htmlWith = async (path: string, extra: string) =>
+    await (await app.fetch(new Request(`http://localhost${path}`, { headers: { Cookie: `${authCookie}${extra}` } }))).text();
+  const toggles = (html: string) => html.match(/<input[^>]*id="sidebar-toggle"[^>]*>/g) ?? [];
+
+  it("cookie ucc-sidebar=collapsed → checked; no cookie or another value → not", async () => {
+    for (const path of ["/my/sessions", "/my/projects", "/my/addon"]) {
+      const collapsed = toggles(await htmlWith(path, "; ucc-sidebar=collapsed"));
+      const open = toggles(await htmlWith(path, ""));
+      const other = toggles(await htmlWith(path, "; ucc-sidebar=open"));
+      expect(collapsed).toHaveLength(1);
+      expect(open).toHaveLength(1);
+      expect(other).toHaveLength(1);
+      expect(collapsed[0]).toContain("checked");
+      expect(open[0]).not.toContain("checked");
+      expect(other[0]).not.toContain("checked");
+    }
+  });
+
+  it("#root is a flex column below lg and has no leftover top margin for the old fixed bar", async () => {
+    const html = await getHtml("/my/sessions");
+    const root = /<div id="root" class="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(root).toContain("max-lg:flex max-lg:flex-col");
+    expect(root).not.toContain("max-lg:mt-12");
+  });
+});
+
+
+describe("S3b: every SSR form field has an id or name (Chrome's form-field issue)", () => {
+  const PAGES = ["/my/schedule", "/my/trash", "/my/notifications", "/my/uploads", "/my/sessions", "/my/sessions/new", "/my/projects", "/my/tunnel", "/my/addon"];
+  for (const path of PAGES) {
+    it(path, async () => {
+      const html = await getHtml(path);
+      const fields = html.match(/<(input|select|textarea)\b[^>]*>/g) ?? [];
+      const bare = fields.filter((t) => !/\s(id|name)="[^"]+"/.test(t));
+      expect(bare).toEqual([]);
+    });
+  }
+});

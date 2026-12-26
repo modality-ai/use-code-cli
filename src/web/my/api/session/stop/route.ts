@@ -2,15 +2,26 @@ import { readJsonBody } from "../../../../../lib/web/request";
 import { resolveSessionFuzzy } from "../resolve-session";
 import { statusForFailure } from "../status-for-failure";
 import { aiTool } from "../../../../../scripts/index";
+import { logSessionStop } from "../../../../../lib/session-stop-log";
 
 export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);
   const name = String(body?.name || "").trim();
+  const confirmed = body?.confirmed === true;
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
 
   const s = await resolveSessionFuzzy(name);
-  if (!s) return Response.json({ success: false, error: "session not found" }, { status: 404 });
-  if (!s.online) return Response.json({ success: false, error: "session is offline; cannot stop it" }, { status: 409 });
+  if (!s) {
+    logSessionStop(request, { asked: name, outcome: "not-found", confirmed });
+    return Response.json({ success: false, error: "session not found" }, { status: 404 });
+  }
+  if (!s.online) {
+    logSessionStop(request, { asked: name, session: s.name ?? s.sessionId, pid: s.pid, outcome: "offline", confirmed });
+    return Response.json({ success: false, error: "session is offline; cannot stop it" }, { status: 409 });
+  }
+  // S4: every stop is traceable (which session, from which page/client), BEFORE
+  // the signal: a stopped session may be the one that would have noticed.
+  logSessionStop(request, { asked: name, session: s.name ?? s.sessionId, pid: s.pid, outcome: "stopping", confirmed });
 
   let result: { success?: boolean; message?: string; data?: { pid?: number; name?: string; sessionId?: string } };
   try {
@@ -18,11 +29,13 @@ export async function POST(request: Request): Promise<Response> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const status = statusForFailure(message);
+    logSessionStop(request, { asked: name, session: s.name ?? s.sessionId, pid: s.pid, outcome: `threw: ${message}`, confirmed });
     return Response.json({ success: false, error: message }, { status });
   }
 
   if (!result?.success) {
     const message = result?.message || "stop failed";
+    logSessionStop(request, { asked: name, session: s.name ?? s.sessionId, pid: s.pid, outcome: `failed: ${message}`, confirmed });
     return Response.json({ success: false, error: message }, { status: statusForFailure(message) });
   }
 

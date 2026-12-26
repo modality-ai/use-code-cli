@@ -301,6 +301,14 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
     };
   }, [typing !== null, coarse]);
 
+  // T28: on mount, put keyboard focus inside the editor (its stage, which is
+  // tabIndex=0 and owns the stage's key handling) so Tab/Shift+Tab starts from
+  // the editor rather than BODY. A note's own focus below wins whenever a note
+  // is being typed, so this must not steal focus from the note input.
+  useEffect(() => {
+    stageRef.current?.focus();
+  }, []);
+
   // A new note's input is focused as soon as it exists - with the caret at the
   // END and nothing selected, so the next keys append (a double-click's word
   // selection would make them replace the text: real data loss).
@@ -311,6 +319,21 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
     const end = el.value.length;
     el.setSelectionRange?.(end, end);
   }, [typing?.index, typing !== null]);
+
+  // T29: a note finished from the keyboard (Enter, Esc, Done typing) removes
+  // its input, which drops focus to BODY. Once it is gone, hand focus back to
+  // the stage. A blur commit (a click elsewhere) is not flagged: that click
+  // already put focus where the user wanted it.
+  const stageAfterNote = useRef(false);
+  const endNoteToStage = (keep: boolean) => {
+    if (typing) stageAfterNote.current = true;
+    return endNote(keep);
+  };
+  useEffect(() => {
+    if (typing || !stageAfterNote.current) return;
+    stageAfterNote.current = false;
+    stageRef.current?.focus();
+  }, [typing !== null]);
 
   // Fit-to-width at zoom 1 (the editor ignores the picker's zoom, §3b).
   const fit = stage.w > 0 && natural.w > 0 ? fitScale(natural.w, stage.w) : 0;
@@ -1446,6 +1469,7 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
         )}
         {typing && !coarse && (
           <textarea
+            id="capture-note"
             ref={inputRef as unknown as React.RefObject<HTMLTextAreaElement>}
             value={shownNote(typing.text, (typing.box ?? typing).w, typing.s)}
             placeholder="Type a note"
@@ -1459,12 +1483,12 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
               // Shift+Enter is a newline in the note; plain Enter commits it.
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                endNote(true);
+                endNoteToStage(true);
               } else if (e.key === "Escape") {
                 // Remove the note being typed, and keep the Esc from reaching Cancel.
                 e.preventDefault();
                 e.stopPropagation();
-                endNote(false);
+                endNoteToStage(false);
                 setSelected(null);
               }
             }}
@@ -1579,6 +1603,7 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
           style={{ bottom: dock }}
         >
           <input
+            id="capture-note-bar"
             ref={inputRef}
             value={typing.text}
             placeholder="Type a note"
@@ -1596,13 +1621,13 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                endNote(true);
+                endNoteToStage(true);
               }
             }}
             // Dismissing the keyboard commits too (§3h.3: there is no Esc).
             onBlur={() => endNote(true)}
           />
-          <button type="button" className={BTN} aria-label="Done typing" onClick={() => endNote(true)} data-note-bar-done="">
+          <button type="button" className={BTN} aria-label="Done typing" onClick={() => endNoteToStage(true)} data-note-bar-done="">
             ✓
           </button>
         </div>
@@ -1614,7 +1639,17 @@ export default function CaptureEditor({ original, marks, onCancel, onDone, onMar
           <span className="min-w-0 flex-1 text-sm text-text-primary">
             Discard {count === 1 ? "1 mark" : `${count} marks`}?
           </span>
-          <button ref={keepRef} type="button" className={BTN} onClick={() => setConfirmDiscard(false)} data-editor-keep="">
+          <button
+            ref={keepRef}
+            type="button"
+            className={BTN}
+            onClick={() => {
+              setConfirmDiscard(false);
+              // T29: back to the marks, not to whichever footer control replaces this one.
+              stageRef.current?.focus();
+            }}
+            data-editor-keep=""
+          >
             Keep editing
           </button>
           <button

@@ -196,6 +196,31 @@ describe("see: screenshot modes", () => {
     }
   });
 
+  it("S10: a screenshot that ran out of time is code timeout, with no 'connect' advice", async () => {
+    const r = await run({}, { screenshot: async () => ({ success: false, error: "Operation timeout after 10000ms" }), isJsonMode: () => true });
+    expect(r).toEqual({ success: false, message: "The browser didn't respond in time: Operation timeout after 10000ms", code: "timeout" });
+    const recovering = "call 'take_screenshot' timed out after 28s \u2014 daemon is recovering, retry the command";
+    const rec = await run({}, { screenshot: async () => ({ success: false, error: recovering }), isJsonMode: () => true });
+    expect(rec.code).toBe("timeout");
+    expect(rec.message).toContain("tab numbers may have changed");
+    const other = await run({}, { screenshot: async () => ({ success: false, error: "No browser connected" }), isJsonMode: () => true });
+    expect(other.code).toBe("unreachable");
+    expect(other.message).toContain("connect");
+  });
+
+  it("S7: pageUrl:false (--no-page-url) skips the page-URL browser call; the default makes it", async () => {
+    let lookups = 0;
+    const { screenshot } = shooter();
+    const pageUrl = async () => (lookups++, "https://example.com/");
+    const skipped = await run({ pageUrl: false }, { screenshot, pageUrl, isJsonMode: () => true });
+    expect(skipped.success).toBe(true);
+    expect(skipped.data.pageUrl).toBeUndefined();
+    expect(lookups).toBe(0);
+    const looked = await run({}, { screenshot, pageUrl, isJsonMode: () => true });
+    expect(looked.data.pageUrl).toBe("https://example.com/");
+    expect(lookups).toBe(1);
+  });
+
   it("omits pageUrl when the browser cannot report one (never invented)", async () => {
     for (const args of [{}, { full: true }]) {
       const { screenshot } = shooter();

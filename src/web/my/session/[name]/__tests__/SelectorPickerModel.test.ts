@@ -405,6 +405,13 @@ describe("capture verdict (see reconcile mirror) and error states", () => {
     expect(errorView("no-image", "Screenshot produced no image", "@e3").hint).toBe("If this is an @ref, try a CSS selector for a clearer error.");
     expect(errorView("no-image", "Screenshot produced no image", "#a").hint).toBeUndefined();
     expect(errorView("file-error", "x").state).toBe("S8c");
+    // S10: a timeout is its own state, not "Can't reach the browser."
+    expect(errorView("timeout", "Operation timeout after 10000ms")).toEqual({
+      state: "S8f",
+      title: "The browser didn't respond in time.",
+      detail: "Operation timeout after 10000ms",
+      hint: "Try again (Retry or Rescan). If it keeps happening, bring the browser tab to the front first.",
+    });
   });
   it("too-large from Scan full page is S8d-full with the v3.4.1 copy; elsewhere it stays S8d", () => {
     const msg = "Image is 14.2 MB; the limit is 10 MB.";
@@ -1159,6 +1166,29 @@ describe("browser tab selector copy (§3h)", () => {
     expect(model.tabChipText(rows, null, true)).toBe("Tab 2");
     expect(model.tabChipText(rows, null, false)).toBe("2");
     expect(model.tabChipText(rows, { index: 3, titleFragment: "Example" }, true)).toBe("Tab 3");
+  });
+
+  // T26: a reconnect can re-read fewer tabs while tabPin still holds the old index.
+  it("ignores a pin whose index is no longer in the rows (reconnect shrinks the tab list)", () => {
+    const stale = { index: 3, titleFragment: "Example" };
+    expect(model.tabChipLabel(rows, stale)).toBe("Browser tab: tab 3 of 2");
+    expect(model.tabChipRow(rows, stale)?.index).toBe(3);
+    // Pin 2 survives a shrink to one row, even though the total changed.
+    const smaller = [{ index: 2, titleFragment: "my/session/abc", focused: true }];
+    expect(model.tabChipLabel(smaller, stale)).toBe("Browser tab: tab 2 of 1");
+    expect(model.tabChipText(smaller, stale, true)).toBe("Tab 2");
+    expect(model.tabChipText(smaller, stale, false)).toBe("2");
+    // Pin index 3 (now absent) falls back to the focused row rather than "tab 3 of 1".
+    const shrunk = [{ index: 1, titleFragment: "Other", focused: true }];
+    expect(model.tabChipLabel(shrunk, stale)).toBe("Browser tab: tab 1 of 1");
+    expect(model.tabChipText(shrunk, stale, true)).toBe("Tab 1");
+    expect(model.tabChipText(shrunk, stale, false)).toBe("1");
+    // No focused row either: bare "Browser tab" / "Tab" / "".
+    const unfocused = [{ index: 1, titleFragment: "Other", focused: false }];
+    expect(model.tabChipLabel(unfocused, stale)).toBe("Browser tab");
+    expect(model.tabChipText(unfocused, stale, true)).toBe("Tab");
+    expect(model.tabChipText(unfocused, stale, false)).toBe("");
+    expect(model.tabChipLabel([], stale)).toBe("Browser tab");
   });
 
   it("capturedTabIndex matches the capture URL to the focused tab's URL", () => {

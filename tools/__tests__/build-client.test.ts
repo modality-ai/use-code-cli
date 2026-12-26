@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import React from "react";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bunMockModule, clearAllMocks } from "modality-bun-kit";
@@ -245,7 +246,8 @@ describe("live build path", () => {
     const code = readFileSync(join(import.meta.dir, "..", "build-client.ts"), "utf8");
     expect(code).not.toContain("Bun.Glob");
     expect(code).not.toContain("entries.length");
-    expect(code).toContain("buildClientGraph(sources)");
+    // src/lib sources only widen the server-tree walk (H1); the graph is still the only entry source.
+    expect(code).toContain("buildClientGraph(sources, libSources)");
     expect(code).toContain("planClientBuild(graph");
 
     const graph = buildClientGraph(sources);
@@ -262,6 +264,8 @@ describe("live build path", () => {
       `import RootEntry from ${JSON.stringify(resolve(process.cwd(), graph.routes[0]!.rootEntry))};`,
     );
     expect(wrapper).toContain(`import { hydrateClient } from "/tmp/staging/${HYDRATE_CLIENT_REL}";`);
+    // Its build's token: AppShell imports it for navigation only from its own build (S3c).
+    expect(wrapper).toContain(`export { SHELL_BUILD as __shellBuild__ } from "/tmp/staging/${HYDRATE_CLIENT_REL}";`);
     expect(wrapper).toContain('document.getElementById("__CLIENT_PROPS__")');
     expect(wrapper).toContain("JSON.parse");
     expect(wrapper).toContain(`hydrateClient(RootEntry, __client_props__, ${JSON.stringify(plan[0]!.routeDir)})`);
@@ -366,6 +370,12 @@ describe("nested layouts on client routes", () => {
   });
 });
 
+/** The AppShell element inside the StrictMode root element hydrateClient passes. */
+const shellOf = (strict: any) => {
+  expect(strict.type).toBe(React.StrictMode);
+  return strict.props.children;
+};
+
 describe("hydrateClient (generated)", () => {
   const originalDocument = globalThis.document;
 
@@ -396,8 +406,11 @@ describe("hydrateClient (generated)", () => {
     hydrateClient(Component, props, "my/session/[name]");
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
-    const [gotRoot, element] = hydrateRoot.mock.calls[0]! as [unknown, any];
+    const [gotRoot, strict] = hydrateRoot.mock.calls[0]! as [unknown, any];
     expect(gotRoot).toBe(root);
+    // The whole client tree runs in StrictMode, around the same AppShell element.
+    expect(strict.type).toBe(React.StrictMode);
+    const element = strict.props.children;
     expect(element.type).toBe(AppShell);
     expect(element.props.Component).toBe(Component);
     expect(element.props.props).toEqual(props);
@@ -411,8 +424,8 @@ describe("hydrateClient (generated)", () => {
     hydrateClient(() => null);
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
-    expect(hydrateRoot.mock.calls[0]![1].props.props).toBeUndefined();
-    expect(hydrateRoot.mock.calls[0]![1].props.themePath).toBe("");
+    expect(shellOf(hydrateRoot.mock.calls[0]![1]).props.props).toBeUndefined();
+    expect(shellOf(hydrateRoot.mock.calls[0]![1]).props.themePath).toBe("");
   });
 
   test("does nothing (no throw) when document is undefined", () => {
@@ -436,7 +449,40 @@ describe("hydrateClient (generated)", () => {
     hydrateClient(Component, { name: "second" });
 
     expect(hydrateRoot).toHaveBeenCalledTimes(1);
-    expect(hydrateRoot.mock.calls[0]![1].props.props).toEqual({ name: "first" });
+    expect(shellOf(hydrateRoot.mock.calls[0]![1]).props.props).toEqual({ name: "first" });
+  });
+
+  test("a second build's copy of the module never re-hydrates a root the first copy hydrated", async () => {
+    // S3c: after a rebuild, a route bundle imported by in-app navigation brings
+    // the NEW build's hydrate chunk: a fresh module instance with its own state.
+    // The old guard lived in that state, so the copy hydrated #root again with
+    // window.location already pushed to the new page, against the DOM of the
+    // page being left (NavLinks: aria-current on Notifications vs Uploads).
+    const otherBuildDir = mkdtempSync(join(process.cwd(), ".tmp-hydrate-other-build-"));
+    try {
+      let source = resolveHydrateClientSource(process.cwd());
+      // Every module of the other build is its own copy, not only this one.
+      const shellBuildAbs = resolve(process.cwd(), "src/lib/web/shell-build.ts");
+      if (source.includes(JSON.stringify(shellBuildAbs))) {
+        const copy = join(otherBuildDir, "shell-build.ts");
+        writeFileSync(copy, readFileSync(shellBuildAbs, "utf8"));
+        source = source.replace(JSON.stringify(shellBuildAbs), JSON.stringify(copy));
+      }
+      const otherPath = join(otherBuildDir, "hydrate.ts");
+      writeFileSync(otherPath, source);
+      const other = await import(otherPath);
+      expect(other.hydrateClient).not.toBe(hydrateClient);
+
+      const root = { id: "root" };
+      setDocument(root);
+      hydrateClient(() => null, { name: "first" });
+      other.hydrateClient(() => null, { name: "second" });
+
+      expect(hydrateRoot).toHaveBeenCalledTimes(1);
+      expect(shellOf(hydrateRoot.mock.calls[0]![1]).props.props).toEqual({ name: "first" });
+    } finally {
+      rmSync(otherBuildDir, { recursive: true, force: true });
+    }
   });
 
   test("hydrates a replacement root element", () => {

@@ -7,7 +7,11 @@ import {
   isPlainClick,
   registerHistory,
 } from "organism-react-ajax";
-import SideNav from "./side-nav";
+import { NavLinks } from "./nav-links";
+import { ShellPathContext } from "./shell-path";
+import { isSameBuild } from "./shell-build";
+import { SideBarColumn } from "../../web/my/addon/SideBarColumn";
+import { HIDDEN_TOGGLE_STYLE, SIDEBAR_TOGGLE_ID, isSidebarCollapsed, writeSidebarCookie } from "./sidebar-state";
 import { markReturn, peekRestore, recordNavigation } from "./return-point";
 
 /**
@@ -41,6 +45,12 @@ interface AppShellProps {
   props?: Record<string, unknown> | null;
   /** Path + search of the first page (server render + hydration). */
   location?: string;
+  /**
+   * The sidebar's collapse state from the request's cookie (server.ts). The
+   * browser's hydration call passes none, so AppShell reads document.cookie
+   * with the same parser: both render the same `checked` (Phase 21 §4).
+   */
+  sidebarCollapsed?: boolean;
 }
 
 /** Links the shell takes over: app pages only, never API, assets or auth. */
@@ -76,7 +86,10 @@ export function navigateTo(href: string, options?: NavigateOptions): void {
   else window.location.assign(href);
 }
 
-export default function AppShell({ themePath, Component, props, location }: AppShellProps) {
+export default function AppShell({ themePath, Component, props, location, sidebarCollapsed }: AppShellProps) {
+  const [initialCollapsed] = useState(
+    () => sidebarCollapsed ?? (typeof document !== "undefined" && isSidebarCollapsed(document.cookie)),
+  );
   const themesRef = useRef<Record<string, React.ComponentType<any>>>({ [themePath]: Component });
   const [page, setPage] = useState<{ themePath: string; props: Record<string, unknown>; key: string }>(() => ({
     themePath,
@@ -130,8 +143,12 @@ export default function AppShell({ themePath, Component, props, location }: AppS
     // Defense in depth: never import a script from another origin.
     if (!json.entry || new URL(json.entry, window.location.href).origin !== window.location.origin) return reload();
     // The route bundle's own wrapper skips hydration: #root is already hydrated.
+    // A bundle of another build (the dist was rebuilt while this page was
+    // open) brings its own React and shell: never mix it into this tree, load
+    // the page instead. Its URL is already pushed, so the reload lands on it.
     import(/* @vite-ignore */ json.entry).then(
-      (mod: { default?: React.ComponentType<any> }) => (mod?.default ? show(mod.default) : reload()),
+      (mod: { default?: React.ComponentType<any>; __shellBuild__?: unknown }) =>
+        mod?.default && isSameBuild(mod) ? show(mod.default) : reload(),
       reload,
     );
   }, []);
@@ -203,10 +220,13 @@ export default function AppShell({ themePath, Component, props, location }: AppS
 
   // The nav comes after the page, not before: AjaxPage opens with a Suspense
   // boundary, and #root's first content must stay its marker so the browser
-  // hydrates the same shell tree the server streamed. The rail is
-  // position: fixed, so its place in the DOM does not affect layout.
+  // hydrates the same shell tree the server streamed. Its place in the DOM
+  // does not affect layout: it is position: fixed from lg up, and index.css
+  // orders it above the page on phones.
   return (
-    <>
+    // The bare pathname: page.key keeps the search, and "/my/schedule?x=1"
+    // must still mark Schedule.
+    <ShellPathContext.Provider value={(pathOf(page.key) || "/").split("?")[0] || "/"}>
       <AjaxPage
         themes={themesRef.current}
         themePath={page.themePath}
@@ -214,7 +234,21 @@ export default function AppShell({ themePath, Component, props, location }: AppS
         themeKey={page.key}
         callback={callback}
       />
-      <SideNav pathname={pathOf(page.key) || "/"} />
-    </>
+      {/* The one collapse state for every left column (Phase 21, Decision 1):
+          both columns' toggles are labels for it, and it outlives page swaps. */}
+      <input
+        id={SIDEBAR_TOGGLE_ID}
+        type="checkbox"
+        className="sr-only"
+        style={HIDDEN_TOGGLE_STYLE}
+        tabIndex={-1}
+        aria-label="Collapse sidebar"
+        defaultChecked={initialCollapsed}
+        onChange={(event) => writeSidebarCookie(event.currentTarget.checked)}
+      />
+      <SideBarColumn variant="default">
+        <NavLinks />
+      </SideBarColumn>
+    </ShellPathContext.Provider>
   );
 }

@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import { bunMockModule } from "modality-bun-kit";
+import { keepEnv } from "../../../lib/testing/keep-env";
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+keepEnv("PORT", "HOST");
 
 interface SpawnCall {
   cmd: string;

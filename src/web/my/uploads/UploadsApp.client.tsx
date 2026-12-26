@@ -53,7 +53,7 @@ export default function UploadsApp() {
     <div>
       <Breadcrumb items={UPLOADS_CRUMBS} returnFor={here} />
       <div className="mt-4">
-        <input type="file" accept="image/*" onChange={onUpload} disabled={uploading} />
+        <input id="uploads-file" name="image" type="file" accept="image/*" onChange={onUpload} disabled={uploading} />
         {uploading && <span className="ml-2 text-text-muted">Uploading…</span>}
       </div>
       {status && <p className="mt-2 text-text-muted">{status}</p>}

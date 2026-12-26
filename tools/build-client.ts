@@ -21,6 +21,13 @@ import {
 } from "../src/lib/web/server-tree";
 
 const SRC_ROOT = "src/web";
+/**
+ * Shared code a server page may import "use client" components from. Read
+ * only for the server tree (a page's client modules and the app-wide index):
+ * pages, routes, the client closure, auto-lazy and the hook check stay
+ * src/web's (see buildClientGraph).
+ */
+const LIB_ROOT = "src/lib";
 const OUT_DIR = "public/dist";
 /** The server-tree payload encoder / decoder the generated roots import. */
 const SERVER_TREE_REL = "src/lib/web/server-tree.ts";
@@ -29,6 +36,7 @@ const SERVER_TREE_REL = "src/lib/web/server-tree.ts";
 export function serverTreeManifest(
   graph: Pick<ClientGraph, "routes" | "serverOnlyPages">,
   sources: SourceFiles,
+  libSources: SourceFiles = {},
 ): ServerTreeManifest {
   const routes: Record<string, ClientModule[]> = {};
   const kinds: Array<[string, PageKind]> = graph.serverOnlyPages.map((pageFile) => [
@@ -40,7 +48,7 @@ export function serverTreeManifest(
     kinds.push([route.routeDir, route.serverTree ? "server-tree" : "client-entry"]);
   }
   kinds.sort(([a], [b]) => a.localeCompare(b));
-  return { routes, clients: clientModuleIndex(sources), pages: Object.fromEntries(kinds) };
+  return { routes, clients: clientModuleIndex({ ...libSources, ...sources }), pages: Object.fromEntries(kinds) };
 }
 
 export type SourceFiles = Record<string, string>;
@@ -94,21 +102,35 @@ export function hasUseClient(code: string): boolean {
   return directiveEnd(code) !== undefined;
 }
 
-/** Read the real src/web tree into the same shape tests use for fixtures. */
-export function readWebSources(root = process.cwd()): SourceFiles {
+/** Every .ts / .tsx file under `dir`, by repo-relative path; test dirs skipped when asked. */
+function readSourceTree(root: string, dir: string, skipTests: boolean): SourceFiles {
   const sources: SourceFiles = {};
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const abs = join(dir, entry.name);
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const abs = join(at, entry.name);
       if (entry.isDirectory()) {
-        walk(abs);
+        if (!(skipTests && entry.name === "__tests__")) walk(abs);
       } else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
         sources[relative(root, abs).split(sep).join(posix.sep)] = readFileSync(abs, "utf8");
       }
     }
   };
-  walk(join(root, SRC_ROOT));
+  walk(join(root, dir));
   return sources;
+}
+
+/** Read the real src/web tree into the same shape tests use for fixtures. */
+export function readWebSources(root = process.cwd()): SourceFiles {
+  return readSourceTree(root, SRC_ROOT, false);
+}
+
+/**
+ * The src/lib modules a server page can reach (tests excluded): passed to
+ * buildClientGraph and serverTreeManifest, so a "use client" component in
+ * src/lib (e.g. src/lib/web/nav-links.tsx) is a boundary like one in src/web.
+ */
+export function readLibSources(root = process.cwd()): SourceFiles {
+  return readSourceTree(root, LIB_ROOT, true);
 }
 
 interface StaticImport {
@@ -364,13 +386,14 @@ export function moduleExports(code: string, file = "module"): string[] {
 }
 
 /**
- * Every "use client" module in src/web with its exports. The server uses it
+ * Every "use client" module in src/web, and in src/lib when `sources` holds
+ * it (readLibSources), with its exports. The server uses it
  * to tell a client component that is missing from a route's registry (fail)
  * from a server component (run): see renderToPayload's clientComponents.
  */
 export function clientModuleIndex(sources: SourceFiles): ClientModule[] {
   return Object.keys(sources)
-    .filter((file) => file.startsWith(`${SRC_ROOT}/`) && hasUseClient(sources[file] ?? ""))
+    .filter((file) => (file.startsWith(`${SRC_ROOT}/`) || file.startsWith(`${LIB_ROOT}/`)) && hasUseClient(sources[file] ?? ""))
     .sort()
     .map((file) => ({ file, exports: moduleExports(sources[file] ?? "", file) }));
 }
@@ -416,7 +439,14 @@ function usesHooks(code: string): boolean {
   return /\buse[A-Z]\w*\s*[<(]/.test(code);
 }
 
-export function buildClientGraph(sources: SourceFiles): ClientGraph {
+/**
+ * `libSources` (readLibSources) only widen what a server page's walk can
+ * reach: its "use client" modules may live in src/lib. Everything else
+ * (pages, routes, client closures, orphan and hook checks) reads `sources`,
+ * the src/web tree, so no src/lib module becomes a route or trips the check.
+ */
+export function buildClientGraph(sources: SourceFiles, libSources: SourceFiles = {}): ClientGraph {
+  const serverSources = { ...libSources, ...sources };
   const pages = Object.keys(sources).filter((file) => /(^|\/)page\.tsx$/.test(file)).sort();
   const routes: RouteClientNode[] = [];
   const serverOnlyPages: string[] = [];
@@ -427,7 +457,7 @@ export function buildClientGraph(sources: SourceFiles): ClientGraph {
   for (const pageFile of pages) {
     const dir = posix.dirname(pageFile);
     const pageRouteDir = posix.dirname(posix.relative(SRC_ROOT, pageFile));
-    const clientModules = serverTreeClientModules(pageFile, sources);
+    const clientModules = serverTreeClientModules(pageFile, serverSources);
     if (clientModules) {
       // A server page never ships: its client modules are the entry's
       // registry, and only they (and the layouts) are browser code.
@@ -443,7 +473,7 @@ export function buildClientGraph(sources: SourceFiles): ClientGraph {
         clientClosure,
         directiveLeaves: clientClosure.filter((file) => !clientModules.includes(file) && hasUseClient(sources[file] ?? "")),
         serverTree: true,
-        clientModules: clientModules.map((file) => ({ file, exports: moduleExports(sources[file] ?? "", file) })),
+        clientModules: clientModules.map((file) => ({ file, exports: moduleExports(serverSources[file] ?? "", file) })),
       });
       continue;
     }
@@ -655,33 +685,46 @@ export function publishClientBuild(
 export const HYDRATE_CLIENT_SOURCE = `import React from "react";
 import { hydrateRoot } from "react-dom/client";
 import AppShell from "@app-shell";
+import { claimRoot, SHELL_BUILD } from "@shell-build";
 
-// One hydration per root element. Route bundles imported later by the app
-// shell (client-side navigation) hit this guard and only export their page.
-const hydratedRoots = new WeakSet<object>();
+// Route wrappers re-export it as __shellBuild__: AppShell imports a route's
+// bundle for in-app navigation only when it comes from its own build.
+export { SHELL_BUILD };
 
 // Centralized hydration helper so client entries don't duplicate the
 // \`if (typeof document !== "undefined") { ... }\` boilerplate. Every page is
 // hydrated inside AppShell (src/lib/web/app-shell.tsx), mirroring the server.
+// StrictMode wraps the whole app (the only root): it renders no markup, so the
+// server HTML still matches, and in a development bundle it double-invokes
+// renders and effects to surface missing cleanups. Production React ignores it.
 export function hydrateClient(Component: React.ComponentType<any>, props?: Record<string, unknown>, themePath = "") {
   if (typeof document === "undefined") return;
   const root = document.getElementById("root");
-  if (!root || hydratedRoots.has(root)) return;
+  // One hydration per root element, by any build: route bundles imported
+  // later by the app shell (client-side navigation) only export their page,
+  // and so does a bundle of a newer build, whose copy of this module has its
+  // own state (src/lib/web/shell-build.ts).
+  if (!root || !claimRoot(root)) return;
   hydrateRoot(
     root,
-    React.createElement(AppShell, {
-      themePath,
-      Component,
-      props,
-      location: typeof window !== "undefined" ? window.location.pathname + window.location.search : "",
-    }),
+    React.createElement(
+      React.StrictMode,
+      null,
+      React.createElement(AppShell, {
+        themePath,
+        Component,
+        props,
+        location: typeof window !== "undefined" ? window.location.pathname + window.location.search : "",
+      }),
+    ),
   );
-  hydratedRoots.add(root);
 }
 `;
 
 /** Source of the shared shell both the server and every client entry render. */
 const APP_SHELL_REL = "src/lib/web/app-shell.tsx";
+/** Build identity shared by the hydrate module and AppShell (one per build). */
+const SHELL_BUILD_REL = "src/lib/web/shell-build.ts";
 
 export function resolveHydrateClientSource(root = process.cwd()): string {
   const reactAbs = Bun.resolveSync("react", root + "/");
@@ -689,7 +732,8 @@ export function resolveHydrateClientSource(root = process.cwd()): string {
   return HYDRATE_CLIENT_SOURCE
     .replace('from "react"', `from ${JSON.stringify(reactAbs)}`)
     .replace('from "react-dom/client"', `from ${JSON.stringify(reactDomClientAbs)}`)
-    .replace('from "@app-shell"', `from ${JSON.stringify(resolve(root, APP_SHELL_REL))}`);
+    .replace('from "@app-shell"', `from ${JSON.stringify(resolve(root, APP_SHELL_REL))}`)
+    .replace('from "@shell-build"', `from ${JSON.stringify(resolve(root, SHELL_BUILD_REL))}`);
 }
 
 /** Only graph routes reach Bun.build; generated roots are staged as real modules. */
@@ -733,6 +777,7 @@ export function planClientBuild(
       `import RootEntry from ${JSON.stringify(moduleAbs)};\n` +
       layoutImports +
       `import { hydrateClient } from ${JSON.stringify(hydrateAbs)};\n` +
+      `export { SHELL_BUILD as __shellBuild__ } from ${JSON.stringify(hydrateAbs)};\n` +
       composed +
       `let __client_props__: Record<string, unknown> = {};\n` +
       `const __client_props_el__ = document.getElementById("__CLIENT_PROPS__");\n` +
@@ -761,7 +806,8 @@ export function planClientBuild(
 
 if (import.meta.main) {
   const sources = readWebSources();
-  const graph = buildClientGraph(sources);
+  const libSources = readLibSources();
+  const graph = buildClientGraph(sources, libSources);
 
   for (const file of graph.orphanClientFiles) console.warn(`orphan client file: ${file}`);
   if (graph.hooksOutsideGraph.length > 0) {
@@ -834,7 +880,7 @@ if (import.meta.main) {
   await Bun.write(join(OUT_DIR, "client-manifest.json"), JSON.stringify(versioned, null, 2) + "\n");
   // Server-tree routes: the server's registries and the app-wide client index
   // (src/lib/server/server-tree-page.ts reads it; written for every build).
-  await Bun.write(join(OUT_DIR, SERVER_TREE_MANIFEST), JSON.stringify(serverTreeManifest(graph, sources), null, 2) + "\n");
+  await Bun.write(join(OUT_DIR, SERVER_TREE_MANIFEST), JSON.stringify(serverTreeManifest(graph, sources, libSources), null, 2) + "\n");
   // The dev bundle is untransformed (plugins: []), the production one is not.
   await Bun.write(join(OUT_DIR, CLIENT_BUILD_MARKER), JSON.stringify({ autoLazy: !isDev }) + "\n");
   if (!isDev && result.metafile) {

@@ -136,6 +136,16 @@ describe("CreateSessionPage", () => {
     expect(postedBodies[0]).toEqual({ project: PROJECT, name: "my name" });
   });
 
+  it("sends a typed session id as the name: the server looks it up as either", async () => {
+    installFetch(() => jsonResponse({ success: true, sessionId: SID, online: true }));
+    const { container } = await mount();
+    expect(container.querySelector('label[for="session-name"]')!.textContent).toBe("Session name or ID (optional)");
+    await typeInto(field(container, "session-name"), `  ${SID} `);
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(postedBodies.length).toBe(1));
+    expect(postedBodies[0]).toEqual({ project: PROJECT, name: SID });
+  });
+
   it("sends agentBin when it differs from the prefill, and no blank name", async () => {
     installFetch(() => jsonResponse({ success: true, sessionId: SID, online: true }));
     const { container } = await mount();

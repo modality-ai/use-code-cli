@@ -13,3 +13,6 @@ public/dist
 # Runtime artifacts
 .env
 .build-client-*
+# tools/build-dist.ts staging (a failed build leaves dist/ untouched)
+.build-dist-*
+.dist-old-*

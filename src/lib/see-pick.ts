@@ -1,4 +1,4 @@
-import { CDP_BIN, runCdpCli } from "./cdp-cli";
+import { CDP_ABORTED_STDERR, CDP_BIN, runCdpCli } from "./cdp-cli";
 
 /**
  * Browser side of the selector picker (phrase-14 spec §9, flow §7): one
@@ -28,6 +28,12 @@ export interface PageMeta {
   doc: { w: number; h: number };
   /** Captured page URL (location.href) at dump time; optional for older fixtures. */
   pageUrl?: string;
+  /**
+   * S10: set (true) only when the page reported document.visibilityState
+   * "hidden" at dump time: a background tab. Chrome may not draw it, so a
+   * screenshot of it can stall until use-cdp-cli times out.
+   */
+  hidden?: true;
 }
 
 interface PageDump extends PageMeta {
@@ -425,6 +431,7 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
       viewport: { w: win.innerWidth, h: win.innerHeight },
       doc: { w: root.scrollWidth, h: root.scrollHeight },
       pageUrl: win.location.href,
+      ...(doc.visibilityState === "hidden" ? { hidden: true } : {}),
       nodes: walk(true).nodes,
     };
   } catch (err) {
@@ -638,22 +645,107 @@ export function rectsScript(selector: string, cap = ADVISORY_BOX_CAP): string {
   return `() => (${documentRects.toString()})(window, ${JSON.stringify(selector)}, ${cap})`;
 }
 
-/** Raw output of one use-cdp-cli call; injectable so tests never touch a browser. */
-export type CdpRunner = (args: string[]) => Promise<{ stdout: string; stderr: string }>;
+/**
+ * Raw output of one use-cdp-cli call; injectable so tests never touch a browser.
+ * `signal` stops the call (the default runner kills the process).
+ */
+export type CdpRunner = (args: string[], signal?: AbortSignal) => Promise<{ stdout: string; stderr: string }>;
 
-export const defaultCdpRunner: CdpRunner = (args) => runCdpCli(args);
+export const defaultCdpRunner: CdpRunner = (args, signal) => runCdpCli(args, signal ? { signal } : {});
+
+/** The code of a step stopped because its web request was aborted (the client went away). */
+export const CDP_ABORTED = "aborted";
+
+/**
+ * S7: the header naming a picker request: `<pickerId>:<kind>:<number>`. A newer
+ * request with the same picker and kind supersedes the older one on the server too (see-runner
+ * seeSignal), where the client's own abort may never arrive (quick tunnel).
+ */
+export const SEE_FLIGHT_HEADER = "x-see-flight";
+
+/** Thrown by an abortable runner instead of starting (or finishing) a call. */
+class CdpAbortedError extends Error {
+  constructor() {
+    super("The request was cancelled.");
+    this.name = "CdpAbortedError";
+  }
+}
+
+/**
+ * `run`, bound to a web request's signal: once it aborts no further command
+ * starts, a running one is stopped (its signal), and its output is discarded.
+ * Every picker step goes through cdpResult, so a multi-step operation stops
+ * at the next step and reports code "aborted" (never "unreachable", so
+ * withReconnect does not retry it).
+ */
+export function abortableRunner(run: CdpRunner, signal: AbortSignal): CdpRunner {
+  return async (args) => {
+    if (signal.aborted) throw new CdpAbortedError();
+    let out: { stdout: string; stderr: string };
+    try {
+      out = await run(args, signal);
+    } catch (err) {
+      // A call killed by the abort may fail any way: it is the abort, not a missing CLI.
+      if (signal.aborted) throw new CdpAbortedError();
+      throw err;
+    }
+    if (signal.aborted || (out.stderr === CDP_ABORTED_STDERR && !out.stdout)) throw new CdpAbortedError();
+    return out;
+  };
+}
 
 /** `unreachable` covers a missing CLI, no connected browser and any other cdp failure. */
-type CdpErrorCode = "unreachable" | "invalid-selector";
+type CdpErrorCode = "unreachable" | "invalid-selector" | typeof CDP_ABORTED | typeof CDP_TIMEOUT;
+
+/**
+ * S10: a browser command that did not finish in time: use-cdp-cli's own
+ * per-command limit ("Operation timeout after 10000ms") or runCdpCli's
+ * ("use-cdp-cli connect timed out after 30000 ms"). The connection is not
+ * lost (a lost one is "unreachable"), so it is never reconnected or retried:
+ * the same stalled page would most likely stall the retry too, doubling the
+ * wait to ~20 s before the user hears anything. The picker says so at once
+ * and offers Rescan.
+ */
+const CDP_TIMEOUT = "timeout";
+/** S10: appended to a capture timeout when the page reported it was hidden. */
+export const BACKGROUND_TAB_NOTE = "The page was in a background tab, which the browser may not draw: bring it to the front, then Rescan.";
+/**
+ * The texts that mean "ran out of time", NOT "connection lost": use-cdp-cli's
+ * per-command limit, the daemon's stuck-call guard (it answers after 28 s and
+ * restarts its chrome-devtools-mcp, see DAEMON_RECOVERING_NOTE), use-cdp-cli's
+ * socket client giving up on the daemon, and runCdpCli's own limit.
+ * "Connection timed out after 5s" / "CDP connect timed out" are connection
+ * failures and stay "unreachable".
+ */
+const TIMEOUT_TEXTS = [
+  /\bOperation timeout after \d+ ?ms\b/i,
+  /\btimed out after \d+ ?s\b.*\bdaemon is recovering\b/i,
+  /\bDaemon request timed out after \d+ ?s\b/i,
+  /^use-cdp-cli \S+ timed out after \d+ ms$/,
+];
+export const isCdpTimeoutText = (text: string): boolean => TIMEOUT_TEXTS.some((re) => re.test(text));
+
+/**
+ * The daemon's guard fired: it restarted chrome-devtools-mcp, which comes back
+ * with a fresh page list (tab numbers can change; its selected page resets).
+ */
+export const isDaemonRecoveringText = (text: string): boolean => /\bdaemon is recovering\b/i.test(text);
+export const DAEMON_RECOVERING_NOTE = "The browser tool restarted after a stuck command: tab numbers may have changed. Retry in a few seconds.";
 type CdpOutcome<T> = { success: true; value: T } | { success: false; error: string; code: CdpErrorCode };
-const unreachable = (error: string) => ({ success: false as const, error, code: "unreachable" as const });
+/** A failed command: "timeout" when it ran out of time, else "unreachable" (S10). */
+const unreachable = (error: string): { success: false; error: string; code: "unreachable" | typeof CDP_TIMEOUT } => ({
+  success: false,
+  error: isDaemonRecoveringText(error) ? `${error} ${DAEMON_RECOVERING_NOTE}` : error,
+  code: isCdpTimeoutText(error) ? CDP_TIMEOUT : "unreachable",
+});
 
 /** Run one use-cdp-cli command and return its `result`, or its error verbatim. */
 async function cdpResult(run: CdpRunner, args: string[]): Promise<CdpOutcome<unknown>> {
   let out: { stdout: string; stderr: string };
   try {
     out = await run(args);
-  } catch {
+  } catch (err) {
+    if (err instanceof CdpAbortedError) return { success: false, error: err.message, code: CDP_ABORTED };
     return unreachable(`${CDP_BIN} not found on PATH.`);
   }
   try {
@@ -701,7 +793,7 @@ export async function countMatches(run: CdpRunner, selector: string): Promise<Cd
 }
 
 /** What the picker needs from `see`: its JSON-mode result (same code path as `see --json`). */
-export type SeeRunner = (args: { full?: boolean; selector?: string }) => Promise<
+export type SeeRunner = (args: { full?: boolean; selector?: string; pageUrl?: boolean }) => Promise<
   | { success: true; data: { path: string; url: string; marker: string } & Record<string, unknown> }
   | { success: false; message: string; code: string }
 >;
@@ -738,7 +830,22 @@ type PickCaptureOutcome = { success: true; data: PickCapture } | { success: fals
  * `Error: No page found` under outer success) refuses with `no-page`. No pin
  * captures the focused tab; its index is read best effort for `tab` only.
  */
-export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: SeeRunner, pin?: TabPin | null): Promise<PickCaptureOutcome> {
+export async function pickCapture(
+  mode: "page" | "full",
+  run: CdpRunner,
+  see: SeeRunner,
+  pin?: TabPin | null,
+  /**
+   * The web request's `signal` (pair it with abortableRunner(run, signal)) and
+   * `discard`, which deletes a screenshot the client no longer wants. Passed in
+   * by the server route: this module is also bundled for the browser, so it
+   * never touches the file system itself.
+   */
+  abort?: { signal: AbortSignal; discard: (path: string) => void },
+): Promise<PickCaptureOutcome> {
+  const signal = abort?.signal;
+  const discard = (path: string) => abort?.discard(path);
+  const stopped = () => ({ success: false as const, error: "The request was cancelled.", code: CDP_ABORTED });
   // The tab the capture really comes from: the pin when one was switched to,
   // else the focused tab named by the list read here. Reported with the
   // capture so the appended command can carry `--tab N`; never invented.
@@ -752,17 +859,40 @@ export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: Se
     const switched = await selectTab(run, pin.index);
     if (!switched.success) return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
     capturedTab = pin.index;
-  } else {
-    // Best effort: a missing list only means the tab is unknown (the capture itself is unchanged).
-    const tabs = await listTabs(run);
+  }
+  // S7: with no pin, the tab list is best effort (a missing list only means
+  // the tab is unknown) and independent of the dump: both read the focused
+  // tab, so they run together instead of one after the other.
+  const unpinnedTabs = pin ? null : listTabs(run);
+  const dump = await evalInPage<PageDump>(run, { op: "dump" });
+  if (unpinnedTabs) {
+    const tabs = await unpinnedTabs;
     if (tabs.success) capturedTab = focusedTabIndex(tabs.value);
   }
-  const dump = await evalInPage<PageDump>(run, { op: "dump" });
   if (!dump.success) return dump;
-  const shot = await see({ full: mode === "full" });
-  if (!shot.success) return { success: false, error: shot.message, code: shot.code };
+  // The screenshot is the one step that writes a file (the uploads copy): never
+  // start it for a request that is gone, and delete it if the abort landed while
+  // it ran, so an aborted capture leaves nothing behind.
+  if (signal?.aborted) return stopped();
+  // S7: pageUrl:false: the dump already carries the page URL, so see's own
+  // lookup (one more browser call, ~0.4 s) is skipped.
+  const shot = await see({ full: mode === "full", pageUrl: false });
+  if (!shot.success) {
+    // S10: the dump said the tab was in the background, where Chrome may not
+    // draw it: the likely cause of a screenshot timeout, so say it.
+    const background = shot.code === CDP_TIMEOUT && dump.value.hidden === true ? ` ${BACKGROUND_TAB_NOTE}` : "";
+    return { success: false, error: shot.message + background, code: shot.code };
+  }
+  if (signal?.aborted) {
+    discard(shot.data.path);
+    return stopped();
+  }
   const after = await evalInPage<{ x: number; y: number }>(run, { op: "scroll" });
-  if (!after.success) return after;
+  if (!after.success) {
+    // The scroll read stopped by the abort: the screenshot is orphaned too.
+    if (after.code === CDP_ABORTED) discard(shot.data.path);
+    return after;
+  }
   const { nodes, ...meta } = dump.value;
   const { path, url, marker, jpegQuality } = shot.data;
   const quality = typeof jpegQuality === "number" ? { jpegQuality } : {};

@@ -1,7 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import { useAddonResizeContext } from "./addon-resize-context";
-import { MAIN_MIN } from "./use-addon-resize";
+import { MAIN_MIN } from "../../../lib/web/sidebar-resize";
 
 /**
  * /my/addon's main column: takes the width the rails leave. It keeps the same

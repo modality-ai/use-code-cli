@@ -555,3 +555,66 @@ describe("way back (Phase 20)", () => {
     expect(rec?.label).not.toContain("/");
   });
 });
+
+describe("S5: Stop session asks first", () => {
+  const stops = () => sse.fetchCalls.filter((c) => c.url === "/my/api/session/stop");
+  const stopButton = (c: HTMLElement) => c.querySelector('button[aria-label="Stop session alpha"]') as HTMLButtonElement;
+  const confirmDialog = () => document.querySelector('[role="dialog"][aria-labelledby="confirm-dialog-title"]') as HTMLElement | null;
+  const confirmButton = (label: "Stop session" | "Cancel") =>
+    Array.from(confirmDialog()?.querySelectorAll("button") ?? []).find((b) => b.textContent === label) as HTMLButtonElement;
+  const tick = (ms = 10) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const escape = async () => {
+    const win = (document.defaultView ?? (globalThis as any).window) as any;
+    await act(async () => { document.activeElement!.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await tick();
+  };
+  const renderRow = (strict = false) => {
+    globalThis.fetch = sse.fetchMock(async () => ({ ok: true, json: async () => ({ success: true }) }));
+    const app = <SessionsApp initial={[{ name: "alpha", sessionId: "sid-1", status: "busy" }]} />;
+    return render(strict ? <React.StrictMode>{app}</React.StrictMode> : app);
+  };
+
+  it("a click on Stop opens the confirm, naming the session, and sends NOTHING; focus starts on Cancel", async () => {
+    const { container } = renderRow();
+    await act(async () => { stopButton(container).click(); });
+    await tick();
+    expect(stops()).toEqual([]);
+    expect(document.getElementById("confirm-dialog-title")!.textContent).toBe("Stop session alpha?");
+    expect(confirmDialog()!.textContent).toContain("Its Claude process ends; you can resume it later.");
+    expect(confirmButton("Stop session")).toBeDefined();
+    expect(document.activeElement).toBe(confirmButton("Cancel"));
+  });
+
+  it("Cancel sends nothing and returns focus to the Stop button", async () => {
+    const { container } = renderRow();
+    await act(async () => { stopButton(container).click(); });
+    await tick();
+    await act(async () => { confirmButton("Cancel").click(); });
+    await tick();
+    expect(stops()).toEqual([]);
+    expect(confirmDialog()).toBeNull();
+    expect(document.activeElement).toBe(stopButton(container));
+  });
+
+  it("Escape sends nothing", async () => {
+    const { container } = renderRow();
+    await act(async () => { stopButton(container).click(); });
+    await tick();
+    await escape();
+    expect(stops()).toEqual([]);
+    expect(confirmDialog()).toBeNull();
+  });
+
+  for (const strict of [false, true]) {
+    it(`confirming sends exactly ONE stop POST${strict ? " (StrictMode)" : ""}`, async () => {
+      const { container } = renderRow(strict);
+      await act(async () => { stopButton(container).click(); });
+      await tick();
+      await act(async () => { confirmButton("Stop session").click(); });
+      await tick(20);
+      expect(stops()).toHaveLength(1);
+      expect(JSON.parse(String(stops()[0]!.init?.body))).toEqual({ name: "sid-1", confirmed: true });
+      expect(confirmDialog()).toBeNull();
+    });
+  }
+});

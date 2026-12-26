@@ -613,7 +613,10 @@ describe("session switcher — SessionView integration", () => {
     await key(document.activeElement ?? document.body, { code: "ArrowLeft", key: "ArrowLeft", altKey: true });
     expect(visits).toEqual([]);
     expect(dialog()!.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement?.hasAttribute("data-session-card")).toBe(true);
+    // T32: the step rings a card and focus sits in the filter (Chrome never
+    // focuses the href-less card links).
+    expect(document.querySelector("[data-card-selected]")).not.toBeNull();
+    expect(document.activeElement?.id).toBe("session-switcher-search");
 
     // Closed again: Alt+→ is page-level next session once more.
     await key(document, { key: "Escape" });
@@ -892,7 +895,8 @@ describe("SessionSwitcher content", () => {
     renderOpen();
     await act();
     const ids = cards().map((c) => c.getAttribute("data-session-card"));
-    const focused = () => (document.activeElement as HTMLElement | null)?.getAttribute("data-session-card");
+    // T32: the selection is the ring; focus moves to the filter on every step.
+    const focused = () => document.querySelector("[data-card-selected]")?.getAttribute("data-session-card");
     const nav = (code: "ArrowLeft" | "ArrowRight") =>
       key(document.activeElement ?? document.body, { code, key: code, altKey: true });
 
@@ -900,6 +904,7 @@ describe("SessionSwitcher content", () => {
     const first = await nav("ArrowRight");
     expect(first.defaultPrevented).toBe(true);
     expect(focused()).toBe(ids[0]);
+    expect(document.activeElement?.id).toBe("session-switcher-search");
     await nav("ArrowRight");
     expect(focused()).toBe(ids[1]);
     await nav("ArrowLeft");
@@ -967,7 +972,8 @@ describe("SessionSwitcher content", () => {
     const search = document.querySelector('input[type="search"]') as HTMLInputElement;
     search.focus();
     await key(search, { code: "ArrowRight", key: "ArrowRight", altKey: true });
-    expect((document.activeElement as HTMLElement).getAttribute("data-session-card")).toBe("id-arch-review");
+    expect(document.querySelector("[data-card-selected]")!.getAttribute("data-session-card")).toBe("id-arch-review");
+    expect(document.activeElement).toBe(search);
 
     tab("All").focus();
     await key(tab("All"), { code: "ArrowRight", key: "ArrowRight", altKey: true });
@@ -1204,6 +1210,62 @@ describe("switcher Stop button", () => {
     document.querySelector(`button[aria-label="Stop session ${name}"]`) as HTMLButtonElement | null;
   const cardIds = () =>
     Array.from(document.querySelectorAll("[data-session-card]")).map((c) => c.getAttribute("data-session-card"));
+  // S5: Stop asks first; these are the confirm dialog's parts.
+  const confirmDialog = () => document.querySelector('[role="dialog"][aria-labelledby="confirm-dialog-title"]') as HTMLElement | null;
+  const confirmButton = (label: "Stop session" | "Cancel") =>
+    Array.from(confirmDialog()?.querySelectorAll("button") ?? []).find((b) => b.textContent === label) as HTMLButtonElement;
+  /** Stop, then confirm: the one path that sends the stop. */
+  const stopAndConfirm = async (name: string, ms = 20) => {
+    await act(() => stopFor(name)!.click(), 10);
+    await act(() => confirmButton("Stop session").click(), ms);
+  };
+
+  it("S5: Stop opens a confirm naming the session and sends NOTHING; focus starts on Cancel", async () => {
+    renderOpen();
+    await act();
+    await act(() => stopFor("james-tunnel")!.click(), 10);
+    expect(stopCalls).toEqual([]);
+    expect(confirmDialog()).not.toBeNull();
+    expect(document.getElementById("confirm-dialog-title")!.textContent).toBe("Stop session james-tunnel?");
+    expect(confirmDialog()!.textContent).toContain("Its Claude process ends; you can resume it later.");
+    expect(document.activeElement).toBe(confirmButton("Cancel"));
+    // The confirm is outside the switcher dialog (never pinned to its box) and after it in the DOM.
+    expect(dialog()!.contains(confirmDialog())).toBe(false);
+    expect(dialog()!.compareDocumentPosition(confirmDialog()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("S5: Cancel stops nothing, keeps the card and returns focus to its Stop button", async () => {
+    renderOpen();
+    await act();
+    await act(() => stopFor("james-tunnel")!.click(), 10);
+    await act(() => confirmButton("Cancel").click(), 20);
+    expect(stopCalls).toEqual([]);
+    expect(confirmDialog()).toBeNull();
+    expect(cardIds()).toContain("id-james-tunnel");
+    expect(document.activeElement).toBe(stopFor("james-tunnel"));
+  });
+
+  it("S5: Escape closes the confirm only, not the switcher, and stops nothing", async () => {
+    let closed = 0;
+    render(<SessionSwitcher open onClose={() => { closed++; }} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} />);
+    await act();
+    await act(() => stopFor("james-tunnel")!.click(), 10);
+    await key(document.activeElement!, { key: "Escape" });
+    expect(stopCalls).toEqual([]);
+    expect(confirmDialog()).toBeNull();
+    expect(closed).toBe(0);
+    expect(dialog()).not.toBeNull();
+    // A second Escape (no confirm open) is the switcher's again.
+    await key(document.activeElement!, { key: "Escape" });
+    expect(closed).toBe(1);
+  });
+
+  it("S5 (StrictMode): confirming sends exactly ONE stop", async () => {
+    render(<React.StrictMode><SessionSwitcher open onClose={() => {}} list={PROJECT} cur={cur} state="ready" now={null} cwd={CWD} /></React.StrictMode>);
+    await act();
+    await stopAndConfirm("james-tunnel");
+    expect(stopCalls).toEqual([{ url: "/my/api/session/stop", body: { name: "id-james-tunnel", confirmed: true } }]);
+  });
 
   it("renders Stop on every non-current live card, never on the current one", async () => {
     renderOpen();
@@ -1227,7 +1289,8 @@ describe("switcher Stop button", () => {
     const btn = stopFor("james-tunnel")!;
     expect(btn.closest("a")).toBeNull();
     expect(document.querySelector("a button, a a")).toBeNull();
-    const link = btn.parentElement!.querySelector("[data-session-card]")!;
+    // T33: Stop sits in the card's bottom actions row, both inside the card wrap.
+    const link = btn.closest("[data-card-wrap]")!.querySelector("[data-session-card]")!;
     expect(link.getAttribute("data-session-card")).toBe("id-james-tunnel");
     // Tab order: the card link, then its Stop button.
     expect(link.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1248,8 +1311,8 @@ describe("switcher Stop button", () => {
     renderOpen();
     await act();
     expect(cardIds()).toContain("id-james-tunnel");
-    await act(() => stopFor("james-tunnel")!.click(), 20);
-    expect(stopCalls).toEqual([{ url: "/my/api/session/stop", body: { name: "id-james-tunnel" } }]);
+    await stopAndConfirm("james-tunnel");
+    expect(stopCalls).toEqual([{ url: "/my/api/session/stop", body: { name: "id-james-tunnel", confirmed: true } }]);
     expect(cardIds()).not.toContain("id-james-tunnel");
     expect(cardIds()).toHaveLength(PROJECT.length - 1);
     // The counts follow the visible list.
@@ -1263,7 +1326,7 @@ describe("switcher Stop button", () => {
     stopReply = { ok: false, body: { success: false, error: "session is offline; cannot stop it" } };
     renderOpen();
     await act();
-    await act(() => stopFor("james-tunnel")!.click(), 20);
+    await stopAndConfirm("james-tunnel");
     expect(stopCalls).toHaveLength(1);
     expect(cardIds()).toContain("id-james-tunnel");
     expect(stopFor("james-tunnel")!.disabled).toBe(false);
@@ -1277,7 +1340,7 @@ describe("switcher Stop button", () => {
     }) as unknown as typeof fetch);
     renderOpen();
     await act();
-    await act(() => stopFor("james-tunnel")!.click(), 10);
+    await stopAndConfirm("james-tunnel", 10);
     const btn = stopFor("james-tunnel")!;
     expect(btn.disabled).toBe(true);
     expect(btn.getAttribute("aria-busy")).toBe("true");
@@ -1913,7 +1976,7 @@ describe("switcher command row (Phase 15)", () => {
     expect(r.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Only the typed letters of "session" are underlined.
     expect(r.querySelector(".underline")!.textContent).toBe("ses");
-    expect(document.querySelector("[data-switcher-footer]")!.textContent).toBe("Enter run · Alt ⌥+←/→ switch session · Esc close");
+    expect(document.querySelector("[data-switcher-footer]")!.textContent).toBe("Enter run · Alt ⌥+←/→ select · Esc close");
   });
 
   it("drops the label and the word Run on the sheet", async () => {
@@ -2292,6 +2355,423 @@ describe("one selection: command row or a ringed card (D9)", () => {
     expect(ringed()).toBeNull();
     expect(row()!.getAttribute("aria-selected")).toBe("true");
   });
+});
+
+describe("T30: Alt+←/→ cycles command rows and cards", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  // Every card matches "ses" too (name or prompt), as on the real page.
+  const LIST = [
+    sess("peter", { lastPrompt: "session work" }),
+    sess("session-a", { hero: "JAMES" }),
+    sess("session-b", { hero: "WANDA" }),
+  ];
+  const calls: { url: string; body: any }[] = [];
+  beforeEach(() => {
+    calls.length = 0;
+    dom.setFetch((async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
+      return { ok: true, status: 200, json: async () => ({ success: true, message: "ok", ms: 1 }) } as any;
+    }) as unknown as typeof fetch);
+    media["(min-width: 1024px)"] = true;
+  });
+  const renderOpen = (extra: Record<string, unknown> = {}) =>
+    render(<SessionSwitcher open onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} {...extra} />);
+  const input = () => document.querySelector('input[type="search"]') as HTMLInputElement;
+  const row = () => document.querySelector("[data-command-row]") as HTMLElement | null;
+  const ringed = () => document.querySelector("[data-card-selected]")?.getAttribute("data-session-card") ?? null;
+  const cardKeys = () => Array.from(document.querySelectorAll("[data-session-card]")).map((c) => c.getAttribute("data-session-card"));
+  const rowSelected = () => row()?.getAttribute("aria-selected") === "true";
+  const footer = () => document.querySelector("[data-switcher-footer]")!.textContent;
+  const type = async (value: string) => {
+    const el = input();
+    const win = el.ownerDocument.defaultView as any;
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const alt = (dir: "ArrowLeft" | "ArrowRight", from: EventTarget = document.activeElement ?? input()) =>
+    key(from, { code: dir, key: dir, altKey: true });
+  // Chrome cannot focus the href-less card links, so focus stays in the filter.
+  const pressEnter = () => {
+    input().focus();
+    return key(input(), { key: "Enter", code: "Enter" });
+  };
+  /** Exactly one selection: the row or one ringed card, never both, never none. */
+  const oneSelection = () => {
+    const n = (rowSelected() ? 1 : 0) + document.querySelectorAll("[data-card-selected]").length;
+    expect(n).toBe(1);
+  };
+
+  it("(a) Alt+← from the row reaches the last card, Alt+→ wraps back to the row, and Enter runs it", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    expect(rowSelected()).toBe(true);
+    await alt("ArrowLeft");
+    expect(ringed()).toBe(cardKeys().at(-1)!);
+    expect(rowSelected()).toBe(false);
+    oneSelection();
+    await alt("ArrowRight");
+    expect(ringed()).toBeNull();
+    expect(rowSelected()).toBe(true);
+    expect(input().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    expect(row()!.className).toContain("bg-teal-soft");
+    expect(footer()).toBe("Enter run · Alt ⌥+←/→ select · Esc close");
+    oneSelection();
+    const ev = await pressEnter();
+    await act(undefined, 20);
+    expect(ev.defaultPrevented).toBe(true);
+    // One POST (the filter's Enter and the overlay's never both run it), no card opened.
+    expect(calls).toEqual([{ url: "/my/api/session/command", body: { id: "session-info", target: "peter" } }]);
+    expect(appShellNavigations).toEqual([]);
+    expect(document.querySelector("[data-command-output]")).not.toBeNull();
+  });
+
+  it("(b) Alt+→ walks row → every card in order → row; Alt+← walks it backwards", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    const keys = cardKeys();
+    expect(keys).toHaveLength(3);
+    const forward: (string | null)[] = [];
+    for (let i = 0; i <= keys.length; i++) {
+      await alt("ArrowRight");
+      oneSelection();
+      forward.push(rowSelected() ? "row" : ringed());
+    }
+    expect(forward).toEqual([...keys, "row"]);
+    const backward: (string | null)[] = [];
+    for (let i = 0; i <= keys.length; i++) {
+      await alt("ArrowLeft");
+      oneSelection();
+      backward.push(rowSelected() ? "row" : ringed());
+    }
+    expect(backward).toEqual([...keys].reverse().concat("row"));
+  });
+
+  it("(b) with no command row the cycle is cards only, as before", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    input().focus();
+    expect(row()).toBeNull();
+    await alt("ArrowRight");
+    expect(ringed()).toBe(cardKeys()[0]!);
+    await alt("ArrowLeft");
+    expect(ringed()).toBe(cardKeys().at(-1)!);
+  });
+
+  it("(c) D7: after ringing other cards and wrapping to the row, the command still targets the current session", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    await alt("ArrowLeft");
+    expect(ringed()).not.toBe("id-peter");
+    // While a card is ringed the row still names the current session.
+    expect(row()!.getAttribute("aria-label")).toBe("use-code-cli session peter, Session info");
+    await alt("ArrowRight");
+    expect(rowSelected()).toBe(true);
+    await pressEnter();
+    await act(undefined, 20);
+    expect(calls.map((c) => c.body)).toEqual([{ id: "session-info", target: "peter" }]);
+  });
+
+  it("(d) D9: typing after reaching the row and ringing a card puts the selection back on the row", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    await alt("ArrowLeft");
+    await alt("ArrowRight");
+    await alt("ArrowRight");
+    expect(ringed()).toBe(cardKeys()[0]!);
+    await type("sess");
+    expect(ringed()).toBeNull();
+    expect(rowSelected()).toBe(true);
+    expect(input().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    await pressEnter();
+    await act(undefined, 20);
+    expect(calls.map((c) => c.body)).toEqual([{ id: "session-info", target: "peter" }]);
+  });
+
+  it("Alt+→ from a card's Stop button steps relative to that card, not from the row", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    expect(rowSelected()).toBe(true);
+    const keys = cardKeys();
+    const stop = Array.from(document.querySelectorAll<HTMLElement>("[data-card-stop]")).find((b) =>
+      b.closest("[data-card-wrap]")!.querySelector("[data-session-card]")!.getAttribute("data-session-card") === keys[1],
+    )!;
+    expect(stop).toBeTruthy();
+    stop.focus();
+    await alt("ArrowRight", stop);
+    expect(ringed()).toBe(keys[2]!);
+    oneSelection();
+  });
+
+  it("a snapshot taken on the row restores the row as the one selection, and Enter runs it", async () => {
+    const stateRef = { current: null as any };
+    const first = renderOpen({ stateRef });
+    await act(undefined, 10);
+    await type("ses");
+    input().focus();
+    await alt("ArrowLeft");
+    await alt("ArrowRight");
+    const snap = stateRef.current;
+    expect(snap.query).toBe("ses");
+    expect(typeof snap.selectedKey).toBe("string");
+    expect(cardKeys()).not.toContain(snap.selectedKey);
+    await act(() => { first.unmount(); });
+    renderOpen({ initialQuery: snap.query, initialSelectedKey: snap.selectedKey });
+    await act(undefined, 10);
+    expect(ringed()).toBeNull();
+    expect(rowSelected()).toBe(true);
+    await pressEnter();
+    await act(undefined, 20);
+    expect(calls.map((c) => c.body)).toEqual([{ id: "session-info", target: "peter" }]);
+    expect(appShellNavigations).toEqual([]);
+  });
+});
+
+describe("T32: the selected card is safe, visible and announced", () => {
+  const cur = { sessionId: "id-peter", name: "peter" };
+  const LIST = [
+    sess("peter", { lastPrompt: "session work" }),
+    sess("session-a", { hero: "JAMES" }),
+    sess("session-b", { hero: "WANDA" }),
+  ];
+  const calls: { url: string; body: any }[] = [];
+  beforeEach(() => {
+    calls.length = 0;
+    dom.setFetch((async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
+      return { ok: true, status: 200, json: async () => ({ success: true, message: "ok", ms: 1 }) } as any;
+    }) as unknown as typeof fetch);
+    media["(min-width: 1024px)"] = true;
+  });
+  const renderOpen = () =>
+    render(<SessionSwitcher open onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />);
+  const input = () => document.querySelector('input[type="search"]') as HTMLInputElement;
+  const row = () => document.querySelector("[data-command-row]") as HTMLElement | null;
+  const card = (id: string) => document.querySelector(`[data-session-card="${id}"]`) as HTMLElement;
+  const ringed = () => document.querySelector("[data-card-selected]")?.getAttribute("data-session-card") ?? null;
+  const stopOf = (id: string) => card(id).closest("[data-card-wrap]")!.querySelector("[data-card-stop]") as HTMLButtonElement;
+  const announce = () => document.querySelector("[data-card-announce]") as HTMLElement;
+  const confirmDialog = () => document.querySelector('[role="dialog"][aria-labelledby="confirm-dialog-title"]');
+  const type = async (value: string) => {
+    const el = input();
+    const win = el.ownerDocument.defaultView as any;
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    }, 10);
+  };
+  const alt = (dir: "ArrowLeft" | "ArrowRight") =>
+    key(document.activeElement ?? document.body, { code: dir, key: dir, altKey: true });
+  /** Enter on whatever has focus, plus the browser's native button activation when not prevented. */
+  const enterOnActive = async () => {
+    const el = document.activeElement as HTMLElement;
+    const ev = await key(el, { key: "Enter", code: "Enter" });
+    if (!ev.defaultPrevented && el.tagName === "BUTTON") await act(() => el.click(), 10);
+    await act(undefined, 20);
+    return ev;
+  };
+  const inFilter = () => expect(document.activeElement).toBe(input());
+
+  it("T32: Alt+→ from a Stop button rings the next card, focus moves to the filter, and Enter opens that card (not Stop)", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    const stop = stopOf("id-session-a");
+    await act(() => stop.focus());
+    expect(document.activeElement).toBe(stop);
+    await alt("ArrowRight");
+    // Still stepped from the Stop button's card (T30), then focus left the Stop button.
+    expect(ringed()).toBe("id-session-b");
+    inFilter();
+    await enterOnActive();
+    expect(confirmDialog()).toBeNull();
+    expect(appShellNavigations.map((n) => n.href)).toEqual(["/my/session/id-session-b"]);
+  });
+
+  it("T32: every step, onto a card or the command row, leaves focus in the filter; Enter on the row runs it", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    await type("ses");
+    await act(() => stopOf("id-session-a").focus());
+    await alt("ArrowLeft");
+    expect(ringed()).toBe("id-peter");
+    inFilter();
+    await alt("ArrowLeft");
+    expect(ringed()).toBeNull();
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    inFilter();
+    await enterOnActive();
+    expect(confirmDialog()).toBeNull();
+    expect(calls.map((c) => c.body)).toEqual([{ id: "session-info", target: "peter" }]);
+    expect(appShellNavigations).toEqual([]);
+  });
+
+  it("T32: Enter on a focused Stop button with no Alt step since still opens the confirmation", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    // Even with a card ringed earlier, Tab-ing to a Stop button gives Enter back to Stop.
+    input().focus();
+    await alt("ArrowRight");
+    expect(ringed()).toBe("id-peter");
+    const stop = stopOf("id-session-b");
+    await act(() => stop.focus());
+    const ev = await enterOnActive();
+    expect(ev.defaultPrevented).toBe(false);
+    expect(confirmDialog()).not.toBeNull();
+    expect(appShellNavigations).toEqual([]);
+  });
+
+  it("T32: a selected card wears an offset ring, so a selected Current card differs from an unselected one", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    const current = () => card("id-peter").className;
+    const ringClasses = ["ring-2", "ring-accent-collaboration", "ring-offset-2", "ring-offset-surface"];
+    for (const c of ringClasses) expect(current().split(/\s+/)).not.toContain(c);
+    const unselected = current();
+    input().focus();
+    await alt("ArrowRight");
+    expect(ringed()).toBe("id-peter");
+    for (const c of ringClasses) expect(current().split(/\s+/)).toContain(c);
+    expect(current()).not.toBe(unselected);
+    // Another card gets the same selected look.
+    await alt("ArrowRight");
+    for (const c of ringClasses) expect(card("id-session-a").className.split(/\s+/)).toContain(c);
+    for (const c of ringClasses) expect(current().split(/\s+/)).not.toContain(c);
+  });
+
+  it("T32: an Alt step onto a card is announced politely (name, plus current); never on open, typing or the row", async () => {
+    renderOpen();
+    await act(undefined, 10);
+    expect(announce().getAttribute("aria-live")).toBe("polite");
+    expect(announce().textContent).toBe("");
+    await type("ses");
+    expect(announce().textContent).toBe("");
+    input().focus();
+    await alt("ArrowRight");
+    expect(ringed()).toBe("id-peter");
+    expect(announce().textContent).toBe("peter, current");
+    await alt("ArrowRight");
+    expect(announce().textContent).toBe("session-a");
+    // Cards stay out of the command listbox; activedescendant never names a card.
+    expect(card("id-session-a").closest('[role="listbox"]')).toBeNull();
+    expect(input().hasAttribute("aria-activedescendant")).toBe(false);
+    // Typing hands the selection back to the row (D9) and says nothing.
+    await type("sess");
+    expect(announce().textContent).toBe("");
+    // Onto the row: the combobox's activedescendant speaks for it, not this region.
+    await alt("ArrowLeft");
+    await alt("ArrowRight");
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(input().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    expect(announce().textContent).toBe("");
+  });
+});
+
+describe("T33: card buttons never overlap; the selected ring is never clipped", () => {
+  const LIST = [
+    sess("peter"),
+    sess("asks", { status: "idle", asksUser: "Ship it now?", ptyJobId: "pty-1-7" }),
+    sess("quiet", { status: "idle" }),
+  ];
+  const renderOpen = (cur = { sessionId: "id-peter", name: "peter" }) =>
+    render(<SessionSwitcher open onClose={() => {}} list={LIST} cur={cur} state="ready" now={null} cwd={CWD} />);
+  const wrapOf = (name: string) =>
+    document.querySelector(`[data-session-card="id-${name}"]`)!.closest("[data-card-wrap]") as HTMLElement;
+  const tokens = (el: Element | null) => (el?.getAttribute("class") ?? "").split(/\s+/);
+  const scroller = () =>
+    Array.from(document.querySelectorAll<HTMLElement>("#session-switcher div")).find((d) => tokens(d).includes("overflow-y-auto"))!;
+
+  it("T33: both buttons share one bottom row: Open terminal left, Stop right, a gap between, Tab order kept", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    const wrap = wrapOf("asks");
+    const row = wrap.querySelector("[data-card-actions]")!;
+    const stop = row.querySelector("[data-card-stop]")!;
+    const term = row.querySelector("[data-open-terminal]")!;
+    expect(stop).not.toBeNull();
+    expect(term).not.toBeNull();
+    // One flex row inside the card's reserved bottom padding: never two absolutes.
+    for (const t of ["absolute", "inset-x-3", "bottom-3", "flex", "items-end", "gap-2", "pointer-events-none"]) expect(tokens(row)).toContain(t);
+    for (const t of ["absolute", "right-3", "left-3"]) {
+      expect(tokens(stop)).not.toContain(t);
+      expect(tokens(term)).not.toContain(t);
+    }
+    // The buttons take clicks; a press between them falls through to the card link.
+    for (const t of ["pointer-events-auto", "ml-auto", "shrink-0", "whitespace-nowrap"]) expect(tokens(stop)).toContain(t);
+    for (const t of ["pointer-events-auto", "order-first", "shrink-0"]) expect(tokens(term)).toContain(t);
+    // DOM (Tab) order unchanged: card link, Stop, Open terminal.
+    const link = wrap.querySelector("[data-session-card]")!;
+    expect(link.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stop.compareDocumentPosition(term) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Names, title and focus ring kept.
+    expect(stop.getAttribute("aria-label")).toBe("Stop session asks");
+    expect(term.getAttribute("aria-label")).toBe("Open terminal of asks");
+    expect(term.getAttribute("title")).toBe("Open terminal of asks");
+    for (const el of [stop, term]) expect(tokens(el)).toContain("focus-visible:ring-2");
+  });
+
+  it("T33: beside Stop, the dialog's 'Open terminal' label shows only on a card wide enough (else the icon)", async () => {
+    media["(min-width: 1024px)"] = true;
+    renderOpen();
+    await act(undefined, 10);
+    const wrap = wrapOf("asks");
+    expect(tokens(wrap)).toContain("@container/card");
+    const label = wrap.querySelector("[data-open-terminal] span")!;
+    expect(label.textContent).toBe("Open terminal");
+    expect(tokens(label)).toEqual(["hidden", "@min-[288px]/card:inline"]);
+    expect(wrap.querySelector("[data-open-terminal] svg")).not.toBeNull();
+  });
+
+  it("T33: a card with only one button looks as before", async () => {
+    media["(min-width: 1024px)"] = true;
+    // "asks" is the current card here: Open terminal, no Stop.
+    renderOpen({ sessionId: "id-asks", name: "asks" });
+    await act(undefined, 10);
+    const only = wrapOf("asks");
+    expect(only.querySelector("[data-card-stop]")).toBeNull();
+    const label = only.querySelector("[data-open-terminal] span")!;
+    expect(label.textContent).toBe("Open terminal");
+    expect(label.hasAttribute("class")).toBe(false);
+    // Stop alone stays at the right edge.
+    const stopOnly = wrapOf("quiet");
+    expect(stopOnly.querySelector("[data-open-terminal]")).toBeNull();
+    expect(tokens(stopOnly.querySelector("[data-card-stop]"))).toContain("ml-auto");
+  });
+
+  it("T33: on the sheet Open terminal stays icon-only beside Stop", async () => {
+    media["(min-width: 1024px)"] = false;
+    renderOpen();
+    await act(undefined, 10);
+    const term = wrapOf("asks").querySelector("[data-open-terminal]")!;
+    expect(term.querySelector("span")).toBeNull();
+    expect(tokens(term)).toContain("w-10");
+    expect(term.getAttribute("aria-label")).toBe("Open terminal of asks");
+  });
+
+  for (const desktop of [true, false]) {
+    it(`T33: ${desktop ? "dialog" : "sheet"}: the scroller leaves room for the selected ring + offset, and scrolling keeps it in view`, async () => {
+      media["(min-width: 1024px)"] = desktop;
+      renderOpen();
+      await act(undefined, 10);
+      // ring-2 + ring-offset-2 draw 4px outside the card: every scroller edge has >= 4px.
+      const pad = tokens(scroller());
+      expect(pad).toContain("px-4");
+      expect(pad).toContain(desktop ? "pt-2" : "pt-1");
+      expect(pad).toContain(desktop ? "pb-4" : "pb-6");
+      // scrollIntoView (Alt+←/→) stops 8px short of the edge, ring included.
+      for (const c of document.querySelectorAll("[data-session-card]")) expect(tokens(c)).toContain("scroll-m-2");
+    });
+  }
 });
 
 describe("current card header keeps 'Current' on one line", () => {

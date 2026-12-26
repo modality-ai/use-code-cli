@@ -132,3 +132,73 @@ describe("POST /my/api/session/stop", () => {
     expect(res.status).toBe(409);
   });
 });
+
+const { stopLogPath } = await import("../../../../../../lib/session-stop-log");
+const { userInfo } = await import("node:os");
+const { existsSync, readFileSync, rmSync } = await import("node:fs");
+
+describe("S4: every stop request is logged (session-stop.log in the state dir)", () => {
+  const lines = () => (existsSync(stopLogPath()) ? readFileSync(stopLogPath(), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const post = (name: string, extra: Record<string, unknown> = {}) =>
+    POST(new Request("http://localhost/my/api/session/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "test-ua", Referer: "http://localhost:3000/my/sessions", "cf-connecting-ip": "203.0.113.9" },
+      body: JSON.stringify({ name, ...extra }),
+    }));
+  beforeEach(() => {
+    rmSync(stopLogPath(), { force: true });
+    calls.length = 0;
+    readSessionsImpl = async () => fixtureSessions;
+    resetAiTool();
+  });
+
+  it("writes the log under the (temp) HOME, never the real home", () => {
+    expect(stopLogPath().startsWith(process.env.HOME!)).toBe(true);
+    // userInfo() reads the account database, not HOME: the real home.
+    expect(stopLogPath().startsWith(userInfo().homedir + "/")).toBe(false);
+  });
+
+  it("a stop logs the asked name, the resolved session and pid, and the caller BEFORE the stop runs", async () => {
+    let loggedBeforeStop: unknown[] = [];
+    aiToolImpl = async (props: any) => {
+      loggedBeforeStop = lines();
+      calls.push(props);
+      return { success: true, data: { pid: 30078, name: "alpha" } };
+    };
+    expect((await post("alpha", { confirmed: true })).status).toBe(200);
+    expect(loggedBeforeStop).toHaveLength(1);
+    expect(lines()).toEqual([
+      expect.objectContaining({ route: "POST /my/api/session/stop", asked: "alpha", session: "alpha", pid: 30078, outcome: "stopping", confirmed: true, ip: "203.0.113.9", referer: "http://localhost:3000/my/sessions", ua: "test-ua" }),
+    ]);
+  });
+
+  it("a stop without the dialog's confirmed:true (curl, a script, an old page) is logged confirmed:false", async () => {
+    aiToolImpl = async () => ({ success: true, data: { pid: 30078 } });
+    await post("alpha");
+    await post("alpha", { confirmed: "yes" });
+    expect(lines().map((l) => l.confirmed)).toEqual([false, false]);
+  });
+
+  it("stays out of test output: nothing is printed under bun test", async () => {
+    const orig = console.log;
+    const printed: unknown[][] = [];
+    console.log = (...args: unknown[]) => { printed.push(args); };
+    try {
+      aiToolImpl = async () => ({ success: true, data: { pid: 30078 } });
+      await post("alpha", { confirmed: true });
+    } finally {
+      console.log = orig;
+    }
+    expect(process.env.NODE_ENV).toBe("test");
+    expect(printed.filter((a) => String(a[0]).includes("[session-stop]"))).toEqual([]);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it("a request that stops nothing is logged with its outcome", async () => {
+    readSessionsImpl = async () => [];
+    await post("zzz");
+    readSessionsImpl = async () => fixtureSessions;
+    await post("gamma");
+    expect(lines().map((l) => [l.asked, l.outcome])).toEqual([["zzz", "not-found"], ["gamma", "offline"]]);
+  });
+});

@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectAuto, runCdpCli } from "../cdp-cli";
+import { CDP_ABORTED_STDERR, connectAuto, runCdpCli } from "../cdp-cli";
 
 // A fake use-cdp-cli first on PATH: the real CLI (and the real browser) is never touched.
 // The fake is a committed fixture, not written per run: macOS scans every new
@@ -48,6 +48,35 @@ describe("runCdpCli", () => {
   it("throws when the binary is not on PATH", async () => {
     process.env.PATH = emptyDir;
     await expect(runCdpCli(["tab"])).rejects.toThrow();
+  });
+
+  it("S3d: an already-aborted signal never spawns the CLI", async () => {
+    const marker = join(tmpDir, "spawned");
+    fakeCli(`touch ${marker}`);
+    const ac = new AbortController();
+    ac.abort();
+    expect(await runCdpCli(["tab"], { signal: ac.signal })).toEqual({ stdout: "", stderr: CDP_ABORTED_STDERR, exitCode: null });
+    await Bun.sleep(50);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("S3d: an abort mid-run kills the CLI and resolves at once as aborted", async () => {
+    const marker = join(tmpDir, "finished");
+    fakeCli(`sleep 2; touch ${marker}; echo '{"success":true}'`);
+    const ac = new AbortController();
+    const started = Date.now();
+    const run = runCdpCli(["eval", "x"], { signal: ac.signal });
+    setTimeout(() => ac.abort(), 30);
+    expect(await run).toEqual({ stdout: "", stderr: CDP_ABORTED_STDERR, exitCode: null });
+    expect(Date.now() - started).toBeLessThan(1500);
+    // The killed CLI never reached its later step.
+    await Bun.sleep(2200);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("S3d: a signal that never aborts changes nothing", async () => {
+    fakeCli('echo "$@"');
+    expect(await runCdpCli(["tab"], { signal: new AbortController().signal })).toEqual({ stdout: "tab --json\n", stderr: "", exitCode: 0 });
   });
 });
 

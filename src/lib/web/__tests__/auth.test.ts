@@ -14,6 +14,11 @@ import {
   setSessionCookie,
   verifySession,
 } from "../auth";
+import { keepEnv } from "../../testing/keep-env";
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+keepEnv("RP_ID", "WEBAUTHN_RP_ID", "RP_ORIGIN", "WEBAUTHN_ORIGIN");
 
 let home: string;
 let originalHome: string | undefined;

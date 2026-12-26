@@ -1,16 +1,14 @@
+"use client";
 import React from "react";
+import { useShellPath } from "./shell-path";
 
 /**
- * The app's left navigation rail.
- *
- * Wide screens get a fixed rail pinned to the viewport's left edge: it starts
- * at the top, is as tall as the viewport, and scrolls on its own (`overflow:
- * auto`) so a long list never pushes the page or gets clipped. Narrow screens
- * cannot afford a permanent rail, so it collapses to one horizontally
- * scrolling row of links above the page.
+ * The app's main navigation links (Phase 21 §5). Only the links: the column
+ * around them (fixed rail, width, border, phone row) belongs to whoever
+ * renders them, so a page can drop <NavLinks /> into its own column too.
  *
  * Navigation goes through plain anchors: AppShell intercepts in-app links, so
- * a click swaps the page in place and the rail never has to know about it.
+ * a click swaps the page in place and the links never have to know about it.
  */
 
 interface NavItem {
@@ -37,17 +35,23 @@ export function sectionHref(pathname: string): string | null {
   return item ? item.href : null;
 }
 
-export default function SideNav({ pathname }: { pathname: string }) {
-  const active = sectionHref(pathname);
+/**
+ * Phones (D1): the row is always shown, so every link is a 44px target with
+ * 12px sides and 13px text, and the current section is a filled teal-soft
+ * pill. Desktop keeps its compact links.
+ */
+const PHONE_LINK = "max-lg:flex max-lg:h-11 max-lg:items-center max-lg:px-3 max-lg:text-[13px] max-lg:hover:no-underline";
+
+/**
+ * The links, with the current section marked. The pathname comes from
+ * AppShell's ShellPathContext (the page being shown); the prop overrides it.
+ */
+export function NavLinks({ pathname }: { pathname?: string }) {
+  const shellPath = useShellPath();
+  const active = sectionHref(pathname ?? shellPath);
   return (
-    <nav
-      aria-label="Main"
-      // Wide: fixed rail on the left edge, full height, own scroll.
-      // Narrow: a single scrolling row above the page.
-      className="border-border bg-surface fixed top-0 left-0 z-10 flex h-full w-28 flex-col gap-1 overflow-auto border-r py-4 max-lg:h-12 max-lg:w-full max-lg:flex-row max-lg:items-center max-lg:overflow-x-auto max-lg:overflow-y-hidden max-lg:border-r-0 max-lg:border-b max-lg:py-2"
-      id="side-nav"
-    >
-      <ul className="flex flex-col gap-1 max-lg:flex-row">
+    <nav aria-label="Main">
+      <ul className="flex flex-col gap-1 max-lg:flex-row max-lg:gap-0.5">
         {NAV_ITEMS.map((item) => {
           const isActive = item.href === active;
           return (
@@ -57,9 +61,8 @@ export default function SideNav({ pathname }: { pathname: string }) {
                 aria-current={isActive ? "page" : undefined}
                 className={
                   "block rounded-sm px-2 py-1 text-xs whitespace-nowrap hover:underline " +
-                  (isActive
-                    ? "text-accent-collaboration font-semibold"
-                    : "text-text-muted")
+                  PHONE_LINK +
+                  (isActive ? " text-accent-collaboration font-semibold max-lg:bg-teal-soft" : " text-text-muted")
                 }
               >
                 {item.label}

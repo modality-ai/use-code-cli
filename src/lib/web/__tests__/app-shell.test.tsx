@@ -118,7 +118,10 @@ describe("AppShell", () => {
     const entry = join(tmp, "other-route.tsx");
     writeFileSync(
       entry,
-      `import React from "react";\nexport default function Other({ msg }: { msg: string }) { return <h2 data-other="">{msg}</h2>; }\n`,
+      // As a built route wrapper: it re-exports its build's token (same build here).
+      `import React from "react";\n` +
+        `export { SHELL_BUILD as __shellBuild__ } from ${JSON.stringify(join(import.meta.dir, "..", "shell-build.ts"))};\n` +
+        `export default function Other({ msg }: { msg: string }) { return <h2 data-other="">{msg}</h2>; }\n`,
     );
     pages["/my/other"] = { themePath: "my/other", entry, props: { msg: "hello" }, title: "my/other", currentLocation: "/my/other" };
     const { container } = await mountShell();
@@ -126,6 +129,28 @@ describe("AppShell", () => {
     await act(() => {}, 100);
     expect(container.querySelector("[data-other]")?.textContent).toBe("hello");
     expect(container.querySelector("[data-item]")).toBeNull();
+  });
+
+  it("falls back to a full load when the route bundle comes from another build (S3c)", async () => {
+    // The dist was rebuilt while this page was open: the server now names the
+    // new build's entry, whose shared chunk (React, AppShell, the hydrate
+    // guard) is a different copy. Mixing it into this tree hydrated #root a
+    // second time against the old page's DOM; a full load is the only safe move.
+    const entry = join(tmp, "other-build-route.tsx");
+    writeFileSync(
+      entry,
+      `import React from "react";\n` +
+        `export const __shellBuild__ = Object.freeze({});\n` +
+        `export default function Fresh() { return <h2 data-fresh="">fresh</h2>; }\n`,
+    );
+    pages["/my/fresh"] = { themePath: "my/fresh", entry, props: {}, title: "my/fresh", currentLocation: "/my/fresh" };
+    const { container } = await mountShell();
+    await clickLink("/my/fresh");
+    await act(() => {}, 100);
+    expect(reloads).toBe(1);
+    expect(container.querySelector("[data-fresh]")).toBeNull();
+    // The reload lands on the target: its URL was pushed before the fetch.
+    expect(win().location.pathname).toBe("/my/fresh");
   });
 
   it("falls back to a full load when the page cannot be rendered client-side", async () => {
@@ -373,5 +398,59 @@ describe("AppShell records the way back (Phase 20)", () => {
     }, 20);
     expect(requests.length).toBe(before);
     expect(win().location.pathname).toBe("/my/items/2");
+  });
+});
+
+describe("AppShell sidebar (Phase 21 T4)", () => {
+  const { renderToString } = require("react-dom/server") as typeof import("react-dom/server");
+  const clearCookie = () => {
+    document.cookie = "ucc-sidebar=; Path=/; Max-Age=0";
+  };
+  afterEach(clearCookie);
+
+  const shellAt = (location: string, extra: Record<string, unknown> = {}) => (
+    <AppShell themePath="my/items/[id]" Component={Item} props={{ id: "1" }} location={location} {...extra} />
+  );
+
+  it("SSR: checked with the collapsed cookie's prop, unchecked without; exactly one #sidebar-toggle", () => {
+    const collapsed = renderToString(shellAt("/my/items/1", { sidebarCollapsed: true }));
+    const open = renderToString(shellAt("/my/items/1", { sidebarCollapsed: false }));
+    const toggle = (html: string) => html.match(/<input[^>]*id="sidebar-toggle"[^>]*>/g) ?? [];
+    expect(toggle(collapsed)).toHaveLength(1);
+    expect(toggle(open)).toHaveLength(1);
+    expect(toggle(collapsed)[0]).toContain('checked=""');
+    expect(toggle(open)[0]).not.toContain("checked");
+    // The default column, after the page, holding the Main nav.
+    expect(collapsed.indexOf('data-sidebar="default"')).toBeGreaterThan(collapsed.indexOf("data-item"));
+    expect(collapsed).toContain('<nav aria-label="Main"');
+  });
+
+  it("the browser (no prop) reads the same cookie, so hydration renders the same checkbox", () => {
+    document.cookie = "ucc-sidebar=collapsed; Path=/";
+    const server = renderToString(shellAt("/my/items/1", { sidebarCollapsed: true }));
+    const browser = renderToString(shellAt("/my/items/1"));
+    expect(browser).toBe(server);
+    clearCookie();
+    expect(renderToString(shellAt("/my/items/1"))).toBe(renderToString(shellAt("/my/items/1", { sidebarCollapsed: false })));
+  });
+
+  it("flipping the checkbox writes the cookie; it survives an in-place page swap", async () => {
+    pages["/my/items/2"] = { themePath: "my/items/[id]", entry: null, props: { id: "2" }, title: "Item 2", currentLocation: "/my/items/2" };
+    const { container } = await mountShell();
+    const box = () => container.querySelector("#sidebar-toggle") as HTMLInputElement;
+    expect(box().checked).toBe(false);
+    await act(() => box().click(), 10);
+    expect(box().checked).toBe(true);
+    expect(document.cookie).toContain("ucc-sidebar=collapsed");
+    await clickLink("/my/items/2");
+    expect(container.querySelector("[data-item]")?.getAttribute("data-item")).toBe("2");
+    expect(box().checked).toBe(true);
+    await act(() => box().click(), 10);
+    expect(document.cookie).not.toContain("ucc-sidebar=collapsed");
+  });
+
+  it("the nav marks the section from the bare pathname, even with a query", () => {
+    const html = renderToString(shellAt("/my/schedule?x=1"));
+    expect(html).toMatch(/<a href="\/my\/schedule" aria-current="page"/);
   });
 });

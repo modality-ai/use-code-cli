@@ -38,16 +38,36 @@ const HEADING = /^\s*(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*\s*:?|__(.+?)__\s*:?|([
 const ASK_HEADING = /\b(?:decisions?|questions?|need(?:s|ed)? from you|needs? you|your (?:call|input|answer|choice)|to decide|please (?:confirm|choose|decide)|(?<!\bno\s+)actions?\s+(?:needed|required))\b/i;
 /** How much text may follow such a heading for it to count as the reply's ending. */
 const ASK_SECTION_CHARS = 1500;
+/** Open-ended task verbs and gerunds shared by the "what next" offer forms below. */
+const OFFER_VERB = "(?:work on|do|build|fix|tackle|start with)";
+const OFFER_GERUND = "(?:working on|doing|building|fixing|tackling|starting with)";
+/** Optional time tail on a "what next" offer. */
+const OFFER_WHEN = "(?: (?:today|next))?";
+
 /**
  * An open-ended "what next" offer that many replies close with ("What would
- * you like to work on next?", "Anything else?"). It asks for nothing the
- * session is blocked on, so a reply ending with one does not need the user.
- * Matched against the whole question, case-insensitive: a real question that
- * only contains these words ("Which file should I work on next: a or b?")
- * still flags.
+ * you like to work on next?", "What are we building today?", "Anything else?").
+ * It asks for nothing the session is blocked on, so a reply ending with one
+ * does not need the user. Matched against the whole question, case-insensitive:
+ * a real question that only contains these words ("Which file should I work on
+ * next: a or b?") still flags.
  */
-const GENERIC_OFFER =
-  /^(?:what (?:would|do) you (?:like|want) (?:me )?to (?:work on|do)(?: next)?|what should (?:i|we) (?:work on|do)(?: next)?|what(?:'s| is) next|anything else(?: you(?:'d| would) like me to do)?|how (?:can|may) i help(?: you)?|what can i do for you|let me know what you(?:'d| would) like(?: me to do)? next)[?.!]?$/i;
+const GENERIC_OFFER = new RegExp(
+  "^(?:" +
+    [
+      `what (?:are|shall) we (?:${OFFER_GERUND}(?: or ${OFFER_GERUND})?|${OFFER_VERB})${OFFER_WHEN}`,
+      `what should (?:i|we) (?:${OFFER_VERB})${OFFER_WHEN}`,
+      `what (?:would|do) you (?:like|want) (?:me )?to (?:${OFFER_VERB})${OFFER_WHEN}`,
+      `what(?:'s| is) (?:next|on your mind(?: today)?)`,
+      `where should we start(?: today)?`,
+      `anything else(?: you(?:'d| would) like me to do)?`,
+      `how (?:can|may) i help(?: you)?`,
+      `what can i do for you`,
+      `let me know what you(?:'d| would) like(?: me to do)? next`,
+    ].join("|") +
+    ")[?.!]?$",
+  "i",
+);
 
 function clean(text: string): string {
   return text

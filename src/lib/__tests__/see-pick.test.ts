@@ -13,6 +13,8 @@ import {
   shadowScript,
   resolveShadow,
   rectsScript,
+  abortableRunner,
+  CDP_ABORTED,
   pickCapture,
   pickElement,
   pickerPage,
@@ -26,8 +28,7 @@ import {
   focusedTabUrl,
   type CdpRunner,
   type PickNode,
-  type SeeRunner,
-} from "../see-pick";
+  type SeeRunner, isCdpTimeoutText, DAEMON_RECOVERING_NOTE } from "../see-pick";
 
 type Rect = [number, number, number, number];
 
@@ -77,6 +78,15 @@ describe("dump (pick-capture rows)", () => {
       <article data-r="40,100,900,130"><p data-r="56,140,800,24">text <code data-r="600,140,80,24">bun</code></p></article>
     </main>
     <div id="toast" data-r="560,130,300,72"><span data-r="576,150,250,20">Copied</span></div>`;
+
+  it("S10: marks a background (hidden) page with hidden: true, and a visible one with nothing", () => {
+    const { win } = page(body);
+    const state = (v: string) => Object.defineProperty(win.document, "visibilityState", { value: v, configurable: true });
+    state("visible");
+    expect(Object.hasOwn(run(win, { op: "dump" }), "hidden")).toBe(false);
+    state("hidden");
+    expect(run(win, { op: "dump" }).hidden).toBe(true);
+  });
 
   it("returns meta plus [i,x,y,w,h,parent,tag] rows in DOM order, in document px, skipping head/script", () => {
     const { win } = page(body, { scroll: { x: 0, y: 1200 } });
@@ -725,10 +735,132 @@ describe("evalInPage / countMatches (cdp output parsing)", () => {
   });
 });
 
+describe("S3d: pickCapture stops when its web request is aborted", () => {
+  const meta = { dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
+  const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0, 0]];
+  const SHOT = "/u/see-aborted.png";
+  /** A mocked CDP with a call log: each step's name, and the signal it was handed. */
+  function setup(abortAt?: { step: "tab" | "dump" | "see" | "scroll" | "select-page"; during?: boolean }) {
+    const ac = new AbortController();
+    const log: string[] = [];
+    const discarded: string[] = [];
+    const stepOf = (args: string[]) => (args[0] === "eval" ? /"op":"(\w+)"/.exec(args[1]!)![1]! : args[0]!);
+    const raw: CdpRunner = async (args, signal) => {
+      const step = stepOf(args);
+      log.push(step);
+      expect(signal).toBe(ac.signal);
+      if (abortAt?.step === step) ac.abort();
+      if (step === "tab") return { stdout: JSON.stringify({ success: true, result: "* 2. Example" }), stderr: "" };
+      if (step === "select-page") return { stdout: JSON.stringify({ success: true, result: "ok" }), stderr: "" };
+      return { stdout: evalOut(step === "dump" ? { ...meta, nodes } : { x: 0, y: 0 }), stderr: "" };
+    };
+    const see: SeeRunner = async () => {
+      log.push("see");
+      if (abortAt?.step === "see") ac.abort();
+      return { success: true, data: { path: SHOT, url: "/u", marker: `[image: ${SHOT}]` } };
+    };
+    const run = () =>
+      pickCapture("page", abortableRunner(raw, ac.signal), see, null, { signal: ac.signal, discard: (p) => discarded.push(p) });
+    return { ac, log, discarded, run, raw, see };
+  }
+
+  it("a normal (never aborted) capture is unchanged: every step runs, nothing discarded", async () => {
+    const t = setup();
+    const out = await t.run();
+    expect(out.success).toBe(true);
+    expect(t.log).toEqual(["tab", "dump", "see", "scroll"]);
+    expect(t.discarded).toEqual([]);
+  });
+
+  it("aborted before it starts: no CDP step and no screenshot run", async () => {
+    const t = setup();
+    t.ac.abort();
+    expect(await t.run()).toEqual({ success: false, error: "The request was cancelled.", code: CDP_ABORTED });
+    expect(t.log).toEqual([]);
+    expect(t.discarded).toEqual([]);
+  });
+
+  it("aborted during the tab read: the dump, screenshot and scroll never run", async () => {
+    const t = setup({ step: "tab" });
+    expect(await t.run()).toMatchObject({ success: false, code: CDP_ABORTED });
+    expect(t.log).toEqual(["tab"]);
+    expect(t.discarded).toEqual([]);
+  });
+
+  it("aborted during the dump: no screenshot is taken (nothing written), no scroll read", async () => {
+    const t = setup({ step: "dump" });
+    expect(await t.run()).toMatchObject({ success: false, code: CDP_ABORTED });
+    expect(t.log).toEqual(["tab", "dump"]);
+    expect(t.discarded).toEqual([]);
+  });
+
+  it("aborted while the screenshot ran: its file is discarded and the scroll read never runs", async () => {
+    const t = setup({ step: "see" });
+    expect(await t.run()).toMatchObject({ success: false, code: CDP_ABORTED });
+    expect(t.log).toEqual(["tab", "dump", "see"]);
+    expect(t.discarded).toEqual([SHOT]);
+  });
+
+  it("aborted during the last scroll read: the screenshot taken is discarded", async () => {
+    const t = setup({ step: "scroll" });
+    expect(await t.run()).toMatchObject({ success: false, code: CDP_ABORTED });
+    expect(t.log).toEqual(["tab", "dump", "see", "scroll"]);
+    expect(t.discarded).toEqual([SHOT]);
+  });
+
+  it("a pinned capture aborted at the tab switch never dumps or captures", async () => {
+    const t = setup({ step: "select-page" });
+    const out = await pickCapture("page", abortableRunner(t.raw, t.ac.signal), t.see, { index: 2, titleFragment: "Example" }, { signal: t.ac.signal, discard: (p) => t.discarded.push(p) });
+    expect(out).toMatchObject({ success: false, code: CDP_ABORTED });
+    expect(t.log).toEqual(["tab", "select-page"]);
+  });
+
+  it("a runner that throws mid-call after the abort never leaks a rejection", async () => {
+    const ac = new AbortController();
+    const raw: CdpRunner = async () => {
+      ac.abort();
+      throw new Error("killed");
+    };
+    const r = abortableRunner(raw, ac.signal);
+    expect(await listTabs(r)).toMatchObject({ success: false, code: CDP_ABORTED });
+  });
+});
+
 describe("pickCapture / pickElement", () => {
   const meta = { dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
   const nodes: PickNode[] = [[0, 0, 0, 1280, 2000, -1, "div", "", "", 0, 0], [1, 0, 0, 1280, 2000, 0, "div", "", "", 0, 0]];
   const shot: SeeRunner = async () => ({ success: true, data: { path: "/u/see-1.png", url: "/my/api/upload-list/see-1.png", marker: "[image: /u/see-1.png]", mode: "page" } });
+
+  it("S7: with no pin, the tab list and the dump run together; with a pin, the list and switch still come first", async () => {
+    const tabOut = { stdout: JSON.stringify({ success: true, result: "* 2. A" }), stderr: "" };
+    const log: string[] = [];
+    let releaseTab!: () => void;
+    const tabHeld = new Promise<void>((r) => (releaseTab = r));
+    const run: CdpRunner = async (args) => {
+      const step = args[0] === "eval" ? JSON.parse(/\{"op":"(\w+)"/.exec(args[1]!)![0] + "}").op : args[0]!;
+      log.push(`start ${step}`);
+      if (step === "tab") {
+        await tabHeld;
+        log.push("end tab");
+        return tabOut;
+      }
+      if (step === "dump") {
+        // The dump started while the tab list is still out: they overlap.
+        releaseTab();
+        return { stdout: evalOut({ ...meta, nodes }), stderr: "" };
+      }
+      if (step === "select-page") return { stdout: JSON.stringify({ success: true, result: "ok" }), stderr: "" };
+      return { stdout: evalOut({ x: 0, y: 0 }), stderr: "" };
+    };
+    const out = await pickCapture("page", run, shot);
+    expect(out.success && out.data.tab).toBe(2);
+    expect(log.slice(0, 3)).toEqual(["start tab", "start dump", "end tab"]);
+    // Pinned: list, then switch, then dump (the dump must read the switched tab).
+    log.length = 0;
+    const pinned = await pickCapture("page", async (args) => (args[0] === "tab" ? (log.push("tab"), tabOut) : run(args)), shot, { index: 2, titleFragment: "A" });
+    expect(pinned.success).toBe(true);
+    expect(log.slice(0, 3)).toEqual(["tab", "start select-page", "start dump"]);
+  });
 
   it("dumps, captures through see, then reads scroll again", async () => {
     const order: string[] = [];
@@ -738,7 +870,8 @@ describe("pickCapture / pickElement", () => {
     const wrapped: CdpRunner = async (args) =>
       args[0] === "tab" ? { stdout: JSON.stringify({ success: true, result: "* 2. A" }), stderr: "" } : (order.push(`eval:${JSON.parse(/\{"op":"(\w+)"/.exec(args[1]!)![0] + "}").op}`), r(args));
     const out = await pickCapture("full", wrapped, see);
-    expect(order).toEqual(["eval:dump", 'see:{"full":true}', "eval:scroll"]);
+    // S7: see skips its own page-URL read (the dump has the URL).
+    expect(order).toEqual(["eval:dump", 'see:{"full":true,"pageUrl":false}', "eval:scroll"]);
     if (!out.success) throw new Error(out.error);
     expect(out.data.nodes).toEqual(nodes);
     expect(out.data.scrollAfter).toEqual({ x: 0, y: 1150 });
@@ -931,5 +1064,35 @@ describe("focusedTabUrl", () => {
     expect(await focusedTabUrl(runner(JSON.stringify({ success: true, result: {} })))).toBeNull();
     expect(await focusedTabUrl(runner(JSON.stringify({ success: true, result: { url: 42 } })))).toBeNull();
     expect(await focusedTabUrl(runner("not json"))).toBeNull();
+  });
+});
+
+describe("S10: a command that ran out of time is code \"timeout\", never \"unreachable\"", () => {
+  it("recognizes use-cdp-cli's and runCdpCli's timeout texts only", () => {
+    expect(isCdpTimeoutText("Operation timeout after 10000ms")).toBe(true);
+    expect(isCdpTimeoutText("use-cdp-cli connect timed out after 30000 ms")).toBe(true);
+    expect(isCdpTimeoutText("No browser connected")).toBe(false);
+    expect(isCdpTimeoutText("timeout")).toBe(false);
+    // The daemon's stuck-call guard and use-cdp-cli's socket client giving up: timeouts.
+    expect(isCdpTimeoutText("call 'evaluate_script' timed out after 28s \u2014 daemon is recovering, retry the command")).toBe(true);
+    expect(isCdpTimeoutText("Daemon request timed out after 30s")).toBe(true);
+    // Connection failures that happen to say "timed out" stay unreachable.
+    expect(isCdpTimeoutText("Connection timed out after 5s \u2014 host unreachable or port 9222 is not open")).toBe(false);
+    expect(isCdpTimeoutText("CDP connect timed out after 5000ms")).toBe(false);
+  });
+
+  it("a recovering daemon (it restarted chrome-devtools-mcp) is a timeout whose error says the tabs may have changed", async () => {
+    const recovering = "call 'evaluate_script' timed out after 28s \u2014 daemon is recovering, retry the command";
+    const out: CdpRunner = async () => ({ stdout: JSON.stringify({ success: false, error: recovering }), stderr: "" });
+    expect(await evalInPage(out, { op: "scroll" })).toEqual({ success: false, error: `${recovering} ${DAEMON_RECOVERING_NOTE}`, code: "timeout" });
+  });
+
+  it("a timed-out get count, eval and tab list answer timeout; other failures stay unreachable", async () => {
+    const out = (error: string): CdpRunner => async () => ({ stdout: JSON.stringify({ success: false, error }), stderr: "" });
+    const t = "Operation timeout after 10000ms";
+    expect(await countMatches(out(t), "#a")).toEqual({ success: false, error: t, code: "timeout" });
+    expect(await evalInPage(out(t), { op: "scroll" })).toEqual({ success: false, error: t, code: "timeout" });
+    expect(await listTabs(out(t))).toEqual({ success: false, error: t, code: "timeout" });
+    expect(await countMatches(out("No browser connected"), "#a")).toEqual({ success: false, error: "No browser connected", code: "unreachable" });
   });
 });

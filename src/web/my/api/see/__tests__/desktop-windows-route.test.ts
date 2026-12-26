@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { captureWindowResponse } from "../desktop/window-capture/route";
 import { listSpaceWindowsResponse } from "../desktop/windows/route";
 import { seeApi, windowDesktopAsJson } from "../see-runner";
+import { ensureUploadsDir } from "../../../../../lib/uploads";
 
 // No helper is built or run: the routes' runners are swapped for fakes, and
 // uploads go to a temp dir, never ~/.use-code-cli.
@@ -54,6 +55,27 @@ describe("POST /my/api/see/desktop/window-capture", () => {
     for (const body of [{}, { window: 0 }, { window: "abc" }, { window: -3 }]) expect((await captureWindowResponse(body, "darwin")).status).toBe(400);
     expect((await captureWindowResponse({ window: 1 }, "linux")).status).toBe(501);
     expect(asked).toEqual([]);
+  });
+
+  it("S3d: an aborted request never captures; one aborted meanwhile deletes its uploads copy", async () => {
+    let asked = 0;
+    seeApi.windowDesktop = () => async () => {
+      asked++;
+      return { success: true, data: { path: "/u/w.png", url: "/u", marker: "[image: /u/w.png]" } };
+    };
+    const gone = new AbortController();
+    gone.abort();
+    const res = await captureWindowResponse({ window: 5 }, "darwin", gone.signal);
+    expect([res.status, (await res.json()).code, asked]).toEqual([499, "aborted", 0]);
+    const ac = new AbortController();
+    const path = join(ensureUploadsDir(), `see-s3d-window-${Date.now()}.png`);
+    writeFileSync(path, "png");
+    seeApi.windowDesktop = () => async () => {
+      ac.abort();
+      return { success: true, data: { path, url: "/u", marker: `[image: ${path}]` } };
+    };
+    expect((await (await captureWindowResponse({ window: 5 }, "darwin", ac.signal)).json()).code).toBe("aborted");
+    expect(existsSync(path)).toBe(false);
   });
 });
 

@@ -1,2 +1,6 @@
 [test]
 preload = ["./tools/test-preload.ts"]
+# The skills packaging symlink (methods/use-code-cli/skills/use-code-cli -> ../../../src)
+# would make a root `bun test` discover every src test a second time and run it
+# again in the same process.
+pathIgnorePatterns = ["methods/use-code-cli/skills/use-code-cli/**"]

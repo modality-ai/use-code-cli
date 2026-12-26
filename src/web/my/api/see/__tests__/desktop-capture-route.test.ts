@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Region } from "../../../../../lib/desktop-capture";
 import type { ScreenshotResult } from "../../../../../scripts/commands/see";
 import { POST } from "../desktop/capture/route";
 import { seeApi, type DesktopTarget } from "../see-runner";
+import { ensureUploadsDir } from "../../../../../lib/uploads";
 
 const original = { ...seeApi };
 let regions: Array<string | undefined>;
@@ -102,3 +103,46 @@ const _region: Region = { x: 0, y: 0, width: 1, height: 1 };
 const _shot: ScreenshotResult = { success: true, path: "/x.png" };
 void _region;
 void _shot;
+
+describe("S3d: desktop capture and an aborted request", () => {
+  /** A real file inside the (temp) uploads dir, like see's copy. */
+  const uploadsFile = () => {
+    const dir = ensureUploadsDir();
+    const path = join(dir, `see-s3d-${Date.now()}-${Math.random().toString(16).slice(2)}.png`);
+    writeFileSync(path, "png");
+    return path;
+  };
+  const postWith = (body: unknown, signal: AbortSignal) =>
+    POST(new Request("http://localhost/my/api/see/desktop/capture", { method: "POST", body: JSON.stringify(body), signal }));
+
+  it("an already-aborted request never starts the screencapture", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const res = await postWith({}, ac.signal);
+    expect([res.status, (await res.json()).code]).toEqual([499, "aborted"]);
+    expect(targets).toEqual([]);
+  });
+
+  it("aborted while it captured: the uploads copy is deleted", async () => {
+    const ac = new AbortController();
+    const path = uploadsFile();
+    seeApi.desktop = () => async () => {
+      ac.abort();
+      return { success: true, message: "", data: { path, url: "/u", marker: `[image: ${path}]` } };
+    };
+    expect((await (await postWith({}, ac.signal)).json()).code).toBe("aborted");
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("a path outside the uploads dir is never deleted, aborted or not", async () => {
+    const ac = new AbortController();
+    const outside = join(mkdtempSync(join(tmpdir(), "s3d-outside-")), "keep.png");
+    writeFileSync(outside, "png");
+    seeApi.desktop = () => async () => {
+      ac.abort();
+      return { success: true, message: "", data: { path: outside, url: "/u", marker: `[image: ${outside}]` } };
+    };
+    await postWith({}, ac.signal);
+    expect(existsSync(outside)).toBe(true);
+  });
+});

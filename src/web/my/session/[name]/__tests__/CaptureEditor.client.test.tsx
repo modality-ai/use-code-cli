@@ -150,6 +150,21 @@ describe("CaptureEditor zoom", () => {
 });
 
 describe("CaptureEditor keyboard and footer", () => {
+  it("T28: focusing the editor's stage on open does not steal focus from a note input", async () => {
+    await withMockCtx(async () => {
+      const { stage, container } = setup();
+      expect(document.activeElement).toBe(stage);
+      await measure();
+      await flush();
+      await act(() => { (container.querySelector('[data-tool="text"]') as HTMLButtonElement).click(); });
+      await clickStage(stage, 120, 200);
+      await flush();
+      const input = noteInput();
+      expect(input).toBeTruthy();
+      expect(document.activeElement).toBe(input);
+    });
+  });
+
   it("Esc calls onCancel, Cmd/Ctrl+Enter calls onDone", async () => {
     const { stage, onCancel, onDone } = setup();
     await flush();
@@ -2695,5 +2710,93 @@ describe("CaptureEditor unmount during Saving (E5)", () => {
         expect(JSON.parse(String(cancel!.init?.body))).toEqual({ id });
       },
     );
+  });
+});
+
+// ---- T29: focus returns to the stage after a note or Keep editing -----------
+
+describe("CaptureEditor focus returns to the stage (T29)", () => {
+  /** Open a note with the Text tool and type into it. */
+  const openNote = async (stage: HTMLElement, text = "hi") => {
+    await clickStage(stage, 120, 200);
+    await flush();
+    await typeNote(text);
+    expect(document.activeElement).toBe(noteInput());
+  };
+
+  it("T29: Enter in the note commits it and focuses the stage, not BODY", async () => {
+    await withMockCtx(async () => {
+      const { stage, onMarksChange } = await textSetup();
+      await openNote(stage);
+      await keyOn(noteInput()!, "Enter");
+      await flush();
+      expect(noteInput()).toBeNull();
+      expect(markTexts(onMarksChange).map((m) => m.t)).toEqual(["hi"]);
+      expect(document.activeElement).toBe(stage);
+    });
+  });
+
+  it("T29: Esc in the note drops it and focuses the stage", async () => {
+    await withMockCtx(async () => {
+      const { stage } = await textSetup();
+      await openNote(stage);
+      await keyOn(noteInput()!, "Escape");
+      await flush();
+      expect(noteInput()).toBeNull();
+      expect(document.activeElement).toBe(stage);
+    });
+  });
+
+  it("T29: a blur commit (a click elsewhere) leaves focus where the click put it", async () => {
+    await withMockCtx(async () => {
+      const { stage, container, onMarksChange } = await textSetup();
+      await openNote(stage);
+      const tool = container.querySelector('[data-tool="text"]') as HTMLButtonElement;
+      // Focus moves to the clicked control, then React sees the input's blur
+      // (delegated as focusout; happy-dom does not send it on focus()).
+      const input = noteInput()!;
+      await act(() => { tool.focus(); });
+      await act(() => { input.dispatchEvent(new (win().FocusEvent)("focusout", { bubbles: true })); });
+      await flush();
+      expect(noteInput()).toBeNull();
+      expect(markTexts(onMarksChange).map((m) => m.t)).toEqual(["hi"]);
+      expect(document.activeElement).toBe(tool);
+    });
+  });
+
+  for (const how of ["Done typing", "Enter"] as const) {
+    it(`T29: coarse pointer - ${how} in the note bar commits and focuses the stage`, async () => {
+      await withTouch({}, async () => {
+        await withMockCtx(async () => {
+          const { stage, onMarksChange } = await touchNote();
+          await typeNote("t");
+          if (how === "Enter") await keyOn(noteInput()!, "Enter");
+          else await act(() => { (document.querySelector("[data-note-bar-done]") as HTMLButtonElement).click(); });
+          await flush();
+          expect(bar()).toBeNull();
+          expect(markTexts(onMarksChange).map((m) => m.t)).toEqual(["t"]);
+          expect(document.activeElement).toBe(stage);
+        });
+      });
+    });
+  }
+
+  it("T29: Keep editing hides the confirm and focuses the stage, not Undo", async () => {
+    await withSave({}, async () => {
+      const { container, stage, onCancel } = editor();
+      await measure();
+      await flush();
+      await drag(stage, [{ x: 100, y: 140 }, { x: 140, y: 140 }, { x: 140, y: 180 }]);
+      await flush();
+      await act(() => (container.querySelector("[data-editor-cancel]") as HTMLButtonElement).click());
+      await flush();
+      const keep = container.querySelector("[data-editor-keep]") as HTMLButtonElement;
+      expect(document.activeElement).toBe(keep);
+      await act(() => keep.click());
+      await flush();
+      expect(container.querySelector("[data-editor-confirm]")).toBeNull();
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(stage);
+    });
   });
 });

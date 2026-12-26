@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { open, stat, unlink } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -9,6 +9,32 @@ export interface LockOptions {
 }
 
 const DEFAULTS = { timeoutMs: 2000, staleMs: 5000, retryMs: 25 };
+
+/** How many times ensureDir creates a directory that a concurrent rmdir keeps removing. */
+const MKDIR_ATTEMPTS = 5;
+
+/**
+ * Create `dir` (and its parents) for a lock file.
+ *
+ * A recursive mkdir racing an rmdir of the same directory (send-hold's
+ * pruneTargetDir) can throw EEXIST: the directory existed at mkdir, then was
+ * gone when the call checked that it is a directory. EEXIST on a path that is
+ * a directory now is the goal reached; if it is gone again, create it again,
+ * a bounded number of times. Any other error (or EEXIST for a file in the
+ * way) is real. Exported with an injectable mkdir for tests.
+ */
+export function ensureDir(dir: string, mkdir: (dir: string) => void = (d) => void mkdirSync(d, { recursive: true })): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      mkdir(dir);
+      return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+      if (attempt >= MKDIR_ATTEMPTS) throw err;
+    }
+  }
+}
 
 /** Per lock file: settles when the last in-process holder or waiter is done. */
 const inProcessTails = new Map<string, Promise<void>>();
@@ -69,7 +95,9 @@ async function withFileLock<T>(
   retryMs: number,
 ): Promise<T> {
   const dir = lockFile.slice(0, lockFile.lastIndexOf("/"));
-  if (dir) mkdirSync(dir, { recursive: true });
+  // The directory can still vanish before the open below (ENOENT, or EINVAL
+  // on macOS); a caller that prunes it retries that (send-hold withTargetLock).
+  if (dir) ensureDir(dir);
 
   for (;;) {
     try {

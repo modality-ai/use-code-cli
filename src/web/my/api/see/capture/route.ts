@@ -1,4 +1,4 @@
-import { badRequest, pageSource, readBody, seeApi, withReconnect } from "../see-runner";
+import { abortedResponse, badRequest, discardCapture, pageSource, readBody, seeApi, withReconnect } from "../see-runner";
 
 /**
  * POST /my/api/see/capture {selector?, full?} -> see's JSON `data`, or its
@@ -11,7 +11,14 @@ export async function POST(request: Request): Promise<Response> {
   const { selector, full } = body;
   if (selector !== undefined && typeof selector !== "string") return badRequest("selector must be a string");
   if (full !== undefined && typeof full !== "boolean") return badRequest("full must be a boolean");
+  // One screenshot: it cannot be stopped midway (see runs it in-process), so an
+  // aborted request never starts it, and one aborted while it ran is deleted.
+  if (request.signal.aborted) return abortedResponse();
   const result = await withReconnect(() => seeApi.see()({ ...(selector !== undefined ? { selector } : {}), full: full === true }));
+  if (request.signal.aborted) {
+    if (result.success) discardCapture(result.data.path);
+    return abortedResponse();
+  }
   if (!result.success) return Response.json({ success: false, error: result.message, code: result.code });
   // A page/full capture of this app's own page carries the folder that renders it.
   const source = pageSource(request, result.data.pageUrl);

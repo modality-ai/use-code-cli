@@ -5,7 +5,7 @@ import {
   resolveShadow,
   type ShadowRect,
 } from "../../../../../lib/see-pick";
-import { badRequest, readBody, seeApi } from "../see-runner";
+import { abortedResponse, badRequest, readBody, requestCdp, seeSignal, shadowFailureStatus } from "../see-runner";
 
 /** A well-formed body whose selector cannot be resolved: same code as a browser SyntaxError. */
 function invalidSelector(error: string): Response {
@@ -36,17 +36,19 @@ export async function POST(request: Request): Promise<Response> {
   if (selector.startsWith("-")) return invalidSelector(`Invalid selector "${selector}": it must not start with "-".`);
 
   if (isShadowSelector(selector)) {
-    const shadow = await resolveShadow(seeApi.cdp, selector, ADVISORY_BOX_CAP);
+    const shadow = await resolveShadow(requestCdp(request), selector, ADVISORY_BOX_CAP);
+    if (seeSignal(request).aborted) return abortedResponse();
     if (!shadow.success) {
       return Response.json(shadow, {
-        status: shadow.code === "unreachable" ? 200 : shadow.code === "not-found" ? 404 : 400,
+        status: shadowFailureStatus(shadow.code),
       });
     }
     const rects: ShadowRect[] = shadow.value.rects ?? [];
     return Response.json({ success: true, data: { count: shadow.value.count, rects } });
   }
 
-  const result = await resolveRects(seeApi.cdp, selector);
+  const result = await resolveRects(requestCdp(request), selector);
+  if (seeSignal(request).aborted) return abortedResponse();
   // §3a.2 bindings: a bad selector is 400, an unreachable browser passes through as today.
   if (!result.success) {
     return Response.json(result, { status: result.code === "invalid-selector" ? 400 : 200 });

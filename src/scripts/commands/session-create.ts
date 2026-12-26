@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { withLock } from "../../lib/file-lock";
 import { defaultSessionName, sameProject } from "../../lib/session-create";
 import { looksLikeAgentBin } from "../../lib/agent-command";
+import { isSessionId } from "../../lib/session-id";
 import type { ProjectInfo } from "../../lib/projects";
 import { resolveProject } from "../../lib/project-run";
 import { findExistingSession } from "../../lib/session-create-verify";
@@ -31,7 +32,7 @@ const SessionCreateArgsSchema = z.object({
   name: z
     .string()
     .optional()
-    .describe("Session name to create or reuse (default: <project>-<MMDD-HHmm>)"),
+    .describe("Session name to create or reuse, or the id of an existing session in the project (default: <project>-<MMDD-HHmm>)"),
   id: z
     .string()
     .optional()
@@ -102,8 +103,6 @@ export interface SessionCreateResult {
   data: SessionCreateData;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function errorResult(message: string): SessionCreateResult {
   return { success: false, message, data: { statusCode: 400 } };
 }
@@ -144,7 +143,7 @@ async function sessionCreate(
   if (args.id !== undefined && id === "") {
     return errorResult("--id must not be blank");
   }
-  if (id !== undefined && !UUID_RE.test(id)) {
+  if (id !== undefined && !isSessionId(id)) {
     return errorResult("--id must be a valid UUID");
   }
 

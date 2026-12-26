@@ -72,8 +72,8 @@ async function addonCases() {
   try {
     // The browser root build-client stages for this route, from source. The
     // source hydrators import it only after reading stdin, so it is written first.
-    const { buildClientGraph, buildServerTreeRootEntry, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
-    const route = buildClientGraph(readWebSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
+    const { buildClientGraph, buildServerTreeRootEntry, readLibSources, readWebSources } = await import(join(REPO, "tools", "build-client.ts"));
+    const route = buildClientGraph(readWebSources(REPO), readLibSources(REPO)).routes.find((r: { routeDir: string }) => r.routeDir === "my/addon");
     writeFileSync(rootFile, buildServerTreeRootEntry("my/addon", route.clientModules, (f: string) => join(REPO, f)).generatedSource);
     const html = await output(ssr);
     const [bundle, bundleControl, source, sourceControl] = await Promise.all([

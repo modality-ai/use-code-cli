@@ -3,15 +3,13 @@ import { normalizeText } from "../../../../lib/output/format";
 import { LABEL_META_KEY, matchToolKey } from "../../../../lib/web/tool-label-meta";
 import { sessionStatusRank } from "../../../../lib/status";
 import { encodeProjectDir, findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
+import { isSessionId } from "../../../../lib/session-id";
 import { getProjectPo } from "../../../../lib/stores/project-store";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
 import { isPtyLaunched } from "../../../../lib/session-pty-id";
 import { projectPeers } from "./project-peers";
 import type { PeerSummary } from "./project-sessions";
-
-/** A canonical 8-4-4-4-12 hex id: session ids have this shape, pids and names never do. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Pick the best candidate from a list of sessions (pure). */
 export function pickBestSession<T extends { online?: boolean; status?: string; updatedAt?: number }>(matches: T[]): T | null {
@@ -328,7 +326,7 @@ export async function fetchSessionData(
       // A UUID that has no transcript on disk can never match a session: the
       // full offline scan would only cost ~1.4s before failing. Non-UUID names
       // still get the scan (they may match an offline session by name).
-      if (UUID_RE.test(name)) return { success: false, error: "session not found" };
+      if (isSessionId(name)) return { success: false, error: "session not found" };
       all = await libs.readSessions(true);
       matches = libs.findSessionsFuzzy(all, name);
     }

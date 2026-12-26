@@ -135,6 +135,19 @@ describe("updateBar", () => {
     expect(res!.teaser).toBe("mine");
   });
 
+  it("is idempotent: the same inputs give the same bar on a repeat call (StrictMode calls setBar's updater twice)", () => {
+    const entries = [{ role: "user", text: "first" }];
+    const root = makeRoot([-5]);
+    // Both calls get the state from before the update (null), as React's
+    // double-invoked updater does; the second hits the scroll throttle.
+    const first = updateBar(root, entries as any, null);
+    const second = updateBar(root, entries as any, null);
+    expect(first).toEqual({ index: 0, teaser: "first" });
+    expect(second).toEqual(first);
+    // Fed its own result, the throttle hit keeps the reference (no re-render).
+    expect(updateBar(root, entries as any, second)).toBe(second);
+  });
+
   it("returns the same last reference when index unchanged", () => {
     const entries = [{ role: "user", text: "first" }];
     const root = makeRoot([-5]);
@@ -158,7 +171,7 @@ describe("updateBar", () => {
     expect(res!.index).toBe(0);
   });
 
-  it("uses viewport top (0) as the scroll edge regardless of container position", () => {
+  it("with no context bar, uses the viewport top (0) as the scroll edge regardless of container position", () => {
     // An entry whose bottom sits between the viewport top (0) and the
     // container's top must NOT count as scrolled past under the new semantics.
     const elBetween: any = {
@@ -184,5 +197,49 @@ describe("updateBar", () => {
     const res = updateBar(rootPast, entries, null);
     expect(res).not.toBeNull();
     expect(res!.index).toBe(0);
+  });
+
+  // T12: below lg the pinned nav bar (--sidebar-pin-h) and the sticky context
+  // bar under it cover the top of the viewport. An entry hidden under them is
+  // already out of sight: the edge is the context bar's bottom, read from layout.
+  function rootUnderBar(entryBottoms: number[], barBottom: number) {
+    const root = makeRoot(entryBottoms);
+    let reads = 0;
+    root.querySelector = (sel: string) =>
+      sel === "#context-bar"
+        ? { getBoundingClientRect: () => (reads++, { top: barBottom - 32, bottom: barBottom }) }
+        : null;
+    return { root, reads: () => reads };
+  }
+
+  it("counts an entry whose bottom is under the covered edge (pinned bar + context bar) as past", () => {
+    const entries = [{ role: "user", text: "hidden under the bars" }] as any;
+    // Phone: 48px pinned bar + 32px context bar = edge 80.
+    expect(updateBar(rootUnderBar([60], 80).root, entries, null)).toEqual({ index: 0, teaser: "hidden under the bars" });
+    expect(updateBar(rootUnderBar([80], 80).root, entries, null)).toEqual({ index: 0, teaser: "hidden under the bars" });
+    // Still showing below the stack: not past.
+    expect(updateBar(rootUnderBar([81], 80).root, entries, null)).toBeNull();
+  });
+
+  it("at lg+ the edge is the context bar alone (stuck at the top: bottom 32)", () => {
+    const entries = [{ role: "user", text: "a" }, { role: "user", text: "b" }] as any;
+    const res = updateBar(rootUnderBar([20, 40], 32).root, entries, null);
+    expect(res).toEqual({ index: 0, teaser: "a" });
+  });
+
+  it("the covered edge never goes above the viewport top, and the throttle skips the layout read", () => {
+    const entries = [{ role: "user", text: "a" }] as any;
+    // A bar measured above the viewport (bottom < 0) clamps to edge 0.
+    expect(updateBar(rootUnderBar([-1], -40).root, entries, null)).toEqual({ index: 0, teaser: "a" });
+    expect(updateBar(rootUnderBar([-20], -40).root, entries, null)).toEqual({ index: 0, teaser: "a" });
+    const below = rootUnderBar([10], -40);
+    expect(updateBar(below.root, entries, null)).toBeNull();
+    // Same scroll position: the repeat call (StrictMode) reads no layout and
+    // returns the same bar.
+    const first = rootUnderBar([60], 80);
+    const a = updateBar(first.root, entries, null);
+    const b = updateBar(first.root, entries, null);
+    expect(first.reads()).toBe(1);
+    expect(b).toEqual(a);
   });
 });

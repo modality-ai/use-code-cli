@@ -49,7 +49,8 @@ function loadTransform(root = REPO_ROOT): Promise<Transform> {
     const sources: Record<string, string> = buildClient.readWebSources(root);
     // Same scope as build-server: only files the browser bundle contains.
     const closure = new Set<string>(
-      buildClient.buildClientGraph(sources).routes.flatMap((r: { clientClosure: string[] }) => r.clientClosure),
+      // src/lib too, as build-client reads it: the same pages are server-tree routes.
+      buildClient.buildClientGraph(sources, buildClient.readLibSources(root)).routes.flatMap((r: { clientClosure: string[] }) => r.clientClosure),
     );
     return (code: string, absPath: string) => {
       const rel = absPath.slice(root.length + 1).split(sep).join("/");

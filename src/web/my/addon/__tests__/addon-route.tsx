@@ -1,9 +1,11 @@
 import { decodePayload, renderToPayload, type ClientRegistry } from "../../../../lib/web/server-tree";
 import { AddonResizeContext } from "../addon-resize-context";
 import AddonLayout from "../layout";
+import { ReturnLabel } from "../../ReturnLabel";
 import { MainColumn } from "../MainColumn";
 import AddonPage from "../page";
 import { RightColumn } from "../RightColumn";
+import { SideBarColumn } from "../SideBarColumn";
 
 /**
  * /my/addon as the runner renders it: page.tsx is a server component, so it
@@ -14,6 +16,8 @@ import { RightColumn } from "../RightColumn";
 export const ADDON_REGISTRY: ClientRegistry = {
   "src/web/my/addon/MainColumn.tsx#MainColumn": MainColumn,
   "src/web/my/addon/RightColumn.tsx#RightColumn": RightColumn,
+  "src/web/my/addon/SideBarColumn.tsx#SideBarColumn": SideBarColumn,
+  "src/web/my/ReturnLabel.tsx#ReturnLabel": ReturnLabel,
 };
 
 export const ADDON_TREE = await renderToPayload(<AddonPage params={{}} searchParams={{}} />, ADDON_REGISTRY);

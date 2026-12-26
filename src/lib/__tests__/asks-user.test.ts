@@ -150,6 +150,29 @@ describe("askedQuestion: a generic 'what next' offer is not a question for the u
     "How can I help?",
     "What can I do for you?",
     "Let me know what you'd like next.",
+    // Idle "what next" offers naming a task, with or without a time tail.
+    "What are we building or fixing today?",
+    "What are we building today?",
+    "What are we building?",
+    "What are we working on today?",
+    "What are we working on?",
+    "What are we fixing today?",
+    "What are we tackling next?",
+    "What are we doing today?",
+    "What are we starting with?",
+    "What shall we work on?",
+    "What shall we work on today?",
+    "What should we build today?",
+    "What should we tackle?",
+    "What should we start with today?",
+    "What should I build today?",
+    "What would you like to build today?",
+    "What would you like to fix?",
+    "What do you want to tackle today?",
+    "Where should we start?",
+    "Where should we start today?",
+    "What's on your mind today?",
+    "What’s on your mind?",
   ];
 
   it("as the last line, alone, after a sign-off, and after a template footer", () => {
@@ -157,6 +180,11 @@ describe("askedQuestion: a generic 'what next' offer is not a question for the u
       expect(askedQuestion(`All green.\n\n${offer}`)).toBeNull();
       expect(askedQuestion(`All green.\n\n**${offer}**\n\n- 🔮 JAMES`)).toBeNull();
       expect(askedQuestion(`All green.\n\n${offer}\n\n🔧 Template Used: Direct Analysis (no template)\n\n- 🔮 JAMES`)).toBeNull();
+      // "!" and no trailing punctuation are still the same offer (the ones that end with "?").
+      expect(askedQuestion(`All green.\n\n${offer.replace(/\?$/, "!")}`)).toBeNull();
+      expect(askedQuestion(`All green.\n\n${offer.replace(/\?$/, "")}`)).toBeNull();
+      // Curly apostrophes and a preceding line of ordinary text.
+      expect(askedQuestion(`All green.\n\n${offer.replace(/'/g, "’")}`)).toBeNull();
     }
   });
 
@@ -168,6 +196,13 @@ describe("askedQuestion: a generic 'what next' offer is not a question for the u
       "Which file should I work on next: a.ts or b.ts?",
     );
     expect(askedQuestion("Done.\n\nShould I ship it? Anything else?")).toBe("Anything else?");
+    expect(askedQuestion("Done.\n\nShould I ship it? What are we building today?")).toBe(
+      "What are we building today?",
+    );
+    expect(askedQuestion("Done.\n\nWhat are we fixing in auth.ts: the token or the cookie?")).toBe(
+      "What are we fixing in auth.ts: the token or the cookie?",
+    );
+    expect(askedQuestion("Done.\n\nShould we deploy to staging today?")).toBe("Should we deploy to staging today?");
   });
 
   it("an 'Action needed' section before the offer still flags, with its heading as the detail", () => {

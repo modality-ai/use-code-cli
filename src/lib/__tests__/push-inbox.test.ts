@@ -16,6 +16,11 @@ import {
   type PushInboxItem,
 } from "../push-inbox";
 import { uploadsDir } from "../uploads";
+import { keepEnv } from "../testing/keep-env";
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+keepEnv("PUSH_INBOX_ALLOWED_ORIGINS");
 
 // HOME is resolved per call by the store; a temp dir keeps every file this
 // suite touches away from the real ~/.use-code-cli (shared with dev servers).

@@ -48,7 +48,11 @@ describe("/my/addon route", () => {
     expect(html).toContain('data-column="main"');
     expect(html).toContain('data-column="aside"');
     expect(html).toContain("data-addon-shell");
-    expect(html).toContain('data-resize="nav"');
+    // Phase 21: the left column is the page's own SideBarColumn ("Left"),
+    // with its own handle; addon's layout no longer has a nav handle.
+    expect(html).not.toContain('data-resize="nav"');
+    expect(html).toContain('data-sidebar="page"');
+    expect(html).toContain("data-sidebar-resize");
     expect(html).toContain('data-resize="aside"');
   });
 
@@ -84,7 +88,7 @@ describe("/my/addon route", () => {
     const props = bootProps(await getHtml("/my/addon"));
     const json = JSON.stringify(props.__tree);
     const ids = [...new Set([...json.matchAll(/"id":"([^"]+)"/g)].map((m) => m[1]!))].sort();
-    expect(ids).toEqual(["src/web/my/addon/MainColumn.tsx#MainColumn", "src/web/my/addon/RightColumn.tsx#RightColumn"]);
+    expect(ids).toEqual(["src/web/my/ReturnLabel.tsx#ReturnLabel", "src/web/my/addon/MainColumn.tsx#MainColumn", "src/web/my/addon/RightColumn.tsx#RightColumn", "src/web/my/addon/SideBarColumn.tsx#SideBarColumn"]);
     const listed = treeManifest().routes["my/addon"]!.flatMap((m) => m.exports.map((e) => `${m.file}#${e}`));
     for (const id of ids) expect(listed).toContain(id);
     expect(json).not.toContain("AddonPage");
@@ -126,7 +130,8 @@ describe("/my/addon route", () => {
     const mainAt = html.indexOf('data-column="main"');
     expect(mainAt).toBeGreaterThan(-1);
     // AppShell renders the rail; the route layouts sit inside it.
-    expect(html.indexOf('id="side-nav"')).toBeGreaterThan(mainAt);
+    expect(html.indexOf('<nav aria-label="Main"')).toBeGreaterThan(mainAt);
+    expect(html).not.toContain('id="side-nav"');
     // The document shell stays outermost and single.
     expect(html.match(/<!DOCTYPE html>/g)).toHaveLength(1);
     expect(html.match(/<html/g)).toHaveLength(1);
@@ -196,5 +201,57 @@ describe("/my/addon with a stale client build", () => {
     const [res, fresh] = await Promise.all([fetchSessions(stale), fetchSessions(app)]);
     expect(res.status).toBe(fresh.status);
     expect(Object.keys(await res.json())).not.toContain("__tree");
+  });
+});
+
+describe("/my/addon's own left column (Phase 21 T5)", () => {
+  it("app.fetch /my/addon → 200 with one #sidebar-toggle and the page column (the T5 mid-edit 500 is gone)", async () => {
+    // The 500 seen live during T5: page.tsx imported the src/lib SideBarColumn
+    // directly while the client build found "use client" boundaries under
+    // src/web only, so the server ran it as a server component (Invalid hook
+    // call). The build now walks into src/lib (H1), and since M1 SideBarColumn
+    // lives beside RightColumn in src/web/my/addon, listed in server-tree.json.
+    const res = await get("/my/addon");
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html.match(/id="sidebar-toggle"/g)).toHaveLength(1);
+    expect(html).toContain('data-sidebar="page"');
+    expect(html).not.toContain("Invalid hook call");
+    const files = treeManifest().routes["my/addon"]!.map((m) => m.file);
+    expect(files).toContain("src/web/my/addon/SideBarColumn.tsx");
+  });
+
+  it("renders <SideBarColumn title=\"Left\"> first in the shell: Left, Main, Right", async () => {
+    const html = await getHtml("/my/addon");
+    const page = html.indexOf('data-sidebar="page"');
+    expect(page).toBeGreaterThan(-1);
+    expect(html.slice(page, html.indexOf(">", page))).toContain('aria-label="Left"');
+    expect(html).toMatch(/data-sidebar-title=""[^>]*>Left</);
+    expect(page).toBeLessThan(html.indexOf('data-column="main"'));
+    expect(html.indexOf('data-column="main"')).toBeLessThan(html.indexOf('data-column="aside"'));
+  });
+
+  it("the default column is still in the DOM (CSS hides it); the page column holds no nav links", async () => {
+    const html = await getHtml("/my/addon");
+    expect(html.match(/data-sidebar="default"/g)).toHaveLength(1);
+    expect(html.match(/data-sidebar="page"/g)).toHaveLength(1);
+    expect(html.match(/<nav aria-label="Main"/g)).toHaveLength(1);
+    const pageCol = html.slice(html.indexOf('data-sidebar="page"'), html.indexOf('data-column="main"'));
+    expect(pageCol).not.toContain('aria-label="Main"');
+    expect(html.match(/id="sidebar-toggle"/g)).toHaveLength(1);
+    expect(html).not.toContain("--addon-nav-w");
+  });
+});
+
+describe("/my/see-desktop keeps AppShell's default left column (Phase 21 T5)", () => {
+  // Deterministic, from the build's registry and the page source (its
+  // app.fetch SSR is src/runner/__tests__/see-desktop-ssr.test.ts), and
+  // AppShell's own SSR tests already pin the default column on every client page.
+  it("renders no page column of its own, so the default (NavLinks) column shows there", () => {
+    const files = treeManifest().routes["my/see-desktop"]!.map((m) => m.file);
+    expect(files).not.toContain("src/web/my/addon/SideBarColumn.tsx");
+    expect(files).toContain("src/web/my/addon/RightColumn.tsx");
+    const page = readFileSync(new URL("../../see-desktop/page.tsx", import.meta.url), "utf8");
+    expect(page).not.toMatch(/LeftColumn|SideBarColumn/);
   });
 });

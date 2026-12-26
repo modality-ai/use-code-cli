@@ -17,7 +17,8 @@ import { isolateDom } from "../../../../lib/testing/isolate-dom";
  *    around it - it is main's real box, not an estimate from constants.
  *
  * jsdom has no layout, so a small LAYOUT MODEL stands in for the browser. Body
- * reserves both rails (padding-left: nav, padding-right: aside); the app
+ * reserves both rails (padding-left: the left column's --sidebar-w, Phase 21;
+ * padding-right: aside); the app
  * column is capped and centered in what is left, so a rail first takes the
  * free margin and only then narrows main; the shell's padding and main's
  * margins come off the column. Rules 3 and 4 are asserted against that model,
@@ -44,7 +45,7 @@ const rootVar = (name: string, def: number) =>
   Number.parseFloat(document.documentElement.style.getPropertyValue(name)) || def;
 /** The app column: what body leaves between the two rails, capped. */
 function column(): number {
-  const free = layout.viewport - rootVar("--addon-nav-w", 112) - rootVar("--addon-aside-w", 288);
+  const free = layout.viewport - rootVar("--sidebar-w", 112) - rootVar("--addon-aside-w", 288);
   return Math.min(free, layout.columnMax);
 }
 /** What main WOULD get without its min-width - the clamp must keep it >= min. */
@@ -95,7 +96,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.localStorage?.clear();
-  document.documentElement.style.removeProperty("--addon-nav-w");
+  document.documentElement.style.removeProperty("--sidebar-w");
   document.documentElement.style.removeProperty("--addon-aside-w");
   for (const undo of restore.reverse()) undo();
   restore = [];
@@ -123,8 +124,10 @@ function reachableControls(root: HTMLElement): HTMLElement[] {
   });
 }
 
+// "nav" is the left column now: the page's own SideBarColumn and its handle.
+const handleSelector = (rail: "nav" | "aside") => (rail === "nav" ? "[data-sidebar-resize]" : '[data-resize="aside"]');
 const drag = (el: HTMLElement, rail: "nav" | "aside", from: number, to: number) => {
-  const divider = el.querySelector(`[data-resize="${rail}"]`)!;
+  const divider = el.querySelector(handleSelector(rail))!;
   fireEvent.pointerDown(divider, { clientX: from, pointerId: 1 });
   // In steps, like a real pointer: the clamp re-measures main on every move.
   const step = from < to ? 40 : -40;
@@ -162,7 +165,7 @@ describe("right panel rule 1: maximized, the ONLY control is restore", () => {
 });
 
 describe("right panel rule 2: maximized, the panel covers main", () => {
-  it("anchors the aside from the nav's edge to the viewport's, above main", () => {
+  it("anchors the aside from the left column's edge to the viewport's, above main", () => {
     const el = mount();
     maximize(el);
     expect(el.querySelector("[data-addon-shell]")!.hasAttribute("data-expanded")).toBe(true);
@@ -171,9 +174,11 @@ describe("right panel rule 2: maximized, the panel covers main", () => {
     for (const c of ["lg:fixed", "lg:top-0", "lg:bottom-0", "lg:right-0", "lg:z-10"]) {
       expect(cls).toContain(c);
     }
-    // Left edge = the nav's right edge (a CSS variable, so a nav drag or window
-    // resize keeps it there), width from the two edges - NOT a measured width.
-    expect(cls).toContain("lg:group-data-expanded/shell:left-(--addon-nav-w)");
+    // Left edge = the left column's current edge (--sidebar-edge: its width,
+    // or the 44px rail when collapsed; a CSS variable, so a drag, a collapse
+    // or a window resize keeps it there), width from the two edges - NOT a
+    // measured width.
+    expect(cls).toContain("lg:group-data-expanded/shell:left-(--sidebar-edge)");
     expect(cls).toContain("lg:group-data-expanded/shell:w-auto");
     // The shell is the group those variants read.
     expect(el.querySelector("[data-addon-shell]")!.className.split(/\s+/)).toContain("group/shell");
@@ -187,10 +192,10 @@ describe("right panel rule 2: maximized, the panel covers main", () => {
     expect(mainOf(el).hidden).toBe(false);
   });
 
-  it("stays covering when the nav is resized while maximized", () => {
+  it("stays covering when the left column is resized while maximized", () => {
     const el = mount();
     maximize(el);
-    fireEvent.keyDown(el.querySelector('[data-resize="nav"]')!, { key: "ArrowRight" });
+    fireEvent.keyDown(el.querySelector(handleSelector("nav"))!, { key: "ArrowRight" });
     expect(mainOf(el).hidden).toBe(true);
     expect(el.querySelector("[data-addon-shell]")!.hasAttribute("data-expanded")).toBe(true);
   });
@@ -205,7 +210,7 @@ describe("right panel rule 3: dragging keeps main's min width", () => {
     expect(mainUnclamped()).toBeLessThan(MAIN_MIN + 40);
   });
 
-  it("stops the nav where main reaches its minimum", () => {
+  it("stops the left column where main reaches its minimum", () => {
     layout.viewport = 1100;
     const el = mount();
     drag(el, "nav", 112, 3000);

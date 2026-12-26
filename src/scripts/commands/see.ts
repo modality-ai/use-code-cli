@@ -8,7 +8,7 @@ import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
 import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
-import { defaultCdpRunner, focusedTabUrl, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
+import { DAEMON_RECOVERING_NOTE, defaultCdpRunner, focusedTabUrl, isCdpTimeoutText, isDaemonRecoveringText, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
 import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
@@ -23,6 +23,7 @@ const SeeArgsSchema = z.object({
   display: z.string().optional().describe("Which display to capture (1 = main, the default; 2 = secondary, …; screencapture -D) (implies --desktop)"),
   tab: z.string().optional().describe("Switch to browser tab N (1, 2, … as `use-cdp-cli tab` lists them) before capturing; the SelectorPicker's tab chip writes it into the command it appends"),
   quiet: z.boolean().optional().default(false).describe("Print only the [image: <path>] marker, without the verification prompt"),
+  pageUrl: z.boolean().optional().default(true).describe("Look up the captured page's URL for the result (--no-page-url skips that browser call; the picker already knows it)"),
   pixels: z.boolean().optional().default(false).describe("Also print the image as text (the `pixels` command): boxes, lines, colours, so the capture can be read without seeing it"),
   // `--no-prompt` sets this false (the CLI kit maps --no-<key> to key=false).
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
@@ -109,6 +110,7 @@ type SeeErrorCode =
   | "not-rendered"
   | "no-image"
   | "unreachable"
+  | "timeout"
   | "too-large"
   | "file-error"
   | "unsupported";
@@ -404,6 +406,12 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
       if (notCapturable) {
         return fail(`Cannot capture "${selector}": ${shot.error} Make sure it is rendered with a non-zero size, pick another selector, or capture the page with --full.`, notCapturable[1]);
       }
+      // S10: a screenshot that ran out of time is not a lost connection: no
+      // "connect" advice, its own code (never reconnected or retried).
+      if (isCdpTimeoutText(shot.error)) {
+        const recovering = isDaemonRecoveringText(shot.error) ? ` ${DAEMON_RECOVERING_NOTE}` : "";
+        return fail(`The browser didn't respond in time: ${shot.error}${recovering}`, "timeout");
+      }
       return fail(`Screenshot failed: ${shot.error} ${RECOVERY}`, "unreachable");
     }
     source = shot.path;
@@ -465,7 +473,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   // Page context for page/full captures: read the focused page's URL next to the
   // screenshot so the picker's marker line can say which page was captured. The
   // element path is unchanged (its geometry line already carries the context).
-  const pageUrl = mode === "page" || mode === "full"
+  const pageUrl = (mode === "page" || mode === "full") && args.pageUrl !== false
     ? await (deps?.pageUrl ?? (() => focusedTabUrl(defaultCdpRunner)))().catch(() => null)
     : null;
 

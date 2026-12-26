@@ -5,7 +5,7 @@
 import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { applyAutoLazy } from "./auto-lazy";
-import { buildClientGraph, readWebSources } from "./build-client";
+import { buildClientGraph, readLibSources, readWebSources } from "./build-client";
 
 const SRC_DIR = "src";
 
@@ -33,7 +33,8 @@ export function stageServerSources(root = process.cwd()): { stagingRoot: string;
   });
 
   const sources = readWebSources(root);
-  const clientFiles = new Set(buildClientGraph(sources).routes.flatMap((route) => route.clientClosure));
+  // src/lib too, as build-client reads it: the same pages are server-tree routes.
+  const clientFiles = new Set(buildClientGraph(sources, readLibSources(root)).routes.flatMap((route) => route.clientClosure));
   for (const rel of clientFiles) {
     if (!rel.endsWith(".tsx")) continue;
     const code = sources[rel];
@@ -57,7 +58,8 @@ if (import.meta.main) {
         ...collectEntrypoints(stagingRoot),
         "--target=bun",
         "--outdir",
-        join(root, "dist"),
+        // tools/build-dist.ts builds into a staging dir and swaps it in on success.
+        process.env.BUILD_DIST_DIR || join(root, "dist"),
         "--root",
         stagingRoot,
         "--no-bundle",
