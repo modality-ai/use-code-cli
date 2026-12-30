@@ -1,23 +1,19 @@
 import { readJsonBody } from "../../../../../lib/web/request";
+import { sessionOfProcess } from "../../../../../lib/sessions";
+import type { StoppedCommand } from "../../../../../lib/session-shells";
 import { resolveSessionFuzzy } from "../resolve-session";
 import { aiTool } from "../../../../../scripts/index";
 
 /**
- * Interrupt a session's running turn: the Escape semantics of claude-code-cli.
- *
- * There is no pause/resume pair behind this any more. The route stops the turn,
- * discards whatever was held for the session, and leaves nothing gated, so the
- * next message the user submits is simply the next turn. (The queue is still
- * held for the length of the stop itself - see session-interrupt.ts - or a
- * drainer would deliver into the seconds it takes.)
- *
- * Not /stop: that route kills a session outright, which is the opposite of
- * leaving it alive and ready for the next message.
+ * REASON: This is not /stop, which kills the session. An interrupt leaves it alive with nothing held,
+ * so the user's next message is the next turn.
  */
 
 export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);
-  const name = String(body?.name || "").trim();
+  // REASON: The process is tried first because /clear gives the session a new id that the page may not
+  // know yet.
+  const name = (await sessionOfProcess(body?.process))?.sessionId ?? String(body?.name || "").trim();
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
   console.log("[interrupt] POST: name=%s", name);
 
@@ -34,27 +30,28 @@ export async function POST(request: Request): Promise<Response> {
   type InterruptResult = {
     success?: boolean;
     message?: string;
-    data?: { pid?: number; name?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; discarded?: number };
+    data?: { pid?: number; name?: string; stopped?: boolean; via?: string; frozen?: boolean; idle?: boolean; confirmed?: boolean; discarded?: number; discardedIds?: string[]; commands?: StoppedCommand[] };
   };
-  // The pid, not the name. This route matches fuzzily on purpose (a URL slug
-  // goes stale when the session is auto-titled later), while send-hold resolves
-  // its target exactly and refuses an ambiguous one. Handing over the name
-  // would resolve the session a second time under stricter rules, and a fuzzy
-  // match that only this route can make would come back "no session matches"
-  // - a 500 over a session that was resolved right here.
+  // REASON: The pid is passed because send-hold matches names exactly, so a name that only the fuzzy
+  // match in this route accepts would fail there.
   let result: InterruptResult;
   try {
     result = (await aiTool.execute({ command: "send-hold", target: String(s.pid), stop: true, json: true })) as InterruptResult;
   } catch (err) {
-    // Nothing was stopped and the envelope the client reads has to say so; an
-    // uncaught throw reaches it as a framework 500 with no `error` field.
+    // REASON: The client reads `error`, and an uncaught throw would reach it as a framework 500
+    // without that field.
     const message = err instanceof Error ? err.message : String(err);
     console.log("[interrupt] interrupt threw: %s", message);
     return Response.json({ success: false, error: message }, { status: 500 });
   }
-  console.log("[interrupt] interrupt result: success=%s message=%s", result?.success, result?.message);
+  // REASON: The message names the commands that were ended, and a command can hold a password, so the
+  // console gets only their number then.
+  const commandsStopped = result?.data?.commands?.length ?? 0;
+  const said = commandsStopped > 0 ? `(left out: it names ${commandsStopped} stopped command(s))` : result?.message;
+  console.log("[interrupt] interrupt result: success=%s via=%s message=%s", result?.success, result?.data?.via, said);
   if (!result?.success) {
-    // 409: the session is there but nothing could stop the turn; 500 otherwise.
+    // INFO: 409 means that the session exists but its turn could not be stopped. 500 is any other
+    // failure.
     const status = /could not stop the turn/i.test(result?.message || "") ? 409 : 500;
     return Response.json({ success: false, error: result?.message || "interrupt failed" }, { status });
   }
@@ -64,18 +61,18 @@ export async function POST(request: Request): Promise<Response> {
     success: true,
     turnStopped: data?.stopped === true,
     via: data?.via ?? null,
-    // Only the "now" abort reports whether it was seen to work; null for every
-    // other path, where the stop is not in doubt. Never defaulted to true: an
-    // unconfirmed stop must not reach the UI as a stopped turn.
-    confirmed: data?.via === "now" ? data?.confirmed === true : null,
-    // True when the ladder had to leave the process SIGSTOP'd. Nothing resumes
-    // it - the next message thaws it on delivery - so this is a caution the UI
-    // shows, not a control it offers.
+    // REASON: Only Escape and the "now" abort report whether they worked; null means that the stop is
+    // not in doubt. A missing confirmation counts as unconfirmed, so the UI never shows a false stop.
+    confirmed: data?.via === "now" || data?.via === "terminal" ? data?.confirmed === true : null,
+    // INFO: True when the process was left in SIGSTOP. Delivering the next message wakes it.
     frozen: data?.frozen === true,
     idle: data?.idle === true,
-    // How many typed-ahead messages the interrupt threw away. The user queued
-    // them, so they are told, not silently dropped.
+    // REASON: The user queued these messages, so the UI must tell them how many were discarded.
     discarded: data?.discarded ?? 0,
+    // REASON: The chat needs the ids to mark these messages as not delivered.
+    discardedIds: data?.discardedIds ?? [],
+    // INFO: A count of the foreground commands that were ended before the turn was stopped.
+    commandsStopped,
     message: result.message,
     pid: data?.pid ?? s.pid,
     name: data?.name ?? s.name ?? name,

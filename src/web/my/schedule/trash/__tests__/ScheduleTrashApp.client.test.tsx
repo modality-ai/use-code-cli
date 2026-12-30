@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { act, render, waitFor, cleanIt } from "reshow-unit";
 import React from "react";
-import { act, render, waitFor } from "reshow-unit";
-import type { ScheduleEntry } from "../../../../../lib/schedule-store";
+import type { ScheduleEntry } from "../../../../../lib/stores/helper/schedule-entry";
 import { clickButton, query } from "../../__tests__/helpers";
 import ScheduleTrashApp from "../ScheduleTrashApp.client";
+import { named } from "../../../../../lib/__tests__/named-cases";
 
 const trashUrl = "/my/api/schedule?trash=1";
 const patchUrl = "/my/api/schedule";
@@ -60,7 +60,6 @@ let originalFetch: typeof fetch;
 let fetchCalls: FetchCall[];
 let confirmMessages: string[];
 let approved: boolean;
-let navigated: string | null;
 let lastRender: ReturnType<typeof render> | null = null;
 
 beforeEach(() => {
@@ -68,7 +67,6 @@ beforeEach(() => {
   fetchCalls = [];
   confirmMessages = [];
   approved = true;
-  navigated = null;
   lastRender = null;
 });
 
@@ -78,7 +76,7 @@ afterEach(async () => {
     lastRender = null;
   }
   try {
-    cleanup();
+    cleanIt({ withoutJsdom: true });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -116,7 +114,7 @@ const mount = async () => {
   await act(() => {
     result = render(
       <ScheduleTrashApp
-        navigate={(href) => { navigated = href; }}
+        navigate={() => {}}
         confirmAction={(message) => { confirmMessages.push(message); return approved; }}
       />,
     );
@@ -125,44 +123,55 @@ const mount = async () => {
   return result;
 };
 
+/** Between two cases of one test; each case installs its own routes. */
+const fresh = async () => {
+  await act(() => { lastRender?.unmount(); });
+  lastRender = null;
+  cleanIt({ withoutJsdom: true });
+  fetchCalls = [];
+  confirmMessages = [];
+  approved = true;
+};
 describe("ScheduleTrashApp.client", () => {
-  it("loads and lists trashed domain-1 entries with heading and detail links", async () => {
-    const first = makeEntry();
-    const second = makeEntry({
-      id: "trashed_routine",
-      whatToDo: "Morning stretch",
-      project: "beta",
-      timing: { kind: "routine", cron: "0 8 * * 1,2,3", timeZone: "UTC" },
-      deletedAt: "2026-11-24T10:00:00.000Z",
-      updatedAt: "2026-11-24T10:00:00.000Z",
+  it("lists the trashed entries with their detail links, or says it is empty", async () => {
+    await named("loads and lists trashed domain-1 entries with heading and detail links", async () => {
+      const first = makeEntry();
+      const second = makeEntry({
+        id: "trashed_routine",
+        whatToDo: "Morning stretch",
+        project: "beta",
+        timing: { kind: "routine", cron: "0 8 * * 1,2,3", timeZone: "UTC" },
+        deletedAt: "2026-11-24T10:00:00.000Z",
+        updatedAt: "2026-11-24T10:00:00.000Z",
+      });
+      installRoutes({ [trashUrl]: { body: payload([first, second]) } });
+
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Morning stretch"));
+
+      expect(container.textContent).toContain("Schedule Trash");
+
+      expect(fetchCalls[0]?.url).toBe(trashUrl);
+      const rows = [...container.querySelectorAll('[data-testid="trash-entry"]')];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.textContent).toContain("Evening walk");
+      expect(rows[0]?.textContent).toContain("alpha");
+      expect(rows[0]?.textContent).toContain("Nov 23, 2026");
+      expect(rows[0]?.textContent).toContain("2026-11-22 18:00");
+      expect((rows[0]?.querySelector("button") as HTMLButtonElement).className).toContain("cursor-pointer");
+      expect(rows[1]?.textContent).toContain("Morning stretch");
+      expect(rows[1]?.textContent).toContain("beta");
+      expect(rows[1]?.textContent).toContain("Nov 24, 2026");
+      expect(rows[0]?.querySelector('a[href="/my/schedule/trashed_once"]')).not.toBeNull();
+      expect(container.textContent).toContain("2 in trash");
     });
-    installRoutes({ [trashUrl]: { body: payload([first, second]) } });
-
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Morning stretch"));
-
-    expect(container.textContent).toContain("Schedule Trash");
-
-    expect(fetchCalls[0]?.url).toBe(trashUrl);
-    const rows = [...container.querySelectorAll('[data-testid="trash-entry"]')];
-    expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toContain("Evening walk");
-    expect(rows[0]?.textContent).toContain("alpha");
-    expect(rows[0]?.textContent).toContain("Nov 23, 2026");
-    expect(rows[0]?.textContent).toContain("2026-11-22 18:00");
-    expect((rows[0]?.querySelector("button") as HTMLButtonElement).className).toContain("cursor-pointer");
-    expect(rows[1]?.textContent).toContain("Morning stretch");
-    expect(rows[1]?.textContent).toContain("beta");
-    expect(rows[1]?.textContent).toContain("Nov 24, 2026");
-    expect(rows[0]?.querySelector('a[href="/my/schedule/trashed_once"]')).not.toBeNull();
-    expect(container.textContent).toContain("2 in trash");
-  });
-
-  it("shows an empty state when the trash API returns no entries", async () => {
-    installRoutes({ [trashUrl]: { body: payload([]) } });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Trash is empty."));
-    expect(container.querySelectorAll('[data-testid="trash-entry"]')).toHaveLength(0);
+    await fresh();
+    await named("shows an empty state when the trash API returns no entries", async () => {
+      installRoutes({ [trashUrl]: { body: payload([]) } });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Trash is empty."));
+      expect(container.querySelectorAll('[data-testid="trash-entry"]')).toHaveLength(0);
+    });
   });
 
   it("shows a recovery banner and disables actions when writes are paused", async () => {
@@ -206,105 +215,113 @@ describe("ScheduleTrashApp.client", () => {
     expect(container.textContent).toContain('Restored "Evening walk" to your schedule.');
   });
 
-  it("shows a conflict and reloads after a stale restore token", async () => {
-    installRoutes({
-      [trashUrl]: { body: payload([makeEntry()]) },
-      [patchUrl]: { status: 409, body: { success: false, error: "conflict" } },
-    });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+  it("a stale restore or permanent delete says so and reloads", async () => {
+    await named("shows a conflict and reloads after a stale restore token", async () => {
+      installRoutes({
+        [trashUrl]: { body: payload([makeEntry()]) },
+        [patchUrl]: { status: 409, body: { success: false, error: "conflict" } },
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
 
-    await clickButton(container, "Restore");
-    await waitFor(() => (container.textContent ?? "").includes("changed on the server"));
-    expect(fetchCalls.filter((call) => call.url === trashUrl)).toHaveLength(2);
-    expect(container.textContent).toContain("review before restoring");
+      await clickButton(container, "Restore");
+      await waitFor(() => (container.textContent ?? "").includes("changed on the server"));
+      expect(fetchCalls.filter((call) => call.url === trashUrl)).toHaveLength(2);
+      expect(container.textContent).toContain("review before restoring");
+    });
+    await fresh();
+    await named("shows a conflict and reloads after a stale permanent-delete token", async () => {
+      const permanentUrl = "/my/api/schedule?id=trashed_once&expectedUpdatedAt=2026-11-23T09%3A00%3A00.000Z&permanent=1";
+      installRoutes({
+        [trashUrl]: { body: payload([makeEntry()]) },
+        [permanentUrl]: { status: 409, body: { success: false, error: "conflict" } },
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+      await clickButton(container, "Delete permanently");
+      await waitFor(() => (container.textContent ?? "").includes("changed on the server"));
+      expect(fetchCalls.filter((call) => call.url === trashUrl)).toHaveLength(2);
+    });
   });
 
-  it("confirms and permanently deletes one entry", async () => {
-    let stored = [makeEntry()];
-    installRoutes({
-      [trashUrl]: (init) => init?.method === "DELETE"
-        ? { body: { success: true, data: { removed: stored.length } } }
-        : { body: payload(stored) },
-      [`/my/api/schedule?id=trashed_once&expectedUpdatedAt=2026-11-23T09%3A00%3A00.000Z&permanent=1`]: {
-        body: { success: true, data: { removed: true, id: "trashed_once" } },
-      },
+  it("nothing is deleted for good before a confirmation that names it", async () => {
+    await named("confirms and permanently deletes one entry", async () => {
+      let stored = [makeEntry()];
+      installRoutes({
+        [trashUrl]: (init) => init?.method === "DELETE"
+          ? { body: { success: true, data: { removed: stored.length } } }
+          : { body: payload(stored) },
+        [`/my/api/schedule?id=trashed_once&expectedUpdatedAt=2026-11-23T09%3A00%3A00.000Z&permanent=1`]: {
+          body: { success: true, data: { removed: true, id: "trashed_once" } },
+        },
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+
+      await clickButton(container, "Delete permanently");
+      await waitFor(() => fetchCalls.some((call) => call.method === "DELETE" && call.url.includes("permanent=1")));
+      expect(confirmMessages[0]).toContain("Evening walk");
+      expect(confirmMessages[0]).toContain("cannot be undone");
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    await fresh();
+    await named("asks for an irreversible count confirmation before emptying trash", async () => {
+      let stored = [makeEntry(), makeEntry({ id: "trashed_two", whatToDo: "Morning stretch" })];
+      installRoutes({
+        [trashUrl]: (init) => {
+          if (init?.method === "DELETE") {
+            stored = [];
+            return { body: { success: true, data: { removed: 2 } } };
+          }
+          return { body: payload(stored) };
+        },
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Morning stretch"));
 
-    await clickButton(container, "Delete permanently");
-    await waitFor(() => fetchCalls.some((call) => call.method === "DELETE" && call.url.includes("permanent=1")));
-    expect(confirmMessages[0]).toContain("Evening walk");
-    expect(confirmMessages[0]).toContain("cannot be undone");
-  });
-
-  it("shows a conflict and reloads after a stale permanent-delete token", async () => {
-    const permanentUrl = "/my/api/schedule?id=trashed_once&expectedUpdatedAt=2026-11-23T09%3A00%3A00.000Z&permanent=1";
-    installRoutes({
-      [trashUrl]: { body: payload([makeEntry()]) },
-      [permanentUrl]: { status: 409, body: { success: false, error: "conflict" } },
+      await clickButton(container, "Empty trash");
+      await waitFor(() => (container.textContent ?? "").includes("Trash is empty."));
+      expect(confirmMessages[0]).toContain("2 items");
+      expect(confirmMessages[0]).toContain("cannot be undone");
+      expect(fetchCalls.some((call) => call.url === trashUrl && call.method === "DELETE")).toBe(true);
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    await fresh();
+    await named("does not mutate trash when an irreversible confirmation is declined", async () => {
+      approved = false;
+      installRoutes({ [trashUrl]: { body: payload([makeEntry()]) } });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
 
-    await clickButton(container, "Delete permanently");
-    await waitFor(() => (container.textContent ?? "").includes("changed on the server"));
-    expect(fetchCalls.filter((call) => call.url === trashUrl)).toHaveLength(2);
-  });
-
-  it("asks for an irreversible count confirmation before emptying trash", async () => {
-    let stored = [makeEntry(), makeEntry({ id: "trashed_two", whatToDo: "Morning stretch" })];
-    installRoutes({
-      [trashUrl]: (init) => {
-        if (init?.method === "DELETE") {
-          stored = [];
-          return { body: { success: true, data: { removed: 2 } } };
-        }
-        return { body: payload(stored) };
-      },
+      await clickButton(container, "Empty trash");
+      expect(fetchCalls).toHaveLength(1);
+      expect(confirmMessages).toHaveLength(1);
+      await clickButton(container, "Delete permanently");
+      expect(fetchCalls).toHaveLength(1);
+      expect(confirmMessages).toHaveLength(2);
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Morning stretch"));
+    await fresh();
+    await named("shows a styled confirm dialog with pointer cursors", async () => {
+      installRoutes({ [trashUrl]: { body: payload([makeEntry()]) } });
+      let result!: ReturnType<typeof render>;
+      await act(() => {
+        result = render(<ScheduleTrashApp navigate={() => {}} />);
+      });
+      lastRender = result;
+      const container = result.container;
+      await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
 
-    await clickButton(container, "Empty trash");
-    await waitFor(() => (container.textContent ?? "").includes("Trash is empty."));
-    expect(confirmMessages[0]).toContain("2 items");
-    expect(confirmMessages[0]).toContain("cannot be undone");
-    expect(fetchCalls.some((call) => call.url === trashUrl && call.method === "DELETE")).toBe(true);
-  });
+      await clickButton(container, "Delete permanently");
+      await waitFor(() => (container.textContent ?? "").includes("Permanently delete item?"));
 
-  it("does not mutate trash when an irreversible confirmation is declined", async () => {
-    approved = false;
-    installRoutes({ [trashUrl]: { body: payload([makeEntry()]) } });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+      const dialogButtons = [...container.querySelectorAll('[role="dialog"] button')] as HTMLButtonElement[];
+      expect(dialogButtons).toHaveLength(2);
+      for (const button of dialogButtons) {
+        expect(button.className).toContain("cursor-pointer");
+      }
 
-    await clickButton(container, "Empty trash");
-    expect(fetchCalls).toHaveLength(1);
-    expect(confirmMessages).toHaveLength(1);
-  });
-
-  it("shows a styled confirm dialog with pointer cursors", async () => {
-    installRoutes({ [trashUrl]: { body: payload([makeEntry()]) } });
-    let result!: ReturnType<typeof render>;
-    await act(() => {
-      result = render(<ScheduleTrashApp navigate={(href) => { navigated = href; }} />);
+      await clickButton(container, "Cancel");
+      await waitFor(() => !(container.textContent ?? "").includes("Permanently delete item?"));
+      expect(fetchCalls.some((call) => call.method === "DELETE")).toBe(false);
     });
-    lastRender = result;
-    const container = result.container;
-    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
-
-    await clickButton(container, "Delete permanently");
-    await waitFor(() => (container.textContent ?? "").includes("Permanently delete item?"));
-
-    const dialogButtons = [...container.querySelectorAll('[role="dialog"] button')] as HTMLButtonElement[];
-    expect(dialogButtons).toHaveLength(2);
-    for (const button of dialogButtons) {
-      expect(button.className).toContain("cursor-pointer");
-    }
-
-    await clickButton(container, "Cancel");
-    await waitFor(() => !(container.textContent ?? "").includes("Permanently delete item?"));
   });
 });

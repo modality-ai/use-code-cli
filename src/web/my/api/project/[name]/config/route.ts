@@ -1,6 +1,6 @@
 import { readProjects, findProject, type ProjectInfo } from "../../../../../../lib/projects";
 import { readJsonBody } from "../../../../../../lib/web/request";
-import { getProjectConfig, setProjectConfigAsync, type ProjectPoEntry } from "../../../../../../lib/project-store";
+import { getProjectConfig, setProjectConfigAsync, type ProjectPoEntry } from "../../../../../../lib/stores/project-store";
 
 type UnknownRecord = Record<string, unknown>;
 

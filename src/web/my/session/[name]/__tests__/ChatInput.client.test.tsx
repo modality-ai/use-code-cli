@@ -1,53 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { render, act, cleanIt } from "reshow-unit";
 import React from "react";
-import { render, act } from "reshow-unit";
 import ChatInput from "../ChatInput.client";
-import { nodes } from "./selector-picker-fixture";
+import { nodes, pickBlock } from "./selector-picker-fixture";
+import { inTurn } from "../../../../../lib/__tests__/named-cases";
 
-afterEach(() => cleanup());
-
-const renderToggle = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) => {
-  const { container } = render(
-    <ChatInput
-      chatOpen
-      chatRef={React.createRef<HTMLTextAreaElement>()}
-      sending={false}
-     
-      uploadedImage={null}
-      onImageChange={() => {}}
-      onSend={() => {}}
-      {...props}
-    />
-  );
-  return { container };
-};
-
-describe("ChatInput no longer owns Interrupt or the terminal badge", () => {
-  // Both moved to the session page's control row / switcher button: the input
-  // keeps only the error row, so these pin the absence here.
-  it("renders no Interrupt control and no terminal chip, whatever the props", async () => {
-    const { container } = renderToggle({});
-    await act();
-    expect(container.querySelector("#chat-interrupt")).toBeNull();
-    expect(container.querySelector("#chat-pty-chip")).toBeNull();
-    // The picker's live region survives the trimmed row.
-    expect(container.querySelector("#chat-pick-live")).not.toBeNull();
-  });
-});
-
-describe("ChatInput no longer owns chat feedback", () => {
-  // The error text is the RunningIndicator's job and lives in SessionView; the
-  // input keeps only the picker's announcement.
-  it("renders no error row, whatever the props", async () => {
-    const { container } = renderToggle({});
-    await act();
-    expect(container.querySelector("#chat-error")).toBeNull();
-    expect(container.querySelector("#chat-error-text")).toBeNull();
-    // The picker's announcement is still mounted.
-    expect(container.querySelector("#chat-pick-live")).not.toBeNull();
-  });
-});
+afterEach(() => cleanIt({ withoutJsdom: true }));
 
 // ---- OQ-23: the 🎯 picker contract at the ChatInput boundary -----------------
 // Minimal contract only: the mount condition, append (never replace), and
@@ -90,7 +48,7 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     const chatRef = React.createRef<HTMLTextAreaElement>();
     const onSend = mock(() => {});
     const { container } = render(
-      <ChatInput chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} {...props} />,
+      <ChatInput sessionId="s1" chatOpen chatRef={chatRef} sending={false} uploadedImage={null} onImageChange={() => {}} onSend={onSend} {...props} />,
     );
     const pick = () => container.querySelector("#chat-pick") as HTMLButtonElement | null;
     const picker = () => document.querySelector("#selector-picker");
@@ -122,29 +80,158 @@ describe("ChatInput 🎯 picker contract (OQ-23)", () => {
     expect(pick()!.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("appends a picker line to the textarea instead of replacing its content", async () => {
-    const { pick, chatRef } = renderChat();
+  it("appends a picker line after what is typed, and never sends", () => inTurn({
+    "appends a picker line to the textarea instead of replacing its content": async () => {
+      const { pick, chatRef } = renderChat();
+      await act();
+      chatRef.current!.value = "Existing draft";
+      await act(() => { pick()!.click(); });
+      await settle();
+      await typeSelector("@e12");
+      await act(async () => { addButton().click(); });
+      await settle();
+      expect(chatRef.current!.value).toBe("Existing draft\n" + pickBlock("use-code-cli see '@e12'", { tail: " (content only, no size check)" }));
+      // Appended at the end, not replaced: the draft is still the prefix.
+      expect(chatRef.current!.value.startsWith("Existing draft")).toBe(true);
+    },
+    "appending does not send the message": async () => {
+      const { pick, chatRef, onSend } = renderChat();
+      await act();
+      await act(() => { pick()!.click(); });
+      await settle();
+      await typeSelector("@e12");
+      await act(async () => { addButton().click(); });
+      await settle();
+      expect(chatRef.current!.value).not.toBe("");
+      expect(onSend).not.toHaveBeenCalled();
+    },
+  }, () => cleanIt({ withoutJsdom: true })));
+
+});
+
+// ---- Draft persistence: sessionStorage, per session, one write per event ----
+describe("ChatInput draft persistence", () => {
+  const KEY = "draft:s1";
+  const renderChat = (props: Partial<React.ComponentProps<typeof ChatInput>> = {}) =>
+    render(
+      <ChatInput
+        sessionId="s1"
+        chatOpen
+        chatRef={React.createRef<HTMLTextAreaElement>()}
+        sending={false}
+        uploadedImage={null}
+        onImageChange={() => {}}
+        onSend={() => {}}
+        {...props}
+      />,
+    );
+  const textarea = () => document.querySelector("#chat-input") as HTMLTextAreaElement;
+  const type = async (value: string) => {
+    const el = textarea();
+    await act(() => {
+      el.value = value;
+      el.dispatchEvent(new (el.ownerDocument.defaultView as any).Event("input", { bubbles: true }));
+    });
+  };
+  // A real focus/blur: React delegates onBlur through focusout, so a
+  // synthetic "blur" event would never reach the handler.
+  const blur = async () => {
+    const el = textarea();
+    el.focus();
+    await act(() => { el.blur(); });
+  };
+
+  const clearDrafts = () => { window.sessionStorage.clear(); };
+  beforeEach(clearDrafts);
+  const dropDrafts = () => { window.sessionStorage.clear(); };
+  afterEach(dropDrafts);
+
+  it("writes only on blur, never per keystroke", async () => {
+    renderChat();
     await act();
-    chatRef.current!.value = "Existing draft";
-    await act(() => { pick()!.click(); });
-    await settle();
-    await typeSelector("@e12");
-    await act(async () => { addButton().click(); });
-    await settle();
-    expect(chatRef.current!.value).toBe("Existing draft\n`!use-code-cli see '@e12'  # content only: no size check`");
-    // Appended at the end, not replaced: the draft is still the prefix.
-    expect(chatRef.current!.value.startsWith("Existing draft")).toBe(true);
+    await type("hello");
+    expect(window.sessionStorage.getItem(KEY)).toBeNull();
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBe("hello");
+    // It is sessionStorage, not localStorage.
+    expect(window.localStorage.getItem(KEY)).toBeNull();
   });
 
-  it("appending does not send the message", async () => {
-    const { pick, chatRef, onSend } = renderChat();
+  it("keeps one key per session id", async () => {
+    renderChat();
     await act();
-    await act(() => { pick()!.click(); });
-    await settle();
-    await typeSelector("@e12");
-    await act(async () => { addButton().click(); });
-    await settle();
-    expect(chatRef.current!.value).not.toBe("");
-    expect(onSend).not.toHaveBeenCalled();
+    await type("for s1");
+    await blur();
+    cleanIt({ withoutJsdom: true });
+    renderChat({ sessionId: "s2" });
+    await act();
+    expect(textarea().value).toBe("");
+    await type("for s2");
+    await blur();
+    expect(window.sessionStorage.getItem("draft:s1")).toBe("for s1");
+    expect(window.sessionStorage.getItem("draft:s2")).toBe("for s2");
   });
+
+  it("restores into an empty box without stealing focus, never over typed text", () => inTurn({
+    "restores on mount into an empty box without stealing focus": async () => {
+      window.sessionStorage.setItem(KEY, "saved draft");
+      renderChat();
+      await act();
+      expect(textarea().value).toBe("saved draft");
+      expect(document.activeElement).not.toBe(textarea());
+    },
+    "never restores over text the user already typed": async () => {
+      window.sessionStorage.setItem(KEY, "saved draft");
+      renderChat();
+      await act();
+      await type("typed first");
+      // A remount of the same session keeps what is in the box.
+      expect(textarea().value).toBe("typed first");
+    },
+    "a session change under a box with text keeps the text, not the other draft": async () => {
+      window.sessionStorage.setItem("draft:s2", "saved for s2");
+      const chatRef = React.createRef<HTMLTextAreaElement>();
+      const props = { chatOpen: true, chatRef, sending: false, uploadedImage: null, onImageChange: () => {}, onSend: () => {} };
+      const { rerender } = render(<ChatInput sessionId="s1" {...props} />);
+      await act();
+      await type("typed first");
+      await act(() => rerender(<ChatInput sessionId="s2" {...props} />));
+      expect(textarea().value).toBe("typed first");
+    },
+  }, () => { dropDrafts(); cleanIt({ withoutJsdom: true }); clearDrafts(); }));
+
+  it("discards the draft when the box is blurred empty", async () => {
+    renderChat();
+    await act();
+    await type("temporary");
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBe("temporary");
+    await type("");
+    await blur();
+    expect(window.sessionStorage.getItem(KEY)).toBeNull();
+    // And it stays discarded after a remount.
+    cleanIt({ withoutJsdom: true });
+    renderChat();
+    await act();
+    expect(textarea().value).toBe("");
+  });
+
+  it("flushes when the page goes away mid-typing: unmount and pagehide", () => inTurn({
+    "flushes on unmount, so navigating away mid-typing keeps the draft": async () => {
+      renderChat();
+      await act();
+      await type("typed then switched");
+      // No blur: a session switch navigates away.
+      cleanIt({ withoutJsdom: true });
+      expect(window.sessionStorage.getItem(KEY)).toBe("typed then switched");
+    },
+    "flushes on pagehide": async () => {
+      renderChat();
+      await act();
+      await type("closing the tab");
+      await act(() => { window.dispatchEvent(new (window as any).Event("pagehide")); });
+      expect(window.sessionStorage.getItem(KEY)).toBe("closing the tab");
+    },
+  }, () => { dropDrafts(); cleanIt({ withoutJsdom: true }); clearDrafts(); }));
+
 });

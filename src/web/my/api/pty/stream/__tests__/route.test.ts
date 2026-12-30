@@ -3,6 +3,7 @@ import { TimerMockManager } from "modality-bun-kit";
 import { SSE_ROTATE_COMMENT } from "../../../../../../config/constants";
 import type { JobStreamEvent, JobStreamSubscription } from "../../../../../../lib/pty";
 import { streamJob, type StreamDeps } from "../route";
+import { named } from "../../../../../../lib/__tests__/named-cases";
 
 const CONTROL_PATH = "/tmp/pty-control/pty-1-1.sock";
 
@@ -25,7 +26,7 @@ function deps(over: Partial<StreamDeps> = {}) {
     get closedCount() { return closed; },
     emit: (event: JobStreamEvent) => emit(event),
     deps: {
-      getControlTarget: async () => ({ pid: 42, controlPath: CONTROL_PATH, approvable: true }),
+      getControlTarget: async () => ({ pid: 42, controlPath: CONTROL_PATH, reachable: true }),
       subscribeJobStream,
       ...over,
     } as StreamDeps,
@@ -63,22 +64,23 @@ const frame = (cursor: number, text: string, reset = false): JobStreamEvent => (
 });
 
 describe("GET /my/api/pty/stream", () => {
-  it("rejects a missing jobId and an invalid cursor", async () => {
-    const missing = await streamJob(get(""), deps().deps);
-    expect(missing.status).toBe(400);
-    // Number() would accept the last four; the cursor must be plain decimal.
-    for (const cursor of ["-1", "1.5", "abc", "%207%20", "0x10", "1e3", "+5"]) {
-      const bad = await streamJob(get(`?jobId=j1&cursor=${cursor}`), deps().deps);
-      expect(bad.status).toBe(400);
-      expect((await bad.json()).error).toContain("cursor");
-    }
-  });
-
-  it("returns 404 when the job has no control target", async () => {
-    const d = deps({ getControlTarget: async () => undefined });
-    const res = await streamJob(get("?jobId=j1"), d.deps);
-    expect(res.status).toBe(404);
-    expect((await res.json()).success).toBe(false);
+  it("rejects a missing jobId, a cursor that is not plain decimal and an unknown job", async () => {
+    await named("rejects a missing jobId and an invalid cursor", async () => {
+      const missing = await streamJob(get(""), deps().deps);
+      expect(missing.status).toBe(400);
+      // Number() would accept the last four; the cursor must be plain decimal.
+      for (const cursor of ["-1", "1.5", "abc", "%207%20", "0x10", "1e3", "+5"]) {
+        const bad = await streamJob(get(`?jobId=j1&cursor=${cursor}`), deps().deps);
+        expect(bad.status).toBe(400);
+        expect((await bad.json()).error).toContain("cursor");
+      }
+    });
+    await named("returns 404 when the job has no control target", async () => {
+      const d = deps({ getControlTarget: async () => undefined });
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      expect(res.status).toBe(404);
+      expect((await res.json()).success).toBe(false);
+    });
   });
 
   it("ends the stream at its maximum lifetime with a rotate notice", async () => {
@@ -142,95 +144,97 @@ describe("GET /my/api/pty/stream", () => {
     });
   });
 
-  it("streams a job owned by a detached host through its control socket", async () => {
-    // The web process has no local job; the target comes from the journal.
-    const d = deps({
-      getControlTarget: async (jobId) => {
-        expect(jobId).toBe("pty-host-1");
-        return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", approvable: true };
-      },
+  it("subscribes through the job's own control socket, from 0 when no cursor is given", async () => {
+    await named("streams a job owned by a detached host through its control socket", async () => {
+      // The web process has no local job; the target comes from the journal.
+      const d = deps({
+        getControlTarget: async (jobId) => {
+          expect(jobId).toBe("pty-host-1");
+          return { pid: 4242, controlPath: "/tmp/pty-control/pty-host-1.sock", reachable: true };
+        },
+      });
+      const res = await streamJob(get("?jobId=pty-host-1&cursor=3"), d.deps);
+      expect(res.status).toBe(200);
+      expect(d.calls).toEqual([{ controlPath: "/tmp/pty-control/pty-host-1.sock", cursor: 3 }]);
+      res.body!.cancel().catch(() => {});
     });
-    const res = await streamJob(get("?jobId=pty-host-1&cursor=3"), d.deps);
-    expect(res.status).toBe(200);
-    expect(d.calls).toEqual([{ controlPath: "/tmp/pty-control/pty-host-1.sock", cursor: 3 }]);
-    res.body!.cancel().catch(() => {});
-  });
-
-  it("defaults the cursor to 0 when absent", async () => {
-    const d = deps();
-    const res = await streamJob(get("?jobId=j1"), d.deps);
-    expect(d.calls[0]?.cursor).toBe(0);
-    res.body!.cancel().catch(() => {});
-  });
-
-  it("forwards an error event and closes the stream", async () => {
-    const d = deps();
-    const res = await streamJob(get("?jobId=j1"), d.deps);
-    const pending = readFrames(res, 1);
-    d.emit({ kind: "error", message: "boom", statusCode: 500 });
-    const [frameText] = await pending;
-    expect(frameText).toContain("event: error");
-    expect(JSON.parse(frameText!.split("data: ")[1]!)).toEqual({
-      error: "boom",
-      statusCode: 500,
+    await named("defaults the cursor to 0 when absent", async () => {
+      const d = deps();
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      expect(d.calls[0]?.cursor).toBe(0);
+      res.body!.cancel().catch(() => {});
     });
-    // Cleanup closes the subscription after a terminal event.
-    expect(d.closedCount).toBe(1);
   });
 
-  it("closes the subscription when a terminal event arrives during subscribe", async () => {
-    // The real helper emits synchronously on some failures, before the route
-    // has stored the handle; the socket must still be closed, not leaked.
-    let closed = 0;
-    const d = deps({
-      subscribeJobStream: (_path, _cursor, onEvent) => {
-        onEvent({ kind: "error", message: "sync boom", statusCode: 500 });
-        return { close: () => { closed++; } };
-      },
+  it("an error ends the stream and closes the subscription, whenever it arrives", async () => {
+    await named("forwards an error event and closes the stream", async () => {
+      const d = deps();
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      const pending = readFrames(res, 1);
+      d.emit({ kind: "error", message: "boom", statusCode: 500 });
+      const [frameText] = await pending;
+      expect(frameText).toContain("event: error");
+      expect(JSON.parse(frameText!.split("data: ")[1]!)).toEqual({
+        error: "boom",
+        statusCode: 500,
+      });
+      // Cleanup closes the subscription after a terminal event.
+      expect(d.closedCount).toBe(1);
     });
-    const res = await streamJob(get("?jobId=j1"), d.deps);
-    const frames = await readFrames(res, 1);
-    expect(frames[0]).toContain("sync boom");
-    expect(closed).toBe(1);
-  });
-
-  it("reports a throwing subscribe as an error frame and ends the stream", async () => {
-    const d = deps({
-      subscribeJobStream: () => {
-        throw new Error("socket gone");
-      },
+    await named("closes the subscription when a terminal event arrives during subscribe", async () => {
+      // The real helper emits synchronously on some failures, before the route
+      // has stored the handle; the socket must still be closed, not leaked.
+      let closed = 0;
+      const d = deps({
+        subscribeJobStream: (_path, _cursor, onEvent) => {
+          onEvent({ kind: "error", message: "sync boom", statusCode: 500 });
+          return { close: () => { closed++; } };
+        },
+      });
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      const frames = await readFrames(res, 1);
+      expect(frames[0]).toContain("sync boom");
+      expect(closed).toBe(1);
     });
-    const res = await streamJob(get("?jobId=j1"), d.deps);
-    const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let text = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-    }
-    // The stream reaches `done`, so cleanup ran and the heartbeat is cleared.
-    expect(text).toContain("event: error");
-    expect(text).toContain("socket gone");
+    await named("reports a throwing subscribe as an error frame and ends the stream", async () => {
+      const d = deps({
+        subscribeJobStream: () => {
+          throw new Error("socket gone");
+        },
+      });
+      const res = await streamJob(get("?jobId=j1"), d.deps);
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      let text = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+      // The stream reaches `done`, so cleanup ran and the heartbeat is cleared.
+      expect(text).toContain("event: error");
+      expect(text).toContain("socket gone");
+    });
   });
 
-  it("unsubscribes when the request aborts", async () => {
-    const d = deps();
-    const ac = new AbortController();
-    const res = await streamJob(get("?jobId=j1", ac.signal), d.deps);
-    // Consume one read so the stream is live before aborting.
-    const reader = res.body!.getReader();
-    ac.abort();
-    await reader.cancel().catch(() => {});
-    expect(d.closedCount).toBe(1);
-  });
-
-  it("never subscribes when the request is already aborted", async () => {
-    const d = deps();
-    const ac = new AbortController();
-    ac.abort();
-    await streamJob(get("?jobId=j1", ac.signal), d.deps);
-    expect(d.calls).toHaveLength(0);
+  it("an abort unsubscribes; an already aborted request never subscribes", async () => {
+    await named("unsubscribes when the request aborts", async () => {
+      const d = deps();
+      const ac = new AbortController();
+      const res = await streamJob(get("?jobId=j1", ac.signal), d.deps);
+      // Consume one read so the stream is live before aborting.
+      const reader = res.body!.getReader();
+      ac.abort();
+      await reader.cancel().catch(() => {});
+      expect(d.closedCount).toBe(1);
+    });
+    await named("never subscribes when the request is already aborted", async () => {
+      const d = deps();
+      const ac = new AbortController();
+      ac.abort();
+      await streamJob(get("?jobId=j1", ac.signal), d.deps);
+      expect(d.calls).toHaveLength(0);
+    });
   });
 
   it("POST alias delegates to the same handler", async () => {

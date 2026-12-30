@@ -4,43 +4,43 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { projectRunErrorStatus, resolveProject, runProjectCommand } from "../project-run";
 import type { ProjectInfo } from "../projects";
+import { named } from "./named-cases";
 
 const projectStore: { projects: ProjectInfo[] } = { projects: [] };
 
 const fakeReadProjects = async () => projectStore.projects;
 
 describe("resolveProject", () => {
-  it("resolves a known project by name", async () => {
-    projectStore.projects = [{ dir: "proj", cwd: "/tmp", sessions: 1, updatedAt: 1 }];
-    const res = await resolveProject("proj", { readProjects: fakeReadProjects });
-    expect(res.ok).toBe(true);
-    if (res.ok) expect(res.proj.cwd).toBe("/tmp");
-  });
-
-  it("reports ambiguity when multiple projects match", async () => {
-    projectStore.projects = [
-      { dir: "a", cwd: "/a/proj", sessions: 1, updatedAt: 1 },
-      { dir: "b", cwd: "/x/proj", sessions: 1, updatedAt: 1 },
-    ];
-    const res = await resolveProject("proj", { readProjects: fakeReadProjects });
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.message).toContain("ambiguous");
-  });
-
-  it("falls back to an existing directory on disk", async () => {
-    projectStore.projects = [];
-    const dir = join(tmpHome2(), "workdir");
-    mkdirSync(dir, { recursive: true });
-    const res = await resolveProject(dir, { readProjects: fakeReadProjects });
-    expect(res.ok).toBe(true);
-    if (res.ok) expect(res.proj.cwd).toBe(dir);
-  });
-
-  it("returns an error when nothing matches", async () => {
-    projectStore.projects = [];
-    const res = await resolveProject("/no/such/dir/xyz", { readProjects: fakeReadProjects });
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.message).toContain("No project matches");
+  it("resolves a known project or a directory on disk, else says why not", async () => {
+    await named("resolves a known project by name", async () => {
+      projectStore.projects = [{ dir: "proj", cwd: "/tmp", sessions: 1, updatedAt: 1 }];
+      const res = await resolveProject("proj", { readProjects: fakeReadProjects });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.proj.cwd).toBe("/tmp");
+    });
+    await named("reports ambiguity when multiple projects match", async () => {
+      projectStore.projects = [
+        { dir: "a", cwd: "/a/proj", sessions: 1, updatedAt: 1 },
+        { dir: "b", cwd: "/x/proj", sessions: 1, updatedAt: 1 },
+      ];
+      const res = await resolveProject("proj", { readProjects: fakeReadProjects });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.message).toContain("ambiguous");
+    });
+    await named("falls back to an existing directory on disk", async () => {
+      projectStore.projects = [];
+      const dir = join(tmpHome2(), "workdir");
+      mkdirSync(dir, { recursive: true });
+      const res = await resolveProject(dir, { readProjects: fakeReadProjects });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.proj.cwd).toBe(dir);
+    });
+    await named("returns an error when nothing matches", async () => {
+      projectStore.projects = [];
+      const res = await resolveProject("/no/such/dir/xyz", { readProjects: fakeReadProjects });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.message).toContain("No project matches");
+    });
   });
 });
 

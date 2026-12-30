@@ -1,5 +1,5 @@
 import { aiTool } from "../scripts/index";
-import { cronMatchesDate, cronTime, cronWeekdays } from "./cron";
+import { cronMatchesDate, cronWeekdays, nextCronTime } from "./cron";
 import { dateKey } from "./schedule-date";
 
 /**
@@ -129,7 +129,7 @@ export async function fetchLoopProjections(options: {
         readOnly: true,
         sessionIdOrName: ref.sessionIdOrName,
         title: titleFromPrompt(cron.prompt),
-        time: cronTime(expression),
+        time: nextCronTime(expression),
         cron: expression,
         cadence: str(cron.schedule) || cadenceFor(days, recurring),
         days,

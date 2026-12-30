@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { render, act, cleanIt } from "reshow-unit";
 import { bunMockModule } from "modality-bun-kit";
 import { fileURLToPath } from "node:url";
-import { cleanup } from "@testing-library/react";
 import React from "react";
-import { render, act } from "reshow-unit";
+import { takeTimersOf } from "../../../lib/__tests__/own-timers";
 
 // The login flow's WebAuthn step is browser-only; what changed here is the
 // redirect guard around it, so stub the authenticator interaction.
@@ -18,23 +18,22 @@ const { default: PasskeyApp } = await import("../PasskeyApp.client");
 
 // Observation harness for the 1.5s redirect timer: 1500ms callbacks are
 // swallowed (a fired redirect would navigate the test DOM) but still tracked,
-// so pending/stacked timers stay countable. Everything else passes through.
+// so pending/stacked timers stay countable. Everything else passes through, also
+// a 1500ms timer that is not this page's own.
 let scheduled = new Set<any>();
 let cleared: any[] = [];
-const ORIG_SET_TIMEOUT = globalThis.setTimeout;
+let restoreSetTimeout = () => {};
 const ORIG_CLEAR_TIMEOUT = globalThis.clearTimeout;
 
 function trackRedirectTimers() {
   scheduled = new Set();
   cleared = [];
-  globalThis.setTimeout = ((fn: any, delay?: number, ...rest: any[]) => {
-    if (delay === 1500) {
-      const fakeId = {};
-      scheduled.add(fakeId);
-      return fakeId;
-    }
-    return (ORIG_SET_TIMEOUT as any)(fn, delay, ...rest);
-  }) as any;
+  restoreSetTimeout = takeTimersOf("/PasskeyApp.client.tsx", "setTimeout", (real, fn, delay, ...rest) => {
+    if (delay !== 1500) return real(fn, delay, ...rest);
+    const fakeId = {};
+    scheduled.add(fakeId);
+    return fakeId;
+  });
   globalThis.clearTimeout = ((id: any) => {
     if (scheduled.has(id)) {
       scheduled.delete(id);
@@ -68,9 +67,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  globalThis.setTimeout = ORIG_SET_TIMEOUT;
+  restoreSetTimeout();
   globalThis.clearTimeout = ORIG_CLEAR_TIMEOUT;
-  cleanup();
+  cleanIt({ withoutJsdom: true });
   globalThis.fetch = originalFetch;
   if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
   else (globalThis as any).getComputedStyle = originalGetComputedStyle;
@@ -90,7 +89,7 @@ describe("PasskeyApp client", () => {
     // one pending redirect remains.
     expect([...scheduled.keys()]).toHaveLength(1);
     expect(cleared).toHaveLength(1);
-    cleanup(); // unmount inside the window: the pending timer must be gone
+    cleanIt({ withoutJsdom: true }); // unmount inside the window: the pending timer must be gone
     expect([...scheduled.keys()]).toHaveLength(0);
   });
 });

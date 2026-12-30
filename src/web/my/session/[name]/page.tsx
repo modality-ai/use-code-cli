@@ -1,4 +1,5 @@
 import SessionView from "./SessionView.client";
+import { sessionTitle } from "./project-sessions";
 import { fetchSessionData, SessionData, SSR_TAIL_ENTRIES } from "./session-data";
 
 export interface SessionPageProps {
@@ -14,9 +15,14 @@ export default function SessionPage(props: SessionPageProps) {
   return <SessionView name={name} initial={initial} />;
 }
 
+/** The browser tab's title: the same as the page's heading. */
+export function documentTitle(props: SessionPageProps): string {
+  return sessionTitle(props.name, props.initial);
+}
+
 export async function loadData(props?: { params?: Record<string, string>; name?: string }): Promise<SessionPageProps> {
   const name = props?.name || props?.params?.name || "";
-  const initial = name ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true, peers: true }) : { success: false, error: "missing name" };
+  const initial = name ? await fetchSessionData(name, { includeEntries: false, tailEntries: SSR_TAIL_ENTRIES, projectSize: true, projectPo: true, peers: true }) : { success: false, error: "missing name" };
   return { name, initial };
 }
 

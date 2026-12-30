@@ -9,7 +9,7 @@ Claude Code's built-in tooling only ever delivers a message to a single peer. `u
 - **`talk`** — deliver a message to one session (with reply instructions, `---` literal mode, `--one-way`, `--in-reply-to`).
 - **`talk-to-all`** — deliver one message to **every** matching session in a single shot. Filter by name, status, or hero. This is the killer feature: one command, N agents.
 - **`talk-permit`** — gate inbound cross-session messages: show or set `crossSessionInbound` (`accept` | `hold` | `refuse` | `unset`) in `~/.claude/settings.json`, so a session controls whether — and how — other sessions can reach it. Browsing also resolves the **effective** value the way Claude Code does: managed (organization) → `--settings` → user, with repository settings allowed only to tighten. Both the deciding source and any override are printed, so a user value that a repo or managed policy overrides is never mistaken for the live gate.
-- **`sessions --waiting` / `approve`** — see which sessions are waiting, then approve a permission prompt in a use-code-cli PTY job (blind keystrokes; see the limitation below).
+- **`sessions --waiting`** — see which sessions are waiting and, for use-code-cli PTY jobs, which job to answer each one in.
 
 ## Tech Stack
 
@@ -103,7 +103,7 @@ Deliver **one message to every matching session** in a single command. This is w
 use-code-cli talk-to-all <message> [--filter-name a,b] [--filter-status busy,waiting,idle] [--self]
 ```
 
-One invocation, N recipients. Filter by name or status; add `--self` to include the sender. Ideal for dispatching a task, a nudge, or a status request across a whole team of agents at once.
+One invocation, N recipients. Filter by name or status; add `--self` to include the sender. Ideal for dispatching a task, a nudge, or a status request across a whole team of agents at once. A busy session is not interrupted: its copy queues until the session is idle and then arrives as a turn of its own.
 
 ---
 
@@ -131,11 +131,15 @@ use-code-cli session <target>
 
 `use-code-cli session <target> --rename <name>` pins a name on the session. The name is written to `~/.claude/sessions/names.json` keyed by the session id, so it survives the session ending and wins over Claude Code's derived name. `use-code-cli session <target> --cwd <dir>` moves the transcript into the project directory for `<dir>`.
 
+### Shells
+
+`use-code-cli session <target> --shell-list` lists the shell commands the session runs now. `--shell-id <id>` shows one of them with the last 100 lines of its output, once, and up to 10 minutes after it ended. With `--follow` it prints the output live until the command ends (`--json`: one message per line). `--shell-stop <id>` stops one command at once, a normal or a background one, and leaves the session running: it gets 5 seconds to end by itself, then it is forced. Claude is told that the command failed, and may start it again; after a normal command it goes on with its turn. It is refused when the command's process cannot be identified for certain; a normal command and its turn then end with `use-code-cli send-hold <target> --stop`. Use one of these flags at a time.
+
 ### Deleting
 
 `use-code-cli session <target> --delete` removes the session's transcript and its pinned name. An online session is refused unless you pass `--force` (which implies `--delete`) or stop it first with `--stop`.
 
-`use-code-cli session <target> --delete-all` (alias: `--all`) resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped. `--only-latest` does the same but keeps the most recently updated match (online or offline; ties go to the larger sessionId) — e.g. `use-code-cli session po-mcp-qdrant --only-latest`.
+`use-code-cli session <target> --delete-all` resolves the target as a name or unique prefix and deletes **every** matching session instead of refusing an ambiguous one. Online matches are skipped unless `--force` is also given; the output lists what was deleted and what was skipped. `--only-latest` does the same but keeps the most recently updated match in each project (online or offline; ties go to the larger sessionId) — e.g. `use-code-cli session po-mcp-qdrant --only-latest`. Matches are grouped by workspace, so a same-name session in another project is never deleted; when several projects are involved, the output names each one. When the target is a full sessionId, that session is the one kept, and its other runs with the same name in the same workspace are deleted.
 
 ### Compacting
 
@@ -171,22 +175,7 @@ List active (and offline) sessions.
 use-code-cli sessions [--all] [--filter-status busy,waiting,idle] [--filter-name a,b] [--recent N] [--search text] [--waiting]
 ```
 
-`--waiting` keeps only sessions in the waiting state. Each row carries `approvable` and, when available, the `jobId` of a live use-code-cli PTY job. `approvable: true` requires a waiting permission prompt **and** a live job with a reachable control socket for that session's pid; everything else is `false`, including sessions started outside use-code-cli's PTY.
-
----
-
-## `approve`
-
-Send `y\r` to a permission prompt in a session that use-code-cli launched in a PTY.
-
-```bash
-use-code-cli sessions --waiting
-use-code-cli approve <jobId> --blind
-```
-
-The target must be an explicit, live PTY `jobId` whose session is currently waiting on a permission prompt. The keystroke is delivered through the job's per-job control socket, so it works even when the PTY is owned by another CLI process or the web server. Unknown, exited, non-terminal, non-waiting, and non-PTY targets all fail with the same `NOT APPROVABLE` message — no keystrokes are sent and there is no fallback to `talk`.
-
-**Blind-keystroke limitation:** the command writes to the terminal but cannot verify which dialog received `y\r`. `--blind` is the explicit confirmation that you checked the target with `sessions --waiting`; without it, no keystroke is sent. For automated consent, use the supported opt-in paths: a user-installed `PermissionRequest` hook with an allowlist (Phase B), or launching with `--permission-prompt-tool` (Phase C). A peer message must never install a hook or change permission settings on your behalf.
+`--waiting` keeps only sessions in the waiting state. Every row carries `needsYou` — `true` for a waiting session, or an idle one whose last reply asked you a question (the same rule as the web UI's "Needs you") — and, when available, the `jobId` of a live use-code-cli PTY job with a reachable control socket for that session's pid. The human output says where to answer each waiting session: that PTY job (with the `pty-screen` command to check the prompt before answering), or its own terminal when it was started outside use-code-cli's PTY.
 
 ---
 
@@ -213,7 +202,14 @@ use-code-cli model <session> default         # back to the session default
 List the prompts sessions received, or search only prompts — assistant replies and tool output are never matched.
 
 ```bash
-use-code-cli prompts [target] [search] [--search <text>] [--filter-name <names>] [--filter-status <statuses>] [--limit <n>]
+use-code-cli prompts [target] [search] [--search <text>] [--filter-name <names>] [--filter-status <statuses>] [--since <time>] [--until <time>] [--limit <n>] [--show <line>] [--add <text>]
+```
+
+`--since` / `--until` narrow the list to a time window, accepting an age (`30m`, `2h`, `7d`), a date (`2026-12-20`), or a time (`08:15`). A bare date means the whole day: `--since D` starts at that day's midnight and `--until D` runs to its very end, so `--since D1 --until D2` covers both days in full. Give an explicit time (`"2026-12-19 12:00"`) to be exact. Pair a window with `--show <line>` to read one prompt whole.
+
+```bash
+use-code-cli prompts --since 2h
+use-code-cli prompts --since 08:00 --until 09:00 --show 61
 ```
 
 ---
@@ -240,6 +236,29 @@ use-code-cli memory [search] [--files] [--limit <n>]
 
 ---
 
+## `config` and `project config`
+
+`config` gets or sets machine-wide settings in `~/.use-code-cli/config.json`. `project config` does the same for one project's entry in `~/.use-code-cli/projects.json`. Both take the same verbs: `get <key>`, `set <key> <value>`, `get-all` (the default), and `unset <key>`. Add `--json` for structured output.
+
+```bash
+use-code-cli config get-all                          # stored values, plus the effective agentBin and its source
+use-code-cli config get agentBin
+use-code-cli config set agentBin /opt/bin/claude     # the machine-wide default
+use-code-cli config unset agentBin
+
+use-code-cli project config get-all                  # current folder: po and agentBin, with sources
+use-code-cli project config get po
+use-code-cli project config set agentBin /opt/bin/claude
+use-code-cli project config set po po-stock --project use-stock
+use-code-cli project config unset agentBin --project use-stock
+```
+
+Keys: `config` takes `agentBin`; `project config` takes `po` and `agentBin`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
+
+The agent binary is chosen in this order: project config → `GLOBAL_AGENT_BIN` → `config.json` → `which claude`. The environment variable beats the file because it is an explicit override for one process.
+
+---
+
 ## Dev server
 
 Run `bun start` then open http://127.0.0.1:3000/sessions for a JSON list of sessions.
@@ -256,12 +275,18 @@ use-code-cli pty-input <jobId> $'y\r'    # "y" + Enter
 
 Input is written to the terminal verbatim, so use `$'...'` (ANSI-C quoting) for control bytes such as `\r` (Enter) or `\x03` (Ctrl-C); plain single quotes send the literal backslash sequence instead.
 
+To submit text as one prompt to a Claude Code session, use `--enter`:
+
+```bash
+use-code-cli pty-input <jobId> --enter $'first line\nsecond line'
+```
+
+`--enter` removes control characters, sends the text as one bracketed paste, waits 300 ms, then presses Enter. Claude Code closes a paste only after 100 ms without input, and an earlier Enter would be pasted as a newline instead of submitting. A typed prompt counts as the user's own input, so the web chat uses this path for sessions that run in a use-code-cli terminal; messages from the messaging socket count as a peer's. If the paste lands but Enter is refused, the result has `submitted: false`: the text is already in the input box, so do not resend it. Use `--enter` only for prompt text, never for keystrokes (Escape, `y\r` at a permission prompt) or for programs that have not turned on bracketed-paste mode.
+
 Attach to a detached PTY job and drive it from the current terminal:
 
 ```bash
 use-code-cli ps <jobId> --attach
-use-code-cli project-ps <jobId> --attach # deprecated alias
-use-code-cli project ps <jobId> --attach # deprecated alias (argv-normalized)
 ```
 
 Attach is an **ANSI-preserving, push-based raw stream**: escape sequences, colors, cursor movement, and full-screen redraws are written verbatim to stdout, so full-screen TUIs such as Vim work. A long-lived `subscribe` request on the existing per-job control socket delivers newline-delimited JSON byte frames as soon as PTY data arrives, so the raw path has no 500 ms poll timer. The one-shot `stream` request remains the capability probe and compatibility path. The local stdout size is sent to the job before streaming and again on every `SIGWINCH`, using Bun's `proc.terminal.resize(cols, rows)`. Press **double Ctrl-]** (two `0x1d` taps within 400 ms) to detach locally; a single Ctrl-] is forwarded to the job, so Vim tag jumps still work. The job keeps running after detach. When the job exits, the attach loop ends with a short message. `--attach` requires an interactive TTY on stdin and cannot be combined with `--stop`. If the runtime cannot resize the PTY, attach fails with a clear error instead of streaming at the wrong size.
@@ -272,7 +297,7 @@ The raw replay window is bounded to 2 MB per live job. If the client cursor fall
 
 `use-code-cli project-run --detach <command>` starts a detached PTY host process that owns the terminal and its control socket. Interactive programs such as `top` keep running and can be inspected with `pty-screen` and driven with `pty-input`; the host exits when the command exits.
 
-List jobs with `use-code-cli ps`. Stop one by its exact job id with `use-code-cli ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period). `project-ps` and nested `project ps ...` remain supported deprecated aliases; argv normalization rewrites `project ps ...` to the top-level `ps` command.
+List jobs with `use-code-cli ps`. Stop one by its exact job id with `use-code-cli ps <jobId> --stop` (SIGTERM first, SIGKILL after a short grace period).
 
 ## PTY benchmark
 

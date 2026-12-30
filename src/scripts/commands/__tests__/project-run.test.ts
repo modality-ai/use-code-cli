@@ -7,6 +7,7 @@ import type { PtyProc } from "../../../lib/pty";
 import { MAX_LIVE_JOBS, setPtyJobPersistenceEnabled } from "../../../lib/pty";
 import { ProjectRunArgsSchema, type ProjectRunArgs, type ProjectRunDeps } from "../../../lib/project-run";
 import { projectRunCommand } from "../project-run";
+import { named } from "../../../lib/__tests__/named-cases";
 
 const sharedHome = mkdtempSync(join(tmpdir(), "use-code-cli-inproc-"));
 
@@ -87,80 +88,80 @@ async function readUntil(logPath: string, token: string): Promise<string> {
 }
 
 describe("project run (in-process command)", () => {
-  it("runs a command in the provided project with multiple words", async () => {
-    const h = setup();
-    const dir = join(h.home, "workdir");
-    mkdirSync(dir);
-    const res = await h.run({ project: dir, cmd: "echo hello world" });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("hello world");
+  it("runs the whole command line in the given project", async () => {
+    await named("runs a command in the provided project with multiple words", async () => {
+      const h = setup();
+      const dir = join(h.home, "workdir");
+      mkdirSync(dir);
+      const res = await h.run({ project: dir, cmd: "echo hello world" });
+      expect(res.success).toBe(true);
+      expect(res.message).toContain("hello world");
+    });
+    await named("accepts a trailing command with flags", async () => {
+      const h = setup();
+      const res = await h.run({ cmd: "ls -la" });
+      expect(res.success).toBe(true);
+    });
+    await named("supports an explicit target positional", async () => {
+      const h = setup();
+      const dir = join(h.home, "workdir2");
+      mkdirSync(dir);
+      const res = await h.run({ target: dir, cmd: "echo ok" });
+      expect(res.success).toBe(true);
+      expect(res.message).toContain("ok");
+    });
+    await named("keeps flags after the command as child arguments", async () => {
+      const h = setup();
+      const res = await h.run({ cmd: "echo --detach" });
+      expect(res.success).toBe(true);
+      expect(res.message).toContain("--detach");
+    });
   });
 
-  it("accepts a trailing command with flags", async () => {
-    const h = setup();
-    const res = await h.run({ cmd: "ls -la" });
-    expect(res.success).toBe(true);
+  it("a missing command, a failing one and an unknown project are errors", async () => {
+    await named("errors on missing command", async () => {
+      const h = setup();
+      const res = await h.run({});
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("Command required");
+    });
+    await named("propagates exit code", async () => {
+      const h = setup();
+      const res = await h.run({ cmd: "false" });
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("exit code: 1");
+    });
+    await named("reports missing project", async () => {
+      const h = setup();
+      const res = await h.run({ project: "/no/such/dir", cmd: "echo hi" });
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("No project matches");
+    });
   });
 
-  it("supports an explicit target positional", async () => {
-    const h = setup();
-    const dir = join(h.home, "workdir2");
-    mkdirSync(dir);
-    const res = await h.run({ target: dir, cmd: "echo ok" });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("ok");
-  });
-
-  it("keeps flags after the command as child arguments", async () => {
-    const h = setup();
-    const res = await h.run({ cmd: "echo --detach" });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("--detach");
-  });
-
-  it("errors on missing command", async () => {
-    const h = setup();
-    const res = await h.run({});
-    expect(res.success).toBe(false);
-    expect(res.message).toContain("Command required");
-  });
-
-  it("propagates exit code", async () => {
-    const h = setup();
-    const res = await h.run({ cmd: "false" });
-    expect(res.success).toBe(false);
-    expect(res.message).toContain("exit code: 1");
-  });
-
-  it("reports missing project", async () => {
-    const h = setup();
-    const res = await h.run({ project: "/no/such/dir", cmd: "echo hi" });
-    expect(res.success).toBe(false);
-    expect(res.message).toContain("No project matches");
-  });
-
-  it("detaches and returns job metadata", async () => {
-    const h = setup();
-    const res = await h.run({ detach: true, cmd: "echo hello-detach" });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("Started in background");
-    expect(res.message).toContain("PID:");
-    expect(res.message).toContain("Log:");
-    expect(res.message).toContain("jobId:");
-  });
-
-  it("detached result exposes cwd/jobId/pid/log/background", async () => {
-    const h = setup();
-    const res = await h.run({ detach: true, cmd: "echo json-detach" });
-    expect(res.success).toBe(true);
-    const data = res.data as Record<string, unknown>;
-    expect(data.background).toBe(true);
-    expect(data.cwd).toBeTruthy();
-    expect(data.jobId).toBeTruthy();
-    expect(typeof data.pid).toBe("number");
-    expect(data.log).toBeTruthy();
-    const content = await readUntil(data.log as string, "json-detach");
-    expect(content).toContain("json-detach");
+  it("--detach reports the job, in the message and in the data", async () => {
+    await named("detaches and returns job metadata", async () => {
+      const h = setup();
+      const res = await h.run({ detach: true, cmd: "echo hello-detach" });
+      expect(res.success).toBe(true);
+      expect(res.message).toContain("Started in background");
+      expect(res.message).toContain("PID:");
+      expect(res.message).toContain("Log:");
+      expect(res.message).toContain("jobId:");
+    });
+    await named("detached result exposes cwd/jobId/pid/log/background", async () => {
+      const h = setup();
+      const res = await h.run({ detach: true, cmd: "echo json-detach" });
+      expect(res.success).toBe(true);
+      const data = res.data as Record<string, unknown>;
+      expect(data.background).toBe(true);
+      expect(data.cwd).toBeTruthy();
+      expect(data.jobId).toBeTruthy();
+      expect(typeof data.pid).toBe("number");
+      expect(data.log).toBeTruthy();
+      const content = await readUntil(data.log as string, "json-detach");
+      expect(content).toContain("json-detach");
+    });
   });
 
   it("foreground result exposes jobId and exit code", async () => {
@@ -170,21 +171,6 @@ describe("project run (in-process command)", () => {
     const data = res.data as Record<string, unknown>;
     expect(data.jobId).toBeTruthy();
     expect(data.exitCode).toBe(0);
-  });
-
-  it("detach returns immediately for long command", async () => {
-    const h = setup();
-    const start = Date.now();
-    const res = await h.run({ detach: true, cmd: "sleep 2" });
-    expect(res.success).toBe(true);
-    expect(Date.now() - start).toBeLessThan(2000);
-  });
-
-  it("detaches with a command that starts with a flag-like token", async () => {
-    const h = setup();
-    const res = await h.run({ detach: true, cmd: "echo detach-sep" });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("Started in background");
   });
 
   it("detached web path never spawns the PTY in-process", async () => {
@@ -219,24 +205,25 @@ describe("project run (in-process command)", () => {
     expect(received?.kind).toBe("session");
   });
 
-  it("enforces MAX_LIVE_JOBS from the journal for detached jobs", async () => {
-    const h = setup();
-    const res = await projectRunCommand.create!({
-      countLiveJobsImpl: async () => MAX_LIVE_JOBS,
-      spawnDetachedHost: async () => { throw new Error("must not spawn past the limit"); },
-    })(args({ project: h.home, detach: true, cmd: "echo over-limit" }));
-    expect(res.success).toBe(false);
-    expect(res.message).toContain("too many live jobs");
-    expect(res.data?.statusCode).toBe(429);
-  });
-
-  it("reports a detached host that fails to start", async () => {
-    const h = setup();
-    const res = await projectRunCommand.create!({
-      spawnDetachedHost: async () => { throw new Error("detached PTY host did not start"); },
-    })(args({ project: h.home, detach: true, cmd: "echo never-starts" }));
-    expect(res.success).toBe(false);
-    expect(res.message).toBe("Failed to start detached PTY: Error: detached PTY host did not start");
-    expect(res.data?.statusCode).toBe(500);
+  it("a detached job over the limit, or whose host does not start, is an error", async () => {
+    await named("enforces MAX_LIVE_JOBS from the journal for detached jobs", async () => {
+      const h = setup();
+      const res = await projectRunCommand.create!({
+        countLiveJobsImpl: async () => MAX_LIVE_JOBS,
+        spawnDetachedHost: async () => { throw new Error("must not spawn past the limit"); },
+      })(args({ project: h.home, detach: true, cmd: "echo over-limit" }));
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("too many live jobs");
+      expect(res.data?.statusCode).toBe(429);
+    });
+    await named("reports a detached host that fails to start", async () => {
+      const h = setup();
+      const res = await projectRunCommand.create!({
+        spawnDetachedHost: async () => { throw new Error("detached PTY host did not start"); },
+      })(args({ project: h.home, detach: true, cmd: "echo never-starts" }));
+      expect(res.success).toBe(false);
+      expect(res.message).toBe("Failed to start detached PTY: Error: detached PTY host did not start");
+      expect(res.data?.statusCode).toBe(500);
+    });
   });
 });

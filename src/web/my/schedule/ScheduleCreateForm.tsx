@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   cronSummary,
-  cronTime,
   cronWeekdays,
   isCronValid,
   nextCronRuns,
+  nextCronTime,
   scheduleCron,
   splitCron,
 } from "../../../lib/cron";
@@ -318,7 +318,7 @@ export default function ScheduleCreateForm({
         : repeats === "weekly"
           ? days.map((day) => WEEKDAYS[day]?.slice(0, 3)).join(", ")
           : cronSummary(expression);
-    const effectiveTime = repeats === "cron" ? cronTime(expression) : time;
+    const effectiveTime = repeats === "cron" ? nextCronTime(expression) : time;
     const endsOn = ends === "On a date" ? endDate : undefined;
     const routine: ScheduleRoutine = {
       id,
@@ -661,7 +661,7 @@ export default function ScheduleCreateForm({
           type="submit"
           disabled={!canSave}
           aria-describedby={!canSave ? "schedule-save-hint" : undefined}
-          className={`focus-visible:ring-focus h-12 w-full cursor-pointer rounded-[16px] text-sm font-semibold text-white focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+          className={`focus-visible:ring-focus h-12 w-full cursor-pointer rounded-[16px] text-sm font-semibold text-accent-ink focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
             createKind === "once"
               ? "bg-orange shadow-[0_12px_28px_-10px_rgba(168,65,12,.45)]"
               : "bg-accent-collaboration shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)]"

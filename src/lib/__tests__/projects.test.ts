@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { describeProjects, findProject } from "../projects";
+import { named } from "./named-cases";
 
 const projects = [
   { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10 },
@@ -8,53 +9,52 @@ const projects = [
 ];
 
 describe("findProject", () => {
-  it("matches exact cwd", () => {
-    const res = findProject(projects, "/a/use-code-cli");
-    expect(res).toHaveLength(1);
-    expect(res[0]?.dir).toBe("use-code-cli");
+  it("matches the cwd, then the dir, then the end of the path, else nothing", async () => {
+    await named("matches exact cwd", async () => {
+      const res = findProject(projects, "/a/use-code-cli");
+      expect(res).toHaveLength(1);
+      expect(res[0]?.dir).toBe("use-code-cli");
+    });
+    await named("falls back to dir match", async () => {
+      const res = findProject(projects, "demo");
+      expect(res).toHaveLength(1);
+      expect(res[0]?.cwd).toBe("/b/demo");
+    });
+    await named("falls back to trailing-path suffix match", async () => {
+      const res = findProject(projects, "deep-demo");
+      expect(res).toHaveLength(1);
+      expect(res[0]?.cwd).toBe("/c/other/deep-demo");
+    });
+    await named("returns empty when nothing matches", async () => {
+      expect(findProject(projects, "nope")).toEqual([]);
+      expect(findProject([], "demo")).toEqual([]);
+    });
+    await named("returns empty for empty target", async () => {
+      expect(findProject(projects, "")).toEqual([]);
+    });
   });
 
-  it("falls back to dir match", () => {
-    const res = findProject(projects, "demo");
-    expect(res).toHaveLength(1);
-    expect(res[0]?.cwd).toBe("/b/demo");
-  });
-
-  it("falls back to trailing-path suffix match", () => {
-    const res = findProject(projects, "deep-demo");
-    expect(res).toHaveLength(1);
-    expect(res[0]?.cwd).toBe("/c/other/deep-demo");
-  });
-
-  it("returns empty when nothing matches", () => {
-    expect(findProject(projects, "nope")).toEqual([]);
-    expect(findProject([], "demo")).toEqual([]);
-  });
-
-  it("collapses duplicate records resolving to the same workspace", () => {
-    const dupes = [
-      { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10 },
-      { cwd: "/a/use-code-cli", dir: "use-code-cli-2", sessions: 2, updatedAt: 20 },
-    ];
-    const res = findProject(dupes, "use-code-cli");
-    expect(res).toHaveLength(1);
-    expect(res[0]?.sessions).toBe(3);
-    expect(res[0]?.updatedAt).toBe(20);
-  });
-
-  it("keeps the max scheduleCount when collapsing duplicates", () => {
-    // Duplicates share one cwd, so each already carries the full count; the
-    // merge must not double it.
-    const dupes = [
-      { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10, scheduleCount: 3 },
-      { cwd: "/a/use-code-cli", dir: "use-code-cli-2", sessions: 2, updatedAt: 20, scheduleCount: 3 },
-    ];
-    const res = findProject(dupes, "use-code-cli");
-    expect(res[0]?.scheduleCount).toBe(3);
-  });
-
-  it("returns empty for empty target", () => {
-    expect(findProject(projects, "")).toEqual([]);
+  it("records of one workspace collapse: sessions add up, the schedule count does not", async () => {
+    await named("collapses duplicate records resolving to the same workspace", async () => {
+      const dupes = [
+        { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10 },
+        { cwd: "/a/use-code-cli", dir: "use-code-cli-2", sessions: 2, updatedAt: 20 },
+      ];
+      const res = findProject(dupes, "use-code-cli");
+      expect(res).toHaveLength(1);
+      expect(res[0]?.sessions).toBe(3);
+      expect(res[0]?.updatedAt).toBe(20);
+    });
+    await named("keeps the max scheduleCount when collapsing duplicates", async () => {
+      // Duplicates share one cwd, so each already carries the full count; the
+      // merge must not double it.
+      const dupes = [
+        { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 1, updatedAt: 10, scheduleCount: 3 },
+        { cwd: "/a/use-code-cli", dir: "use-code-cli-2", sessions: 2, updatedAt: 20, scheduleCount: 3 },
+      ];
+      const res = findProject(dupes, "use-code-cli");
+      expect(res[0]?.scheduleCount).toBe(3);
+    });
   });
 });
 

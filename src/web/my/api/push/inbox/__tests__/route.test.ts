@@ -4,19 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DELETE, GET, POST } from "../route";
 import { appendInboxRecord, readStore } from "../../../../../../lib/push-inbox";
+import { named } from "../../../../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const originalHome = process.env.HOME;
 const tmpHome = mkdtempSync(join(tmpdir(), "push-inbox-route-"));
 
 beforeEach(() => {
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json"), { force: true });
   rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json.bak"), { force: true });
 });
 
 afterAll(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -153,25 +157,26 @@ describe("POST /my/api/push/inbox", () => {
 });
 
 describe("DELETE /my/api/push/inbox", () => {
-  it("empties notification trash only and leaves active items intact", async () => {
-    const trashed = await appendInboxRecord({ title: "trashed" }, Date.now());
-    const active = await appendInboxRecord({ title: "active" }, Date.now() + 1);
-    await post({ action: "delete", ids: [trashed.id] });
+  it("empties the trash only, and only when trash=1 is given", async () => {
+    await named("empties notification trash only and leaves active items intact", async () => {
+      const trashed = await appendInboxRecord({ title: "trashed" }, Date.now());
+      const active = await appendInboxRecord({ title: "active" }, Date.now() + 1);
+      await post({ action: "delete", ids: [trashed.id] });
 
-    const res = await DELETE(new Request("http://localhost/my/api/push/inbox?trash=1", { method: "DELETE" }));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      success: true,
-      data: { removed: 1, unreadCount: 1, totalActive: 1, totalTrash: 0 },
+      const res = await DELETE(new Request("http://localhost/my/api/push/inbox?trash=1", { method: "DELETE" }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        success: true,
+        data: { removed: 1, unreadCount: 1, totalActive: 1, totalTrash: 0 },
+      });
+
+      const store = await readStore();
+      expect(store.entries.map((entry) => entry.id)).toEqual([active.id]);
     });
-
-    const store = await readStore();
-    expect(store.entries.map((entry) => entry.id)).toEqual([active.id]);
-  });
-
-  it("requires trash=1", async () => {
-    const res = await DELETE(new Request("http://localhost/my/api/push/inbox", { method: "DELETE" }));
-    expect(res.status).toBe(400);
-    expect((await res.json())).toMatchObject({ success: false, error: "trash=1 required" });
+    await named("requires trash=1", async () => {
+      const res = await DELETE(new Request("http://localhost/my/api/push/inbox", { method: "DELETE" }));
+      expect(res.status).toBe(400);
+      expect((await res.json())).toMatchObject({ success: false, error: "trash=1 required" });
+    });
   });
 });

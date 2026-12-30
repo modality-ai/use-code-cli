@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { render, act, cleanIt } from "reshow-unit";
 import React from "react";
-import { render, act } from "reshow-unit";
 import RunningIndicator, {
   announceElapsed,
-  formatElapsed,
 } from "../RunningIndicator.client";
-import { shortReason } from "../../../../../lib/waiting-text";
+import { formatElapsed } from "../../../../../lib/web/elapsed";
+import { shortReason } from "../../../../../lib/needs-you/waiting-text";
+import { inTurn } from "../../../../../lib/__tests__/named-cases";
 
-afterEach(() => cleanup());
+afterEach(() => cleanIt({ withoutJsdom: true }));
 
 // Under fake timers the bare act() wait (a real setTimeout) never resolves,
 // so every act() here uses the async form (microtasks only). Timers are faked
@@ -22,51 +22,54 @@ const renderIndicator = (props: React.ComponentProps<typeof RunningIndicator> = 
   render(<RunningIndicator {...props} />);
 
 describe("formatElapsed", () => {
-  it("formats seconds under a minute", () => {
-    expect(formatElapsed(0)).toBe("0s");
-    expect(formatElapsed(12)).toBe("12s");
-    expect(formatElapsed(59)).toBe("59s");
-  });
-  it("formats minutes and hours", () => {
-    expect(formatElapsed(60)).toBe("1m");
-    expect(formatElapsed(65)).toBe("1m 5s");
-    expect(formatElapsed(3599)).toBe("59m 59s");
-    expect(formatElapsed(3600)).toBe("1h");
-    expect(formatElapsed(3900)).toBe("1h 5m");
-  });
-  it("clamps invalid or negative input", () => {
-    expect(formatElapsed(-5)).toBe("0s");
-    expect(formatElapsed(Number.NaN)).toBe("0s");
-    expect(formatElapsed(12.9)).toBe("12s");
-  });
+  it("formats seconds, minutes and hours, and clamps bad input", () => inTurn({
+    "formats seconds under a minute": () => {
+      expect(formatElapsed(0)).toBe("0s");
+      expect(formatElapsed(12)).toBe("12s");
+      expect(formatElapsed(59)).toBe("59s");
+    },
+    "formats minutes and hours": () => {
+      expect(formatElapsed(60)).toBe("1m");
+      expect(formatElapsed(65)).toBe("1m 5s");
+      expect(formatElapsed(3599)).toBe("59m 59s");
+      expect(formatElapsed(3600)).toBe("1h");
+      expect(formatElapsed(3900)).toBe("1h 5m");
+    },
+    "clamps invalid or negative input": () => {
+      expect(formatElapsed(-5)).toBe("0s");
+      expect(formatElapsed(Number.NaN)).toBe("0s");
+      expect(formatElapsed(12.9)).toBe("12s");
+    },
+  }));
 });
 
 describe("announceElapsed", () => {
-  it("keeps announcing past 10m (no cap)", () => {
-    expect(announceElapsed(600)).toBe("10m");
-    expect(announceElapsed(660)).toBe("11m");
-    expect(announceElapsed(3600)).toBe("1h");
-    expect(announceElapsed(7200)).toBe("2h");
-  });
+  it("announces at coarse buckets only, with no cap", () => inTurn({
+    "keeps announcing past 10m (no cap)": () => {
+      expect(announceElapsed(600)).toBe("10m");
+      expect(announceElapsed(660)).toBe("11m");
+      expect(announceElapsed(3600)).toBe("1h");
+      expect(announceElapsed(7200)).toBe("2h");
+    },
+    "keeps the minute remainder in the hour bucket (matches the visible time)": () => {
+      expect(announceElapsed(3900)).toBe("1h 5m");
+      expect(formatElapsed(3900)).toBe("1h 5m");
+      expect(announceElapsed(3660)).toBe("1h 1m");
+      expect(announceElapsed(7320)).toBe("2h 2m");
+    },
+    "only changes at coarse buckets": () => {
+      expect(announceElapsed(0)).toBe("0s");
+      expect(announceElapsed(29)).toBe("0s");
+      expect(announceElapsed(30)).toBe("30s");
+      expect(announceElapsed(59)).toBe("30s");
+      expect(announceElapsed(65)).toBe("1m");
+      expect(announceElapsed(120)).toBe("2m");
+      expect(announceElapsed(300)).toBe("5m");
+      expect(announceElapsed(599)).toBe("9m");
+      expect(announceElapsed(3700)).toBe("1h 1m");
+    },
+  }));
 
-  it("keeps the minute remainder in the hour bucket (matches the visible time)", () => {
-    expect(announceElapsed(3900)).toBe("1h 5m");
-    expect(formatElapsed(3900)).toBe("1h 5m");
-    expect(announceElapsed(3660)).toBe("1h 1m");
-    expect(announceElapsed(7320)).toBe("2h 2m");
-  });
-
-  it("only changes at coarse buckets", () => {
-    expect(announceElapsed(0)).toBe("0s");
-    expect(announceElapsed(29)).toBe("0s");
-    expect(announceElapsed(30)).toBe("30s");
-    expect(announceElapsed(59)).toBe("30s");
-    expect(announceElapsed(65)).toBe("1m");
-    expect(announceElapsed(120)).toBe("2m");
-    expect(announceElapsed(300)).toBe("5m");
-    expect(announceElapsed(599)).toBe("9m");
-    expect(announceElapsed(3700)).toBe("1h 1m");
-  });
 });
 
 describe("RunningIndicator", () => {
@@ -90,75 +93,76 @@ describe("RunningIndicator", () => {
     }
   });
 
-  it("points at the terminal for a permission prompt", async () => {
-    timers.fake();
-    try {
-      const { container } = renderIndicator({ phase: "waiting", reason: "permission prompt" });
-      await flush();
-      expect(running(container)?.textContent).toContain("Waiting for approval in the terminal");
-      expect(running(container)?.textContent).toContain("permission prompt");
-    } finally {
-      timers.real();
-    }
-  });
+  it("says what it waits for: the terminal, you, or nothing while running", () => inTurn({
+    "points at the terminal for a permission prompt": async () => {
+      timers.fake();
+      try {
+        const { container } = renderIndicator({ phase: "waiting", reason: "permission prompt" });
+        await flush();
+        expect(running(container)?.textContent).toContain("Waiting for approval in the terminal");
+        expect(running(container)?.textContent).toContain("permission prompt");
+      } finally {
+        timers.real();
+      }
+    },
+    "says Waiting for you for a non-permission wait": async () => {
+      timers.fake();
+      try {
+        const { container } = renderIndicator({ phase: "waiting", reason: "question about the plan" });
+        await flush();
+        expect(running(container)?.textContent).toContain("Waiting for you");
+        expect(running(container)?.textContent).not.toContain("approval");
+      } finally {
+        timers.real();
+      }
+    },
+    "says Waiting for you without a reason, and Running for busy": async () => {
+      timers.fake();
+      try {
+        const waiting = renderIndicator({ phase: "waiting" });
+        await flush();
+        expect(containerOf(waiting).textContent).toContain("Waiting for you");
 
-  it("says Waiting for you for a non-permission wait", async () => {
-    timers.fake();
-    try {
-      const { container } = renderIndicator({ phase: "waiting", reason: "question about the plan" });
-      await flush();
-      expect(running(container)?.textContent).toContain("Waiting for you");
-      expect(running(container)?.textContent).not.toContain("approval");
-    } finally {
-      timers.real();
-    }
-  });
+        await act(async () => { cleanIt({ withoutJsdom: true }); });
+        const busy = renderIndicator({ phase: "busy", reason: "ignored" });
+        await flush();
+        expect(containerOf(busy).textContent).toContain("Running");
+        expect(containerOf(busy).textContent).not.toContain("ignored");
+      } finally {
+        timers.real();
+      }
+    },
+  }, () => cleanIt({ withoutJsdom: true })));
 
-  it("truncates the visible reason but exposes the full one to AT", async () => {
-    timers.fake();
-    try {
-      const long = "permission prompt for Bash to run: " + "x".repeat(120);
-      const { container } = renderIndicator({ phase: "waiting", reason: long });
-      await flush();
-      const node = running(container)!;
-      const line = node.querySelector('[aria-hidden="true"].truncate') as HTMLElement;
-      // Visible line is shortened...
-      expect(line.textContent).not.toContain(long);
-      expect(line.textContent).toContain("…");
-      // ...the title and the sr-only announcement carry it whole.
-      expect(node.getAttribute("title")).toBe(long);
-      const sr = node.querySelector(".sr-only");
-      expect(sr?.textContent).toContain(long);
-      expect(sr?.textContent).toContain("Waiting for approval in the terminal");
-      // The sr-only text must not repeat the truncated variant.
-      expect(sr?.textContent).not.toContain("…");
-    } finally {
-      timers.real();
-    }
-  });
-
-  it("shortens to a whitespace-normalized single line", () => {
-    expect(shortReason("a\n  b   c")).toBe("a b c");
-    expect(shortReason("y".repeat(100), 10)).toBe("yyyyyyyyy…");
-    expect(shortReason(null)).toBe("");
-  });
-
-  it("says Waiting for you without a reason, and Running for busy", async () => {
-    timers.fake();
-    try {
-      const waiting = renderIndicator({ phase: "waiting" });
-      await flush();
-      expect(containerOf(waiting).textContent).toContain("Waiting for you");
-
-      await act(async () => { cleanup(); });
-      const busy = renderIndicator({ phase: "busy", reason: "ignored" });
-      await flush();
-      expect(containerOf(busy).textContent).toContain("Running");
-      expect(containerOf(busy).textContent).not.toContain("ignored");
-    } finally {
-      timers.real();
-    }
-  });
+  it("the visible reason is one short line; the full one is there for AT", () => inTurn({
+    "truncates the visible reason but exposes the full one to AT": async () => {
+      timers.fake();
+      try {
+        const long = "permission prompt for Bash to run: " + "x".repeat(120);
+        const { container } = renderIndicator({ phase: "waiting", reason: long });
+        await flush();
+        const node = running(container)!;
+        const line = node.querySelector('[aria-hidden="true"].truncate') as HTMLElement;
+        // Visible line is shortened...
+        expect(line.textContent).not.toContain(long);
+        expect(line.textContent).toContain("…");
+        // ...the title and the sr-only announcement carry it whole.
+        expect(node.getAttribute("title")).toBe(long);
+        const sr = node.querySelector(".sr-only");
+        expect(sr?.textContent).toContain(long);
+        expect(sr?.textContent).toContain("Waiting for approval in the terminal");
+        // The sr-only text must not repeat the truncated variant.
+        expect(sr?.textContent).not.toContain("…");
+      } finally {
+        timers.real();
+      }
+    },
+    "shortens to a whitespace-normalized single line": () => {
+      expect(shortReason("a\n  b   c")).toBe("a b c");
+      expect(shortReason("y".repeat(100), 10)).toBe("yyyyyyyyy…");
+      expect(shortReason(null)).toBe("");
+    },
+  }, () => cleanIt({ withoutJsdom: true })));
 
   it("keeps the ticker out of the live region", async () => {
     timers.fake();
@@ -211,52 +215,53 @@ describe("RunningIndicator", () => {
   });
 
   describe("error phase", () => {
-    it("says the error instead of the running line, in orange with the warning glyph", async () => {
-      timers.fake();
-      try {
-        const { container } = renderIndicator({ error: "session is offline" });
-        await flush();
-        const indicator = running(container);
-        // The glyph and the words, never a bare "error:" prefix.
-        expect(indicator?.textContent).toContain("⚠ session is offline");
-        expect(indicator?.textContent).not.toContain("error:");
-        const text = [...(indicator?.querySelectorAll("span") || [])].find((sp) => sp.textContent === "⚠ session is offline");
-        expect(text?.className).toContain("text-orange");
-        // An error is not a run: no dots, no elapsed time.
-        expect(indicator?.querySelector(".chat-running-dot")).toBeNull();
-        expect(indicator?.textContent).not.toContain("elapsed");
-        // Still one polite region announcing it exactly once.
-        expect(indicator?.getAttribute("role")).toBe("status");
-        expect(indicator?.querySelector(".sr-only")?.textContent).toBe("⚠ session is offline");
-      } finally {
-        timers.real();
-      }
-    });
+    it("an error replaces the running and waiting lines until it clears", () => inTurn({
+      "says the error instead of the running line, in orange with the warning glyph": async () => {
+        timers.fake();
+        try {
+          const { container } = renderIndicator({ error: "session is offline" });
+          await flush();
+          const indicator = running(container);
+          // The glyph and the words, never a bare "error:" prefix.
+          expect(indicator?.textContent).toContain("⚠ session is offline");
+          expect(indicator?.textContent).not.toContain("error:");
+          const text = [...(indicator?.querySelectorAll("span") || [])].find((sp) => sp.textContent === "⚠ session is offline");
+          expect(text?.className).toContain("text-orange");
+          // An error is not a run: no dots, no elapsed time.
+          expect(indicator?.querySelector(".chat-running-dot")).toBeNull();
+          expect(indicator?.textContent).not.toContain("elapsed");
+          // Still one polite region announcing it exactly once.
+          expect(indicator?.getAttribute("role")).toBe("status");
+          expect(indicator?.querySelector(".sr-only")?.textContent).toBe("⚠ session is offline");
+        } finally {
+          timers.real();
+        }
+      },
+      "wins over a waiting phase: the error is what the user must see": async () => {
+        timers.fake();
+        try {
+          const { container } = renderIndicator({ phase: "waiting", reason: "permission prompt", error: "boom" });
+          await flush();
+          expect(running(container)?.textContent).toContain("⚠ boom");
+        } finally {
+          timers.real();
+        }
+      },
+      "renders the running line again when the error clears": async () => {
+        timers.fake();
+        try {
+          const { container, rerender } = renderIndicator({ error: "boom" });
+          await flush();
+          rerender(<RunningIndicator error={null} />);
+          await flush();
+          expect(running(container)?.textContent).toContain("Running");
+          expect(running(container)?.textContent).not.toContain("boom");
+        } finally {
+          timers.real();
+        }
+      },
+    }, () => cleanIt({ withoutJsdom: true })));
 
-    it("wins over a waiting phase: the error is what the user must see", async () => {
-      timers.fake();
-      try {
-        const { container } = renderIndicator({ phase: "waiting", reason: "permission prompt", error: "boom" });
-        await flush();
-        expect(running(container)?.textContent).toContain("⚠ boom");
-      } finally {
-        timers.real();
-      }
-    });
-
-    it("renders the running line again when the error clears", async () => {
-      timers.fake();
-      try {
-        const { container, rerender } = renderIndicator({ error: "boom" });
-        await flush();
-        rerender(<RunningIndicator error={null} />);
-        await flush();
-        expect(running(container)?.textContent).toContain("Running");
-        expect(running(container)?.textContent).not.toContain("boom");
-      } finally {
-        timers.real();
-      }
-    });
   });
 
   it("clears its interval on unmount", async () => {
@@ -265,7 +270,7 @@ describe("RunningIndicator", () => {
       renderIndicator();
       await flush();
       expect(jest.getTimerCount()).toBeGreaterThan(0);
-      await act(async () => { cleanup(); });
+      await act(async () => { cleanIt({ withoutJsdom: true }); });
       expect(jest.getTimerCount()).toBe(0);
     } finally {
       timers.real();

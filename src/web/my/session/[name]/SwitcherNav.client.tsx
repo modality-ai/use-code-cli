@@ -29,7 +29,8 @@ export const navigate = {
 /**
  * Headless session-switch shortcuts (no DOM; the visible way to switch is the
  * bottom chip strip and its "N ▴" button):
- *   Alt+K         open the switcher overlay
+ *   Alt+K         open the switcher overlay (also with no other session: it
+ *                 holds the command palette)
  *   Alt+← / →     previous / next same-project session (in place)
  *   Alt+1 … Alt+9 jump to the 1st … 9th session in the strip order
  *   Alt+0         jump to the 10th session
@@ -64,17 +65,19 @@ export function useSwitcherShortcuts({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
       const { prev: p, next: n, onOpen: open, expanded: overlayOpen, can, list: sessions, cur: shown } = live.current;
-      if (!can) return;
       const altOnly = e.altKey && !e.ctrlKey && !e.metaKey;
+      if (altOnly && e.code === "KeyK") {
+        e.preventDefault();
+        open();
+        return;
+      }
+      if (!can) return;
       // Alt, not Ctrl: on macOS Ctrl+←/→ is Mission Control's "Move left a
       // space", so it rarely reaches the page. Exact modifier only: the other
       // modifier combinations belong to the browser/OS.
       const altArrowOnly = !overlayOpen && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
       const digit = altOnly ? digitShortcutIndex(e.code) : null;
-      if (altOnly && e.code === "KeyK") {
-        e.preventDefault();
-        open();
-      } else if (digit != null) {
+      if (digit != null) {
         const target = sessions[digit];
         if (target) {
           e.preventDefault();

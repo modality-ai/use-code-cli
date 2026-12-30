@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake use-cdp-cli for cdp-cli.test.ts: runs the behaviour script each case writes.
+# Committed (not written per run): macOS scans a new executable on its first run.
+. "$FAKE_CDP_CLI_SCRIPT"

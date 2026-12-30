@@ -46,18 +46,14 @@ function formatAge(ms: number): string {
 }
 
 /**
- * How a hold is cleared, now that an interrupt is the only thing that clears one.
- *
- * The hold exists only for the seconds an interrupt's stop ladder takes, and
- * interruptTarget always releases it at the end - including on an idle session,
- * where the ladder stops nothing. So an interrupt is also the recovery for a
- * hold left behind by one that died mid-stop.
+ * REASON: An interrupt always releases the hold at its end, also on an idle session, so another
+ * interrupt clears a hold that a crashed one left behind.
  */
 const CLEAR_HOLD_HINT = "use-code-cli send-hold <target> --stop";
 
 /**
- * List (and optionally drain or interrupt) the hold queue: messages sent to a
- * busy session that wait for it to go idle so they become their own turns.
+ * INFO: The queue holds messages for busy sessions. Each one waits until its session is idle and
+ * then becomes a turn of its own.
  */
 async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
   const listFn = deps?.listPendingByTarget ?? listPendingByTarget;
@@ -74,16 +70,13 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
 
   if (args.drain) {
     const drainFn = deps?.drainHoldQueue ?? drainHoldQueue;
-    // Resolve the target to a pid first. The item labels alone cannot match a
-    // held target whose queue is empty - it is reported with no items at all,
-    // and that is exactly the target whose hold the user has to be told about -
-    // and they accept no partial name, while --stop does.
+    // REASON: The target is resolved to a pid because a held target with an empty queue has no
+    // items whose labels could match, and labels accept no partial name.
     let wantedPid: number | undefined;
     if (args.target) {
       const resolved = await resolveOneSession(args.target, deps?.readSessions ?? readSessions, { label });
-      // A queue outlives its session (a dead pid can still hold messages), so an
-      // unresolvable target is not an error here: the raw string still matches
-      // below against the pid and the queued items' own labels.
+      // REASON: A target that is not found is no error, because a queue can outlive its session.
+      // The given text can still match the pid or the labels of the items.
       if (!("error" in resolved)) wantedPid = resolved.session.pid;
     }
     const targets = (await listFn()).filter(
@@ -98,17 +91,15 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
     let anyHeld = false;
     for (const t of targets) {
       const result = await drainFn(t.targetPid);
-      // The hold is read here as well as in the drainer: a held target with an
-      // empty queue drains as "empty", which hides the hold the user has to
-      // clear before anything they send next can be delivered.
+      // REASON: The hold is read here too, because a held target with an empty queue drains as
+      // "empty", which would hide the hold that blocks the next message.
       const held = result.outcome === "held" || (await readHoldFn(t.targetPid)) !== undefined;
       anyHeld ||= held;
       lines.push(
         `${t.targetPid}: ${held ? "held" : result.outcome} — delivered ${result.delivered.length}, remaining ${result.remaining}`,
       );
     }
-    // A held target delivers nothing; say what clears it instead of leaving the
-    // user to wonder why the drain did nothing.
+    // REASON: A held target delivers nothing, so the answer must say what clears the hold.
     if (anyHeld) {
       lines.push("", `A held target delivers nothing. An interrupt clears the hold: ${CLEAR_HOLD_HINT}`);
     }
@@ -123,8 +114,8 @@ async function runSendHold(args: SendHoldArgs, deps?: SendHoldDeps) {
   for (const t of targets) {
     const hold = await readHoldFn(t.targetPid);
     if (hold) held.push(t.targetPid);
-    // Exhausted deliveries are not queued any more, but they must not vanish
-    // silently: they are listed last so the user can see what was never sent.
+    // REASON: Failed messages are no longer queued, but they are listed last so that the user sees
+    // what was never sent.
     const items = [...t.items, ...(await listFailed(t.targetPid))];
     for (const item of items) {
       const preview = item.body.replace(/\s+/g, " ").slice(0, 60);

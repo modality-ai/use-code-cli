@@ -15,6 +15,8 @@ export interface LiveSession {
   hero?: string;
   status?: string;
   waitingFor?: string;
+  /** The question an idle session's last reply ended on (`sessions --json`), else null. */
+  asksUser?: string | null;
   cwd?: string;
   lastPrompt?: string;
   /** Git branch of the session's cwd (present in `sessions --json`). */
@@ -25,6 +27,8 @@ export interface LiveSession {
   statusUpdatedAt?: string | null;
   /** "pty" when the session's process tree was launched from a terminal. */
   launchedBy?: "pty" | null;
+  /** The pty job the session runs in (`sessions --json`): its web terminal is /my/terminal/<ptyJobId>. */
+  ptyJobId?: string | null;
 }
 
 /** How long a sessions listing is reused across callers (SSE pushes, pages). */

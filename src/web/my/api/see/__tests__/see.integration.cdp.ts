@@ -27,6 +27,9 @@ import { POST as pick } from "../pick/route";
 import { POST as pickCapture } from "../pick-capture/route";
 import { POST as rank } from "../rank/route";
 import { seeApi } from "../see-runner";
+import { scopedEnv } from "../../../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const USER_STATE_DIR = "/tmp/.chrome-devtools-mcp";
 const ISOLATED_STATE_DIR = "/tmp/.chrome-devtools-mcp-seeit";
@@ -168,7 +171,7 @@ describe("selector picker against a real browser (OQ-12)", () => {
       "",
     ].join("\n"));
     chmodSync(shim, 0o755);
-    process.env.PATH = `${shimDir}:${env.path}`;
+    testEnv.set("PATH", `${shimDir}:${env.path}`);
     // Hard stop before any browser action if either product spawn would not reach the shim.
     // (Against a real use-cdp-cli the first probe is an unknown command: no browser contact.)
     const probe = await cdpRaw([PROBE]).catch(() => null);
@@ -195,7 +198,7 @@ describe("selector picker against a real browser (OQ-12)", () => {
     env.browser?.kill();
     await env.browser?.exited;
     env.server?.stop(true);
-    process.env.PATH = env.path;
+    testEnv.set("PATH", env.path);
     rmSync(env.tmp, { recursive: true, force: true });
     rmSync(ISOLATED_STATE_DIR, { recursive: true, force: true });
     expect(hashUserState()).toBe(env.userState);
@@ -360,13 +363,13 @@ describe("selector picker against a real browser (OQ-12)", () => {
 
     // Unreachable: no use-cdp-cli on PATH (the CLI-missing half of S8a). A dead
     // browser is not provoked: use-cdp-cli could fall back to auto-connecting.
-    process.env.PATH = join(env.tmp, "empty");
+    testEnv.set("PATH", join(env.tmp, "empty"));
     try {
       const { json } = await post(capture, { selector: "#card-c" });
       expect([json.success, json.code]).toEqual([false, "unreachable"]);
-      expect(json.error).toBe("Screenshot failed: use-cdp-cli not found on PATH. Run `use-cdp-cli connect --auto` (or install use-cdp-cli) and retry.");
+      expect(json.error).toBe("Screenshot failed: use-cdp-cli not found on PATH. Run `use-cdp-cli connect` (or install use-cdp-cli) and retry.");
     } finally {
-      process.env.PATH = `${join(env.tmp, "path")}:${env.path}`;
+      testEnv.set("PATH", `${join(env.tmp, "path")}:${env.path}`);
     }
   }, 60_000);
 

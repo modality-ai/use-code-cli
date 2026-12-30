@@ -3,6 +3,7 @@ import { createApp, pageLocation, wantsPageJson } from "../server";
 import * as sessions from "../../lib/sessions";
 import * as scripts from "../../scripts/index";
 import { issueSession, SESSION_COOKIE } from "../../lib/web/auth";
+import { inTurn } from "../../lib/__tests__/named-cases";
 
 const readSessionsSpy = spyOn(sessions, "readSessions").mockResolvedValue([
   { name: "use-code-cli-51", pid: 12345, online: true, sessionId: "sid", status: "active", updatedAt: Date.now() } as any,
@@ -62,13 +63,19 @@ describe("page routes as JSON (client-side navigation)", () => {
     expect(json.props).toEqual(bootPropsOf(html) as any);
   });
 
-  it("marks server-only pages as not renderable client-side", async () => {
-    const res = await get("/help", "application/json");
-    const json = (await res.json()) as Record<string, any>;
-    expect(json.themePath).toBeNull();
-    expect(json.entry).toBeNull();
-    expect(json.props).toBeNull();
-  });
+  it("a server-only page has no client render, as JSON or as HTML", () => inTurn({
+    "marks server-only pages as not renderable client-side": async () => {
+      const res = await get("/help", "application/json");
+      const json = (await res.json()) as Record<string, any>;
+      expect(json.themePath).toBeNull();
+      expect(json.entry).toBeNull();
+      expect(json.props).toBeNull();
+    },
+    "does not wrap server-only pages": async () => {
+      const html = await (await get("/help")).text();
+      expect(html).not.toMatch(/<div id="root"[^>]*><!--\$-->/);
+    },
+  }));
 
   it("keeps serving HTML to browser navigations, wrapped in the app shell", async () => {
     const res = await get("/my/sessions", "text/html,application/xhtml+xml,*/*;q=0.8");
@@ -78,11 +85,6 @@ describe("page routes as JSON (client-side navigation)", () => {
     // AjaxPage's Suspense boundary: the browser hydrates the same shell tree.
     expect(html).toMatch(/<div id="root"[^>]*><!--\$-->/);
   });
-
-  it("does not wrap server-only pages", async () => {
-    const html = await (await get("/help")).text();
-    expect(html).not.toMatch(/<div id="root"[^>]*><!--\$-->/);
-  });
 });
 
 describe("page responses are gzipped for clients that accept it", () => {
@@ -90,30 +92,30 @@ describe("page responses are gzipped for clients that accept it", () => {
     app.fetch(new Request(`http://localhost${path}`, { headers: { Cookie: authCookie, ...headers } }));
   const varyOf = (res: Response) => (res.headers.get("vary") ?? "").toLowerCase();
 
-  it("gzips the HTML page and keeps Vary for both Accept and Accept-Encoding", async () => {
-    const res = await getEnc("/my/sessions", { "Accept-Encoding": "gzip, deflate, br" });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-encoding")).toBe("gzip");
-    expect(res.headers.get("content-type")).toContain("text/html");
-    expect(varyOf(res)).toContain("accept");
-    expect(varyOf(res)).toContain("accept-encoding");
-    const html = new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer())));
-    expect(html).toContain('<div id="root"');
-    expect(html).toContain("__CLIENT_PROPS__");
-  });
-
-  it("serves plain HTML when gzip is not accepted", async () => {
-    const res = await getEnc("/my/sessions", {});
-    expect(res.headers.get("content-encoding")).toBeNull();
-    expect(await res.text()).toContain('<div id="root"');
-  });
-
-  it("gzips the page JSON (client-side navigation) and keeps no-store", async () => {
-    const res = await getEnc("/my/sessions", { Accept: "application/json", "Accept-Encoding": "gzip" });
-    expect(res.headers.get("content-encoding")).toBe("gzip");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(varyOf(res)).toContain("accept");
-    const body = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer()))));
-    expect(body).toHaveProperty("props");
-  });
+  it("HTML and page JSON are gzipped for a client that accepts it, plain otherwise", () => inTurn({
+    "gzips the HTML page and keeps Vary for both Accept and Accept-Encoding": async () => {
+      const res = await getEnc("/my/sessions", { "Accept-Encoding": "gzip, deflate, br" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-encoding")).toBe("gzip");
+      expect(res.headers.get("content-type")).toContain("text/html");
+      expect(varyOf(res)).toContain("accept");
+      expect(varyOf(res)).toContain("accept-encoding");
+      const html = new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer())));
+      expect(html).toContain('<div id="root"');
+      expect(html).toContain("__CLIENT_PROPS__");
+    },
+    "serves plain HTML when gzip is not accepted": async () => {
+      const res = await getEnc("/my/sessions", {});
+      expect(res.headers.get("content-encoding")).toBeNull();
+      expect(await res.text()).toContain('<div id="root"');
+    },
+    "gzips the page JSON (client-side navigation) and keeps no-store": async () => {
+      const res = await getEnc("/my/sessions", { Accept: "application/json", "Accept-Encoding": "gzip" });
+      expect(res.headers.get("content-encoding")).toBe("gzip");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(varyOf(res)).toContain("accept");
+      const body = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer()))));
+      expect(body).toHaveProperty("props");
+    },
+  }));
 });

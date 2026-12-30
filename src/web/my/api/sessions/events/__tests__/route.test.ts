@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
+import { named } from "../../../../../../lib/__tests__/named-cases";
 
 const mockedSessions = [
   { name: "alpha", sessionId: "sid-1", hero: "JAMES", status: "busy", lastPrompt: "hello" },
@@ -14,39 +15,17 @@ const { GET, POST } = await import("../route");
 afterAll(() => resetLive());
 
 describe("sessions events route", () => {
-  it("returns an SSE Response with SSE headers", async () => {
-    const req = new Request("http://localhost/my/api/sessions/events");
-    const res = await GET(req);
-    expect(res).toBeInstanceOf(Response);
-    expect(res.headers.get("Content-Type")).toBe("text/event-stream");
-    expect(res.headers.get("Cache-Control")).toBe("no-cache");
-    expect(res.headers.get("Connection")).toBe("keep-alive");
-    expect(res.status).toBe(200);
-  });
-
-  it("aliases POST to the same SSE response and initial snapshot", async () => {
-    const req = new Request("http://localhost/my/api/sessions/events", { method: "POST" });
-    const res = await POST(req);
-    expect(res).toBeInstanceOf(Response);
-    expect(res.headers.get("Content-Type")).toBe("text/event-stream");
-    expect(res.status).toBe(200);
-    const reader = res.body!.getReader();
-    const { value } = await reader.read();
-    const text = new TextDecoder().decode(value);
-    expect(text).toContain("sid-1");
-    expect(text).toContain("alpha");
-    reader.cancel();
-  });
-
-  it("pushes an initial snapshot containing the fetched sessions", async () => {
-    const req = new Request("http://localhost/my/api/sessions/events");
-    const res = await GET(req);
-    const reader = res.body!.getReader();
-    const { value } = await reader.read();
-    const text = new TextDecoder().decode(value);
-    expect(text).toContain("data: ");
-    expect(text).toContain("sid-1");
-    expect(text).toContain("alpha");
-    reader.cancel();
+  it("GET, and its POST alias, stream SSE that starts with a snapshot of the sessions", async () => {
+    for (const [method, handler] of [["GET", GET], ["POST", POST]] as const) await named(method, async () => {
+      const res = await handler(new Request("http://localhost/my/api/sessions/events", { method }));
+      expect(res.status).toBe(200);
+      expect(["Content-Type", "Cache-Control", "Connection"].map((h) => res.headers.get(h))).toEqual(["text/event-stream", "no-cache", "keep-alive"]);
+      const reader = res.body!.getReader();
+      const text = new TextDecoder().decode((await reader.read()).value);
+      expect(text).toContain("data: ");
+      expect(text).toContain("sid-1");
+      expect(text).toContain("alpha");
+      reader.cancel();
+    });
   });
 });

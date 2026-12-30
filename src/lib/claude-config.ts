@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   copyFile,
@@ -13,6 +12,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { claudeDir, homeDir, isolateTestHome } from "./state-paths";
 import { prettyJsonFile } from "./output/json";
 
 /** How many of Claude Code's own config backups to keep. */
@@ -28,11 +28,6 @@ interface ProjectConfig {
 interface GlobalConfig {
   projects?: Record<string, ProjectConfig>;
   [key: string]: unknown;
-}
-
-/** The directory Claude Code treats as its config home. */
-function configHome(): string {
-  return process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME || homedir(), ".claude");
 }
 
 /** The suffix Claude Code adds for non-production OAuth configs. */
@@ -52,13 +47,37 @@ function oauthSuffix(): string {
  * CLAUDE_CONFIG_DIR and the OAuth suffix.
  */
 function globalConfigPath(): string {
-  const base = process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME || homedir());
+  isolateTestHome();
+  const base = process.env.CLAUDE_CONFIG_DIR ?? homeDir();
   return join(base, `.claude${oauthSuffix()}.json`);
+}
+
+/** One user-scope MCP server entry, as Claude Code stores it. */
+export interface UserMcpServer {
+  type?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+/**
+ * The user-scope (global) MCP servers from Claude Code's config, read-only.
+ * A missing or unreadable config means none. Change them through
+ * `claude mcp add/remove`, not by writing the file.
+ */
+export function readUserMcpServers(): Record<string, UserMcpServer> {
+  try {
+    const config = JSON.parse(readFileSync(globalConfigPath(), "utf8"));
+    const servers = config?.mcpServers;
+    return servers && typeof servers === "object" ? servers : {};
+  } catch {
+    return {};
+  }
 }
 
 /** The backups Claude Code itself writes alongside a config update. */
 function backupDir(): string {
-  return join(configHome(), "backups");
+  return join(claudeDir(), "backups");
 }
 
 async function canonical(path: string): Promise<string> {

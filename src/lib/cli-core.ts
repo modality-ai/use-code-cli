@@ -31,17 +31,16 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
   const isStreamCmd = normalized[0] === "project-run-stream";
   const isJson = normalized.some((t) => t === "--json");
   const isJsonl = normalized.some((t) => t === "--jsonl");
-  const mode = isStreamCmd
-    ? isJson
-      ? "none"
-      : isJsonl
-        ? "jsonl"
-        : "raw"
-    : "none";
-  if (isStreamCmd) setProjectRunStreamMode(mode);
+  // Its output comes live too: as text, or as one JSON message per line.
+  const isFollow = normalized[0] === "session" && normalized.includes("--follow");
+  const isLive = isStreamCmd || isFollow;
+  if (isLive) {
+    const jsonMode = isFollow ? "jsonl" : "none";
+    setProjectRunStreamMode(isJson ? jsonMode : isJsonl ? "jsonl" : "raw");
+  }
   try {
     return await cli.run(normalized);
   } finally {
-    if (isStreamCmd) setProjectRunStreamMode("none");
+    if (isLive) setProjectRunStreamMode("none");
   }
 }

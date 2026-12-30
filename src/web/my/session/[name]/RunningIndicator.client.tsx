@@ -4,20 +4,9 @@ import {
   waitingFull,
   waitingSummary,
   type IndicatorPhase,
-} from "../../../../lib/waiting-text";
+} from "../../../../lib/needs-you/waiting-text";
+import { formatElapsed } from "../../../../lib/web/elapsed";
 import { useNow } from "./project-sessions";
-
-/** Compact elapsed time: "0s", "12s", "1m 5s", "1h 2m". */
-export function formatElapsed(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rest = s % 60;
-  if (m < 60) return rest ? `${m}m ${rest}s` : `${m}m`;
-  const h = Math.floor(m / 60);
-  const rem = m % 60;
-  return rem ? `${h}h ${rem}m` : `${h}h`;
-}
 
 /**
  * Coarse time buckets for screen readers: the live region must not announce
@@ -57,12 +46,15 @@ function useElapsedSeconds(active: boolean): number {
  */
 export default function RunningIndicator({
   phase: workPhase = "busy",
+  unconfirmed = false,
   reason,
   updatedAt,
   error,
   className = "",
 }: {
   phase?: IndicatorPhase;
+  /** With phase "stopped": the stop was sent, but nobody saw the turn end. */
+  unconfirmed?: boolean;
   reason?: string | null;
   /** When the session file last changed, so an old reason can be marked. */
   updatedAt?: number | string | null;
@@ -84,7 +76,9 @@ export default function RunningIndicator({
     phase === "error"
       ? `⚠ ${error}`
       : stopped
-        ? "turn stopped"
+        ? unconfirmed
+          ? "stop not confirmed"
+          : "turn stopped"
         : phase === "waiting"
           ? waitingSummary(waiting)
           : "Running";

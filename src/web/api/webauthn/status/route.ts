@@ -1,5 +1,5 @@
 import { requireAuth, getRpConfig } from "../../../../lib/web/auth";
-import { loadStore } from "../store";
+import { loadStore } from "../../../../lib/stores/webauthn-store";
 
 export async function GET(request: Request): Promise<Response> {
   const { rpID } = getRpConfig(request);

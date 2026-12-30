@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homeDir } from "./state-paths";
+import { homeDir, isolateTestHome } from "./state-paths";
 
 /**
  * Resolve the effective `crossSessionInbound` gate the way Claude Code 2.1.331
@@ -84,6 +84,7 @@ function managedSettingsDir(platform: NodeJS.Platform = process.platform): strin
 
 /** The settings files an external process can see. */
 export function gatePaths(options: GateOptions = {}): GatePaths {
+  isolateTestHome();
   const home = options.home ?? homeDir();
   const cwd = options.cwd ?? process.cwd();
   const platform = options.platform ?? process.platform;

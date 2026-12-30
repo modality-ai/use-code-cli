@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { classifyWaiting, waitingSummary } from "../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingSummary } from "../../lib/needs-you/waiting-text";
+import { readAskedQuestion } from "../../lib/needs-you/asks-user";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { resolveOneSession } from "../../lib/session-candidates";
@@ -12,6 +13,7 @@ import {
   readMonitors,
   type SessionMonitor,
   readSessions,
+  readTranscriptModel,
   deleteSession,
   duplicateSession,
   readTranscriptMeta,
@@ -23,6 +25,9 @@ import {
   type SessionInfo,
 } from "../../lib/sessions";
 import { deliver, liveSessions } from "../../lib/peer";
+import { countShells, followShell, listShells, showShell, stopOne } from "../../lib/session-shells";
+import { getProjectRunStreamMode } from "../../lib/project-run-stream-mode";
+import { findPtyLaunch, type PtyLaunchMatch } from "../../lib/session-pty-id";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -53,30 +58,43 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Delete the session's transcript and pinned name (offline sessions only unless --force)"),
-  all: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe(
-      "With --delete: delete every session matching the target (implies --delete). Without it, an ambiguous target is refused",
-    ),
   "delete-all": z
     .boolean()
     .optional()
     .default(false)
-    .describe("Alias for --all: delete every session matching the target (implies --delete)"),
+    .describe("Delete every session matching the target (implies --delete). Without it, an ambiguous target is refused"),
   "only-latest": z
     .boolean()
     .optional()
     .default(false)
     .describe(
-      "Delete every session matching the target except the most recently updated one, online or offline (implies --delete-all)",
+      "Delete every session matching the target except the most recently updated match in each project (workspace); sessions in different projects never affect each other. With a full sessionId target, that session is kept and its same-name runs in the same project are deleted. Online or offline; implies --delete-all",
     ),
   "stop-all-monitor": z
     .boolean()
     .optional()
     .default(false)
     .describe("Ask the owning session to stop all of its background monitors via TaskStop (session-only; requires it online)"),
+  "shell-list": z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("List the shell commands the session runs now, with their ids"),
+  "shell-id": z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Show one of its shells and the last 100 lines of its output, once; also up to 10 minutes after it ended. Takes the id from --shell-list"),
+  follow: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("With --shell-id: print its output live until the command ends. Ctrl+C ends only the printing"),
+  "shell-stop": z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Stop one of its shell commands at once, normal or background: 5 seconds to end by itself, then it is forced. The session keeps running. Takes the id from --shell-list"),
   force: z
     .boolean()
     .optional()
@@ -87,6 +105,13 @@ const SessionArgsSchema = z.object({
     .optional()
     .default(false)
     .describe("Fork the session's transcript (and pinned name) into a new session"),
+  detail: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "Also list other sessions with the same name in the same workspace (e.g. stale offline runs). Scans every transcript, so it is off by default",
+    ),
 });
 
 export type SessionArgs = z.infer<typeof SessionArgsSchema>;
@@ -95,6 +120,7 @@ export interface SessionDeps {
   readSessions?: (all: boolean) => Promise<SessionInfo[]>;
   killSession?: (pid: number, signal: NodeJS.Signals | 0) => void;
   forkSession?: (s: SessionInfo) => Promise<ForkResult>;
+  findPtyLaunch?: typeof findPtyLaunch;
 }
 
 function ago(ms?: number): string {
@@ -219,31 +245,62 @@ function latestSession(sessions: SessionInfo[]): SessionInfo | undefined {
 }
 
 /**
- * Delete every matching session (--delete-all); refuses online ones unless
- * forced. With onlyLatest, the newest match is chosen first, across online and
- * offline sessions alike, and is never deleted.
+ * Every session that duplicates `s`: the same name in the same workspace.
+ * Claude Code keeps one transcript per run under a shared name, so a full
+ * sessionId target would otherwise match only itself and clean nothing.
  */
-async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, onlyLatest: boolean) {
+function duplicateGroup(s: SessionInfo, all: SessionInfo[]): SessionInfo[] {
+  if (s.name === undefined) return [s];
+  return all.filter((o) => o.name === s.name && o.cwd === s.cwd);
+}
+
+/** One project's share of an --only-latest run: `kept` survives, the rest are deleted. */
+interface KeepGroup {
+  sessions: SessionInfo[];
+  kept: SessionInfo;
+}
+
+/**
+ * --only-latest's groups: one per project (cwd), each keeping its newest
+ * session. A same-name session in another project is a different
+ * conversation, so a keep rule never reaches across projects.
+ */
+function latestPerProject(matches: SessionInfo[]): KeepGroup[] {
+  const byCwd = new Map<string, SessionInfo[]>();
+  for (const s of matches) byCwd.set(s.cwd, [...(byCwd.get(s.cwd) ?? []), s]);
+  return [...byCwd.values()].map((sessions) => ({ sessions, kept: latestSession(sessions)! }));
+}
+
+/**
+ * Delete every matching session (--delete-all); refuses online ones unless
+ * forced. With `groups` (--only-latest), each group's `kept` session is chosen
+ * before the loop, across online and offline sessions alike, and never deleted.
+ * When several projects are involved every line names its project.
+ */
+async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, groups?: KeepGroup[]) {
   const deleted: string[] = [];
   const skipped: { name: string; reason: string }[] = [];
   const lines: string[] = [];
-  const kept = onlyLatest ? latestSession(matches) : undefined;
+  const keptSet = new Set(groups?.map((g) => g.kept));
+  const multiProject = (groups?.length ?? 0) > 1;
+  const where = (s: SessionInfo) => (multiProject ? ` in ${s.cwd}` : "");
 
-  if (kept) {
+  for (const { sessions, kept } of groups ?? []) {
     const updated = kept.updatedAt ? formatTime(kept.updatedAt) : "unknown";
-    lines.push(`Kept latest: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
+    const newest = kept === latestSession(sessions);
+    lines.push(`Kept${newest ? " latest" : ""}${where(kept)}: ${label(kept)} (${kept.sessionId}, updated ${updated}).`);
   }
 
   for (const s of matches) {
-    if (s === kept) continue;
+    if (keptSet.has(s)) continue;
     if (s.online && !force) {
-      skipped.push({ name: label(s), reason: `still active (pid ${s.pid})` });
+      skipped.push({ name: `${label(s)}${where(s)}`, reason: `still active (pid ${s.pid})` });
       continue;
     }
     const { transcriptRemoved } = await deleteSession(s);
     deleted.push(s.sessionId);
     lines.push(
-      `Deleted ${label(s)} (${s.sessionId})${transcriptRemoved ? "" : " — no transcript found"}.`,
+      `Deleted ${label(s)} (${s.sessionId})${where(s)}${transcriptRemoved ? "" : " — no transcript found"}.`,
     );
   }
 
@@ -256,13 +313,14 @@ async function deleteMatchingSessions(matches: SessionInfo[], force: boolean, on
   if (deleted.length > 0) {
     lines.push("Pinned names cleared from the registry (if present).");
   } else if (skipped.length === 0) {
-    lines.push(kept ? "No other session matches; nothing deleted." : "Nothing to delete.");
+    lines.push(groups ? "No other session matches; nothing deleted." : "Nothing to delete.");
   }
 
+  const keptData = groups?.map(({ kept }) => ({ sessionId: kept.sessionId, name: label(kept), cwd: kept.cwd })) ?? null;
   return {
     success: deleted.length > 0 || skipped.length === 0,
     message: lines.join("\n"),
-    data: { deleted, skipped, kept: kept ? { sessionId: kept.sessionId, name: label(kept) } : null },
+    data: { deleted, skipped, kept: keptData },
   };
 }
 
@@ -270,33 +328,63 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const readSessionsFn = deps?.readSessions ?? readSessions;
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
   const onlyLatest = args["only-latest"];
-  const deleteAll = args.all || args["delete-all"] || onlyLatest;
+
+  // One thing at a time: nobody should end a session, or the wrong command, by a mix-up.
+  const shellFlags = [args["shell-list"] && "--shell-list", args["shell-id"] !== undefined && "--shell-id", args["shell-stop"] !== undefined && "--shell-stop"].filter(Boolean);
+  if (shellFlags.length > 0) {
+    const others = (["stop", "delete", "delete-all", "only-latest", "stop-all-monitor", "force", "duplicate", "rename", "cwd"] as const).filter((k) => args[k]).map((k) => `--${k}`);
+    const used = [...shellFlags, ...others];
+    if (used.length > 1) return { success: false, message: `Use only one of these at a time: ${used.join(", ")}. Nothing was done.` };
+  }
+  if (args.follow && args["shell-id"] === undefined) return { success: false, message: "--follow needs --shell-id <id>. Nothing was done." };
+  const deleteAll = args["delete-all"] || onlyLatest;
 
   // Delete-everything mode: match against online and offline sessions together,
   // so an offline match is not missed (or wrongly kept) because a live one matched.
   // Checked before the ambiguity guard because matching many is the point.
   if (deleteAll) {
-    const matches = findSessions(await readSessionsFn(true), args.target);
+    const all = await readSessionsFn(true);
+    const matches = findSessions(all, args.target);
     if (matches.length === 0) {
       return {
         success: false,
         message: `No session matches "${args.target}". Try: use-code-cli sessions --all`,
       };
     }
-    return deleteMatchingSessions(matches, args.force, onlyLatest);
+    if (!onlyLatest) return deleteMatchingSessions(matches, args.force);
+    // A target naming one session (a full sessionId) keeps that session and
+    // cleans its same-project runs; any other target keeps the newest match
+    // in each project.
+    if (matches.length === 1 && matches[0]) {
+      const kept = matches[0];
+      const sessions = duplicateGroup(kept, all);
+      return deleteMatchingSessions(sessions, args.force, [{ sessions, kept }]);
+    }
+    return deleteMatchingSessions(matches, args.force, latestPerProject(matches));
   }
 
   const resolved = await resolveOneSession(args.target, readSessionsFn, { label });
   if ("error" in resolved) return { success: false, message: resolved.error };
   const s = resolved.session;
-  // Keep the original single-session output, then surface any other session
-  // sharing this exact name (e.g. a stale offline transcript) so a duplicate
-  // is not silently hidden behind the live match.
+  if (args["shell-list"]) return listShells(s);
+  if (args["shell-id"] !== undefined && args.follow) return followShell(s, args["shell-id"], getProjectRunStreamMode());
+  if (args["shell-id"] !== undefined) return showShell(s, args["shell-id"]);
+  if (args["shell-stop"] !== undefined) return stopOne(s, args["shell-stop"]);
+
+  // When the session runs inside one of our PTY jobs, report that job's
+  // process id too, so a session can be traced to `use-code-cli ps`.
+  const ptyLaunch: PtyLaunchMatch | undefined = s.online
+    ? await (deps?.findPtyLaunch ?? findPtyLaunch)(s.pid)
+    : undefined;
+  // With --detail, surface any other session sharing this exact name in the
+  // same workspace (e.g. a stale offline transcript) below the usual output.
+  // Same name in another project is a different conversation, not a duplicate.
+  // Opt-in: finding them means reading every transcript (~2s on a large history).
   const duplicateIds =
-    s.name === undefined
+    !args.detail || s.name === undefined
       ? []
       : (await readSessionsFn(true))
-          .filter((o) => o.sessionId !== s.sessionId && o.name === s.name)
+          .filter((o) => o.sessionId !== s.sessionId && o.name === s.name && o.cwd === s.cwd)
           .map((o) => o.sessionId);
 
   if (args["stop-all-monitor"]) {
@@ -428,23 +516,34 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   // Fast path for offline sessions: skip transcript metadata/cron/monitor reads
   // (only transcriptPath + basic fields are needed by the web status path).
   const meta = s.online ? await readTranscriptMeta(s) : { branch: undefined, hero: undefined, lastPrompt: undefined };
+  // Same source as `model <target>`: the newest assistant turn in the transcript.
+  const model = await readTranscriptModel(s);
   const crons = s.online ? await readCronJobs(s) : [];
   const monitors = s.online ? await readMonitors(s) : [];
+  const shells = s.online ? await countShells(s) : 0;
   const name = label(s);
 
   // Same wording as the web UI: one classifier for every surface.
-  const waiting = s.status === "waiting" ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now() }) : null;
+  // An idle session whose last reply asked the user something needs them too.
+  const asksUser = s.online && s.status === "idle" ? await readAskedQuestion(rawFile) : null;
+  const waiting =
+    needsYou({ status: s.status, asksUser })
+      ? classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: Date.now(), asksUser })
+      : null;
   const state = s.online ? `${s.status ?? "unknown"}${waiting ? " — " + waitingSummary(waiting) : ""} · active` : "offline";
   const lines = [
     name,
     row("state", state),
-    ...(s.online ? [row("pid", String(s.pid))] : []),
+    ...(s.online
+      ? [row("pid", `${s.pid}${ptyLaunch ? ` (pty job ${ptyLaunch.jobId ?? ptyLaunch.pid})` : ""}`)]
+      : []),
     row("name", name),
     ...(s.nameSource === "user" ? [row("name source", "user (--rename)")] : []),
     row("sessionId", s.sessionId),
     row("workspace", s.cwd),
     row("branch", meta.branch),
     row("hero", meta.hero),
+    row("model", model),
     row("last prompt", meta.lastPrompt ? `"${oneLine(meta.lastPrompt, 100)}"` : undefined),
     row("transcript", rawFile),
     row("version", s.version),
@@ -452,6 +551,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
     row("updated", s.updatedAt ? `${formatTime(s.updatedAt)} (${ago(s.updatedAt)})` : undefined),
     ...cronLines(crons, s.online),
     ...monitorLines(monitors, s.online),
+    row("shells", shells === null ? undefined : shells === 0 ? "none" : `${shells} running · see --shell-list`),
     "",
     s.online
       ? howToTalk(name)
@@ -469,16 +569,23 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       online: s.online,
       status: s.status ?? null,
       waitingFor: s.waitingFor ?? null,
+      asksUser,
       waitingLabel: waiting?.label ?? null,
       waitingKind: waiting?.kind ?? null,
       waitingStale: waiting?.stale ?? false,
       stopped: s.stopped ?? false,
       pid: s.pid,
+      // The PTY job hosting this session, when there is one: its pid is the
+      // shell `use-code-cli ps` lists (the session pid is a descendant).
+      pty: ptyLaunch
+        ? { pid: ptyLaunch.pid, jobId: ptyLaunch.jobId ?? null }
+        : null,
       sessionId: s.sessionId,
       transcriptPath: rawFile ?? null,
       cwd: s.cwd,
       branch: meta.branch ?? null,
       hero: meta.hero ?? null,
+      model: model ?? null,
       lastPrompt: meta.lastPrompt ?? null,
       version: s.version ?? null,
       startedAt: s.startedAt ? new Date(s.startedAt).toISOString() : null,
@@ -488,7 +595,8 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
       talk: s.online
         ? { target: name, command: `use-code-cli talk ${name} "your message"` }
         : null,
-      duplicateSessionIds: duplicateIds,
+      // null = not checked (no --detail), so [] always means "none found".
+      duplicateSessionIds: args.detail ? duplicateIds : null,
       crons: crons.map((c) => ({
         id: c.id,
         cron: c.cron,
@@ -497,6 +605,8 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
         prompt: c.prompt,
         createdAt: c.createdAt ? new Date(c.createdAt).toISOString() : null,
       })),
+      // How many run now; null = not known.
+      shells,
       monitors: monitors.map((m) => ({
         id: m.id,
         description: m.description ?? null,
@@ -509,16 +619,20 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --stop kills the session; --delete removes its transcript, --delete-all (or --all) deletes every session matching the target, and --only-latest deletes every match except the most recently updated one. To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --detail also lists same-name sessions in the same workspace (slow: scans every transcript); --stop kills the session; --shell-list, --shell-id and --shell-stop list, show and stop the shell commands it runs; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
   create: (deps) => (args) => session(args as SessionArgs, deps),
   examples: [
     "use-code-cli session 12345 --json",
+    "use-code-cli session po-my-project --detail",
     "use-code-cli session design-tool-05 --rename fix-auth",
     "use-code-cli session po-my-project --cwd /home/user/workspace/my-project",
     "use-code-cli session design-tool-05 --stop",
+    "use-code-cli session design-tool-05 --shell-list",
+    "use-code-cli session design-tool-05 --shell-id b7ounp5qf",
+    "use-code-cli session design-tool-05 --shell-stop b7ounp5qf",
     "use-code-cli session po-mcp-qdrant --delete",
     "use-code-cli session po-mcp-qdrant --delete-all",
     "use-code-cli session po-mcp-qdrant --only-latest",

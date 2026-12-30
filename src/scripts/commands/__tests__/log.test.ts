@@ -1,9 +1,13 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerJob, type PtyProc } from "../../../lib/pty";
 import { logCommand } from "../log";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const dirs: string[] = [];
 
@@ -11,11 +15,11 @@ const dirs: string[] = [];
 // records left by other test files cannot shadow the jobs registered here.
 const testHome = await mkdtemp(join(tmpdir(), "log-cmd-home-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 afterAll(async () => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   await rm(testHome, { recursive: true, force: true });
 });
 
@@ -42,9 +46,22 @@ afterEach(async () => {
 });
 
 describe("log command", () => {
-  it("requires a target", async () => {
-    const result = await run("   ");
-    expect(result).toMatchObject({ success: false, message: "target required" });
+  it("says what is missing: the target, the job, or its log file", async () => {
+    await named("requires a target", async () => {
+      const result = await run("   ");
+      expect(result).toMatchObject({ success: false, message: "target required" });
+    });
+    await named("rejects an unknown job id", async () => {
+      const result = await run("no-such-job");
+      expect(result).toMatchObject({ success: false, message: "Unknown job: no-such-job" });
+    });
+    await named("reports when the job's log file is gone", async () => {
+      const dir = await makeDir();
+      const jobId = await registerJob(job(), join(dir, "missing.log"));
+
+      const result = await run(jobId);
+      expect(result).toMatchObject({ success: false, message: `No log available for ${jobId}` });
+    });
   });
 
   it("reads an existing log file path", async () => {
@@ -68,18 +85,5 @@ describe("log command", () => {
     expect(result.success).toBe(true);
     expect(result.message).toBe("from job\n");
     expect(result.data).toMatchObject({ jobId, path });
-  });
-
-  it("rejects an unknown job id", async () => {
-    const result = await run("no-such-job");
-    expect(result).toMatchObject({ success: false, message: "Unknown job: no-such-job" });
-  });
-
-  it("reports when the job's log file is gone", async () => {
-    const dir = await makeDir();
-    const jobId = await registerJob(job(), join(dir, "missing.log"));
-
-    const result = await run(jobId);
-    expect(result).toMatchObject({ success: false, message: `No log available for ${jobId}` });
   });
 });

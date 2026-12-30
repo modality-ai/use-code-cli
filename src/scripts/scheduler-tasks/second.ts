@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, openSync, closeSync, writeFileSync, mkdirSync, unlinkSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { useCodeCliDir } from "../../lib/state-paths";
 import { schedulerScriptsDir } from "../../runner/scheduler";
 import { createTickLogger } from "../../lib/tick-logger";
 
@@ -62,12 +62,8 @@ function secondDir(): string {
   return schedulerScriptsDir("scheduler-second");
 }
 
-function stateDir(): string {
-  return join(process.env.HOME || homedir(), ".use-code-cli");
-}
-
 function lockPath(): string {
-  return join(stateDir(), "scheduler-second.lock");
+  return join(useCodeCliDir(), "scheduler-second.lock");
 }
 
 export async function scan(dir?: string): Promise<SecondModule[]> {
@@ -256,7 +252,7 @@ async function tryAcquireLeader(): Promise<boolean> {
   leader = false;
   ownerToken = null;
   try {
-    mkdirSync(stateDir(), { recursive: true });
+    mkdirSync(useCodeCliDir(), { recursive: true });
   } catch {}
   const lp = lockPath();
   const token = `${process.pid}:${instanceId}`;

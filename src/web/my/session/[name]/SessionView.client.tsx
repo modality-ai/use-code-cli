@@ -9,58 +9,67 @@ import {
   useState,
 } from "react";
 import { normalizeText } from "../../../../lib/output/format";
-import MdContent from "../../../../lib/ui/molecules/MdContent";
+import { isHumanSender, senderLabel, type Sender } from "../../../../lib/message-sender";
 import type { SessionData } from "./session-data";
 import { onlineEmoji, statusEmoji } from "./store";
 import { errorStatus, parseStatus } from "../../../../lib/chat-status";
 import ChatInput from "./ChatInput.client";
+import { writeDraft } from "./chat-draft";
 import RunningIndicator from "./RunningIndicator.client";
+import ShellStatus from "./ShellStatus.client";
+import type { ShellInfo, ShellsMessage } from "../../../../lib/shells";
 import OptimisticEntryRow, {
+  isNotDelivered,
   type OptimisticEntry,
 } from "./OptimisticEntry.client";
+import { MessageBody, MessageImage, MessageRow } from "./MessageRow";
 import ContextBar, { type BarState } from "./ContextBar.client";
 import BlockThinking from "../../../../lib/web/blocks/BlockThinking";
 import { ToolBlock } from "../../../../lib/web/blocks/registry";
 import { connectSseStream } from "../../sse-stream";
 import {
   type PeerSummary,
+  type SwitcherState,
   hydrateCurrentPeer,
   isCurrent,
-  middleTruncate,
   recallPeers,
   rememberPeers,
+  sessionTitle,
   useNow,
   usePeerSessions,
 } from "./project-sessions";
+import { middleTruncate } from "../../../../lib/web/middle-truncate";
 import {
   classifyWaiting,
-  waitingFull,
   waitingSummary,
-} from "../../../../lib/waiting-text";
+} from "../../../../lib/needs-you/waiting-text";
 import SwitcherStrip from "./SwitcherStrip.client";
 import SessionSwitcher from "./SessionSwitcher.client";
 import { ProjectLine, useSwitcherShortcuts } from "./SwitcherNav.client";
 import { RENDER_BATCH, entryKey, windowStart } from "./transcript-window";
+import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, takeRestore, useReturnPoint } from "../../../../lib/web/return-point";
 
-/** Mobile h1 budget: at 390px, 12 chars at text-xl (~110px) leaves room for
- *  the remaining header controls beside the session name. */
+/** INFO: At 390px, 12 characters at text-xl (about 110px) leave room for the other header controls. */
 export const H1_MOBILE_MAX = 12;
 
-/** Layout effect in the browser, plain effect during SSR (no warning). */
+/** REASON: React warns about useLayoutEffect during SSR, so the server gets the plain effect. */
 const useIsoLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-/** "Auto-scroll to bottom" preference, carried across in-place session switches
- *  (a remount would otherwise reset the checkbox to its default). */
+/**
+ * REASON: The preference lives outside the component because a session switch remounts it and would
+ * reset the checkbox.
+ */
 let autoScrollOn = true;
 
-/** Tests: start each case from a fresh page load. */
+/** INFO: Only tests call this, to start each case like a fresh page load. */
 export function forgetAutoScroll(): void {
   autoScrollOn = true;
 }
 
-// rAF is absent in SSR and some test DOMs — keep the throttling where it
-// exists, but fall back to a macrotask elsewhere.
+// REASON: requestAnimationFrame is missing in SSR and in some test DOMs, so a timeout replaces it
+// there.
 const scheduleFrame = (cb: () => void): number =>
   typeof requestAnimationFrame === "function"
     ? requestAnimationFrame(() => cb())
@@ -70,35 +79,33 @@ const cancelFrame = (id: number): void => {
   else clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
 };
 
-/** Breathing room between the fixed bottom bar and the last row above it.
- *  Shared by the content's bottom padding and the scroll target below, so the
- *  two mechanisms cannot drift apart. */
+/**
+ * REASON: The bottom padding of the content and the scroll target share this value, so that they
+ * always agree.
+ */
 const BOTTOM_BAR_GAP = 8;
 
 /**
- * The flow-content tail of the transcript column: rows in render order, with
- * the running indicator (and Interrupt) last. The fixed bottom bar is also a
- * child of the column but is out of flow, so it is deliberately not selected.
+ * INFO: The rows of the transcript column in render order, with the running indicator last. The fixed
+ * bottom bar is left out because it is not in the flow.
  */
 const TAIL_SELECTOR = "[data-entry-key], [data-optimistic], [data-running-row]";
 
+type LandingTimer = { current: ReturnType<typeof setTimeout> | null };
+
 /**
- * Scroll so the column above the fixed bottom bar ends just clear of it.
- *
- * "Scroll to the bottom" is bar-aware only as far as the content's
- * `padding-bottom` has caught up with the bar's height, and that padding lands
- * a frame after a resize. Measuring the bar here makes every call correct on
- * its own frame: the bar can grow or shrink and the last row is never covered.
- *
- * The target is the column's last flow row, not the last entry: optimistic
- * sends and the running indicator follow the transcript, so aiming at the last
- * entry would push them under the bar instead.
+ * REASON: The bar is measured here because the padding of the content follows a change of its height
+ * one frame late. The delayed scroll lives in `timer`, so that a newer scroll, an unmount or a jump
+ * to the top can cancel it.
  */
 function scrollToBottom(
   content: HTMLElement | null,
-  bar: HTMLElement | null
+  bar: HTMLElement | null,
+  timer: LandingTimer
 ): void {
-  setTimeout(() => {
+  cancelLanding(timer);
+  timer.current = setTimeout(() => {
+    timer.current = null;
     const rows = content?.querySelectorAll<HTMLElement>(TAIL_SELECTOR);
     const last = rows && rows.length > 0 ? rows[rows.length - 1]! : null;
     if (!last) {
@@ -112,9 +119,10 @@ function scrollToBottom(
   }, 300);
 }
 
-// Client-side view for one session, Next.js style: page.tsx imports this
-// 'use client' component. The server renders the initial transcript; this
-// hydrates it and streams live SSE updates + chat (previously client.ts).
+function cancelLanding(timer: LandingTimer): void {
+  if (timer.current !== null) clearTimeout(timer.current);
+  timer.current = null;
+}
 
 interface Entry {
   role?: string;
@@ -123,10 +131,21 @@ interface Entry {
   tools?: any[];
   thinking?: string;
   hasThinking?: boolean;
-  /** The step was aborted: the text ends early, the rest was never generated. */
+  /** INFO: The step was aborted, so the text ends early. */
   truncated?: boolean;
+  /** INFO: Only "human" is the person; a user-role message can also come from a peer or a report. */
+  sender?: Sender;
+  /** INFO: The send id of the page, on a message that went over the socket. */
+  sendId?: string;
+  /** INFO: The file name of the uploaded image. */
+  image?: string;
+  /** INFO: Set on the record of a slash command that ran. */
+  command?: true;
   id?: number;
 }
+
+/** INFO: A user-role entry can also be a message from a peer, a report or a notice. */
+export const isOwnMessage = (e: Entry | undefined): boolean => e?.role === "user" && isHumanSender(e.sender);
 
 interface BootProps {
   name: string;
@@ -134,13 +153,12 @@ interface BootProps {
 }
 
 export function label(e: Entry, hero?: string | null): string {
-  if (e.role === "user") return "❯ You";
+  if (e.role === "user") return senderLabel(e.sender);
   if (e.role === "system") return "📋 Recap";
   const name = normalizeText(hero);
   return name ? `⏺ Agent ( ${name} )` : "⏺ Agent";
 }
 
-/** Plain-text preview of an entry's message for the pinned one-line row. */
 export function decodeHtmlText(html: string): string {
   return html
     .replace(/<[^>]*>/g, " ")
@@ -160,8 +178,10 @@ export function teaserOf(e: Entry): string {
   return source.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
-/** Entry payload: body + tool folds, shared by the transcript and the
-    context chip's expand panel (must never change outer layout). */
+/**
+ * REASON: The transcript and the expand panel of the context chip share this, so it must not change
+ * the outer layout.
+ */
 function EntryBody({
   e,
   sessionName,
@@ -182,14 +202,8 @@ function EntryBody({
         />
       )}
 
-      {e.html ? (
-        <MdContent
-          html={e.html}
-          className="entry-body md-content max-w-none pl-4"
-        />
-      ) : e.text ? (
-        <div className="entry-body pl-4 whitespace-pre-wrap">{e.text}</div>
-      ) : null}
+      <MessageBody html={e.html} text={e.text} />
+      <MessageImage name={e.image} />
 
       {e.truncated && (
         <div
@@ -208,11 +222,6 @@ function EntryBody({
   );
 }
 
-/**
- * One transcript entry, rendered plain: entries scroll untouched (natural
- * heights, no sticky, no collapse) — the pinned context indicator lives in
- * the container's sticky bar below.
- */
 const Entry = memo(function Entry({
   e,
   sessionName,
@@ -224,46 +233,28 @@ const Entry = memo(function Entry({
   sessionName?: string;
   entryId?: number;
   hero?: string | null;
-  /** Stable row key, exposed for scroll anchoring when older rows mount. */
+  /** REASON: The key finds the row again when older rows mount above it. */
   dataKey?: string;
 }) {
   return (
-    <div
-      className="entry mb-2"
-      data-role={e.role || ""}
-      data-entry-key={dataKey}
-    >
-      <div
-        className={
-          "relative font-semibold " +
-          (e.role === "user"
-            ? " text-accent-collaboration"
-            : e.role === "system"
-              ? " text-text-muted italic"
-              : " text-text-primary")
-        }
-      >
-        {label(e, hero)}
-      </div>
+    <MessageRow role={e.role || ""} sender={e.sender} label={label(e, hero)} entryKey={dataKey}>
       <EntryBody e={e} sessionName={sessionName} entryId={entryId} />
-    </div>
+    </MessageRow>
   );
 });
 
 /**
- * Context-bar detection (was updateStuck): the most recent user entry that has
- * fully scrolled past the container's padding edge feeds the sticky indicator
- * React state. Guarded set — the post-paint effect runs every render.
+ * INFO: The bar shows the newest message of the person that has scrolled fully past the bottom of the
+ * sticky stack.
  */
-
 export function updateBar(
   root: HTMLElement | null,
   entries: Entry[],
   last: BarState
 ): BarState {
   if (!root) return null;
-  // Throttle guard: skip DOM reads entirely when scroll position is unchanged
-  // since the last pass (common during momentum/programmatic no-ops).
+  // REASON: The DOM is not read again when the scroll position and the entries are unchanged, because
+  // that read is slow during a momentum scroll.
   const scrollY = typeof window !== "undefined" ? window.scrollY : 0;
   const cache =
     (root as any).__barCache ||
@@ -272,21 +263,29 @@ export function updateBar(
       els: null as NodeList | null,
       len: -1,
       entries: null as Entry[] | null,
+      bar: undefined as BarState | undefined,
     });
+  // REASON: React can call the state updater twice in StrictMode. The cached bar is returned, because
+  // `last` would give the second call the old state and the bar would never show.
+  const settle = (next: BarState): BarState => {
+    cache.bar = next;
+    return (next?.index ?? -1) === (last?.index ?? -1) && (next?.teaser ?? "") === (last?.teaser ?? "") ? last : next;
+  };
   if (
     cache.scrollY === scrollY &&
     cache.len === entries.length &&
     cache.entries === entries
   )
-    return last;
+    return cache.bar === undefined ? last : settle(cache.bar);
   cache.scrollY = scrollY;
-  // The page (viewport) is the scroll container, so an entry is "fully
-  // scrolled past" once its bottom is at/above the viewport top.
-  const edge = 0;
+  // INFO: An entry has scrolled past when its bottom is at or above the bottom of the context bar. The
+  // bar sticks under the pinned nav bar below lg and at the top from lg, and it keeps its box while
+  // hidden.
+  const contextBar = root.querySelector?.<HTMLElement>("#context-bar");
+  const edge = Math.max(0, contextBar ? contextBar.getBoundingClientRect().bottom : 0);
   if (!cache.els || cache.entries !== entries || cache.len !== entries.length) {
-    // Transcript rows only. The RunningIndicator and optimistic rows reuse the
-    // .entry class for its CSS wrap rules; counting them shifted the index
-    // pairing with `entries` (an optimistic "user" row hid the bar).
+    // REASON: The running indicator and the optimistic rows also use the .entry class, and counting
+    // them would shift the index that pairs a row with `entries`.
     cache.els = root.querySelectorAll<HTMLElement>(".entry[data-entry-key]");
     cache.len = entries.length;
     cache.entries = entries;
@@ -296,8 +295,12 @@ export function updateBar(
   for (let i = 0; i < els.length; i++) {
     const el = els.item(i);
     if (!el) continue;
-    if ((entries[i]?.role || el.dataset.role) !== "user") continue;
-    // offsetTop/offsetHeight avoid forced layout (getBoundingClientRect).
+    // REASON: The bar carries the label of the person, so only the person's own messages are shown in
+    // it.
+    const role = entries[i]?.role || el.dataset.role;
+    const sender = entries[i]?.sender?.kind ?? el.dataset.sender;
+    if (role !== "user" || (sender && sender !== "human")) continue;
+    // REASON: offsetTop and offsetHeight replace a getBoundingClientRect call for every row.
     if (el.offsetTop + el.offsetHeight <= scrollY + edge) candidate = i;
   }
   const picked: Entry | undefined =
@@ -305,15 +308,10 @@ export function updateBar(
   const next: BarState = picked
     ? { index: candidate, teaser: teaserOf(picked) }
     : null;
-  if (
-    (next?.index ?? -1) === (last?.index ?? -1) &&
-    (next?.teaser ?? "") === (last?.teaser ?? "")
-  )
-    return last;
-  return next;
+  return settle(next);
 }
 
-/** Merge appended transcript lines by stable transcript id, keeping file order. */
+/** INFO: An appended entry replaces the one with the same transcript id; the file order is kept. */
 function mergeAppendedEntries(current: Entry[], appended: Entry[]): Entry[] {
   const merged = new Map<string | symbol, Entry>();
   const keyOf = (e: Entry): string | symbol =>
@@ -321,6 +319,123 @@ function mergeAppendedEntries(current: Entry[], appended: Entry[]): Entry[] {
   for (const e of current) merged.set(keyOf(e), e);
   for (const e of appended) merged.set(keyOf(e), e);
   return Array.from(merged.values());
+}
+
+/**
+ * REASON: crypto.randomUUID exists only on https and localhost, and a phone can open the page over
+ * plain http, where only getRandomValues works.
+ */
+function newSendId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+/** INFO: A path such as "/tmp/a.png is broken" does not match. */
+const SLASH_COMMAND = /^\/[\w:.-]+(?:\s|$)/;
+/** INFO: Milliseconds until the row of a sent message says that the message has not shown up. */
+const OVERDUE_MS = 30000;
+
+/**
+ * REASON: A bare command such as "/clear" often leaves no trace in the transcript, and it holds no
+ * words that could be lost.
+ */
+const isBareCommand = (o: OptimisticEntry) => /^\S+$/.test(o.text) && SLASH_COMMAND.test(o.text);
+
+/** REASON: A bare command typed before a /clear has run, and no later entry can belong to it. */
+const isPastCommand = (o: OptimisticEntry, transcript: string | null) =>
+  o.status === "sent" && o.outcome === "terminal" && isBareCommand(o) &&
+  !!o.transcript && !!transcript && o.transcript !== transcript;
+
+/**
+ * INFO: Entry ids and `afterLine` are line numbers of the transcript. Indexes are used only for
+ * entries without an id.
+ */
+function isAfterSend(o: OptimisticEntry, e: Entry, idx: number): boolean {
+  if (typeof e.id !== "number") return idx >= o.baseCount;
+  if (o.afterLine !== undefined) return e.id >= o.afterLine;
+  return o.baseId !== undefined ? e.id > o.baseId : idx >= o.baseCount;
+}
+
+/**
+ * REASON: Sent text is never compared with recorded text. A send id clears its own row, and a message
+ * without one clears the oldest typed row before it. A command like /model leaves no message, so a
+ * message prefers other rows.
+ */
+function placeRows(
+  rows: OptimisticEntry[],
+  entries: Entry[],
+  claimed: Set<string>,
+  transcript: string | null
+): OptimisticEntry[] {
+  if (!rows.length) return rows;
+  const ids = new Set(entries.map((e) => e.sendId).filter(Boolean));
+  const left = rows.filter((o) => !ids.has(o.sendId) && !isPastCommand(o, transcript));
+  const waiting = left.filter(
+    (o) =>
+      (o.outcome ? o.outcome === "terminal" || o.outcome === "unsubmitted" : o.status !== "failed") &&
+      // REASON: After a /clear the line numbers of the old transcript mean nothing.
+      (!o.transcript || !transcript || o.transcript === transcript)
+  );
+  const settled = new Set<OptimisticEntry>();
+  const hidden = new Set<OptimisticEntry>();
+  entries.forEach((e, idx) => {
+    if (!waiting.length || e.sendId || !isOwnMessage(e)) return;
+    const key = typeof e.id === "number" ? String(e.id) : `#${idx}`;
+    if (claimed.has(key)) return;
+    const older = waiting.filter((o) => isAfterSend(o, e, idx));
+    const isCommand = !!e.command;
+    const row =
+      older.find((o) => SLASH_COMMAND.test(o.text) === isCommand) ??
+      (isCommand ? undefined : older[0]);
+    if (!row) return;
+    waiting.splice(waiting.indexOf(row), 1);
+    if (row.outcome) {
+      claimed.add(key);
+      settled.add(row);
+    } else hidden.add(row);
+  });
+  const next = left
+    .filter((o) => !settled.has(o))
+    .map((o) => (!!o.hidden === hidden.has(o) ? o : { ...o, hidden: hidden.has(o) }));
+  return next.length === rows.length && next.every((o, i) => o === rows[i]) ? rows : next;
+}
+
+/**
+ * REASON: Only the queue knows what became of a held message, because it can be discarded or fail
+ * while the page just watches. A row whose request is still running is left alone.
+ */
+function applyQueue(
+  rows: OptimisticEntry[],
+  sends: Record<string, OptimisticEntry["queue"]>
+): OptimisticEntry[] {
+  let changed = false;
+  const next = rows.map((o): OptimisticEntry => {
+    if (o.status === "sending") return o;
+    const queue = sends[o.sendId];
+    if (queue) {
+      if (o.status === "sent" && o.outcome === "held" && o.queue === queue) return o;
+      changed = true;
+      return { ...o, status: "sent", outcome: "held", queue, overdue: undefined };
+    }
+    // INFO: The message was in the queue and has left it, so it was delivered.
+    if (o.outcome !== "held" || o.queue !== "queued") return o;
+    changed = true;
+    return { ...o, outcome: "sent", queue: undefined };
+  });
+  return changed ? next : rows;
+}
+
+const NOT_FOUND_TEXT =
+  "This session is not running and has no saved messages. It ended before its first message, or it is still starting.";
+
+/** INFO: The session id names the transcript file. */
+function transcriptOf(data: any): string | null {
+  const file = typeof data?.transcriptPath === "string" ? data.transcriptPath.split("/").pop() : "";
+  return file?.replace(/\.jsonl$/, "") || data?.sessionId || null;
 }
 
 export default function SessionView(props: BootProps) {
@@ -338,9 +453,9 @@ export default function SessionView(props: BootProps) {
     online: boolean;
     status: string | null;
     waitingFor?: string | null;
-    /** Session file `updatedAt`. */
+    /** INFO: The `updatedAt` value of the session file. */
     updatedAt?: number | string | null;
-    /** When status/waitingFor last changed: tells a stale reason from a fresh one. */
+    /** REASON: The time of the last status change tells an old waiting reason from a new one. */
     statusUpdatedAt?: number | string | null;
   }>(() =>
     initial?.success
@@ -367,10 +482,9 @@ export default function SessionView(props: BootProps) {
     () => initial?.data?.hero ?? null
   );
   const [chatStatus, setChatStatus] = useState("");
-  // The running indicator is the one place chat feedback is shown, so a status
-  // error is handed to it instead of rendered as a separate status line.
+  // REASON: Only the running indicator shows chat feedback, so a status error goes there.
   const chatStatusParsed = parseStatus(chatStatus);
-  // Identity the same-project switcher keys off (current chip, project line).
+  // INFO: The session switcher finds the current session and its project by these values.
   const [identity, setIdentity] = useState<{
     sessionId: string | null;
     cwd: string | null;
@@ -380,51 +494,102 @@ export default function SessionView(props: BootProps) {
   });
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<OptimisticEntry[]>([]);
+  // REASON: A stream push and a POST reply in the same tick must build on each other, so the rows are
+  // kept in a ref. Only updateRows writes it.
+  const rowsRef = useRef<OptimisticEntry[]>(optimistic);
+  /** INFO: Line numbers, in the file of transcriptRef, of the entries that already cleared a typed row. */
+  const claimedRef = useRef<Set<string>>(new Set());
+  const transcriptRef = useRef<string | null>(transcriptOf(initial?.data));
+  // REASON: A /clear gives the same process a new session id, and from then on the server is asked for
+  // that id.
+  const askRef = useRef<string>(name);
+  const liveIdRef = useRef<{ process: string | null; sessionId: string | null }>({
+    process: initial?.data?.process ?? null,
+    sessionId: initial?.data?.sessionId ?? null,
+  });
+  /** INFO: The session of the shown entries. A fold loads its text by it. */
+  const [entriesOf, setEntriesOf] = useState<string>(name);
   const optimisticTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map()
   );
-  // Clear any pending optimistic fallback timers on unmount to avoid state
-  // updates after the component is gone.
   useEffect(() => {
     return () => {
       for (const t of optimisticTimers.current.values()) clearTimeout(t);
       optimisticTimers.current.clear();
     };
   }, []);
+  /** REASON: All changes go through here, so that rows and entries are always matched again. */
+  const updateRows = (change: (rows: OptimisticEntry[]) => OptimisticEntry[]) => {
+    const next = placeRows(
+      change(rowsRef.current),
+      entriesRef.current,
+      claimedRef.current,
+      transcriptRef.current
+    );
+    // REASON: A held message waits for the queue without a limit, so it gets no timer.
+    const waits = new Set(
+      next.filter((o) => o.status === "sent" && o.outcome !== "held" && !o.overdue).map((o) => o.localId)
+    );
+    for (const [id, t] of optimisticTimers.current) {
+      if (waits.has(id)) continue;
+      clearTimeout(t);
+      optimisticTimers.current.delete(id);
+    }
+    for (const id of waits) {
+      if (!optimisticTimers.current.has(id))
+        optimisticTimers.current.set(id, setTimeout(() => markOverdue(id), OVERDUE_MS));
+    }
+    if (next === rowsRef.current) return;
+    rowsRef.current = next;
+    setOptimistic(next);
+  };
+  const markOverdue = (localId: string) => {
+    optimisticTimers.current.delete(localId);
+    updateRows((rows) =>
+      rows.flatMap((o): OptimisticEntry[] => {
+        if (o.localId !== localId) return [o];
+        if (isBareCommand(o)) return [];
+        return [{ ...o, overdue: SLASH_COMMAND.test(o.text) ? "command" : "message" }];
+      })
+    );
+  };
+  const dismissRow = (localId: string) =>
+    updateRows((rows) => rows.filter((o) => o.localId !== localId));
+  const patchRow = (localId: string, patch: Partial<OptimisticEntry>) =>
+    updateRows((rows) =>
+      rows.map((o) => (o.localId === localId ? { ...o, ...patch } : o))
+    );
   const [sending, setSending] = useState(false);
-  // Horizontal gutter the fixed bottom bar mirrors from the message window,
-  // so the input lines up with the transcript at every breakpoint. null until
-  // measured: the bar then falls back to its own p-2 padding.
+  // REASON: The input lines up with the transcript at every breakpoint because the bar copies its side
+  // padding. The bar uses its own p-2 padding while this is null.
   const [gutter, setGutter] = useState<string | null>(null);
-  const [sendCount, setSendCount] = useState(0); // tells ChatInput to reset auto-grow height after a clear
+  // REASON: A change of this count tells ChatInput to reset its height after a send.
+  const [sendCount, setSendCount] = useState(0);
   const [interrupting, setInterrupting] = useState(false);
-  // The running turn was stopped in band (Interrupt), the process is not frozen:
-  // input stays usable and the next message starts a new turn.
+  // INFO: The turn was stopped but the process is not frozen, so the next message starts a new turn.
   const [turnStopped, setTurnStopped] = useState(false);
-  // The stop ladder had to leave the process SIGSTOP'd. Nothing resumes it -
-  // sending the next message thaws it on delivery - so this is a caution to
-  // show, never a control to offer. Seeded from the server's `stopped` so the
-  // caution survives a page reload.
+  // REASON: The process was left in SIGSTOP. The page shows this but offers no control, because the
+  // next message wakes it. The first value comes from the server, so that it survives a reload.
   const [frozen, setFrozen] = useState(
     () => !!initial?.success && initial.data?.stopped === true
   );
-  // The "now" abort was sent but the session was not seen to go idle. Tracked
-  // separately because an unconfirmed stop must not be shown as a stopped turn.
+  // REASON: An unconfirmed stop has its own state because it must not be shown as a stopped turn.
   const [stopUnconfirmed, setStopUnconfirmed] = useState(false);
-  // How many typed-ahead messages the interrupt threw away. The user queued
-  // them while the session was busy, so a silent drop is not an option.
+  // REASON: The user queued these messages, so the page must say how many were discarded.
   const [discarded, setDiscarded] = useState(0);
-  // Why the interrupt could not stop the turn (no terminal, socket serves no
-  // interrupt frame): shown in the running row instead of pretending it worked.
   const [interruptError, setInterruptError] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
-  // A submitted message writes to the transcript via appendPrompt, which makes
-  // SSE push an unchanged snapshot. Track the send so that push cannot clear
-  // the optimistic "reconnecting" state before the POST itself finishes.
+  // REASON: A sent message makes SSE push an unchanged snapshot, which must not clear the
+  // "reconnecting" state before the POST ends.
   const pendingSendRef = useRef(false);
 
   const contentRef = useRef<HTMLDivElement>(null);
   const bottomBarRef = useRef<HTMLDivElement>(null);
+  // REASON: Every scroll to the bottom uses this one timer, so that it can be replaced or cancelled.
+  const landingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const landBottom = () =>
+    scrollToBottom(contentRef.current, bottomBarRef.current, landingRef);
+  useEffect(() => () => cancelLanding(landingRef), []);
   const chatRef = useRef<HTMLTextAreaElement>(null);
   const autoscrollRef = useRef<HTMLInputElement>(null);
   const [bar, setBar] = useState<BarState>(null);
@@ -434,18 +599,16 @@ export default function SessionView(props: BootProps) {
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
 
-  // Windowed rendering: mount the newest RENDER_WINDOW entries; older ones
-  // mount in RENDER_BATCH steps (top sentinel or the "Show earlier" button).
-  // `pin` is the key of the oldest mounted row, so appends grow the window
-  // and nothing the user is reading unmounts (see transcript-window.ts).
+  // REASON: Only the newest entries are mounted. `pin` is the key of the oldest mounted row, so new
+  // entries never unmount what the user is reading.
   const [pin, setPin] = useState<string | null>(null);
   const start = windowStart(entries, pin);
   const shown = useMemo(
     () => (start > 0 ? entries.slice(start) : entries),
     [entries, start]
   );
-  // The context bar pairs mounted .entry nodes with entries by index, so it
-  // reads the mounted slice, never the full list.
+  // REASON: The context bar pairs mounted rows with entries by index, so it reads the mounted part and
+  // not the full list.
   const shownRef = useRef(shown);
   shownRef.current = shown;
   useEffect(() => {
@@ -455,9 +618,8 @@ export default function SessionView(props: BootProps) {
     if (key !== pin) setPin(key);
   }, [entries, start, pin]);
 
-  // Prepending older rows must not move what the user is looking at: note the
-  // first mounted row's viewport offset, then restore it after the commit.
-  // Browser scroll anchoring is off for that frame so the two never stack.
+  // REASON: Older rows mount above the text that the user is reading, so the offset of the first row
+  // is stored and restored. The browser's own anchoring is off meanwhile, or the two would add up.
   const anchorRef = useRef<{ key: string; top: number } | null>(null);
   const loadEarlier = () => {
     if (start <= 0) return;
@@ -469,22 +631,22 @@ export default function SessionView(props: BootProps) {
     anchorRef.current = el
       ? { key: firstKey, top: el.getBoundingClientRect().top }
       : null;
-    // Disabled only with an anchor: the layout effect re-enables it on the
-    // anchor path alone, so anchorless it would stay off for the page's life.
+    // REASON: Only the path with an anchor turns the browser's anchoring on again, so without one it
+    // must stay on.
     const scroller = document.scrollingElement as HTMLElement | null;
     if (scroller && el) scroller.style.overflowAnchor = "none";
-    // bar.index points into `shown`, which this prepend shifts.
+    // REASON: bar.index points into `shown`, and this change shifts that list.
     setBarOpen(null);
     setPin(entryKey(entries[next], next));
   };
   const loadEarlierRef = useRef(loadEarlier);
   loadEarlierRef.current = loadEarlier;
-  // "Go to top" (↑ Top, Home, Cmd/Ctrl+↑) means the transcript's first entry:
-  // mount the whole history via the pin, then scroll to 0 after that commit.
-  // A bare scrollTo(0) would trip the top sentinel, mount one batch, and the
-  // prepend anchoring would hold the view off the top (one batch per press).
+  // REASON: The whole history is mounted before the scroll to 0. Otherwise the top sentinel would
+  // mount one batch, and the anchoring would hold the view away from the top.
   const topRequestRef = useRef(false);
   const goTop = () => {
+    // REASON: A pending scroll to the bottom would pull the view down again.
+    cancelLanding(landingRef);
     if (start > 0 && entries[0]) {
       topRequestRef.current = true;
       anchorRef.current = null;
@@ -522,7 +684,7 @@ export default function SessionView(props: BootProps) {
 
   useIsoLayoutEffect(() => {
     if (topRequestRef.current) {
-      // The full history is mounted now: land on its first entry. No anchoring.
+      // INFO: The full history is mounted here, so the view goes to its first entry without anchoring.
       topRequestRef.current = false;
       anchorRef.current = null;
       window.scrollTo({ top: 0 });
@@ -542,9 +704,8 @@ export default function SessionView(props: BootProps) {
     if (scroller) scheduleFrame(() => (scroller.style.overflowAnchor = ""));
   }, [start]);
 
-  // Scrolling near the top mounts the next batch. Only after real user input:
-  // on first paint the sentinel is briefly on screen before the autoscroll to
-  // the bottom, which must not cascade into loading the whole transcript.
+  // REASON: The sentinel is on the screen for a moment at first paint, so older rows load only after
+  // real user input. Otherwise the whole transcript would load.
   const sentinelRef = useRef<HTMLDivElement>(null);
   const userScrolledRef = useRef(false);
   useEffect(() => {
@@ -571,23 +732,19 @@ export default function SessionView(props: BootProps) {
     io.observe(el);
     return () => io.disconnect();
   }, [hasEarlier, start]);
-  // The expand panel tracks the chip: it closes when the pinned message
-  // changes (chip target moved to another entry) or the chip disappears.
   useEffect(() => {
     if (barOpen !== null && (!bar || bar.index !== barOpen)) setBarOpen(null);
   }, [bar, barOpen]);
-  // Seeded from the module-level preference (see autoScrollOn above) so a
-  // remount keeps the checkbox as the user left it.
+  // REASON: A remount must keep the checkbox as the user left it.
   const [autoScroll, setAutoScroll] = useState(() => autoScrollOn);
-  // While "Auto-scroll to bottom" is unchecked the page freezes: no state
-  // updates, no status churn — DOM stays put while the user reads history.
+  // REASON: Nothing on the page moves while auto-scroll is off, because the user is reading the
+  // history.
   const liveRef = useRef(autoScrollOn);
-  // Same-project peers multiplexed on this page's session stream (switcher).
-  // An in-app switch within the project starts from the chips the previous
-  // page had (client-only cache); a fresh load starts from the SSR list, so
-  // the chips are already painted when the stream's first push arrives.
-  // recallPeers is client-only, so the fallback is what SSR rendered.
+  // REASON: A switch within the project starts with the chips of the last page, and a fresh load with
+  // the list from the server. recallPeers returns nothing during SSR, so hydration matches.
   const ssrPeers = (initial?.data?.peers as PeerSummary[] | undefined) ?? null;
+  /** INFO: null means that the server sent no shells, and the status is then shown without them. */
+  const [shells, setShells] = useState<ShellInfo[] | null>(null);
   const [peers, setPeers] = useState<PeerSummary[] | null>(
     () =>
       recallPeers({
@@ -595,12 +752,14 @@ export default function SessionView(props: BootProps) {
         name,
       }) ?? ssrPeers
   );
-  // The stream answered (message, 204 or HTTP error): a list still missing
-  // then means "no peers" (older server), so the placeholder stands down.
-  const [peersSettled, setPeersSettled] = useState(false);
-  // A full snapshot (or a 204) answered: an empty list then means "no
-  // messages yet", not "still loading".
+  // REASON: An older server sends no peers. Once the stream has answered without a list, the
+  // placeholder must go.
+  const notFound = initial?.success === false && initial.error === "session not found";
+  const [peersSettled, setPeersSettled] = useState(notFound);
+  // REASON: An empty list means "no messages yet" only after the server has answered.
   const [snapshotSeen, setSnapshotSeen] = useState(false);
+  // INFO: The reason why there is nothing to load. The stream would only repeat it.
+  const [notLoaded, setNotLoaded] = useState<string | null>(notFound ? NOT_FOUND_TEXT : null);
 
   const sameMeta = (a: typeof meta, b: typeof meta) =>
     a.success === b.success &&
@@ -611,19 +770,17 @@ export default function SessionView(props: BootProps) {
     a.statusUpdatedAt === b.statusUpdatedAt;
 
   const applyMeta = (d: any) => {
-    // Identity (session id + project cwd) may arrive with any meta refresh.
     if (d.data?.sessionId || d.data?.cwd) {
-      setIdentity((prev) => ({
-        sessionId: d.data?.sessionId
-          ? String(d.data.sessionId)
-          : prev.sessionId,
-        cwd: d.data?.cwd ? String(d.data.cwd) : prev.cwd,
-      }));
+      // REASON: Every push carries the identity, and an unchanged one must not render the page again.
+      setIdentity((prev) => {
+        const sessionId = d.data.sessionId ? String(d.data.sessionId) : prev.sessionId;
+        const cwd = d.data.cwd ? String(d.data.cwd) : prev.cwd;
+        return sessionId === prev.sessionId && cwd === prev.cwd ? prev : { sessionId, cwd };
+      });
     }
-    // Only the session API carries `stopped`; SSE pushes omit it, so leave the
-    // frozen flag alone when the field is absent.
+    // REASON: SSE pushes do not carry `stopped`, so a missing field leaves the frozen flag as it is.
     if (typeof d.data?.stopped === "boolean") setFrozen(d.data.stopped);
-    // Status-only refreshes omit `hero`; keep the last known value then.
+    // REASON: A status-only refresh has no `hero`, so the last known one is kept.
     if (d.data?.hero !== undefined)
       setHero(normalizeText(String(d.data.hero ?? "")) || null);
     const next: typeof meta = d.success
@@ -644,58 +801,71 @@ export default function SessionView(props: BootProps) {
           updatedAt: null,
           statusUpdatedAt: null,
         };
-    // Repeated identical SSE pushes must not churn meta or reconnecting state.
+    // REASON: An identical push must not cause a render.
     setMeta((prev) => (sameMeta(prev, next) ? prev : next));
-    // A successful meta refresh proves connectivity even if SSE never recovers.
+    // REASON: A successful answer proves the connection, even if SSE never comes back.
     if (!pendingSendRef.current)
       setReconnecting((prev) => (prev ? false : prev));
   };
 
-  const reconcileOptimistic = (next: Entry[]) => {
-    setOptimistic((prev) =>
-      prev.filter((o) => {
-        // Only treat a server entry as the authoritative counterpart if it
-        // appears at/after the position the transcript had when we sent (sentAt
-        // ordering guard): otherwise a pre-existing identical user message would
-        // incorrectly evict an optimistic item that has not yet been persisted.
-        const matched = next.some((e: Entry, idx: number) => {
-          if (e?.role !== "user") return false;
-          if (
-            normalizeText(String(e.text ?? e.html ?? "")) !==
-            normalizeText(String(o.text ?? ""))
-          )
-            return false;
-          // Ids are physical transcript lines, so they stay valid when the SSR
-          // tail is replaced by the full transcript; indexes do not.
-          if (typeof o.baseId === "number" && typeof e.id === "number")
-            return e.id > o.baseId;
-          return idx >= (o.baseCount ?? 0);
-        });
-        if (matched) {
-          const t = optimisticTimers.current.get(o.localId);
-          if (t) {
-            clearTimeout(t);
-            optimisticTimers.current.delete(o.localId);
-          }
-        }
-        return !matched;
-      })
-    );
+  /**
+   * REASON: The same process with another session id means a /clear, so the page asks for the new id
+   * from now on, also after a reload.
+   */
+  const followLive = (data: any) => {
+    const next = { process: data?.process ?? null, sessionId: data?.sessionId ?? null };
+    const last = liveIdRef.current;
+    if (!next.sessionId) return;
+    liveIdRef.current = next;
+    if (!next.process || next.process !== last.process || !last.sessionId || next.sessionId === last.sessionId) return;
+    const pathOf = (id: string) => "/my/session/" + encodeURIComponent(id);
+    const { pathname, search, hash } = window.location;
+    if (pathname === pathOf(askRef.current))
+      window.history.replaceState(window.history.state, "", pathOf(next.sessionId) + search + hash);
+    askRef.current = next.sessionId;
+  };
+
+  const clearStop = () => {
+    setTurnStopped(false);
+    setStopUnconfirmed(false);
+    setDiscarded(0);
+    setInterruptError(null);
+  };
+
+  /**
+   * REASON: A row and its message must swap in one render, so both change in one batch. entriesRef is
+   * set at once, so that a second push in the same tick builds on it.
+   */
+  const showEntries = (next: Entry[], data?: unknown) => {
+    const transcript = transcriptOf(data);
+    if (transcript && transcript !== transcriptRef.current) {
+      if (transcriptRef.current) {
+        setEntriesOf(transcript);
+        // REASON: Both point at rows of the old transcript, and the new one counts from the start.
+        setPin(null);
+        setBarOpen(null);
+        // REASON: How a turn was stopped belongs to its own conversation. The frozen flag stays,
+        // because it is about the process.
+        clearStop();
+        setChatStatus("");
+      }
+      transcriptRef.current = transcript;
+      claimedRef.current.clear();
+    }
+    entriesRef.current = next;
+    setEntries(next);
+    updateRows((rows) => rows);
   };
 
   const applyEntries = (d: any) => {
-    if (d.success && Array.isArray(d.data?.entries)) {
-      const next = d.data.entries as Entry[];
-      setEntries(next);
-      reconcileOptimistic(next);
-    }
+    if (d.success && Array.isArray(d.data?.entries))
+      showEntries(d.data.entries as Entry[], d.data);
   };
 
-  /** Full catch-up: reload entries + state (initial paint, and on re-enabling). */
   const catchUp = async () => {
-    if (!liveRef.current) return;
+    if (!liveRef.current || notFound) return;
     try {
-      const r = await fetch("/my/api/session?name=" + encodeURIComponent(name));
+      const r = await fetch("/my/api/session?name=" + encodeURIComponent(askRef.current));
       const d = await r.json();
       if (!liveRef.current) return;
       applyEntries(d);
@@ -704,12 +874,26 @@ export default function SessionView(props: BootProps) {
   };
 
   useEffect(() => {
-    if (!name) return;
+    if (!name || notFound) return;
+    const streamUrl = () => {
+      const { process } = liveIdRef.current;
+      return (
+        "/my/api/session/events?peers=1&name=" + encodeURIComponent(askRef.current) +
+        (process ? "&process=" + encodeURIComponent(process) : "")
+      );
+    };
     const close = connectSseStream(
-      "/my/api/session/events?peers=1&name=" + encodeURIComponent(name),
+      streamUrl(),
       {
         onMessage: (payload) => {
+          // REASON: Shell news is also taken while auto-scroll is off, because an ended shell must not
+          // seem to run on.
+          if ((payload as Partial<ShellsMessage> | null)?.type === "shells") {
+            setShells((payload as ShellsMessage).shells);
+            return;
+          }
           setPeersSettled(true);
+          followLive((payload as { data?: unknown } | null)?.data);
           if (!liveRef.current) return;
           const d = payload as {
             error?: string;
@@ -724,26 +908,23 @@ export default function SessionView(props: BootProps) {
             if (d.append === true) {
               const appended = Array.isArray(d.appended) ? d.appended : [];
               if (appended.length) {
-                const next = mergeAppendedEntries(entriesRef.current, appended);
-                // React batches renders: keep the cursor in sync now so a second
-                // SSE message in the same tick merges onto this snapshot.
-                entriesRef.current = next;
-                setEntries(next);
-                reconcileOptimistic(next);
+                showEntries(mergeAppendedEntries(entriesRef.current, appended));
               }
             } else if (Array.isArray(d.data?.entries)) {
-              const next = d.data.entries;
               setSnapshotSeen(true);
-              entriesRef.current = next;
-              setEntries(next);
-              reconcileOptimistic(next);
+              showEntries(d.data.entries, d.data);
             }
+            const sends = (d.data as { sends?: unknown } | undefined)?.sends;
+            if (sends && typeof sends === "object")
+              updateRows((rows) => applyQueue(rows, sends as Record<string, OptimisticEntry["queue"]>));
             const peerList = (d.data as { peers?: unknown } | undefined)?.peers;
-            // Peers are re-sent on every poll: keep the old array when equal so
-            // an unchanged list does not re-render the whole view each push.
+            // REASON: The peers come with every push, so an equal list keeps the old array and causes
+            // no render.
             if (Array.isArray(peerList)) {
               const nextPeers = peerList as PeerSummary[];
-              rememberPeers(nextPeers);
+              // REASON: An ended session must not appear as a live chip on the next page.
+              const self = { sessionId: liveIdRef.current.sessionId, name };
+              rememberPeers(d.data?.online === false ? nextPeers.filter((p) => !isCurrent(p, self)) : nextPeers);
               setPeers((prev) =>
                 JSON.stringify(prev) === JSON.stringify(nextPeers)
                   ? prev
@@ -759,21 +940,28 @@ export default function SessionView(props: BootProps) {
           setSnapshotSeen(true);
           if (liveRef.current) setReconnecting(false);
         },
-        onHttpError: () => {
+        onHttpError: (error) => {
           setPeersSettled(true);
+          // INFO: The stream reader gives up here, so nothing more will come.
+          setNotLoaded(/404/.test(error.message) ? NOT_FOUND_TEXT : "The messages could not be loaded. Reload the page to try again.");
           if (liveRef.current) setReconnecting(false);
         },
         onDisconnect: () => {
+          // REASON: The placeholder must not wait for a stream that never connected. A later push
+          // still fills the chips.
+          setPeersSettled(true);
           if (liveRef.current) setReconnecting(true);
         },
-      }
+      },
+      {},
+      streamUrl
     );
     return close;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);
 
-  // Context bar follows scrolling (throttled via rAF to avoid layout thrash
-  // on mobile Safari; updateBar is also internally guarded).
+  // REASON: The scroll handler runs once per frame, because reading the layout more often is slow on
+  // mobile Safari.
   useEffect(() => {
     let raf = 0;
     let pending = false;
@@ -797,8 +985,8 @@ export default function SessionView(props: BootProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown]);
 
-  // Keep page content from being hidden behind the fixed bottom bar: measure
-  // the bar's rendered height and apply it as bottom padding to the content.
+  // REASON: The bottom bar is fixed, so the content gets its height as padding and is never hidden
+  // behind it.
   useEffect(() => {
     const bar = bottomBarRef.current;
     const content = contentRef.current;
@@ -815,11 +1003,8 @@ export default function SessionView(props: BootProps) {
           lastPb = next;
           content.style.paddingBottom = next;
         }
-        // Mirror the transcript's real left inset so the bar's controls share
-        // its box: the message window's offset from #root's content edge
-        // (which already carries #root's own padding) plus its own padding.
-        // jsdom has no layout, so a DOM without getComputedStyle keeps the
-        // fallback padding instead.
+        // INFO: The gutter is the offset of the message window inside #root plus its own padding. A
+        // DOM without getComputedStyle keeps the fallback padding.
         const view = content.ownerDocument.defaultView;
         if (view?.getComputedStyle) {
           const root = content.parentElement;
@@ -857,45 +1042,36 @@ export default function SessionView(props: BootProps) {
     };
   }, []);
 
-  // Post-paint pass: refresh the context-bar target (guarded set in updateBar).
-  // Only re-run when entries change, not every render.
   useEffect(() => {
     if (!liveRef.current) return;
     setBar((b) => updateBar(contentRef.current, shown, b));
   }, [shown]);
 
-  // Scroll maintenance on transcript growth (entries only — bar changes must
-  // never yank the scroll position while the user reads history):
-  //  - auto-scroll to bottom (when enabled)
-  //  - otherwise freeze the view on the same transcript line, re-anchoring for
-  //    any pinned context-bar space that appeared above
-  //  - without the bar, plain growth below keeps scrollTop untouched
+  // REASON: Only new entries scroll the page. A change of the context bar must not move the view while
+  // the user reads.
   useEffect(() => {
     const root = contentRef.current;
     const sc = autoscrollRef.current;
     if (!root) return;
     if (sc?.checked) {
-      scrollToBottom(root, bottomBarRef.current);
+      landBottom();
       return;
     }
   }, [entries]);
 
-  // A session switch lands the new page at the transcript's bottom: the shell
-  // is told not to scrollTo(0) for a switcher navigation, and this layout effect
-  // lands the bottom after the DOM is committed but before the paint, so the
-  // top never flashes. Keyed on the route so a same-route switch (no remount)
-  // still runs. With "Auto-scroll to bottom" unchecked the user is reading
-  // history, so their position is kept instead of forcing the bottom.
+  // REASON: The scroll is requested in a layout effect after a session switch, because the shell does
+  // not scroll to the top then. The route is the key, since a switch on the same route causes no
+  // remount.
   const route = initial?.data?.name ?? name;
   useIsoLayoutEffect(() => {
     const sc = autoscrollRef.current;
-    if (sc?.checked) scrollToBottom(contentRef.current, bottomBarRef.current);
+    if (sc?.checked) landBottom();
   }, [route]);
 
-  // The header always names the status: RunningIndicator only mounts for
-  // busy/waiting, so an idle session would otherwise show no status at all.
+  // REASON: RunningIndicator shows only for busy and waiting, so without this an idle session would
+  // show no status.
   const status = meta.status || "idle";
-  // null until the client knows the clock, so SSR and hydration agree.
+  // REASON: The clock is null until the client knows it, so that SSR and hydration match.
   const now = useNow();
   const waiting =
     status === "waiting"
@@ -907,21 +1083,22 @@ export default function SessionView(props: BootProps) {
           now,
         })
       : null;
+  // INFO: Claude Code's status "shell" means idle with a background shell.
+  const shownStatus = status === "shell" && shells ? "idle" : status;
   const waitingReason = waiting ? ` — ${waitingSummary(waiting)}` : "";
   const stateText = reconnecting
     ? "🔄 reconnecting…"
     : !meta.success
       ? "⚠️ unavailable"
-      : `${statusEmoji(status)} ${status}${waitingReason} · ${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
+      : status === "offline"
+        ? `${onlineEmoji(false)} offline`
+        : `${statusEmoji(shownStatus)} ${shownStatus}${waitingReason} · ${onlineEmoji(meta.online)} ${meta.online ? "online" : "offline"}`;
   const chatOpen = meta.success && meta.online;
-  // A stop worth retrying: the turn was stopped but the outcome is in doubt
-  // (the "now" abort timed out, or the last press errored). A confirmed stop has
-  // nothing left to retry - the next action is a message, not another press.
+  // REASON: A confirmed stop has nothing to retry, so only a stop in doubt offers another press.
   const stopRetryable = turnStopped && (stopUnconfirmed || !!interruptError);
 
-  // A session that is running again has superseded the stop: a frozen process
-  // that reached busy was thawed by a delivery, and the stop markers describe a
-  // turn that is over.
+  // REASON: A session that runs again was woken or has a new turn, so the marks of the old stop no
+  // longer apply.
   useEffect(() => {
     if (meta.status === "busy" || meta.status === "waiting") {
       setFrozen(false);
@@ -931,87 +1108,89 @@ export default function SessionView(props: BootProps) {
     }
   }, [meta.status]);
 
+  /** INFO: A message sent now is recorded after this position. */
+  const positionNow = () => {
+    const baseCount = entriesRef.current.length;
+    const lastId = entriesRef.current[baseCount - 1]?.id;
+    return {
+      baseCount,
+      baseId: typeof lastId === "number" ? lastId : undefined,
+      transcript: transcriptRef.current ?? undefined,
+    };
+  };
+
   const sendMessage = async (rawText: string) => {
     const text = String(rawText || "").trim();
     if (!text || sending) return;
-    const localId =
-      "optimistic-" +
-      (typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : String(Date.now()) + Math.random());
-    const baseCount = entriesRef.current.length;
-    const lastId = entriesRef.current[baseCount - 1]?.id;
-    const baseId = typeof lastId === "number" ? lastId : undefined;
-    setOptimistic((prev) => [
-      ...prev,
-      { localId, text, baseCount, baseId, status: "sending" },
-    ]);
-    // Optimistically flag reconnecting until the send finishes. Keep the mobile
-    // perf guard: don't flip state while the view is frozen.
+    const sendId = newSendId();
+    const row: OptimisticEntry = {
+      localId: "optimistic-" + sendId,
+      sendId,
+      text,
+      ...positionNow(),
+      status: "sending",
+      imagePath: uploadedImage || undefined,
+    };
+    updateRows((rows) => [...rows, row]);
+    const input = chatRef.current;
+    if (input) input.value = "";
+    // REASON: The text is now in the optimistic row, so a saved draft would bring it back a second
+    // time.
+    writeDraft(name, "");
+    setSendCount((n) => n + 1);
+    await postRow(row);
+  };
+
+  /** INFO: A retry sends the same id, text and image as the first try. */
+  const postRow = async (row: OptimisticEntry) => {
+    const { localId } = row;
+    // REASON: The state must not change while auto-scroll is off, so "reconnecting" is set only when
+    // the page is live.
     if (liveRef.current) {
       pendingSendRef.current = true;
       setReconnecting(true);
     }
-    const input = chatRef.current;
-    if (input) input.value = "";
-    setSendCount((n) => n + 1);
     try {
-      scrollToBottom(contentRef.current, bottomBarRef.current);
+      landBottom();
     } catch {}
     setSending(true);
-    // The stop markers have done their job once a new message is on its way -
-    // this message is the new turn the interrupt was clearing the way for.
-    setTurnStopped(false);
-    setStopUnconfirmed(false);
-    setDiscarded(0);
-    setInterruptError(null);
+    // REASON: The new message starts the next turn, so the marks of the last stop go away.
+    clearStop();
     try {
-      // Submitting to a frozen session is exactly how it is thawed: delivery
-      // SIGCONTs a stopped process, and the status stream clears the frozen
-      // flag once the session reads as busy again.
+      // REASON: A frozen session can be sent to, because the delivery wakes it with SIGCONT. The
+      // status stream then clears the flag.
       setChatStatus("sending...");
       const r = await fetch("/my/api/talk", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name,
-          message: text,
-          image: uploadedImage || undefined,
+          name: askRef.current,
+          process: liveIdRef.current.process ?? undefined,
+          message: row.text,
+          image: row.imagePath,
+          sendId: row.sendId,
         }),
       });
       const d = await r.json();
       const inner = d?.data;
+      const how: Partial<OptimisticEntry> = {
+        outcome: d.outcome,
+        ...(typeof d.afterLine === "number" && { afterLine: d.afterLine }),
+        ...(typeof inner?.sessionId === "string" && { transcript: inner.sessionId }),
+      };
       if (d.success && inner?.success !== false) {
         setChatStatus("sent");
-        setUploadedImage(null);
-        setOptimistic((prev) =>
-          prev.map((o) =>
-            o.localId === localId ? { ...o, status: "sent" } : o
-          )
-        );
-        // Fallback: clear a sent optimistic item after 30s if server batch never matches.
-        const timer = setTimeout(() => {
-          setOptimistic((prev) =>
-            prev.filter((o) => !(o.localId === localId && o.status === "sent"))
-          );
-          optimisticTimers.current.delete(localId);
-        }, 30000);
-        optimisticTimers.current.set(localId, timer);
+        // REASON: The user can attach another image during the send, so only the one that was sent is
+        // cleared.
+        setUploadedImage((cur) => (cur === row.imagePath ? null : cur));
+        patchRow(localId, { status: "sent", ...how });
       } else {
         setChatStatus(errorStatus(inner?.message || d.error || "failed"));
-        setOptimistic((prev) =>
-          prev.map((o) =>
-            o.localId === localId ? { ...o, status: "failed" } : o
-          )
-        );
+        patchRow(localId, { status: "failed", ...how });
       }
     } catch (e) {
       setChatStatus(errorStatus(String(e)));
-      setOptimistic((prev) =>
-        prev.map((o) =>
-          o.localId === localId ? { ...o, status: "failed" } : o
-        )
-      );
+      patchRow(localId, { status: "failed" });
     } finally {
       pendingSendRef.current = false;
       setReconnecting(false);
@@ -1026,46 +1205,62 @@ export default function SessionView(props: BootProps) {
   };
 
   const retryOptimistic = async (localId: string) => {
-    const item = optimistic.find((o) => o.localId === localId);
-    if (!item) return;
-    const t = optimisticTimers.current.get(localId);
-    if (t) {
-      clearTimeout(t);
-      optimisticTimers.current.delete(localId);
-    }
-    setOptimistic((prev) => prev.filter((o) => o.localId !== localId));
-    await sendMessage(item.text);
+    const item = rowsRef.current.find((o) => o.localId === localId);
+    if (!item || sending) return;
+    // REASON: The row keeps its id so that the server acts on it only once, and its position because
+    // the first try may have been recorded. A row known as not delivered gets a new position.
+    const row: OptimisticEntry = {
+      ...item,
+      ...(isNotDelivered(item) && positionNow()),
+      status: "sending",
+      queue: undefined,
+    };
+    updateRows((rows) => [...rows.filter((o) => o.localId !== localId), row]);
+    await postRow(row);
   };
 
   const interrupt = async () => {
-    // Pressing again is allowed on purpose: a stop that did not take (still
-    // busy, unconfirmed, or an error) can be retried. A lone Escape on an idle
-    // session could exit the TUI, but that is guarded server-side: stopTurn
-    // re-reads the live status and sends nothing when the session is already
-    // idle ("nothing to stop"). Only one request is in flight at a time.
+    // REASON: A stop that did not work can be retried. A repeat press cannot send Escape to an idle
+    // session, which could exit the TUI, because stopTurn re-reads the live status first.
     if (interrupting) return;
+    const conversation = transcriptRef.current;
+    // REASON: After a /clear the page can show another conversation when the answer comes, and the
+    // answer is about the old one.
+    const isHere = () => !conversation || conversation === transcriptRef.current;
     setInterrupting(true);
     setInterruptError(null);
     setChatStatus("interrupting...");
     try {
-      // Stop the turn, not the process: the session keeps reading input and
-      // the next submitted message starts a new turn.
       const r = await fetch("/my/api/session/interrupt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({
+          name: askRef.current,
+          process: liveIdRef.current.process ?? undefined,
+        }),
       });
       const d = await r.json();
       if (d?.success) {
-        // Last resort: the ladder left the process SIGSTOP'd. Reported, not
-        // acted on - the next message the user sends is what thaws it.
+        // INFO: The process was left in SIGSTOP; the next message that the user sends wakes it.
         setFrozen(d?.frozen === true || d?.via === "sigstop");
-        setTurnStopped(d?.idle !== true);
-        // Only the "now" path reports confirmation; null means "not in doubt".
-        setStopUnconfirmed(d?.confirmed === false);
-        setDiscarded(Number(d?.discarded) || 0);
+        const here = isHere();
+        // REASON: Claude waits on a foreground command, so ending one ends its turn, even when the
+        // server then finds the session idle.
+        const nothingStopped = d?.idle === true && !d?.commandsStopped;
+        setTurnStopped(here && !nothingStopped);
+        // INFO: `confirmed` is null when the stop is not in doubt.
+        setStopUnconfirmed(here && d?.confirmed === false);
+        setDiscarded((here && Number(d?.discarded)) || 0);
+        if (Array.isArray(d?.discardedIds)) {
+          const gone = new Set<string>(d.discardedIds);
+          updateRows((rows) =>
+            applyQueue(rows, Object.fromEntries(
+              rows.map((o) => [o.sendId, gone.has(o.sendId) ? "discarded" : o.queue])
+            ))
+          );
+        }
         setChatStatus(
-          d?.idle
+          nothingStopped
             ? "nothing to stop"
             : d?.confirmed === false
               ? "stop sent, unconfirmed"
@@ -1073,7 +1268,7 @@ export default function SessionView(props: BootProps) {
         );
         try {
           const metaRes = await fetch(
-            "/my/api/session?statusOnly=1&name=" + encodeURIComponent(name)
+            "/my/api/session?statusOnly=1&name=" + encodeURIComponent(askRef.current)
           );
           const metaJson = await metaRes.json();
           if (metaJson?.success) {
@@ -1088,35 +1283,32 @@ export default function SessionView(props: BootProps) {
                 (metaJson.data?.statusUpdatedAt as number | string | null) ??
                 null,
             });
-            // The session API reports a SIGSTOP'd process as stopped; a turn
-            // stopped in band never sets it.
+            // INFO: The session API sets `stopped` only for a process in SIGSTOP, not for a stopped turn.
             if (metaJson.data?.stopped === true) setFrozen(true);
             if (metaJson.data?.hero !== undefined)
               setHero(normalizeText(String(metaJson.data.hero ?? "")) || null);
           }
         } catch {}
-      } else {
-        // Honest failure: nothing was stopped, so say so where the user is
-        // looking (the running row) as well as in the status line.
+      } else if (isHere()) {
         setInterruptError(String(d?.error || "could not stop the turn"));
         setChatStatus(errorStatus(d?.error || "failed"));
       }
     } catch (e) {
-      setInterruptError(String(e));
-      setChatStatus(errorStatus(String(e)));
+      if (isHere()) {
+        setInterruptError(String(e));
+        setChatStatus(errorStatus(String(e)));
+      }
     } finally {
       setInterrupting(false);
     }
   };
 
-  // bar.index points into the mounted slice (updateBar reads `shown`).
+  // INFO: bar.index points into the mounted part of the entries.
   const barEntry: Entry | undefined =
     bar && barOpen === bar.index ? shown[bar.index] : undefined;
 
-  // Same-project session switcher (strip + sheet/dialog + header nav). The
-  // current session's chip takes its status from `meta` (same SSE snapshot as
-  // the badge), not from the peers list the server caches for
-  // SESSION_PEERS_TTL_MS; unchanged overlay output keeps the peers identity.
+  // REASON: The chip of the current session takes its status from `meta`, because the server caches
+  // the peers list for a while and it could disagree with the badge.
   const project = usePeerSessions(
     useMemo(
       () =>
@@ -1139,49 +1331,84 @@ export default function SessionView(props: BootProps) {
     identity.cwd
   );
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  // Element that opened the switcher (click target); focus returns here on
-  // close even when the browser never focused it (Safari pointer clicks).
+  const [shellOpen, setShellOpen] = useState(false);
+  /** REASON: The process is sent too, so that the shell is still found after a /clear. */
+  const askShell = () => {
+    const { process } = liveIdRef.current;
+    return { name: askRef.current, ...(process && { process }) };
+  };
+  // REASON: Safari does not focus a button on a click, so the opener is stored to give the focus back
+  // on close.
   const switcherOpenerRef = useRef<HTMLElement | null>(null);
   const openSwitcher = (opener?: HTMLElement | null) => {
     switcherOpenerRef.current = opener ?? null;
+    // REASON: Only one overlay may be open at a time.
+    setShellOpen(false);
     setSwitcherOpen(true);
   };
+  /** REASON: The page shows offline at once, because pushes are ignored while auto-scroll is off. */
+  const currentStopped = () => {
+    // REASON: The page may have been opened by name, which can now match another session.
+    if (liveIdRef.current.sessionId) askRef.current = liveIdRef.current.sessionId;
+    rememberPeers(peers?.filter((p) => !isCurrent(p, cur)));
+    clearStop();
+    setFrozen(false);
+    setMeta({ success: true, online: false, status: "offline", waitingFor: null, updatedAt: null, statusUpdatedAt: null });
+    closeSwitcher();
+  };
+  const closeSwitcher = () => {
+    setSwitcherOpen(false);
+    // REASON: The restored state is only for the return that caused it, not for later openings.
+    setSwitcherRestore(null);
+  };
+  // INFO: What the open switcher shows, or null while it is closed. It is saved when the page is left
+  // and restored on a return.
+  const switcherStateRef = useRef<SwitcherState | null>(null);
+  const [switcherRestore, setSwitcherRestore] = useState<SwitcherState | null>(null);
   const cur = { sessionId: identity.sessionId, name };
-  // Alt+K / Alt+←/→ stay as headless shortcuts; the visible way to switch
-  // is the bottom chip strip and its "N ▴" button.
   useSwitcherShortcuts({
     list: project.list,
     cur,
-    expanded: switcherOpen,
+    expanded: switcherOpen || shellOpen,
     onOpen: openSwitcher,
   });
   const currentLive = project.list.find((s) => isCurrent(s, cur));
-  const title =
-    (initial?.data?.name as string | undefined) || name || "Session";
+  const title = sessionTitle(name, initial);
+
+  // REASON: The state of the switcher is saved with the return point, so that a return shows it again.
+  const here = useHerePath(`/my/session/${encodeURIComponent(name)}`);
+  useReturnPoint(here, title, () => {
+    const sw = switcherStateRef.current;
+    return sw ? { switcher: { open: true, ...sw } } : undefined;
+  });
+  // INFO: A return within the time limit opens the switcher again with its filter and selection. A
+  // fresh visit does not.
+  useEffect(() => {
+    const sw = takeRestore(here)?.ui?.switcher as Partial<SwitcherState & { open: boolean }> | undefined;
+    if (!sw || !sw.open) return;
+    setSwitcherRestore({
+      query: typeof sw.query === "string" ? sw.query : "",
+      selectedKey: typeof sw.selectedKey === "string" ? sw.selectedKey : null,
+      tab: sw.tab === "needs" ? "needs" : "all",
+    });
+    openSwitcher();
+    // REASON: This runs only on mount, because the shell remounts the page for every navigation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div ref={contentRef} className="p-3" id="message-window">
-      <div className="mb-1 flex items-center gap-2 sm:gap-3">
-        <a
-          href="/my/sessions"
-          className="text-accent-collaboration shrink-0 text-xs hover:underline"
-        >
-          <span className="sm:hidden">← Sessions</span>
-          <span className="hidden sm:inline">← Back to sessions</span>
-        </a>
-        <h1
-          className="font-display min-w-0 flex-1 truncate text-xl font-semibold sm:text-2xl"
-          title={title}
-        >
-          {/* Below sm the name is middle-truncated so its suffix (-0f, -83)
-              stays visible on narrow screens; screen readers always get the
-              full name. */}
-          <span aria-hidden="true" className="sm:hidden" data-h1-short="">
-            {middleTruncate(title, H1_MOBILE_MAX)}
-          </span>
-          <span className="sr-only sm:not-sr-only">{title}</span>
-        </h1>
-      </div>
+      {/* REASON: The end of a name (-0f, -83) tells sessions apart, so a narrow screen cuts the
+          middle. Screen readers get the full name. */}
+      <Breadcrumb
+        className="mb-1 sm:gap-3"
+        currentClassName="font-display min-w-0 truncate text-xl font-semibold sm:text-2xl"
+        returnFor={here}
+        items={[
+          { label: "Sessions", href: "/my/sessions" },
+          { label: title, title, mobileLabel: middleTruncate(title, H1_MOBILE_MAX) },
+        ]}
+      />
       <ProjectLine
         hero={hero}
         branch={currentLive?.branch}
@@ -1198,20 +1425,26 @@ export default function SessionView(props: BootProps) {
       >
         {barEntry && (
           <EntryBody
+            key={entriesOf}
             e={barEntry}
-            sessionName={name}
+            sessionName={entriesOf}
             entryId={barEntry?.id ?? bar?.index}
           />
         )}
       </ContextBar>
       {entries.length === 0 && optimistic.length === 0 ? (
         <p className="text-text-muted">
-          {snapshotSeen ? "No messages yet." : "Loading session transcript..."}
+          {/* REASON: The server has read the whole transcript of an offline session, so an empty
+              list is final. */}
+          {meta.success && !meta.online
+            ? "This session ended without any messages."
+            : (notLoaded ?? (snapshotSeen ? "No messages yet." : "Loading session transcript..."))}
         </p>
       ) : (
         <>
           {hasEarlier && (
-            // Sentinel for scroll-up loading, plus a keyboard/a11y fallback.
+            // INFO: The sentinel loads older rows on scroll; the button does the same for the
+            // keyboard.
             <div
               ref={sentinelRef}
               data-earlier-sentinel=""
@@ -1228,35 +1461,33 @@ export default function SessionView(props: BootProps) {
             </div>
           )}
           {shown.map((e, i) => {
-            // Stable transcript id: when the full SSE snapshot replaces the
-            // SSR tail, or older rows mount, each row keeps its DOM and fold state.
+            // REASON: A stable key keeps the DOM and the open folds of a row. It includes the
+            // transcript, because a new one counts from 0 and must not take over the folds of the old
+            // one.
             const key = entryKey(e, start + i);
             return (
               <Entry
-                key={key}
+                key={`${entriesOf}/${key}`}
                 dataKey={key}
                 e={e}
-                sessionName={name}
+                sessionName={entriesOf}
                 entryId={e.id ?? start + i}
                 hero={hero}
               />
             );
           })}
-          {optimistic.map((o) => (
+          {optimistic.filter((o) => !o.hidden).map((o) => (
             <OptimisticEntryRow
               key={o.localId}
               entry={o}
               onRetry={retryOptimistic}
+              onDismiss={dismissRow}
             />
           ))}
         </>
       )}
-      {/* The chat window's tail: the running indicator (with Interrupt after it)
-          in a wrapping row. After the entries and optimistic rows - the spot
-          #chat-running always had - and before the bottom bar, so it scrolls
-          with the conversation. Outside the transcript branch so it also
-          shows while empty, and with a stable key so optimistic
-          reconciliation never remounts it. */}
+      {/* REASON: The row is outside the transcript branch so that it also shows without entries.
+          Its stable key keeps it mounted when optimistic rows settle. */}
       {(meta.status === "busy" ||
         meta.status === "waiting" ||
         frozen ||
@@ -1270,14 +1501,9 @@ export default function SessionView(props: BootProps) {
         >
           <RunningIndicator
             key="chat-running"
-            // A stopped turn is not a running one. Rule: after a confirmed stop
-            // the row says "turn stopped" with no dots, no "Running" and no
-            // ticking time, even if the last status snapshot still says busy -
-            // the stop is the freshest fact and the header (#session-state)
-            // keeps showing the server's status, so a lag is not hidden. A
-            // waiting status is kept: it carries an actionable reason (a
-            // permission prompt) and never claims "Running". A frozen process
-            // keeps the busy presentation: its turn really is mid-flight.
+            // REASON: A confirmed stop is newer than the last status, so it wins over "busy".
+            // "waiting" is kept because it names what the user must do, and a frozen turn stays "busy"
+            // because it is not over.
             phase={
               turnStopped && !frozen && meta.status !== "waiting"
                 ? "stopped"
@@ -1285,15 +1511,14 @@ export default function SessionView(props: BootProps) {
                   ? "waiting"
                   : "busy"
             }
+            unconfirmed={stopUnconfirmed}
             reason={meta.waitingFor}
             updatedAt={meta.statusUpdatedAt ?? meta.updatedAt}
             error={chatStatusParsed.isError ? chatStatusParsed.message : null}
             className="entry min-w-0 flex-1 text-xs"
           />
-          {/* Waiting is included on purpose: a session parked on a permission
-              prompt has a live turn, and the row that explains the wait used to
-              carry no control at all while the button's own "Interrupt anyway"
-              branches below were written for exactly this state. */}
+          {/* REASON: A session that waits on a permission prompt has a live turn, so it gets the
+              button too. */}
           {(meta.status === "busy" ||
             meta.status === "waiting" ||
             interrupting) && (
@@ -1302,10 +1527,8 @@ export default function SessionView(props: BootProps) {
               type="button"
               className="border-border bg-surface text-text-primary hover:bg-border/30 focus-visible:ring-accent-collaboration focus-visible:ring-offset-surface min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:opacity-50"
               onClick={interrupt}
-              // Stays enabled after a stop so a stop that did not take can be
-              // retried. What keeps a repeat press from sending a lone Escape to
-              // an idle session (which can exit the TUI) is server-side: stopTurn
-              // re-reads the live status first and sends nothing when idle.
+              // REASON: The button stays enabled so that a stop can be retried. stopTurn reads the
+              // live status first and sends no Escape to an idle session, which could exit the TUI.
               disabled={sending || interrupting}
               aria-label={
                 stopRetryable
@@ -1323,27 +1546,19 @@ export default function SessionView(props: BootProps) {
                 : "⏹️ Interrupt"}
             </button>
           )}
-          {/* A stopped turn is not a dead session: say so, and say what the next
-              action is, since the turn may still finish on its own. Never over a
-              frozen process: its turn was not stopped but suspended mid-flight,
-              so "send a message to start a new turn" would contradict
-              #turn-frozen below, which says that same message brings the frozen
-              turn back with it. */}
+          {/* REASON: This text is not shown for a frozen process, because there the next message
+              also continues the old turn. */}
           {turnStopped &&
             !frozen &&
             (stopUnconfirmed ? (
-              // The abort was sent over a message, not a signal, and the session
-              // did not go idle in time. Saying "stopped" here would be a claim
-              // the server never made - say what was actually done instead.
+              // REASON: The session did not go idle in time, so the text must not say that the turn
+              // was stopped.
               <span id="turn-stopped" className="text-orange shrink-0 text-xs">
                 ⏹ stop sent · not confirmed — the session may still be working ·
                 check the transcript
               </span>
             ) : (
-              // The interrupt left nothing behind, which is the whole point:
-              // nothing held, nothing to resume, the queue thrown away. The
-              // discarded count is named because those were the user's own
-              // typed-ahead messages.
+              // REASON: The discarded messages are the user's own, so their number is shown.
               <span
                 id="turn-stopped"
                 className="text-text-muted shrink-0 text-xs"
@@ -1355,11 +1570,8 @@ export default function SessionView(props: BootProps) {
                 · send a message to start a new turn
               </span>
             ))}
-          {/* The ladder's last resort. Nothing in the UI thaws a frozen process
-              because nothing in this codebase resumes anything any more: the
-              next message does it, since delivery SIGCONTs a stopped session.
-              The frozen turn comes back with it, which is the part the user has
-              to know before they send. */}
+          {/* REASON: The next message wakes the process and its old turn, and the user must know
+              that before sending. */}
           {frozen && (
             <span id="turn-frozen" className="text-text-muted shrink-0 text-xs">
               ❄ process frozen
@@ -1370,7 +1582,6 @@ export default function SessionView(props: BootProps) {
               alongside it
             </span>
           )}
-          {/* The real outcome when the turn could not be stopped. */}
           {interruptError && (
             <span
               id="interrupt-error"
@@ -1384,18 +1595,15 @@ export default function SessionView(props: BootProps) {
       )}
       <div
         ref={bottomBarRef}
-        className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-28"
+        className="bg-surface fixed right-0 bottom-0 left-0 z-20 py-2 lg:left-(--sidebar-edge)"
         style={{
           paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))",
         }}
         role="region"
         aria-label="Session controls"
       >
-        {/* Same box as the message window: #root's container column plus
-            the measured inset of #message-window. The bar spans the viewport
-            for its background, but its controls line up with the transcript
-            column instead of the screen edges (the container's padding until
-            measured). */}
+        {/* REASON: The bar spans the window for its background, so its controls need the measured
+            inset of the message window to line up with the transcript. */}
         <div
           className="container flex flex-col gap-2"
           style={
@@ -1407,6 +1615,7 @@ export default function SessionView(props: BootProps) {
           <SwitcherStrip
             list={project.list}
             projectSize={initial?.data?.projectSize}
+            projectPo={initial?.data?.projectPo}
             settled={peersSettled}
             cur={cur}
             state={project.state}
@@ -1419,7 +1628,7 @@ export default function SessionView(props: BootProps) {
             role="toolbar"
             aria-label="Session scroll controls"
           >
-            <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs focus-within:ring-2">
+            <label className="text-text-muted focus-within:ring-accent-collaboration/25 flex h-8 min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs whitespace-nowrap focus-within:ring-2">
               <input
                 id="autoscroll"
                 ref={autoscrollRef}
@@ -1450,25 +1659,24 @@ export default function SessionView(props: BootProps) {
               id="scroll-bottom"
               aria-label="Scroll to bottom"
               className="text-text-muted border-border hover:bg-border/30 focus-visible:ring-accent-collaboration inline-flex h-8 min-h-8 w-8 cursor-pointer items-center justify-center rounded-md border px-0 text-xs focus-visible:ring-2 focus-visible:outline-none"
-              onClick={() =>
-                scrollToBottom(contentRef.current, bottomBarRef.current)
-              }
+              onClick={landBottom}
             >
               ↓
             </button>
-            <span
-              id="session-state"
-              role="status"
-              aria-live="polite"
-              // The header has one line; hover keeps Claude Code's own words.
-              title={waiting ? waitingFull(waiting) : undefined}
-              data-waiting-kind={waiting ? waiting.kind : undefined}
-              className="text-text-muted ml-auto text-xs whitespace-nowrap"
-            >
-              {stateText}
-            </span>
+            <ShellStatus
+              text={stateText}
+              status={shownStatus}
+              waiting={waiting}
+              live={chatOpen && !reconnecting}
+              shells={shells}
+              ask={askShell}
+              cwd={identity.cwd}
+              open={shellOpen}
+              onOpenChange={setShellOpen}
+            />
           </div>
           <ChatInput
+            sessionId={name}
             chatOpen={chatOpen}
             chatRef={chatRef}
             sending={sending}
@@ -1481,16 +1689,25 @@ export default function SessionView(props: BootProps) {
       </div>
       <SessionSwitcher
         open={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
+        onClose={closeSwitcher}
+        currentProcess={() => liveIdRef.current.process}
+        onCurrentStopped={currentStopped}
         openerRef={switcherOpenerRef}
+        initialQuery={switcherRestore?.query}
+        initialSelectedKey={switcherRestore?.selectedKey}
+        initialTab={switcherRestore?.tab}
+        stateRef={switcherStateRef}
         list={project.list}
         cur={cur}
-        state={project.state}
+        // REASON: Once the stream has answered without a list nothing more will come, so the switcher
+        // must not say that it is loading.
+        state={peersSettled ? "ready" : project.state}
         now={now}
         cwd={identity.cwd}
+        projectPo={initial?.data?.projectPo}
       />
     </div>
   );
 }
 
-// Hydration is performed automatically by the build shim (see tools/build-client.ts).
+// INFO: The build shim in tools/build-client.ts hydrates this component.

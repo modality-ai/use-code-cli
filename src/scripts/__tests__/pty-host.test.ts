@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanEnv } from "../../lib/pty";
 import { finalScreenPath } from "../../lib/pty-final-frame";
+import { scopedEnv } from "../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 /**
  * A pty host in THIS process: the entry script's top-level body, run against
@@ -18,7 +21,7 @@ async function runHost(home: string, args: string[]): Promise<void> {
   process.argv = [process.argv[0]!, join(import.meta.dir, "../pty-host.ts"), ...args];
   // HOME stays set until afterEach: the exit journal write is batched on a
   // timer that fires after the host is done.
-  process.env.HOME = home;
+  testEnv.set("HOME", home);
   try {
     await import(`../pty-host.ts?host=${crypto.randomUUID()}`);
   } finally {
@@ -33,8 +36,8 @@ function mkHome(): string {
 describe("pty host", () => {
   const realHome = process.env.HOME;
   afterEach(() => {
-    if (realHome === undefined) delete process.env.HOME;
-    else process.env.HOME = realHome;
+    if (realHome === undefined) testEnv.unset("HOME");
+    else testEnv.set("HOME", realHome);
   });
 
   it("starts a detached PTY, writes the log, and persists the job", async () => {

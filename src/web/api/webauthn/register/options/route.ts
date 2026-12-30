@@ -1,6 +1,6 @@
 import { generateRegistrationOptions } from "@simplewebauthn/server";
-import { getOrCreateUser } from "../../store";
-import { saveChallenge } from "../../challenge";
+import { getOrCreateUser } from "../../../../../lib/stores/webauthn-store";
+import { saveChallenge } from "../../../../../lib/web/challenge";
 import { getRpConfig } from "../../../../../lib/web/auth";
 import { APP_NAME } from "../../../../../config/constants";
 import { randomBytes } from "node:crypto";

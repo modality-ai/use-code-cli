@@ -1,11 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
 
-const home = join(tmpdir(), "use-code-cli-perf-commands");
+const testEnv = scopedEnv();
+
+// Unique per run: the sibling project.test.ts uses this same home name, so a
+// fixed path races when Bun runs test files in parallel workers.
+const home = mkdtempSync(join(tmpdir(), "use-code-cli-perf-projects-"));
 mkdirSync(home, { recursive: true });
 
 // Pin project/session discovery to temp HOME with scoped, restorable mocks.
@@ -51,14 +57,14 @@ const originalHome = process.env.HOME;
 const originalCwd = process.cwd();
 
 beforeAll(() => {
-  process.env.HOME = home;
+  testEnv.set("HOME", home);
   process.chdir(home);
 });
 
 afterAll(() => {
   process.chdir(originalCwd);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(home, { recursive: true, force: true });
   resetProjects();
   resetSessions();
@@ -113,60 +119,58 @@ function setup() {
 }
 
 describe("projects", () => {
-  it("lists each project with its session count", async () => {
-    const h = setup();
-    h.addProject("/w/use-design", ["a", "b"]);
-    h.addProject("/w/use-stock", ["c"]);
+  it("lists projects newest first, with real paths, session counts and active sessions", async () => {
+    await named("lists each project with its session count", async () => {
+      const h = setup();
+      h.addProject("/w/use-design", ["a", "b"]);
+      h.addProject("/w/use-stock", ["c"]);
 
-    const res = await h.run("projects");
+      const res = await h.run("projects");
 
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("/w/use-design");
-    expect(res.out).toContain("2 sessions");
-    expect(res.out).toContain("/w/use-stock");
-    expect(res.out).toContain("1 session");
-  });
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("/w/use-design");
+      expect(res.out).toContain("2 sessions");
+      expect(res.out).toContain("/w/use-stock");
+      expect(res.out).toContain("1 session");
+    });
+    await named("decodes the workspace path from the transcript, not the lossy directory name", async () => {
+      const h = setup();
+      h.addProject("/Users/a/my.app", ["a"]);
 
-  it("decodes the workspace path from the transcript, not the lossy directory name", async () => {
-    const h = setup();
-    h.addProject("/Users/a/my.app", ["a"]);
+      const res = await h.run("projects");
 
-    const res = await h.run("projects");
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("/Users/a/my.app");
+    });
+    await named("counts live sessions as active", async () => {
+      const h = setup();
+      h.addProject("/w/alpha", ["s1"]);
+      h.addSession("alpha", "/w/alpha");
 
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("/Users/a/my.app");
-  });
+      const res = await h.run("projects");
 
-  it("counts live sessions as active", async () => {
-    const h = setup();
-    h.addProject("/w/alpha", ["s1"]);
-    h.addSession("alpha", "/w/alpha");
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("/w/alpha  1 session  1 active");
+    });
+    await named("sorts projects by newest activity first", async () => {
+      const h = setup();
+      const now = Date.now();
+      h.addProject("/w/older", ["a"], now - 60_000);
+      h.addProject("/w/newer", ["b"], now);
 
-    const res = await h.run("projects");
+      const res = await h.run("projects");
 
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("/w/alpha  1 session  1 active");
-  });
+      expect(res.code).toBe(0);
+      expect(res.out.indexOf("/w/newer")).toBeLessThan(res.out.indexOf("/w/older"));
+    });
+    await named("reports when there are no projects", async () => {
+      const h = setup();
 
-  it("sorts projects by newest activity first", async () => {
-    const h = setup();
-    const now = Date.now();
-    h.addProject("/w/older", ["a"], now - 60_000);
-    h.addProject("/w/newer", ["b"], now);
+      const res = await h.run("projects");
 
-    const res = await h.run("projects");
-
-    expect(res.code).toBe(0);
-    expect(res.out.indexOf("/w/newer")).toBeLessThan(res.out.indexOf("/w/older"));
-  });
-
-  it("reports when there are no projects", async () => {
-    const h = setup();
-
-    const res = await h.run("projects");
-
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("No projects found");
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("No projects found");
+    });
   });
 
   it("counts schedule items per project by workspace path", async () => {

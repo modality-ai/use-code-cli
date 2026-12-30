@@ -37,7 +37,7 @@ describe("isolateDom", () => {
 describe("isolateDom leak detector", () => {
   // With detectLeaks off a case may replace a guarded global and the afterEach
   // stays silent.
-  const quiet = isolateDom({ detectLeaks: false });
+  isolateDom({ detectLeaks: false });
 
   it("is silent when detectLeaks is off", () => {
     globalThis.fetch = (() => Promise.reject(new Error("x"))) as unknown as typeof fetch;

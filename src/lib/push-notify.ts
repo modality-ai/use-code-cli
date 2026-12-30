@@ -1,6 +1,5 @@
-import * as webpush from "web-push";
-import { getVapidKeys } from "./vapid";
-import { listSubscriptions, removeSubscription } from "./push-subscriptions";
+import { getVapidKeys } from "./stores/vapid-store";
+import { pushSubscriptionStore, removeSubscription } from "./stores/push-subscription-store";
 import { isUploaded } from "./uploads";
 import { appendInboxRecord, type PushInboxRecordInput } from "./push-inbox";
 
@@ -26,11 +25,14 @@ function inboxInput(
 
 async function sendOne(sub: any, title: string, body?: string, image?: string): Promise<void> {
   const keys = getVapidKeys();
-  (webpush as any).setVapidDetails(keys.subject, keys.publicKey, keys.privateKey);
+  // Imported here, not at the top: web-push takes ~12ms to load, and every
+  // importer of the CLI registry (most route tests) would pay for it.
+  const webpush = await import("web-push");
+  webpush.setVapidDetails(keys.subject, keys.publicKey, keys.privateKey);
   const uploaded = image ? isUploaded(image) : false;
   const fullBody = image && uploaded ? `${body ?? ""}\n[image: ${image}]`.trim() : body;
   try {
-    await (webpush as any).sendNotification(
+    await webpush.sendNotification(
       { endpoint: sub.endpoint, keys: sub.keys },
       JSON.stringify({ title, body: fullBody, image: image && uploaded ? image : undefined }),
     );
@@ -72,7 +74,7 @@ export async function notifyAll(
 ): Promise<void> {
   // One inbox record per notify event, before any dispatch attempt.
   await recordInbox(inboxInput(title, body, image, options));
-  const subs = await listSubscriptions();
+  const subs = pushSubscriptionStore.read();
   if (subs.length === 0) return;
   await Promise.all(
     subs.map(async (sub) => {

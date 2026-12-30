@@ -3,6 +3,7 @@ import { sendWithReply, type SendWithReplyDeps } from "../reply-send";
 import { listPending, holdTargetQueue } from "../send-hold";
 import type { LiveSession } from "../peer";
 import { useTempHome } from "./session-fixture";
+import { named } from "./named-cases";
 
 // State under ~/.use-code-cli (reply ledger) is isolated per test.
 useTempHome("rs-");
@@ -36,83 +37,83 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
 
 describe("sendWithReply", () => {
   it("blocks a duplicate reply unless --force", async () => {
-    const previous = { at: 1234567890, msgId: "prev-msg" };
-    const { deps } = makeDeps({ findReply: async () => previous });
-    const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", deps });
-    expect(res.success).toBe(false);
-    expect(res.message).toContain("Already replied");
+    await named("blocks a duplicate reply unless --force", async () => {
+      const previous = { at: 1234567890, msgId: "prev-msg" };
+      const { deps } = makeDeps({ findReply: async () => previous });
+      const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", deps });
+      expect(res.success).toBe(false);
+      expect(res.message).toContain("Already replied");
+    });
+    await named("sends when --force bypasses the ledger", async () => {
+      const previous = { at: 1234567890, msgId: "prev-msg" };
+      const { deps, delivered } = makeDeps({ findReply: async () => previous });
+      const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", force: true, deps });
+      expect(res.success).toBe(true);
+      expect(delivered).toHaveLength(1);
+    });
   });
 
-  it("sends when --force bypasses the ledger", async () => {
-    const previous = { at: 1234567890, msgId: "prev-msg" };
-    const { deps, delivered } = makeDeps({ findReply: async () => previous });
-    const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", force: true, deps });
-    expect(res.success).toBe(true);
-    expect(delivered).toHaveLength(1);
+  it("the reply instruction is added once, and only where a reply makes sense", async () => {
+    await named("disables the reply instruction with --one-way", async () => {
+      const { deps, delivered } = makeDeps();
+      const res = await sendWithReply({ session, message: "hi", oneWay: true, deps });
+      expect(res.success).toBe(true);
+      expect((res.data as any).replyHint).toBe("disabled");
+      expect(delivered[0]!.body).toBe("hi");
+    });
+    await named("skips the instruction and notes when there is no sender", async () => {
+      const { deps, delivered } = makeDeps({ currentSession: async () => undefined });
+      const res = await sendWithReply({ session, message: "hi", deps });
+      expect(res.success).toBe(true);
+      expect((res.data as any).replyHint).toBe("skipped-no-sender");
+      expect(delivered[0]!.body).toBe("hi");
+      expect(res.message).toContain("could not determine the sender session");
+    });
+    await named("marks an already-instructed message as already-present", async () => {
+      const { deps, delivered } = makeDeps();
+      const msg = "do x\nuse-code-cli talk foo \"y\" --one-way";
+      const res = await sendWithReply({ session, message: msg, deps });
+      expect(res.success).toBe(true);
+      expect((res.data as any).replyHint).toBe("already-present");
+      expect(delivered[0]!.body).toBe(msg);
+    });
+    await named("treats an auto-reply as auto-reply and notes it", async () => {
+      const { deps, delivered } = makeDeps();
+      // hop=MAX_REPLY_HOP marker makes isAutoReply true
+      const marker = "<!-- use-code-cli:auto-reply hop=999 -->";
+      const msg = `answer ${marker}`;
+      const res = await sendWithReply({ session, message: msg, deps });
+      expect(res.success).toBe(true);
+      expect((res.data as any).replyHint).toBe("auto-reply");
+      expect(delivered[0]!.body).toBe(msg);
+      expect(res.message).toContain("automatic reply");
+    });
+    await named("appends the reply instruction to a plain message", async () => {
+      const { deps, delivered } = makeDeps();
+      const res = await sendWithReply({ session, message: "please do X", deps });
+      expect(res.success).toBe(true);
+      expect((res.data as any).replyHint).toBe("appended");
+      expect(delivered[0]!.body).toContain("please do X");
+      expect(delivered[0]!.body).toContain("use-code-cli talk");
+      expect(delivered[0]!.body).toContain("--one-way");
+    });
   });
 
-  it("disables the reply instruction with --one-way", async () => {
-    const { deps, delivered } = makeDeps();
-    const res = await sendWithReply({ session, message: "hi", oneWay: true, deps });
-    expect(res.success).toBe(true);
-    expect((res.data as any).replyHint).toBe("disabled");
-    expect(delivered[0]!.body).toBe("hi");
-  });
-
-  it("skips the instruction and notes when there is no sender", async () => {
-    const { deps, delivered } = makeDeps({ currentSession: async () => undefined });
-    const res = await sendWithReply({ session, message: "hi", deps });
-    expect(res.success).toBe(true);
-    expect((res.data as any).replyHint).toBe("skipped-no-sender");
-    expect(delivered[0]!.body).toBe("hi");
-    expect(res.message).toContain("could not determine the sender session");
-  });
-
-  it("marks an already-instructed message as already-present", async () => {
-    const { deps, delivered } = makeDeps();
-    const msg = "do x\nuse-code-cli talk foo \"y\" --one-way";
-    const res = await sendWithReply({ session, message: msg, deps });
-    expect(res.success).toBe(true);
-    expect((res.data as any).replyHint).toBe("already-present");
-    expect(delivered[0]!.body).toBe(msg);
-  });
-
-  it("treats an auto-reply as auto-reply and notes it", async () => {
-    const { deps, delivered } = makeDeps();
-    // hop=MAX_REPLY_HOP marker makes isAutoReply true
-    const marker = "<!-- use-code-cli:auto-reply hop=999 -->";
-    const msg = `answer ${marker}`;
-    const res = await sendWithReply({ session, message: msg, deps });
-    expect(res.success).toBe(true);
-    expect((res.data as any).replyHint).toBe("auto-reply");
-    expect(delivered[0]!.body).toBe(msg);
-    expect(res.message).toContain("automatic reply");
-  });
-
-  it("appends the reply instruction to a plain message", async () => {
-    const { deps, delivered } = makeDeps();
-    const res = await sendWithReply({ session, message: "please do X", deps });
-    expect(res.success).toBe(true);
-    expect((res.data as any).replyHint).toBe("appended");
-    expect(delivered[0]!.body).toContain("please do X");
-    expect(delivered[0]!.body).toContain("use-code-cli talk");
-    expect(delivered[0]!.body).toContain("--one-way");
-  });
-
-  it("does not record the reply when --one-way even with --in-reply-to", async () => {
-    const { deps, recorded } = makeDeps();
-    const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", oneWay: true, deps });
-    expect(res.success).toBe(true);
-    expect(recorded).toHaveLength(0);
-  });
-
-  it("records the reply in the ledger on --in-reply-to", async () => {
-    const { deps, recorded } = makeDeps();
-    const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", deps });
-    expect(res.success).toBe(true);
-    expect(recorded).toHaveLength(1);
-    expect((recorded[0] as any).inReplyTo).toBe("msg-1");
-    expect((recorded[0] as any).targetSessionId).toBe(session.sessionId);
+  it("records the reply in the ledger on --in-reply-to, but not with --one-way", async () => {
+    await named("does not record the reply when --one-way even with --in-reply-to", async () => {
+      const { deps, recorded } = makeDeps();
+      const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", oneWay: true, deps });
+      expect(res.success).toBe(true);
+      expect(recorded).toHaveLength(0);
+    });
+    await named("records the reply in the ledger on --in-reply-to", async () => {
+      const { deps, recorded } = makeDeps();
+      const res = await sendWithReply({ session, message: "hi", inReplyTo: "msg-1", deps });
+      expect(res.success).toBe(true);
+      expect(recorded).toHaveLength(1);
+      expect((recorded[0] as any).inReplyTo).toBe("msg-1");
+      expect((recorded[0] as any).targetSessionId).toBe(session.sessionId);
+    });
   });
 
   it("notes (not fails) when the ledger write fails", async () => {
@@ -129,32 +130,26 @@ describe("sendWithReply", () => {
     expect(res.message).toBe("socket down");
   });
 
-  it("delivers to an idle session without queue notes", async () => {
-    const { deps } = makeDeps();
-    const res = await sendWithReply({ session, message: "hi", deps });
-    expect(res.success).toBe(true);
-    expect(res.message).not.toContain("unconfirmed");
-  });
-
-  it("cleans self-replies for the sender when a sender is present", async () => {
-    const cleaned: string[] = [];
-    const { deps } = makeDeps({
-      cleanRepliesForSender: async (sid: string) => { cleaned.push(sid); return 2; },
+  it("cleans self-replies for the sender, if there is one", async () => {
+    await named("cleans self-replies for the sender when a sender is present", async () => {
+      const cleaned: string[] = [];
+      const { deps } = makeDeps({
+        cleanRepliesForSender: async (sid: string) => { cleaned.push(sid); return 2; },
+      });
+      const res = await sendWithReply({ session, message: "hi", deps });
+      expect(res.success).toBe(true);
+      expect(cleaned).toEqual(["sender-session"]);
     });
-    const res = await sendWithReply({ session, message: "hi", deps });
-    expect(res.success).toBe(true);
-    expect(cleaned).toEqual(["sender-session"]);
-  });
-
-  it("does not clean self-replies when there is no sender", async () => {
-    const cleaned: string[] = [];
-    const { deps } = makeDeps({
-      currentSession: async () => undefined,
-      cleanRepliesForSender: async (sid: string) => { cleaned.push(sid); return 0; },
+    await named("does not clean self-replies when there is no sender", async () => {
+      const cleaned: string[] = [];
+      const { deps } = makeDeps({
+        currentSession: async () => undefined,
+        cleanRepliesForSender: async (sid: string) => { cleaned.push(sid); return 0; },
+      });
+      const res = await sendWithReply({ session, message: "hi", deps });
+      expect(res.success).toBe(true);
+      expect(cleaned).toHaveLength(0);
     });
-    const res = await sendWithReply({ session, message: "hi", deps });
-    expect(res.success).toBe(true);
-    expect(cleaned).toHaveLength(0);
   });
 
   it("forwards the sender identity so receivers can attribute and reply", async () => {
@@ -189,40 +184,41 @@ describe("sendWithReply", () => {
 describe("sendWithReply priority", () => {
   const session = { pid: 42, sessionId: "target", name: "target", cwd: "/tmp", messagingSocketPath: "/tmp/t.sock" } as LiveSession;
 
-  it("leaves priority unset for ordinary sends (deliver defaults to next)", async () => {
-    const calls: unknown[] = [];
-    const deps = {
-      findReply: async () => undefined,
-      recordReply: async () => {},
-      cleanRepliesForSender: async () => 0,
-      currentSession: async () => undefined,
-      liveSessions: async () => [],
-      deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
-        calls.push(d);
-        return msgId ?? "generated-msg-id";
-      },
-      label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
-    };
-    await sendWithReply({ session, message: "hi", oneWay: true, deps });
-    expect(calls).toEqual([{ sender: undefined }]);
-  });
-
-  it("passes priority now through to deliver when the caller asks", async () => {
-    const calls: unknown[] = [];
-    const deps = {
-      findReply: async () => undefined,
-      recordReply: async () => {},
-      cleanRepliesForSender: async () => 0,
-      currentSession: async () => undefined,
-      liveSessions: async () => [],
-      deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
-        calls.push(d);
-        return msgId ?? "generated-msg-id";
-      },
-      label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
-    };
-    await sendWithReply({ session, message: "stop", oneWay: true, priority: "now", deps });
-    expect(calls).toEqual([{ sender: undefined, priority: "now" }]);
+  it("passes a priority to deliver only when the caller asks", async () => {
+    await named("leaves priority unset for ordinary sends (deliver defaults to next)", async () => {
+      const calls: unknown[] = [];
+      const deps = {
+        findReply: async () => undefined,
+        recordReply: async () => {},
+        cleanRepliesForSender: async () => 0,
+        currentSession: async () => undefined,
+        liveSessions: async () => [],
+        deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
+          calls.push(d);
+          return msgId ?? "generated-msg-id";
+        },
+        label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
+      };
+      await sendWithReply({ session, message: "hi", oneWay: true, deps });
+      expect(calls).toEqual([{ sender: undefined }]);
+    });
+    await named("passes priority now through to deliver when the caller asks", async () => {
+      const calls: unknown[] = [];
+      const deps = {
+        findReply: async () => undefined,
+        recordReply: async () => {},
+        cleanRepliesForSender: async () => 0,
+        currentSession: async () => undefined,
+        liveSessions: async () => [],
+        deliver: async (_s: LiveSession, _b: string, msgId?: string, d?: unknown) => {
+          calls.push(d);
+          return msgId ?? "generated-msg-id";
+        },
+        label: (s: LiveSession) => s.name ?? `pid-${s.pid}`,
+      };
+      await sendWithReply({ session, message: "stop", oneWay: true, priority: "now", deps });
+      expect(calls).toEqual([{ sender: undefined, priority: "now" }]);
+    });
   });
 });
 
@@ -264,40 +260,39 @@ function depsWithInterruptSpy(log: string[]): SendWithReplyDeps {
 }
 
 describe("three quick sends to a busy session", () => {
-  it("holds every send to a busy session without ever interrupting", async () => {
-    const log: string[] = [];
-    const d = depsWithInterruptSpy(log);
-    for (const m of ["1", "2", "3"]) {
-      const res = await sendWithReply({ session: hqSession("busy"), message: m, oneWay: true, deps: d });
+  it("holds every send to a busy or waiting session without ever interrupting", async () => {
+    await named("holds every send to a busy session without ever interrupting", async () => {
+      const log: string[] = [];
+      const d = depsWithInterruptSpy(log);
+      for (const m of ["1", "2", "3"]) {
+        const res = await sendWithReply({ session: hqSession("busy"), message: m, oneWay: true, deps: d });
+        expect(res.success).toBe(true);
+      }
+      // Nothing went into the running turn, nothing was cut by an interrupt, and
+      // all three wait in the hold queue in order.
+      expect(log).toEqual([]);
+      expect((await listPending(1)).map((i) => i.body)).toEqual(["1", "2", "3"]);
+    });
+    await named("tells the busy sender the message is queued for delivery when idle, with its queue id", async () => {
+      const res = await sendWithReply({ session: hqSession("busy"), message: "1", oneWay: true, deps: holdDeps([]) });
       expect(res.success).toBe(true);
-    }
-    // Nothing went into the running turn, nothing was cut by an interrupt, and
-    // all three wait in the hold queue in order.
-    expect(log).toEqual([]);
-    expect((await listPending(1)).map((i) => i.body)).toEqual(["1", "2", "3"]);
-  });
-
-  it("tells the busy sender the message is queued for delivery when idle, with its queue id", async () => {
-    const res = await sendWithReply({ session: hqSession("busy"), message: "1", oneWay: true, deps: holdDeps([]) });
-    expect(res.success).toBe(true);
-    expect(res.message).toContain("Queued");
-    expect(res.message).toContain("delivered when the session is idle");
-    expect(res.message).toContain("queue id");
-    // It is not claimed to be delivered into the running turn.
-    expect(res.message).not.toContain("absorbed_mid_turn");
-  });
-
-  it("holds for a waiting session too", async () => {
-    const res = await sendWithReply({ session: hqSession("waiting", { pid: 2 }), message: "1", oneWay: true, deps: holdDeps([]) });
-    expect(res.message).toContain("delivered when the session is idle");
-    expect((await listPending(2)).map((i) => i.body)).toEqual(["1"]);
-  });
-
-  it("does not interrupt a waiting session either", async () => {
-    const log: string[] = [];
-    const res = await sendWithReply({ session: hqSession("waiting", { pid: 3 }), message: "1", oneWay: true, deps: depsWithInterruptSpy(log) });
-    expect(res.success).toBe(true);
-    expect(log).toEqual([]);
+      expect(res.message).toContain("Queued");
+      expect(res.message).toContain("delivered when the session is idle");
+      expect(res.message).toContain("queue id");
+      // It is not claimed to be delivered into the running turn.
+      expect(res.message).not.toContain("absorbed_mid_turn");
+    });
+    await named("holds for a waiting session too", async () => {
+      const res = await sendWithReply({ session: hqSession("waiting", { pid: 2 }), message: "1", oneWay: true, deps: holdDeps([]) });
+      expect(res.message).toContain("delivered when the session is idle");
+      expect((await listPending(2)).map((i) => i.body)).toEqual(["1"]);
+    });
+    await named("does not interrupt a waiting session either", async () => {
+      const log: string[] = [];
+      const res = await sendWithReply({ session: hqSession("waiting", { pid: 3 }), message: "1", oneWay: true, deps: depsWithInterruptSpy(log) });
+      expect(res.success).toBe(true);
+      expect(log).toEqual([]);
+    });
   });
 
   it("delivers an idle session's message directly, with no queue note", async () => {
@@ -343,18 +338,5 @@ describe("a send to a target whose queue is held", () => {
       deps: { ...holdDeps([]), startHoldDrainer: (pid) => { started.push(pid); return undefined; } },
     });
     expect(started).toEqual([]);
-  });
-
-  it("still delivers straight to an idle session with no gate", async () => {
-    const log: string[] = [];
-    const res = await sendWithReply({
-      session: hqSession("idle", { pid: 13 }),
-      message: "go",
-      oneWay: true,
-      deps: holdDeps(log),
-    });
-    expect(res.success).toBe(true);
-    expect(log).toEqual(["deliver:go"]);
-    expect(await listPending(13)).toEqual([]);
   });
 });

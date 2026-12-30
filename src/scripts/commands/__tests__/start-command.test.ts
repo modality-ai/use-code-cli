@@ -1,6 +1,14 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import { bunMockModule } from "modality-bun-kit";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv("PORT", "HOST");
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+
 
 interface SpawnCall {
   cmd: string;
@@ -49,46 +57,50 @@ describe("start command", () => {
     expect(calls[0]!.args[0]).toMatch(/server\.(js|ts)$/);
   });
 
-  it("honours --port and --host flags over env", async () => {
-    process.env.PORT = "9999";
-    process.env.HOST = "0.0.0.0";
-    try {
-      const promise = run({ port: 8080, host: "localhost" });
+  it("PORT and HOST come from the flags, then the environment", async () => {
+    await named("honours --port and --host flags over env", async () => {
+      testEnv.set("PORT", "9999");
+      testEnv.set("HOST", "0.0.0.0");
+      try {
+        const promise = run({ port: 8080, host: "localhost" });
+        child.emit("exit", 0);
+        await promise;
+        expect(calls[0]!.opts.env).toMatchObject({ PORT: "8080", HOST: "localhost" });
+      } finally {
+        testEnv.unset("PORT");
+        testEnv.unset("HOST");
+      }
+    });
+    calls.length = 0; child = new EventEmitter();
+    await named("falls back to PORT/HOST env", async () => {
+      testEnv.set("PORT", "9999");
+      testEnv.set("HOST", "0.0.0.0");
+      try {
+        const promise = run({});
+        child.emit("exit", 0);
+        await promise;
+        expect(calls[0]!.opts.env).toMatchObject({ PORT: "9999", HOST: "0.0.0.0" });
+      } finally {
+        testEnv.unset("PORT");
+        testEnv.unset("HOST");
+      }
+    });
+  });
+
+  it("--https sets HTTPS to 1, and an explicit false to 0", async () => {
+    await named("passes HTTPS=1 when --https is set", async () => {
+      const promise = run({ https: true });
       child.emit("exit", 0);
       await promise;
-      expect(calls[0]!.opts.env).toMatchObject({ PORT: "8080", HOST: "localhost" });
-    } finally {
-      delete process.env.PORT;
-      delete process.env.HOST;
-    }
-  });
-
-  it("falls back to PORT/HOST env", async () => {
-    process.env.PORT = "9999";
-    process.env.HOST = "0.0.0.0";
-    try {
-      const promise = run({});
+      expect(calls[0]!.opts.env).toMatchObject({ HTTPS: "1" });
+    });
+    calls.length = 0; child = new EventEmitter();
+    await named("passes HTTPS=0 when --https is explicitly false", async () => {
+      const promise = run({ https: false });
       child.emit("exit", 0);
       await promise;
-      expect(calls[0]!.opts.env).toMatchObject({ PORT: "9999", HOST: "0.0.0.0" });
-    } finally {
-      delete process.env.PORT;
-      delete process.env.HOST;
-    }
-  });
-
-  it("passes HTTPS=1 when --https is set", async () => {
-    const promise = run({ https: true });
-    child.emit("exit", 0);
-    await promise;
-    expect(calls[0]!.opts.env).toMatchObject({ HTTPS: "1" });
-  });
-
-  it("passes HTTPS=0 when --https is explicitly false", async () => {
-    const promise = run({ https: false });
-    child.emit("exit", 0);
-    await promise;
-    expect(calls[0]!.opts.env).toMatchObject({ HTTPS: "0" });
+      expect(calls[0]!.opts.env).toMatchObject({ HTTPS: "0" });
+    });
   });
 
   it("rejects when the child fails to spawn", async () => {

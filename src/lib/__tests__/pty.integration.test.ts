@@ -1,16 +1,20 @@
 import { afterAll, describe, expect, it } from "bun:test";
+import { SH_BIN } from "../../config/macos-bins";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getControlTarget, getJob, registerJob, setBunSpawnForTests, spawnPty } from "../pty";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const testHome = mkdtempSync(join(tmpdir(), "pty-int-core-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 afterAll(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(testHome, { recursive: true, force: true });
 });
 
@@ -69,7 +73,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - core", () =>
   it("uses the local control path without listing persisted jobs", async () => {
     const controlProc = spawnPty("unused", tmpdir(), undefined, {
       fast: true,
-      argv: ["sh", "-c", "sleep 5"],
+      argv: [SH_BIN, "-c", "sleep 5"],
     });
     try {
       const controlJobId = await registerJob(controlProc);
@@ -85,7 +89,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - core", () =>
         throw new Error("listJobs must not run for a local job");
       });
       expect(listed).toBe(false);
-      expect(target).toEqual({ pid: controlProc.pid, controlPath, approvable: true });
+      expect(target).toEqual({ pid: controlProc.pid, controlPath, reachable: true });
     } finally {
       controlProc.kill();
       await controlProc.exited;
@@ -97,7 +101,7 @@ describe("control socket IPC integration (real Unix socket + PTY) - core", () =>
 describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
   it("fast mode strips CLAUDE* vars from process.env and opts.env and forces TERM", async () => {
     const savedChildSession = process.env.CLAUDE_CODE_CHILD_SESSION;
-    process.env.CLAUDE_CODE_CHILD_SESSION = "parent";
+    testEnv.set("CLAUDE_CODE_CHILD_SESSION", "parent");
     let output = "";
     try {
       const proc = spawnPty("ignored", tmpdir(), (data) => {
@@ -114,8 +118,8 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
       expect(output).toContain("TERM=xterm-256color");
       expect(output).not.toContain("TERM=should-be-overridden");
     } finally {
-      if (savedChildSession === undefined) delete process.env.CLAUDE_CODE_CHILD_SESSION;
-      else process.env.CLAUDE_CODE_CHILD_SESSION = savedChildSession;
+      if (savedChildSession === undefined) testEnv.unset("CLAUDE_CODE_CHILD_SESSION");
+      else testEnv.set("CLAUDE_CODE_CHILD_SESSION", savedChildSession);
     }
   });
 
@@ -125,7 +129,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
       output += new TextDecoder().decode(data);
     }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
     });
     await proc.exited;
     expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
@@ -139,7 +143,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
     // differently under load.
     const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.02; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf \"%03d\" $i; done; sleep 0.02; for i in $(seq 21 40); do printf \"%03d\" $i; done"],
     });
     try {
       const expected = Array.from({ length: 40 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
@@ -167,7 +171,7 @@ describe.concurrent("spawnPty integration (real PTY) - spawn/batch", () => {
       output += new TextDecoder().decode(data);
     }, {
       fast: true,
-      argv: ["sh", "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
+      argv: [SH_BIN, "-c", "for i in $(seq 1 20); do printf '%04d' $i; done"],
       batchOutput: false,
     });
     await proc.exited;

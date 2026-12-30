@@ -1,6 +1,6 @@
 import { verifyRegistrationResponse } from "@simplewebauthn/server";
-import { getOrCreateUser, saveStore, bufToBase64 } from "../../store";
-import { consumeChallenge } from "../../challenge";
+import { getOrCreateUser, saveStore, bufToBase64 } from "../../../../../lib/stores/webauthn-store";
+import { consumeChallenge } from "../../../../../lib/web/challenge";
 import { getRpConfig, issueSession, setSessionCookie } from "../../../../../lib/web/auth";
 
 export async function POST(request: Request): Promise<Response> {

@@ -12,6 +12,10 @@ import {
   type LiveSession,
 } from "../peer";
 import { encodeProjectDir } from "../sessions";
+import { named } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 let testHome: string;
 let originalHome: string | undefined;
@@ -19,11 +23,11 @@ let originalHome: string | undefined;
 beforeAll(async () => {
   originalHome = process.env.HOME;
   testHome = await mkdtemp(join(tmpdir(), "peer-model-home-"));
-  process.env.HOME = testHome;
+  testEnv.set("HOME", testHome);
 });
 afterAll(async () => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   await rm(testHome, { recursive: true, force: true });
 });
 
@@ -85,22 +89,22 @@ const refuse = (requestId: string, error: string, error_code?: string) =>
   JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: requestId, error, ...(error_code ? { error_code } : {}) } });
 
 describe("modelFrame", () => {
-  it("names the model on a plain switch", () => {
-    const frame = JSON.parse(modelFrame("req-1", "claude-opus-5"));
-    expect(frame).toEqual({ type: "control_request", request_id: "req-1", request: { subtype: "set_model", model: "claude-opus-5" } });
-  });
-
-  it('omits the model for "default", null, empty and undefined — the documented reset', () => {
-    for (const reset of ["default", "DEFAULT", "  default  ", "", "   ", null, undefined]) {
-      const frame = JSON.parse(modelFrame("req-2", reset as string | null | undefined));
-      expect(frame.request).toEqual({ subtype: "set_model" });
-      expect(Object.hasOwn(frame.request, "model")).toBe(false);
-    }
-  });
-
-  it("trims a named model and leaves the interrupt frame alone", () => {
-    expect(JSON.parse(modelFrame("r", "  claude-haiku-5-5 ")).request.model).toBe("claude-haiku-5-5");
-    expect(JSON.parse(interruptFrame("r")).request).toEqual({ subtype: "interrupt", reason: "user-cancel" });
+  it("names the model, trimmed; a reset has no model at all", async () => {
+    await named("names the model on a plain switch", async () => {
+      const frame = JSON.parse(modelFrame("req-1", "claude-opus-5"));
+      expect(frame).toEqual({ type: "control_request", request_id: "req-1", request: { subtype: "set_model", model: "claude-opus-5" } });
+    });
+    await named('omits the model for "default", null, empty and undefined — the documented reset', async () => {
+      for (const reset of ["default", "DEFAULT", "  default  ", "", "   ", null, undefined]) {
+        const frame = JSON.parse(modelFrame("req-2", reset as string | null | undefined));
+        expect(frame.request).toEqual({ subtype: "set_model" });
+        expect(Object.hasOwn(frame.request, "model")).toBe(false);
+      }
+    });
+    await named("trims a named model and leaves the interrupt frame alone", async () => {
+      expect(JSON.parse(modelFrame("r", "  claude-haiku-5-5 ")).request.model).toBe("claude-haiku-5-5");
+      expect(JSON.parse(interruptFrame("r")).request).toEqual({ subtype: "interrupt", reason: "user-cancel" });
+    });
   });
 });
 
@@ -151,44 +155,45 @@ describe("setModel over a fake messaging socket", () => {
     expect(JSON.parse(fake.lines()[1]!).request).toEqual({ subtype: "set_model" });
   });
 
-  it("surfaces every rejection code verbatim", async () => {
-    const codes = [
-      "invalid_request",
-      "catalog_unknown",
-      "not_found",
-      "restricted_by_org",
-      "unavailable_for_account",
-      "not_offered",
-      "model_not_current",
-      "verdict_pending",
-      "internal_error",
-      "a_code_this_build_never_heard_of",
-    ];
-    let pid = 99990100;
-    for (const code of codes) {
-      const fake = await fakeSocket(pid, (f) => (f.type === "control_request" ? refuse(f.request_id, `no: ${code}`, code) : undefined));
-      sockets.push(fake.close);
-      await expect(setModel(session(pid, fake.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow(
-        `set_model refused by pid ${pid} (${code}): no: ${code}`,
+  it("every refusal or unreadable answer rejects, with its code", async () => {
+    await named("surfaces every rejection code verbatim", async () => {
+      const codes = [
+        "invalid_request",
+        "catalog_unknown",
+        "not_found",
+        "restricted_by_org",
+        "unavailable_for_account",
+        "not_offered",
+        "model_not_current",
+        "verdict_pending",
+        "internal_error",
+        "a_code_this_build_never_heard_of",
+      ];
+      let pid = 99990100;
+      for (const code of codes) {
+        const fake = await fakeSocket(pid, (f) => (f.type === "control_request" ? refuse(f.request_id, `no: ${code}`, code) : undefined));
+        sockets.push(fake.close);
+        await expect(setModel(session(pid, fake.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow(
+          `set_model refused by pid ${pid} (${code}): no: ${code}`,
+        );
+        pid++;
+      }
+    });
+    await named("fails closed on an error answer with no code, and on an unreadable subtype", async () => {
+      const plain = await fakeSocket(99990201, (f) => (f.type === "control_request" ? refuse(f.request_id, "nope") : undefined));
+      sockets.push(plain.close);
+      await expect(setModel(session(99990201, plain.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow("nope");
+
+      const weird = await fakeSocket(99990202, (f) =>
+        f.type === "control_request"
+          ? JSON.stringify({ type: "control_response", response: { subtype: "maybe?", request_id: f.request_id } })
+          : undefined,
       );
-      pid++;
-    }
-  });
-
-  it("fails closed on an error answer with no code, and on an unreadable subtype", async () => {
-    const plain = await fakeSocket(99990201, (f) => (f.type === "control_request" ? refuse(f.request_id, "nope") : undefined));
-    sockets.push(plain.close);
-    await expect(setModel(session(99990201, plain.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow("nope");
-
-    const weird = await fakeSocket(99990202, (f) =>
-      f.type === "control_request"
-        ? JSON.stringify({ type: "control_response", response: { subtype: "maybe?", request_id: f.request_id } })
-        : undefined,
-    );
-    sockets.push(weird.close);
-    await expect(setModel(session(99990202, weird.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow(
-      "Unreadable control_response subtype",
-    );
+      sockets.push(weird.close);
+      await expect(setModel(session(99990202, weird.sock, { peerFeatures: ["control_request"] }), "m", FAST)).rejects.toThrow(
+        "Unreadable control_response subtype",
+      );
+    });
   });
 
   it("times out instead of reporting a silent success when nothing answers", async () => {
@@ -199,47 +204,49 @@ describe("setModel over a fake messaging socket", () => {
     ).rejects.toThrow(/No control_response for request .* within 20ms/);
   });
 
-  it("refuses before connecting when the socket does not advertise control_request", async () => {
-    const fake = await fakeSocket(99990401, (f) => (f.type === "control_request" ? ok(f.request_id, { model: "m" }) : undefined));
-    sockets.push(fake.close);
-    const s = session(99990401, fake.sock, { peerFeatures: ["notify_idle", "artifact_yield"], peerProtocol: 1 });
-    await expect(setModel(s, "m", FAST)).rejects.toThrow("does not serve control_request frames");
-    expect(fake.lines()).toEqual([]); // nothing was sent
-    expect(servesControlRequests(s)).toBe(false);
-  });
-
-  it("still guards the socket and token preconditions", async () => {
-    await expect(setModel({ pid: 11, sessionId: "s", cwd: "/tmp" } as LiveSession, "m", FAST)).rejects.toThrow(
-      "Session 11 has no messaging socket.",
-    );
-    await expect(
-      setModel({ pid: 99999111, sessionId: "s", cwd: "/tmp", messagingSocketPath: join(tmpdir(), "nope.sock") } as LiveSession, "m", FAST),
-    ).rejects.toThrow("No peer token found for pid 99999111.");
+  it("refuses before connecting when the session cannot take the frame", async () => {
+    await named("refuses before connecting when the socket does not advertise control_request", async () => {
+      const fake = await fakeSocket(99990401, (f) => (f.type === "control_request" ? ok(f.request_id, { model: "m" }) : undefined));
+      sockets.push(fake.close);
+      const s = session(99990401, fake.sock, { peerFeatures: ["notify_idle", "artifact_yield"], peerProtocol: 1 });
+      await expect(setModel(s, "m", FAST)).rejects.toThrow("does not serve control_request frames");
+      expect(fake.lines()).toEqual([]); // nothing was sent
+      expect(servesControlRequests(s)).toBe(false);
+    });
+    await named("still guards the socket and token preconditions", async () => {
+      await expect(setModel({ pid: 11, sessionId: "s", cwd: "/tmp" } as LiveSession, "m", FAST)).rejects.toThrow(
+        "Session 11 has no messaging socket.",
+      );
+      await expect(
+        setModel({ pid: 99999111, sessionId: "s", cwd: "/tmp", messagingSocketPath: join(tmpdir(), "nope.sock") } as LiveSession, "m", FAST),
+      ).rejects.toThrow("No peer token found for pid 99999111.");
+    });
   });
 });
 
 describe("currentModel", () => {
-  it("reads the newest assistant turn's model from the transcript", async () => {
-    const cwd = "/repo/model-read";
-    const sessionId = "transcript-session";
-    const dir = join(process.env.HOME!, ".claude", "projects", encodeProjectDir(cwd));
-    await mkdir(dir, { recursive: true });
-    await writeFile(
-      join(dir, `${sessionId}.jsonl`),
-      [
-        JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }),
-        JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-5", content: [] } }),
-        JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-opus-5", content: [] } }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    expect(await currentModel({ pid: 1, sessionId, cwd } as LiveSession)).toEqual({ model: "claude-opus-5", source: "transcript" });
-  });
-
-  it("reports no model when the session has no transcript", async () => {
-    expect(await currentModel({ pid: 1, sessionId: "missing-session", cwd: "/repo/none" } as LiveSession)).toEqual({
-      model: undefined,
-      source: "transcript",
+  it("is the newest assistant turn's model, or none", async () => {
+    await named("reads the newest assistant turn's model from the transcript", async () => {
+      const cwd = "/repo/model-read";
+      const sessionId = "transcript-session";
+      const dir = join(process.env.HOME!, ".claude", "projects", encodeProjectDir(cwd));
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, `${sessionId}.jsonl`),
+        [
+          JSON.stringify({ type: "user", message: { role: "user", content: "hi" } }),
+          JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-5", content: [] } }),
+          JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-opus-5", content: [] } }),
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      expect(await currentModel({ pid: 1, sessionId, cwd } as LiveSession)).toEqual({ model: "claude-opus-5", source: "transcript" });
+    });
+    await named("reports no model when the session has no transcript", async () => {
+      expect(await currentModel({ pid: 1, sessionId: "missing-session", cwd: "/repo/none" } as LiveSession)).toEqual({
+        model: undefined,
+        source: "transcript",
+      });
     });
   });
 });

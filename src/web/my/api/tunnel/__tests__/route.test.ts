@@ -4,13 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DELETE, GET, POST } from "../route";
 import { disableTunnel, getTunnelDisabledReason, getTunnelStatus, registerLocalServer, startTunnel, stopTunnel } from "../../../../../lib/tunnel";
+import { named } from "../../../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 // Keep the two-probe retry deterministic and fast in route tests.
 const ORIGINAL_PROBE_DELAY = process.env.TUNNEL_PROBE_DELAY_MS;
-process.env.TUNNEL_PROBE_DELAY_MS = "0";
+testEnv.set("TUNNEL_PROBE_DELAY_MS", "0");
 afterAll(() => {
-  if (ORIGINAL_PROBE_DELAY === undefined) delete process.env.TUNNEL_PROBE_DELAY_MS;
-  else process.env.TUNNEL_PROBE_DELAY_MS = ORIGINAL_PROBE_DELAY;
+  if (ORIGINAL_PROBE_DELAY === undefined) testEnv.unset("TUNNEL_PROBE_DELAY_MS");
+  else testEnv.set("TUNNEL_PROBE_DELAY_MS", ORIGINAL_PROBE_DELAY);
 });
 
 // HOME fixture: the tunnel lib resolves $HOME per call, so a temp home keeps
@@ -20,33 +24,42 @@ let originalHome: string | undefined;
 let originalBin: string | undefined;
 let tmpHome: string;
 
-beforeEach(async () => {
+async function setup() {
   originalHome = process.env.HOME;
   originalBin = process.env.CLOUDFLARED_BIN;
   tmpHome = mkdtempSync(join(tmpdir(), "use-code-cli-route-"));
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   // checkCloudflared spawns its binary to report a version; a nonexistent bin
   // keeps that out of the test without depending on what is installed here.
-  process.env.CLOUDFLARED_BIN = "/nonexistent-cloudflared-for-tests";
-  delete process.env.TUNNEL_HOST_NAME;
+  testEnv.set("CLOUDFLARED_BIN", "/nonexistent-cloudflared-for-tests");
+  testEnv.unset("TUNNEL_HOST_NAME");
   registerLocalServer({ hostname: "127.0.0.1", port: 3000 });
   // Reset module state (tunnelUrl, manualStop): another test file exercising
   // the tunnel lib with the real $HOME can leave a live URL in memory, which
   // would leak into this GET. Awaited while HOME still points at the fixture —
   // a stop's locked removal must not land after HOME is restored.
   await stopTunnel();
-});
+}
 
-afterEach(async () => {
+async function teardown() {
   await stopTunnel();
-  delete process.env.TUNNEL_HOST_NAME;
+  testEnv.unset("TUNNEL_HOST_NAME");
   registerLocalServer(null);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  if (originalBin === undefined) delete process.env.CLOUDFLARED_BIN;
-  else process.env.CLOUDFLARED_BIN = originalBin;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
+  if (originalBin === undefined) testEnv.unset("CLOUDFLARED_BIN");
+  else testEnv.set("CLOUDFLARED_BIN", originalBin);
   rmSync(tmpHome, { recursive: true, force: true });
-});
+}
+
+/** Between the cases of one test. */
+async function fresh() {
+  await teardown();
+  await setup();
+}
+
+beforeEach(setup);
+afterEach(teardown);
 
 function fakeProc(pid: number) {
   return {
@@ -161,7 +174,7 @@ describe("GET /my/api/tunnel", () => {
   });
 
   it("redacts tokens from the GET stream body while keeping the hostname", async () => {
-    delete process.env.TUNNEL_HOST_NAME;
+    testEnv.unset("TUNNEL_HOST_NAME");
     const proc = {
       pid: 12346,
       exitCode: null as number | null,
@@ -201,48 +214,50 @@ describe("GET /my/api/tunnel", () => {
     expect(chunk).toContain("https://app.example.com");
   });
 
-  it("includes non-secret named fields and redacts token-shaped values", async () => {
-    process.env.TUNNEL_HOST_NAME = "app.example.com";
-    createCert(tmpHome);
-    mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
-    writeFileSync(
-      join(tmpHome, ".use-code-cli", "tunnel.json"),
-      JSON.stringify({ url: "https://app.example.com", tunnelId: "TUNNEL_TOKEN=supersecret" }),
-      "utf8",
-    );
+  it("named fields: no token shape leaks, and another hostname's tunnelId is hidden", async () => {
+    await named("includes non-secret named fields and redacts token-shaped values", async () => {
+      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      createCert(tmpHome);
+      mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
+      writeFileSync(
+        join(tmpHome, ".use-code-cli", "tunnel.json"),
+        JSON.stringify({ url: "https://app.example.com", tunnelId: "TUNNEL_TOKEN=supersecret" }),
+        "utf8",
+      );
 
-    const res = await GET(new Request("http://localhost/my/api/tunnel"));
-    const text = await res.text();
-    const d = JSON.parse(text);
-    expect(d.mode).toBe("named");
-    expect(d.hostname).toBe("app.example.com");
-    expect(d.tunnelName).toBe("ucc-app-example-com");
-    expect(d.tunnelId).toContain("<redacted>");
-    expect(d.hasCert).toBe(true);
-    expect(d.configPath).toBe(join(tmpHome, ".use-code-cli", "tunnel-3000.yml"));
-    expect(Object.hasOwn(d, "tunnelError")).toBe(true);
-    expect(Object.hasOwn(d, "lastAliveAt")).toBe(true);
-    expect(Object.hasOwn(d, "tunnelAlive")).toBe(true);
+      const res = await GET(new Request("http://localhost/my/api/tunnel"));
+      const text = await res.text();
+      const d = JSON.parse(text);
+      expect(d.mode).toBe("named");
+      expect(d.hostname).toBe("app.example.com");
+      expect(d.tunnelName).toBe("ucc-app-example-com");
+      expect(d.tunnelId).toContain("<redacted>");
+      expect(d.hasCert).toBe(true);
+      expect(d.configPath).toBe(join(tmpHome, ".use-code-cli", "tunnel-3000.yml"));
+      expect(Object.hasOwn(d, "tunnelError")).toBe(true);
+      expect(Object.hasOwn(d, "lastAliveAt")).toBe(true);
+      expect(Object.hasOwn(d, "tunnelAlive")).toBe(true);
 
-    // Never leak a token shape through any field, including the new ones.
-    expect(text).not.toContain("supersecret");
-    expect(text).not.toMatch(/TUNNEL_TOKEN=(?!<redacted>)/);
-    expect(text).not.toMatch(/Bearer\s+[A-Za-z0-9._-]{8,}/);
-  });
+      // Never leak a token shape through any field, including the new ones.
+      expect(text).not.toContain("supersecret");
+      expect(text).not.toMatch(/TUNNEL_TOKEN=(?!<redacted>)/);
+      expect(text).not.toMatch(/Bearer\s+[A-Za-z0-9._-]{8,}/);
+    });
+    await fresh();
+    await named("hides a persisted tunnelId that belongs to a different hostname", async () => {
+      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
+      writeFileSync(
+        join(tmpHome, ".use-code-cli", "tunnel.json"),
+        JSON.stringify({ url: "https://old.example.com", tunnelId: "tid-old" }),
+        "utf8",
+      );
 
-  it("hides a persisted tunnelId that belongs to a different hostname", async () => {
-    process.env.TUNNEL_HOST_NAME = "app.example.com";
-    mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
-    writeFileSync(
-      join(tmpHome, ".use-code-cli", "tunnel.json"),
-      JSON.stringify({ url: "https://old.example.com", tunnelId: "tid-old" }),
-      "utf8",
-    );
-
-    const res = await GET(new Request("http://localhost/my/api/tunnel"));
-    const d = await res.json();
-    expect(d.mode).toBe("named");
-    expect(d.tunnelId).toBeNull();
+      const res = await GET(new Request("http://localhost/my/api/tunnel"));
+      const d = await res.json();
+      expect(d.mode).toBe("named");
+      expect(d.tunnelId).toBeNull();
+    });
   });
 });
 
@@ -290,7 +305,7 @@ describe("POST /my/api/tunnel", () => {
   });
 
   it("launches named mode from the env hostname and ignores any body hostname", async () => {
-    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
     createCert(tmpHome);
     const { deps, commands, spawnCalls } = namedDeps();
 
@@ -324,53 +339,55 @@ describe("POST /my/api/tunnel", () => {
     await stopTunnel(deps);
   });
 
-  it("returns 409 when named mode is requested while a tunnel runs", async () => {
-    const quick = quickDeps();
-    expect(await startTunnel(quick.deps, { forceNew: true })).not.toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(getTunnelStatus().isTunnelAlive).toBe(true);
+  it("named mode is refused before any spawn: 409 while a tunnel runs, 400 for a malformed hostname", async () => {
+    await named("returns 409 when named mode is requested while a tunnel runs", async () => {
+      const quick = quickDeps();
+      expect(await startTunnel(quick.deps, { forceNew: true })).not.toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(getTunnelStatus().isTunnelAlive).toBe(true);
 
-    process.env.TUNNEL_HOST_NAME = "app.example.com";
-    const named = namedDeps();
-    const res = await POST(
-      new Request("http://localhost/my/api/tunnel", {
-        method: "POST",
-        body: JSON.stringify({ mode: "named" }),
-      }),
-      named.deps,
-    );
-    const d = await res.json();
+      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      const named = namedDeps();
+      const res = await POST(
+        new Request("http://localhost/my/api/tunnel", {
+          method: "POST",
+          body: JSON.stringify({ mode: "named" }),
+        }),
+        named.deps,
+      );
+      const d = await res.json();
 
-    expect(res.status).toBe(409);
-    expect(d.success).toBe(false);
-    expect(d.error).toContain("Unlink");
-    expect(named.spawnCalls).toHaveLength(0);
-    expect(named.commands).toHaveLength(0);
-    await stopTunnel(quick.deps);
-  });
+      expect(res.status).toBe(409);
+      expect(d.success).toBe(false);
+      expect(d.error).toContain("Unlink");
+      expect(named.spawnCalls).toHaveLength(0);
+      expect(named.commands).toHaveLength(0);
+      await stopTunnel(quick.deps);
+    });
+    await fresh();
+    await named("returns 400 with the validator reason and no spawn for a malformed env hostname", async () => {
+      testEnv.set("TUNNEL_HOST_NAME", "not a host!");
+      const named = namedDeps();
 
-  it("returns 400 with the validator reason and no spawn for a malformed env hostname", async () => {
-    process.env.TUNNEL_HOST_NAME = "not a host!";
-    const named = namedDeps();
+      const res = await POST(
+        new Request("http://localhost/my/api/tunnel", {
+          method: "POST",
+          body: JSON.stringify({ mode: "named" }),
+        }),
+        named.deps,
+      );
+      const d = await res.json();
 
-    const res = await POST(
-      new Request("http://localhost/my/api/tunnel", {
-        method: "POST",
-        body: JSON.stringify({ mode: "named" }),
-      }),
-      named.deps,
-    );
-    const d = await res.json();
-
-    expect(res.status).toBe(400);
-    expect(d.success).toBe(false);
-    expect(d.error).toContain("whitespace");
-    expect(named.spawnCalls).toHaveLength(0);
-    expect(named.commands).toHaveLength(0);
+      expect(res.status).toBe(400);
+      expect(d.success).toBe(false);
+      expect(d.error).toContain("whitespace");
+      expect(named.spawnCalls).toHaveLength(0);
+      expect(named.commands).toHaveLength(0);
+    });
   });
 
   it("surfaces a redacted pre-flight failure as the existing error field", async () => {
-    process.env.TUNNEL_HOST_NAME = "app.example.com";
+    testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
     createCert(tmpHome);
     const named = namedDeps();
     named.deps.spawnSync = (_bin: string, args: string[]) => {
@@ -443,30 +460,34 @@ describe("tunnel disabled on a TLS server", () => {
     return { deps, killed };
   }
 
-  it("POST /my/api/tunnel answers 409 with the TLS reason instead of spawning", async () => {
-    const { deps, spawnCalls } = quickDeps();
-    await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
-    const res = await POST(new Request("http://localhost/my/api/tunnel", { method: "POST" }), deps);
-    expect([res.status, await res.json(), spawnCalls.length]).toEqual([409, { success: false, error: REASON }, 0]);
+  it("a start answers 409 with the TLS reason and spawns nothing, until a plain registration", async () => {
+    await named("POST /my/api/tunnel answers 409 with the TLS reason instead of spawning", async () => {
+      const { deps, spawnCalls } = quickDeps();
+      await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
+      const res = await POST(new Request("http://localhost/my/api/tunnel", { method: "POST" }), deps);
+      expect([res.status, await res.json(), spawnCalls.length]).toEqual([409, { success: false, error: REASON }, 0]);
+    });
+    await fresh();
+    await named("a plain registration re-enables tunnel starts", async () => {
+      await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
+      registerLocalServer({ hostname: "127.0.0.1", port: 3000 });
+      expect(getTunnelDisabledReason()).toBeNull();
+    });
   });
 
-  it("stops the tunnel a previous run left on this port and clears its state", async () => {
-    const stateFile = leftoverTunnel("3000");
-    const { deps, killed } = killDeps();
-    expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(true);
-    expect([killed, existsSync(stateFile)]).toEqual([[4242], false]);
-  });
-
-  it("leaves another port's tunnel alone (the state dir is shared)", async () => {
-    const stateFile = leftoverTunnel("3001");
-    const { deps, killed } = killDeps();
-    expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(false);
-    expect([killed, existsSync(stateFile)]).toEqual([[], true]);
-  });
-
-  it("a plain registration re-enables tunnel starts", async () => {
-    await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON);
-    registerLocalServer({ hostname: "127.0.0.1", port: 3000 });
-    expect(getTunnelDisabledReason()).toBeNull();
+  it("stops the tunnel a previous run left on this port, never another port's", async () => {
+    await named("stops the tunnel a previous run left on this port and clears its state", async () => {
+      const stateFile = leftoverTunnel("3000");
+      const { deps, killed } = killDeps();
+      expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(true);
+      expect([killed, existsSync(stateFile)]).toEqual([[4242], false]);
+    });
+    await fresh();
+    await named("leaves another port's tunnel alone (the state dir is shared)", async () => {
+      const stateFile = leftoverTunnel("3001");
+      const { deps, killed } = killDeps();
+      expect(await disableTunnel({ hostname: "127.0.0.1", port: 3000 }, REASON, deps)).toBe(false);
+      expect([killed, existsSync(stateFile)]).toEqual([[], true]);
+    });
   });
 });

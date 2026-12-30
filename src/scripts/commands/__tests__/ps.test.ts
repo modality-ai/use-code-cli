@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { normalizeCliArgv } from "../../../lib/cli-argv";
 import { PTY_STREAM_RESET_FRAME } from "../../../lib/pty";
 import { psCommand } from "../ps";
+import { named } from "../../../lib/__tests__/named-cases";
 
 function fakeJob(jobId: string, live: boolean) {
   return { jobId, pid: 4242, live, status: live ? "running" : "exited" } as any;
@@ -69,8 +69,10 @@ function attachDeps(overrides: Record<string, any> = {}) {
     getControlTarget: async () => ({
       pid: 4242,
       controlPath: "/tmp/pty.sock",
-      approvable: true,
+      reachable: true,
     }),
+    // Hermetic: never read the real session files when a job id misses.
+    findPtyLaunchForSession: async () => ({ error: "no session" }),
     // Phase 1 cases intentionally exercise the snapshot fallback path.
     readStream: async () => ({ kind: "unsupported" }),
     readScreen: async () => "screen-1",
@@ -201,78 +203,50 @@ describe("ps", () => {
     }
   });
 
-  it("lists only running jobs by default", async () => {
-    const now = Date.parse("2026-12-01T08:00:00.000Z");
-    const originalNow = Date.now;
-    Date.now = () => now;
-    try {
-      const t = captureTable();
-      const result = await psCommand.create!({
-        ...t.deps,
-        listJobs: async () => [
-          {
-            jobId: "pty-1-4242",
-            pid: 4242,
-            status: "running",
-            startedAt: now,
-            command: "bun run dev",
-          },
-          {
-            jobId: "pty-1-9999",
-            pid: 9999,
-            status: "exited",
-            startedAt: now - 65_000,
-            finishedAt: now - 5_000,
-            log: "/tmp/pty.log",
-          },
-        ] as any,
-      })({} as any);
-      expect(result.success).toBe(true);
-      expect(t.calls).toHaveLength(1);
-      expect(t.calls[0]!.rows).toHaveLength(1);
-      expect(t.calls[0]!.rows[0]![1]).toBe("pty-1-4242");
-      expect(t.calls[0]!.rows.some((row) => row[1] === "pty-1-9999")).toBe(false);
-      expect(result.data).toHaveLength(1);
-      expect(result.data[0]!.jobId).toBe("pty-1-4242");
-    } finally {
-      Date.now = originalNow;
-    }
-  });
+  describe("--filter-project", () => {
+    const jobs = [
+      { jobId: "pty-a", pid: 1, status: "running", cwd: "/w/use-code-cli" },
+      { jobId: "pty-b", pid: 2, status: "running", cwd: "/w/Other-Repo" },
+      { jobId: "pty-c", pid: 3, status: "exited", cwd: "/w/use-code-cli" },
+      { jobId: "pty-d", pid: 4, status: "exited", cwd: "/w/elsewhere" },
+      { jobId: "pty-e", pid: 5, status: "running" },
+    ] as any;
+    const ids = async (args: Record<string, unknown>) => {
+      const result = (await psCommand.create!({ listJobs: async () => jobs, isJsonMode: () => true } as any)(args as any)) as any;
+      return (result.data as any[]).map((j) => j.jobId);
+    };
 
-  it("lists every job in registry order with --all", async () => {
-    const now = Date.parse("2026-12-01T08:00:00.000Z");
-    const originalNow = Date.now;
-    Date.now = () => now;
-    try {
-      const t = captureTable();
-      const result = await psCommand.create!({
-        ...t.deps,
-        listJobs: async () => [
-          {
-            jobId: "pty-1-9999",
-            pid: 9999,
-            status: "exited",
-            startedAt: now - 65_000,
-            finishedAt: now - 5_000,
-            log: "/tmp/pty.log",
-          },
-          {
-            jobId: "pty-1-4242",
-            pid: 4242,
-            status: "running",
-            startedAt: now,
-            command: "bun run dev",
-          },
-        ] as any,
-      })({ all: true } as any);
-      expect(result.success).toBe(true);
-      expect(t.calls).toHaveLength(1);
-      expect(t.calls[0]!.rows.map((row) => row[1])).toEqual(["pty-1-9999", "pty-1-4242"]);
-      expect(result.data).toHaveLength(2);
-      expect(result.data.map((job: any) => job.jobId)).toEqual(["pty-1-9999", "pty-1-4242"]);
-    } finally {
-      Date.now = originalNow;
-    }
+    it("lists running jobs, matches cwd folders against any term, and --all adds exited jobs in registry order", async () => {
+      for (const [label, args, expected] of [
+        ["no flag: running jobs only", {}, ["pty-a", "pty-b", "pty-e"]],
+        ["--all: every job in registry order", { all: true }, ["pty-a", "pty-b", "pty-c", "pty-d", "pty-e"]],
+        ["case-insensitive term", { "filter-project": "USE-CODE" }, ["pty-a"]],
+        ["comma-separated terms are ORed", { "filter-project": "use-code-cli, other" }, ["pty-a", "pty-b"]],
+        ["with --all: exited jobs of matching folders", { all: true, "filter-project": "use-code-cli" }, ["pty-a", "pty-c"]],
+        ["a job with no recorded cwd never matches", { all: true, "filter-project": "e" }, ["pty-a", "pty-b", "pty-c", "pty-d"]],
+      ] as const) {
+        await named(label, async () => expect(await ids(args)).toEqual([...expected]));
+      }
+    });
+
+    it("passed bare, filters to the current folder name", () => {
+      const parsed = psCommand.inputSchema!.parse({ "filter-project": true }) as any;
+      expect(parsed["filter-project"]).toBe(process.cwd());
+    });
+
+    it("filters the table rows too", async () => {
+      const { deps, calls } = captureTable({ listJobs: async () => jobs });
+      await psCommand.create!(deps as any)({ "filter-project": "other" } as any);
+      expect(calls[0]!.rows.map((r) => r[1])).toEqual(["pty-b"]);
+    });
+
+    it("is rejected with a 400 for <jobId>, --attach and --stop", async () => {
+      for (const args of [{ target: "pty-a" }, { target: "pty-a", stop: true }, { target: "pty-a", attach: true }]) {
+        const result = (await psCommand.create!({ listJobs: async () => jobs } as any)({ ...args, "filter-project": "x" } as any)) as any;
+        expect(result.success).toBe(false);
+        expect(result.data.statusCode).toBe(400);
+      }
+    });
   });
 
   it("returns data without rendering a table in JSON mode", async () => {
@@ -324,97 +298,111 @@ describe("ps", () => {
     }
   });
 
-  it("shows detail for a specific jobId without --attach/--stop", async () => {
-    const now = Date.parse("2026-12-01T08:00:00.000Z");
-    const originalNow = Date.now;
-    Date.now = () => now;
-    try {
+  it("the detail of one job: every field, a legacy owner, and an exit code", async () => {
+    await named("shows detail for a specific jobId without --attach/--stop", async () => {
+      const now = Date.parse("2026-12-01T08:00:00.000Z");
+      const originalNow = Date.now;
+      Date.now = () => now;
+      try {
+        const result = await psCommand.create!({
+          listJobs: async () => [{
+            jobId: "pty-1-4242",
+            pid: 4242,
+            status: "running",
+            startedAt: now - 754_000,
+            cwd: "/Volumes/GoldenSnake/git/use-code-cli",
+            command: "bash -lic 'claude'",
+            log: "/Users/hill/.use-code-cli/pty-logs/pty-1-4242.log",
+            controlPath: "/Users/hill/.use-code-cli/pty-control/pty-1-4242.sock",
+            owner: "cli",
+            live: true,
+            reachable: true,
+          }] as any,
+        })({ target: "pty-1-4242" } as any);
+        expect(result.success).toBe(true);
+        expect(result.message).toContain("JOB      pty-1-4242");
+        expect(result.message).toContain("PID      4242");
+        expect(result.message).toContain("STATE    R");
+        expect(result.message).toContain("STATUS   running");
+        expect(result.message).toContain("ELAPSED  00:12:34");
+        expect(result.message).toContain("EXIT     -");
+        expect(result.message).toContain("CWD      /Volumes/GoldenSnake/git/use-code-cli");
+        expect(result.message).toContain("COMMAND  bash -lic 'claude'");
+        expect(result.message).toContain("LOG      /Users/hill/.use-code-cli/pty-logs/pty-1-4242.log");
+        expect(result.message).toContain("CONTROL  /Users/hill/.use-code-cli/pty-control/pty-1-4242.sock");
+        expect(result.message).toContain("OWNER    cli");
+        expect(Array.isArray(result.data)).toBe(false);
+        expect((result.data as any).jobId).toBe("pty-1-4242");
+        expect((result.data as any).state).toBe("R");
+        expect((result.data as any).elapsed).toBe("00:12:34");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+    await named("labels a legacy job without an owner field as server-owned", async () => {
       const result = await psCommand.create!({
         listJobs: async () => [{
-          jobId: "pty-1-4242",
-          pid: 4242,
-          status: "running",
-          startedAt: now - 754_000,
-          cwd: "/Volumes/GoldenSnake/git/use-code-cli",
-          command: "bash -lic 'claude'",
-          log: "/Users/hill/.use-code-cli/pty-logs/pty-1-4242.log",
-          controlPath: "/Users/hill/.use-code-cli/pty-control/pty-1-4242.sock",
-          owner: "cli",
-          live: true,
-          approvable: true,
-        }] as any,
-      })({ target: "pty-1-4242" } as any);
-      expect(result.success).toBe(true);
-      expect(result.message).toContain("JOB      pty-1-4242");
-      expect(result.message).toContain("PID      4242");
-      expect(result.message).toContain("STATE    R");
-      expect(result.message).toContain("STATUS   running");
-      expect(result.message).toContain("ELAPSED  00:12:34");
-      expect(result.message).toContain("EXIT     -");
-      expect(result.message).toContain("CWD      /Volumes/GoldenSnake/git/use-code-cli");
-      expect(result.message).toContain("COMMAND  bash -lic 'claude'");
-      expect(result.message).toContain("LOG      /Users/hill/.use-code-cli/pty-logs/pty-1-4242.log");
-      expect(result.message).toContain("CONTROL  /Users/hill/.use-code-cli/pty-control/pty-1-4242.sock");
-      expect(result.message).toContain("OWNER    cli");
-      expect(Array.isArray(result.data)).toBe(false);
-      expect((result.data as any).jobId).toBe("pty-1-4242");
-      expect((result.data as any).state).toBe("R");
-      expect((result.data as any).elapsed).toBe("00:12:34");
-    } finally {
-      Date.now = originalNow;
-    }
-  });
-
-  it("labels a legacy job without an owner field as server-owned", async () => {
-    const result = await psCommand.create!({
-      listJobs: async () => [{
-        jobId: "pty-legacy-1",
-        pid: 4243,
-        status: "exited",
-        startedAt: Date.now() - 1000,
-        live: false,
-      }] as any,
-    })({ target: "pty-legacy-1" } as any);
-    expect(result.message).toContain("OWNER    server (legacy)");
-  });
-
-  it("shows the exit code for an exited job detail", async () => {
-    const now = Date.parse("2026-12-01T08:00:00.000Z");
-    const originalNow = Date.now;
-    Date.now = () => now;
-    try {
-      const result = await psCommand.create!({
-        listJobs: async () => [{
-          jobId: "pty-1-4242",
-          pid: 4242,
+          jobId: "pty-legacy-1",
+          pid: 4243,
           status: "exited",
-          startedAt: now - 754_000,
-          finishedAt: now - 4_000,
-          exitCode: 0,
+          startedAt: Date.now() - 1000,
+          live: false,
         }] as any,
-      })({ target: "pty-1-4242" } as any);
-      expect(result.success).toBe(true);
-      expect(result.message).toContain("STATE    Z");
-      expect(result.message).toContain("STATUS   exited");
-      expect(result.message).toContain("EXIT     0");
-      expect((result.data as any).exitCode).toBe(0);
-    } finally {
-      Date.now = originalNow;
-    }
+      })({ target: "pty-legacy-1" } as any);
+      expect(result.message).toContain("OWNER    server (legacy)");
+    });
+    await named("shows the exit code for an exited job detail", async () => {
+      const now = Date.parse("2026-12-01T08:00:00.000Z");
+      const originalNow = Date.now;
+      Date.now = () => now;
+      try {
+        const result = await psCommand.create!({
+          listJobs: async () => [{
+            jobId: "pty-1-4242",
+            pid: 4242,
+            status: "exited",
+            startedAt: now - 754_000,
+            finishedAt: now - 4_000,
+            exitCode: 0,
+          }] as any,
+        })({ target: "pty-1-4242" } as any);
+        expect(result.success).toBe(true);
+        expect(result.message).toContain("STATE    Z");
+        expect(result.message).toContain("STATUS   exited");
+        expect(result.message).toContain("EXIT     0");
+        expect((result.data as any).exitCode).toBe(0);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
   });
 
-  it("returns 404 for unknown job detail", async () => {
-    const result = await psCommand.create!({ listJobs: async () => [] as any })({ target: "pty-nope" } as any);
-    expect(result.success).toBe(false);
-    expect(result.data?.statusCode).toBe(404);
-    expect(result.message).toContain("Unknown job");
-  });
+  it("answers 400, 404 or 409 for a missing id, an unknown job and an exited job", async () => {
+    await named("returns 404 for unknown job detail", async () => {
+      const result = await psCommand.create!({ listJobs: async () => [] as any })({ target: "pty-nope" } as any);
+      expect(result.success).toBe(false);
+      expect(result.data?.statusCode).toBe(404);
+      expect(result.message).toContain("Unknown job");
+    });
+    await named("requires a job id for --stop", async () => {
+      const result = await psCommand.create!({})({ stop: true } as any);
+      expect(result.success).toBe(false);
+      expect(result.message).toBe("jobId required for --stop");
+      expect(result.data?.statusCode).toBe(400);
+    });
+    await named("reports unknown and already-exited jobs", async () => {
+      const missing = await psCommand.create!({
+        listJobs: async () => [] as any,
+      })({ target: "pty-999999-999", stop: true } as any);
+      expect(missing.success).toBe(false);
+      expect(missing.data?.statusCode).toBe(404);
 
-  it("requires a job id for --stop", async () => {
-    const result = await psCommand.create!({})({ stop: true } as any);
-    expect(result.success).toBe(false);
-    expect(result.message).toBe("jobId required for --stop");
-    expect(result.data?.statusCode).toBe(400);
+      const exited = await psCommand.create!({
+        listJobs: async () => [fakeJob("pty-1-4242", false)],
+      })({ target: "pty-1-4242", stop: true } as any);
+      expect(exited.success).toBe(false);
+      expect(exited.data?.statusCode).toBe(409);
+    });
   });
 
   it("stops a live job with SIGTERM", async () => {
@@ -446,20 +434,6 @@ describe("ps", () => {
     })({ target: "pty-1-4242", stop: true } as any);
     expect(result.success).toBe(true);
     expect(signals).toContain("SIGKILL");
-  });
-
-  it("reports unknown and already-exited jobs", async () => {
-    const missing = await psCommand.create!({
-      listJobs: async () => [] as any,
-    })({ target: "pty-999999-999", stop: true } as any);
-    expect(missing.success).toBe(false);
-    expect(missing.data?.statusCode).toBe(404);
-
-    const exited = await psCommand.create!({
-      listJobs: async () => [fakeJob("pty-1-4242", false)],
-    })({ target: "pty-1-4242", stop: true } as any);
-    expect(exited.success).toBe(false);
-    expect(exited.data?.statusCode).toBe(409);
   });
 
   describe("--attach", () => {
@@ -511,50 +485,198 @@ describe("ps", () => {
       await pending;
     });
 
-    it("exits cleanly and restores the terminal when the job exits", async () => {
-      let reads = 0;
-      let checks = 0;
-      const t = attachDeps({
-        readScreen: async () => (++reads === 1 ? "screen-1" : null),
-        getControlTarget: async () => ({
-          pid: 4242,
-          controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
-        }),
-      });
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-      expect(t.screens).toEqual(["screen-1"]);
+    it("exits cleanly and restores the terminal whenever the job turns out to have exited", async () => {
+      await named("exits cleanly and restores the terminal when the job exits", async () => {
+        let reads = 0;
+        let checks = 0;
+        const t = attachDeps({
+          readScreen: async () => (++reads === 1 ? "screen-1" : null),
+          getControlTarget: async () => ({
+            pid: 4242,
+            controlPath: "/tmp/pty.sock",
+            reachable: ++checks === 1,
+          }),
+        });
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+        expect(t.screens).toEqual(["screen-1"]);
 
-      t.poll();
-      const result = await pending;
-      expect(result.success).toBe(true);
-      expect(result.message).toBe("Job pty-1-4242 has exited.");
-      expect(t.stdin.modes).toEqual([true, false]);
-      expect(t.cleared()).toBe(1);
-      expect(t.signals.count("SIGINT")).toBe(0);
+        t.poll();
+        const result = await pending;
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Job pty-1-4242 has exited.");
+        expect(t.stdin.modes).toEqual([true, false]);
+        expect(t.cleared()).toBe(1);
+        expect(t.signals.count("SIGINT")).toBe(0);
+      });
+      await named("exits cleanly when a subscribe error finds an exited job", async () => {
+        let checks = 0;
+        const t = rawAttachDeps([streamFrame(2, "x")], {
+          getControlTarget: async () => ({
+            pid: 4242,
+            controlPath: "/tmp/pty.sock",
+            reachable: ++checks === 1,
+          }),
+        });
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+        expect(t.outputText()).toBe("x");
+
+        t.pushError("PTY control socket error", 500);
+        const result = await pending;
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Job pty-1-4242 has exited.");
+        expect(result.data?.statusCode).toBe(200);
+        expect(t.stdin.modes).toEqual([true, false]);
+        expect(t.pollStarts()).toBe(0);
+        expect(t.cleared()).toBe(0);
+        expect(t.closes()).toBe(1);
+        expect(t.stdin.count("data")).toBe(0);
+        expect(t.signals.count("SIGWINCH")).toBe(0);
+      });
+      await named("exits cleanly when resize finds an exited job", async () => {
+        let checks = 0;
+        const t = rawAttachDeps([streamFrame(1, "x")], {
+          resizeTerminal: async () => ({
+            ok: false,
+            statusCode: 500,
+            message: "PTY control socket error",
+          }),
+          getControlTarget: async () => ({
+            pid: 4242,
+            controlPath: "/tmp/pty.sock",
+            reachable: ++checks === 1,
+          }),
+        });
+        const result = await psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Job pty-1-4242 has exited.");
+        expect(t.stdin.modes).toEqual([]);
+        expect(t.cursors).toEqual([0]);
+      });
+      await named("exits cleanly before raw mode when the probe error finds an exited job", async () => {
+        let checks = 0;
+        const t = attachDeps({
+          readStream: async () => ({
+            kind: "error",
+            message: "PTY control socket error",
+            statusCode: 500,
+          }),
+          getControlTarget: async () => ({
+            pid: 4242,
+            controlPath: "/tmp/pty.sock",
+            reachable: ++checks === 1,
+          }),
+        });
+        const result = await psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Job pty-1-4242 has exited.");
+        expect(result.data?.statusCode).toBe(200);
+        expect(t.stdin.modes).toEqual([]);
+        expect(t.stdin.count("data")).toBe(0);
+        expect(t.cleared()).toBe(0);
+      });
     });
 
-    it("fails on a transient screen read error while the job is still live", async () => {
-      let reads = 0;
-      const t = attachDeps({
-        readScreen: async () => (++reads === 1 ? "screen-1" : null),
-      });
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
+    it("reports a stream, screen or resize error while the job is live", async () => {
+      await named("fails on a transient screen read error while the job is still live", async () => {
+        let reads = 0;
+        const t = attachDeps({
+          readScreen: async () => (++reads === 1 ? "screen-1" : null),
+        });
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
 
-      t.poll();
-      const result = await pending;
-      expect(result.success).toBe(false);
-      expect(result.message).toBe("PTY screen unavailable");
-      expect(result.data?.statusCode).toBe(504);
-      expect(t.stdin.modes).toEqual([true, false]);
+        t.poll();
+        const result = await pending;
+        expect(result.success).toBe(false);
+        expect(result.message).toBe("PTY screen unavailable");
+        expect(result.data?.statusCode).toBe(504);
+        expect(t.stdin.modes).toEqual([true, false]);
+      });
+      await named("reports stream and resize failures before entering raw mode", async () => {
+        const streamError = attachDeps({
+          readStream: async () => ({
+            kind: "error",
+            message: "PTY control socket error",
+            statusCode: 504,
+          }),
+        });
+        const streamResult = await psCommand.create!(streamError.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(streamResult.success).toBe(false);
+        expect(streamResult.message).toBe("PTY control socket error");
+        expect(streamResult.data?.statusCode).toBe(504);
+        expect(streamError.stdin.modes).toEqual([]);
+
+        const resizeError = rawAttachDeps([streamFrame(1, "x")], {
+          resizeTerminal: async () => ({
+            ok: false,
+            statusCode: 501,
+            message: "runtime cannot resize this PTY",
+          }),
+        });
+        const resizeResult = await psCommand.create!(resizeError.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(resizeResult.success).toBe(false);
+        expect(resizeResult.message).toBe("runtime cannot resize this PTY");
+        expect(resizeResult.data?.statusCode).toBe(501);
+        expect(resizeError.stdin.modes).toEqual([]);
+      });
+      await named("preserves the subscribe error when the job is still live", async () => {
+        const t = rawAttachDeps([streamFrame(2, "x")]);
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+        expect(t.outputText()).toBe("x");
+
+        t.pushError("PTY control socket error", 500);
+        const result = await pending;
+        expect(result.success).toBe(false);
+        expect(result.message).toBe("PTY control socket error");
+        expect(result.data?.statusCode).toBe(500);
+        expect(t.stdin.modes).toEqual([true, false]);
+        expect(t.pollStarts()).toBe(0);
+        expect(t.closes()).toBe(1);
+        expect(t.signals.count("SIGWINCH")).toBe(0);
+      });
+      await named("reports a subscription close on a live job as an error", async () => {
+        const t = rawAttachDeps([streamFrame(1, "x")]);
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+
+        t.pushClose();
+        const result = await pending;
+        expect(result.success).toBe(false);
+        expect(result.message).toBe("PTY stream subscription closed");
+        expect(result.data?.statusCode).toBe(500);
+        expect(t.closes()).toBe(1);
+        expect(t.pollStarts()).toBe(0);
+      });
     });
 
     it("restores the terminal on SIGINT and SIGTERM", async () => {
@@ -576,64 +698,126 @@ describe("ps", () => {
       }
     });
 
-    it("rejects non-TTY stdin, missing jobId, missing jobs, and exited jobs", async () => {
-      const noTty = attachDeps({ tty: false });
-      const noTtyResult = await psCommand.create!(noTty.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(noTtyResult.success).toBe(false);
-      expect(noTtyResult.message).toBe("--attach requires an interactive TTY on stdin");
-      expect(noTtyResult.data?.statusCode).toBe(400);
-      expect(noTty.stdin.modes).toEqual([]);
+    it("refuses what it cannot attach to", async () => {
+      await named("rejects non-TTY stdin, missing jobId, missing jobs, and exited jobs", async () => {
+        const noTty = attachDeps({ tty: false });
+        const noTtyResult = await psCommand.create!(noTty.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(noTtyResult.success).toBe(false);
+        expect(noTtyResult.message).toBe("--attach requires an interactive TTY on stdin");
+        expect(noTtyResult.data?.statusCode).toBe(400);
+        expect(noTty.stdin.modes).toEqual([]);
 
-      const noId = attachDeps();
-      const noIdResult = await psCommand.create!(noId.deps)({ attach: true } as any);
-      expect(noIdResult.success).toBe(false);
-      expect(noIdResult.message).toBe("jobId required for --attach");
-      expect(noIdResult.data?.statusCode).toBe(400);
+        const noId = attachDeps();
+        const noIdResult = await psCommand.create!(noId.deps)({ attach: true } as any);
+        expect(noIdResult.success).toBe(false);
+        expect(noIdResult.message).toBe("jobId required for --attach");
+        expect(noIdResult.data?.statusCode).toBe(400);
 
-      const missing = attachDeps({ getControlTarget: async () => undefined });
-      const missingResult = await psCommand.create!(missing.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(missingResult.success).toBe(false);
-      expect(missingResult.data?.statusCode).toBe(404);
+        const missing = attachDeps({ getControlTarget: async () => undefined });
+        const missingResult = await psCommand.create!(missing.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(missingResult.success).toBe(false);
+        expect(missingResult.data?.statusCode).toBe(404);
 
-      const exited = attachDeps({
-        getControlTarget: async () => ({
-          pid: 4242,
-          controlPath: "/tmp/pty.sock",
-          approvable: false,
-        }),
+        const exited = attachDeps({
+          getControlTarget: async () => ({
+            pid: 4242,
+            controlPath: "/tmp/pty.sock",
+            reachable: false,
+          }),
+        });
+        const exitedResult = await psCommand.create!(exited.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        expect(exitedResult.success).toBe(false);
+        expect(exitedResult.message).toBe("Job pty-1-4242 is already exited.");
+        expect(exitedResult.data?.statusCode).toBe(409);
       });
-      const exitedResult = await psCommand.create!(exited.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(exitedResult.success).toBe(false);
-      expect(exitedResult.message).toBe("Job pty-1-4242 is already exited.");
-      expect(exitedResult.data?.statusCode).toBe(409);
+      await named("rejects attach combined with stop", async () => {
+        const conflict = await psCommand.create!({})({
+          target: "pty-1-4242",
+          attach: true,
+          stop: true,
+        } as any);
+        expect(conflict.success).toBe(false);
+        expect(conflict.message).toBe("--attach and --stop cannot be combined");
+        expect(conflict.data?.statusCode).toBe(400);
+      });
     });
 
-    it("rejects attach combined with stop and normalizes nested project ps to top-level ps", async () => {
-      const conflict = await psCommand.create!({})({
-        target: "pty-1-4242",
-        attach: true,
-        stop: true,
-      } as any);
-      expect(conflict.success).toBe(false);
-      expect(conflict.message).toBe("--attach and --stop cannot be combined");
-      expect(conflict.data?.statusCode).toBe(400);
+    describe("by session name", () => {
+      const knownJob = (jobId: string) =>
+        jobId === "pty-1-15736" ? { pid: 15736, controlPath: "/tmp/pty.sock", reachable: true } : undefined;
+      const session = { name: "my-session", sessionId: "s-1", pid: 15920, cwd: "/w", online: true };
 
-      const { argv } = await normalizeCliArgv([
-        "project",
-        "ps",
-        "pty-1-4242",
-        "--attach",
-      ]);
-      expect(argv).toEqual(["ps", "pty-1-4242", "--attach"]);
+      it("a job id never triggers a session lookup, known or unknown", async () => {
+        await named("attaches by job id without resolving a session", async () => {
+          const looked: string[] = [];
+          const t = attachDeps({
+            getControlTarget: async (jobId: string) => knownJob(jobId),
+            findPtyLaunchForSession: async (handle: string) => { looked.push(handle); return { error: "unused" }; },
+          });
+          const pending = psCommand.create!(t.deps)({ target: "pty-1-15736", attach: true } as any);
+          await settle();
+          t.detach();
+          const result = await pending;
+          expect(result.message).toBe("Detached from job pty-1-15736.");
+          expect(looked).toEqual([]);
+        });
+        await named("reports an unknown job id without resolving a session", async () => {
+          const looked: string[] = [];
+          const t = attachDeps({
+            getControlTarget: async (jobId: string) => knownJob(jobId),
+            findPtyLaunchForSession: async (handle: string) => { looked.push(handle); return { error: "unused" }; },
+          });
+          const result = await psCommand.create!(t.deps)({ target: "pty-9-1", attach: true } as any);
+          expect(result.message).toBe("Unknown job: pty-9-1");
+          expect(result.data?.statusCode).toBe(404);
+          expect(looked).toEqual([]);
+        });
+      });
+
+      it("resolves a session name to its pty job and attaches to it", async () => {
+        const asked: string[] = [];
+        const t = attachDeps({
+          getControlTarget: async (jobId: string) => { asked.push(jobId); return knownJob(jobId); },
+          findPtyLaunchForSession: async (handle: string) =>
+            handle === "my-session" ? { session, pty: { pid: 15736, jobId: "pty-1-15736" } } : { error: "no match" },
+        });
+        const pending = psCommand.create!(t.deps)({ target: "my-session", attach: true } as any);
+        await settle();
+        t.detach();
+        const result = await pending;
+        expect(asked).toEqual(["my-session", "pty-1-15736"]);
+        expect(result.success).toBe(true);
+        expect(result.message).toBe("Detached from job pty-1-15736.");
+        expect(result.data?.jobId).toBe("pty-1-15736");
+      });
+
+      it("returns 404 with the reason when the session has no usable job", async () => {
+        for (const [label, lookup, message] of [
+          ["is not in a pty job", async () => ({ session }), "Session my-session is not running in a pty job."],
+          ["is ambiguous", async () => ({ error: '"my-session" is ambiguous; use a full name or sessionId:' }), '"my-session" is ambiguous; use a full name or sessionId:'],
+          ["lookup throws", async () => { throw new Error("sessions unreadable"); }, "sessions unreadable"],
+        ] as const) {
+          await named(label, async () => {
+            const t = attachDeps({
+              getControlTarget: async (jobId: string) => knownJob(jobId),
+              findPtyLaunchForSession: lookup,
+            });
+            const result = await psCommand.create!(t.deps)({ target: "my-session", attach: true } as any);
+            expect(result.success).toBe(false);
+            expect(result.message).toBe(message);
+            expect(result.data?.statusCode).toBe(404);
+          });
+        }
+      });
     });
 
     it("streams ANSI bytes with cursor deltas and reset-on-stale", async () => {
@@ -715,215 +899,66 @@ describe("ps", () => {
       expect(t.inputs.filter((value) => value === "\u001d")).toHaveLength(2);
     });
 
-    it("reports stream and resize failures before entering raw mode", async () => {
-      const streamError = attachDeps({
-        readStream: async () => ({
-          kind: "error",
-          message: "PTY control socket error",
-          statusCode: 504,
-        }),
+    it("falls back to screen polling when subscribing is unsupported", async () => {
+      await named("closes a subscription that reports unsupported synchronously", async () => {
+        let closes = 0;
+        let unsupported = false;
+        const t = rawAttachDeps([streamFrame(3, "raw")], {
+          subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
+            unsupported = true;
+            onEvent({ kind: "unsupported" });
+            return { close: () => { closes++; } };
+          },
+        });
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+        expect(unsupported).toBe(true);
+        expect(t.outputText()).toBe("raw");
+        expect(t.screens).toEqual(["screen-1"]);
+        expect(t.pollStarts()).toBe(1);
+        expect(closes).toBe(1);
+
+        t.detach();
+        await pending;
+        expect(t.signals.count("SIGWINCH")).toBe(0);
       });
-      const streamResult = await psCommand.create!(streamError.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(streamResult.success).toBe(false);
-      expect(streamResult.message).toBe("PTY control socket error");
-      expect(streamResult.data?.statusCode).toBe(504);
-      expect(streamError.stdin.modes).toEqual([]);
+      await named("falls back to snapshot polling if subscribe is unsupported mid-session", async () => {
+        let handleClosed = false;
+        let closes = 0;
+        const t = rawAttachDeps([streamFrame(3, "raw")], {
+          subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
+            queueMicrotask(() => onEvent({ kind: "unsupported" }));
+            return {
+              close: () => {
+                if (handleClosed) return;
+                handleClosed = true;
+                closes++;
+              },
+            };
+          },
+        });
+        const pending = psCommand.create!(t.deps)({
+          target: "pty-1-4242",
+          attach: true,
+        } as any);
+        await settle();
+        expect(t.outputText()).toBe("raw");
+        expect(t.screens).toEqual(["screen-1"]);
+        expect(t.pollStarts()).toBe(1);
 
-      const resizeError = rawAttachDeps([streamFrame(1, "x")], {
-        resizeTerminal: async () => ({
-          ok: false,
-          statusCode: 501,
-          message: "runtime cannot resize this PTY",
-        }),
+        t.poll();
+        await settle();
+        expect(t.screens).toHaveLength(2);
+
+        t.detach();
+        await pending;
+        expect(t.stdin.modes).toEqual([true, false]);
+        expect(t.cleared()).toBe(1);
+        expect(closes).toBe(1);
       });
-      const resizeResult = await psCommand.create!(resizeError.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(resizeResult.success).toBe(false);
-      expect(resizeResult.message).toBe("runtime cannot resize this PTY");
-      expect(resizeResult.data?.statusCode).toBe(501);
-      expect(resizeError.stdin.modes).toEqual([]);
-    });
-
-    it("exits cleanly when a subscribe error finds an exited job", async () => {
-      let checks = 0;
-      const t = rawAttachDeps([streamFrame(2, "x")], {
-        getControlTarget: async () => ({
-          pid: 4242,
-          controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
-        }),
-      });
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-      expect(t.outputText()).toBe("x");
-
-      t.pushError("PTY control socket error", 500);
-      const result = await pending;
-      expect(result.success).toBe(true);
-      expect(result.message).toBe("Job pty-1-4242 has exited.");
-      expect(result.data?.statusCode).toBe(200);
-      expect(t.stdin.modes).toEqual([true, false]);
-      expect(t.pollStarts()).toBe(0);
-      expect(t.cleared()).toBe(0);
-      expect(t.closes()).toBe(1);
-      expect(t.stdin.count("data")).toBe(0);
-      expect(t.signals.count("SIGWINCH")).toBe(0);
-    });
-
-    it("preserves the subscribe error when the job is still live", async () => {
-      const t = rawAttachDeps([streamFrame(2, "x")]);
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-      expect(t.outputText()).toBe("x");
-
-      t.pushError("PTY control socket error", 500);
-      const result = await pending;
-      expect(result.success).toBe(false);
-      expect(result.message).toBe("PTY control socket error");
-      expect(result.data?.statusCode).toBe(500);
-      expect(t.stdin.modes).toEqual([true, false]);
-      expect(t.pollStarts()).toBe(0);
-      expect(t.closes()).toBe(1);
-      expect(t.signals.count("SIGWINCH")).toBe(0);
-    });
-
-    it("reports a subscription close on a live job as an error", async () => {
-      const t = rawAttachDeps([streamFrame(1, "x")]);
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-
-      t.pushClose();
-      const result = await pending;
-      expect(result.success).toBe(false);
-      expect(result.message).toBe("PTY stream subscription closed");
-      expect(result.data?.statusCode).toBe(500);
-      expect(t.closes()).toBe(1);
-      expect(t.pollStarts()).toBe(0);
-    });
-
-    it("exits cleanly when resize finds an exited job", async () => {
-      let checks = 0;
-      const t = rawAttachDeps([streamFrame(1, "x")], {
-        resizeTerminal: async () => ({
-          ok: false,
-          statusCode: 500,
-          message: "PTY control socket error",
-        }),
-        getControlTarget: async () => ({
-          pid: 4242,
-          controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
-        }),
-      });
-      const result = await psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(result.success).toBe(true);
-      expect(result.message).toBe("Job pty-1-4242 has exited.");
-      expect(t.stdin.modes).toEqual([]);
-      expect(t.cursors).toEqual([0]);
-    });
-
-    it("closes a subscription that reports unsupported synchronously", async () => {
-      let closes = 0;
-      let unsupported = false;
-      const t = rawAttachDeps([streamFrame(3, "raw")], {
-        subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
-          unsupported = true;
-          onEvent({ kind: "unsupported" });
-          return { close: () => { closes++; } };
-        },
-      });
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-      expect(unsupported).toBe(true);
-      expect(t.outputText()).toBe("raw");
-      expect(t.screens).toEqual(["screen-1"]);
-      expect(t.pollStarts()).toBe(1);
-      expect(closes).toBe(1);
-
-      t.detach();
-      await pending;
-      expect(t.signals.count("SIGWINCH")).toBe(0);
-    });
-
-    it("exits cleanly before raw mode when the probe error finds an exited job", async () => {
-      let checks = 0;
-      const t = attachDeps({
-        readStream: async () => ({
-          kind: "error",
-          message: "PTY control socket error",
-          statusCode: 500,
-        }),
-        getControlTarget: async () => ({
-          pid: 4242,
-          controlPath: "/tmp/pty.sock",
-          approvable: ++checks === 1,
-        }),
-      });
-      const result = await psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      expect(result.success).toBe(true);
-      expect(result.message).toBe("Job pty-1-4242 has exited.");
-      expect(result.data?.statusCode).toBe(200);
-      expect(t.stdin.modes).toEqual([]);
-      expect(t.stdin.count("data")).toBe(0);
-      expect(t.cleared()).toBe(0);
-    });
-
-    it("falls back to snapshot polling if subscribe is unsupported mid-session", async () => {
-      let handleClosed = false;
-      let closes = 0;
-      const t = rawAttachDeps([streamFrame(3, "raw")], {
-        subscribeStream: (_path: string, _cursor: number, onEvent: (event: any) => void) => {
-          queueMicrotask(() => onEvent({ kind: "unsupported" }));
-          return {
-            close: () => {
-              if (handleClosed) return;
-              handleClosed = true;
-              closes++;
-            },
-          };
-        },
-      });
-      const pending = psCommand.create!(t.deps)({
-        target: "pty-1-4242",
-        attach: true,
-      } as any);
-      await settle();
-      expect(t.outputText()).toBe("raw");
-      expect(t.screens).toEqual(["screen-1"]);
-      expect(t.pollStarts()).toBe(1);
-
-      t.poll();
-      await settle();
-      expect(t.screens).toHaveLength(2);
-
-      t.detach();
-      await pending;
-      expect(t.stdin.modes).toEqual([true, false]);
-      expect(t.cleared()).toBe(1);
-      expect(closes).toBe(1);
     });
   });
 });

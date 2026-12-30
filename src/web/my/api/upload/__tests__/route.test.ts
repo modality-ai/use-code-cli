@@ -2,23 +2,34 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_UPLOAD_BYTES } from "../../../../../config/constants";
 import { POST } from "../route";
 import { POST as CANCEL } from "../cancel/route";
+import { named } from "../../../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 let dir = "";
 let previous: string | undefined;
 
-beforeEach(() => {
+function setup() {
   dir = mkdtempSync(join(tmpdir(), "upload-route-"));
   previous = process.env.USE_CODE_CLI_UPLOADS_DIR;
-  process.env.USE_CODE_CLI_UPLOADS_DIR = join(dir, "uploads");
-});
-
-afterEach(() => {
-  if (previous === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
-  else process.env.USE_CODE_CLI_UPLOADS_DIR = previous;
+  testEnv.set("USE_CODE_CLI_UPLOADS_DIR", join(dir, "uploads"));
+}
+function teardown() {
+  if (previous === undefined) testEnv.unset("USE_CODE_CLI_UPLOADS_DIR");
+  else testEnv.set("USE_CODE_CLI_UPLOADS_DIR", previous);
   rmSync(dir, { recursive: true, force: true });
-});
+}
+/** Between the cases of one test: an empty uploads dir. */
+const fresh = () => {
+  teardown();
+  setup();
+};
+beforeEach(setup);
+afterEach(teardown);
 
 const files = () => {
   try {
@@ -44,6 +55,22 @@ function disconnecting(abortedFrom: 1 | 2): Request {
   return { formData: () => real.formData(), signal: { get aborted() { return ++reads >= abortedFrom; } } } as unknown as Request;
 }
 
+it("a missing, empty, oversized or non-image file is refused and nothing is written", async () => {
+  const cases: [string, Blob | undefined, number][] = [
+    ["missing", undefined, 400],
+    ["empty", new Blob([], { type: "image/png" }), 400],
+    ["one byte over the limit", new Blob([new Uint8Array(MAX_UPLOAD_BYTES + 1)], { type: "image/png" }), 413],
+    ["not an image", new Blob(["x"], { type: "text/html" }), 415],
+  ];
+  for (const [name, blob, status] of cases) await named(name, async () => {
+    const form = new FormData();
+    if (blob) form.append("file", blob, "a.png");
+    const res = await POST(new Request("http://localhost/my/api/upload", { method: "POST", body: form }));
+    expect(res.status).toBe(status);
+    expect(files()).toEqual([]);
+  });
+});
+
 describe("POST /my/api/upload honours client disconnect (OQ-21)", () => {
   it("a normal request writes the file and answers its path", async () => {
     const res = await POST(uploadRequest());
@@ -54,16 +81,18 @@ describe("POST /my/api/upload honours client disconnect (OQ-21)", () => {
     expect(files()).toHaveLength(1);
   });
 
-  it("aborted before the write: nothing is written", async () => {
-    const res = await POST(disconnecting(1));
-    expect(res.status).toBe(499);
-    expect(files()).toHaveLength(0);
-  });
-
-  it("aborted during the write: the file is unlinked", async () => {
-    const res = await POST(disconnecting(2));
-    expect(res.status).toBe(499);
-    expect(files()).toHaveLength(0);
+  it("a client that is gone leaves no file", async () => {
+    await named("aborted before the write: nothing is written", async () => {
+      const res = await POST(disconnecting(1));
+      expect(res.status).toBe(499);
+      expect(files()).toHaveLength(0);
+    });
+    fresh();
+    await named("aborted during the write: the file is unlinked", async () => {
+      const res = await POST(disconnecting(2));
+      expect(res.status).toBe(499);
+      expect(files()).toHaveLength(0);
+    });
   });
 });
 
@@ -89,19 +118,23 @@ describe("context-image cancel-by-id (OQ-21 part 2, §1b.1)", () => {
   });
 
   it("cancel before the upload lands: nothing is written (tunnel order)", async () => {
-    const id = crypto.randomUUID();
-    expect((await cancel(id)).status).toBe(200);
-    const res = await POST(uploadRequest(`ctx-${id}.jpg`));
-    expect(res.status).toBe(499);
-    expect(files()).toHaveLength(0);
+    for (const ext of ["jpg", "png"]) await named(ext, async () => {
+      const id = crypto.randomUUID();
+      expect((await cancel(id)).status).toBe(200);
+      const res = await POST(uploadRequest(`ctx-${id}.${ext}`));
+      expect(res.status).toBe(499);
+      expect(files()).toHaveLength(0);
+    });
   });
 
-  it("cancel after the upload landed: the file is removed", async () => {
-    const id = crypto.randomUUID();
-    await POST(uploadRequest(`ctx-${id}.jpg`));
-    expect(files()).toEqual([`ctx-${id}.jpg`]);
-    expect((await cancel(id)).status).toBe(200);
-    expect(files()).toHaveLength(0);
+  it("cancel after the upload landed removes every file of that id, and an unknown id is fine", async () => {
+    for (const exts of [["jpg"], ["png"], ["jpg", "png"], []]) await named(exts.join(" and ") || "unknown id", async () => {
+      const id = crypto.randomUUID();
+      for (const ext of exts) expect((await POST(uploadRequest(`ctx-${id}.${ext}`))).status).toBe(200);
+      expect(files().sort()).toEqual(exts.map((ext) => `ctx-${id}.${ext}`));
+      expect((await cancel(id)).status).toBe(200);
+      expect(files()).toHaveLength(0);
+    });
   });
 
   it("cancel accepts only a uuid: traversal, file names and non-strings are rejected and nothing is touched", async () => {
@@ -111,9 +144,5 @@ describe("context-image cancel-by-id (OQ-21 part 2, §1b.1)", () => {
       expect((await cancel(bad)).status).toBe(400);
     }
     expect(files()).toEqual(before);
-  });
-
-  it("an unknown id cancels cleanly (ENOENT ignored)", async () => {
-    expect((await cancel(crypto.randomUUID())).status).toBe(200);
   });
 });

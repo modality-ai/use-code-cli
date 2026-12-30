@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { preprocessProjectRunArgv } from "../project-run-argv";
+import { eachCase } from "./named-cases";
 
 describe("preprocessProjectRunArgv", () => {
   it("passes through argv for unrelated commands", () => {
@@ -7,81 +8,19 @@ describe("preprocessProjectRunArgv", () => {
     expect(preprocessProjectRunArgv(argv)).toEqual({ argv });
   });
 
-  it("rewrites a single trailing positional into --cmd", () => {
-    expect(preprocessProjectRunArgv(["project-run", "pwd"])).toEqual({
-      argv: ["project-run", "--cmd=pwd"],
-    });
-  });
-
-  it("splits two positionals into target + --cmd", () => {
-    expect(preprocessProjectRunArgv(["project-run", "/tmp", "echo", "hi"])).toEqual({
-      argv: ["project-run", "/tmp", "--cmd=echo hi"],
-    });
-  });
-
-  it("moves target into --project flag value when --project is already present", () => {
-    expect(
-      preprocessProjectRunArgv(["project-run", "--project", "/tmp", "/tmp", "echo", "hi"]),
-    ).toEqual({
-      argv: ["project-run", "--project", "/tmp", "--cmd=echo hi"],
-    });
-  });
-
-  it("converts --- separator into --cmd=", () => {
-    expect(preprocessProjectRunArgv(["project-run", "--project", "/tmp", "---", "echo", "hello", "world"])).toEqual({
-      argv: ["project-run", "--project", "/tmp", "--cmd=echo hello world"],
-    });
-  });
-
-  it("converts --- separator into --cmd=", () => {
-    expect(preprocessProjectRunArgv(["project-run", "---", "ls", "-la"])).toEqual({
-      argv: ["project-run", "--cmd=ls -la"],
-    });
-  });
-
-  it("drops the command when --- separator has no tail", () => {
-    expect(preprocessProjectRunArgv(["project-run", "--project", "/tmp", "---"])).toEqual({
-      argv: ["project-run", "--project", "/tmp"],
-    });
-  });
-
-  it("works for all registered command aliases", () => {
+  it("every project-run command takes the command as positionals or after ---", () => {
+    const cases: Record<string, [string[], string[]]> = {
+      "one positional is the command": [["pwd"], ["--cmd=pwd"]],
+      "target, then the command": [["/tmp", "echo", "hi"], ["/tmp", "--cmd=echo hi"]],
+      "a target repeated after --project is dropped": [["--project", "/tmp", "/tmp", "echo", "hi"], ["--project", "/tmp", "--cmd=echo hi"]],
+      "--- after --project": [["--project", "/tmp", "---", "echo", "hello", "world"], ["--project", "/tmp", "--cmd=echo hello world"]],
+      "--- alone, flags kept": [["---", "ls", "-la"], ["--cmd=ls -la"]],
+      "--- with no tail: no command": [["--project", "/tmp", "---"], ["--project", "/tmp"]],
+    };
     for (const name of ["project-run", "project-exec", "run-project", "project-run-stream"]) {
-      expect(preprocessProjectRunArgv([name, "pwd"])).toEqual({
-        argv: [name, "--cmd=pwd"],
+      eachCase(cases, ([given, argv]) => {
+        expect(preprocessProjectRunArgv([name, ...given])).toEqual({ argv: [name, ...argv] });
       });
     }
-  });
-
-  describe("project-run-stream matrix", () => {
-    it("rewrites a single trailing positional into --cmd", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "ls"])).toEqual({
-        argv: ["project-run-stream", "--cmd=ls"],
-      });
-    });
-
-    it("splits two positionals into target + --cmd", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "/tmp", "echo", "hi"])).toEqual({
-        argv: ["project-run-stream", "/tmp", "--cmd=echo hi"],
-      });
-    });
-
-    it("converts --- separator into --cmd=", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "---", "ls", "-la"])).toEqual({
-        argv: ["project-run-stream", "--cmd=ls -la"],
-      });
-    });
-
-    it("converts --- separator into --cmd=", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "---", "ls", "-la"])).toEqual({
-        argv: ["project-run-stream", "--cmd=ls -la"],
-      });
-    });
-
-    it("drops the command when --- separator has no tail", () => {
-      expect(preprocessProjectRunArgv(["project-run-stream", "--project", "/tmp", "---"])).toEqual({
-        argv: ["project-run-stream", "--project", "/tmp"],
-      });
-    });
   });
 });

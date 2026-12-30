@@ -140,6 +140,9 @@ export function useToolBlock(tool: any, sessionName?: string) {
   const [resultHtml, setResultHtml] = useState<string | undefined>(
     tool.resultHtml
   );
+  const [fileDiffs, setFileDiffs] = useState<(string | null)[] | undefined>(
+    tool.fileDiffs
+  );
   const canFetch = !!(tool.id && sessionName);
   const fetchResult = useCallback(async () => {
     if (!tool.id || !sessionName) return;
@@ -152,6 +155,7 @@ export function useToolBlock(tool: any, sessionName?: string) {
       setInput(d.input);
       setResult(d.result);
       setResultHtml(d.resultHtml);
+      setFileDiffs(Array.isArray(d.fileDiffs) ? d.fileDiffs : undefined);
     }
   }, [tool.id, sessionName]);
   const completePayload = hasCompleteToolPayload(tool);
@@ -160,7 +164,7 @@ export function useToolBlock(tool: any, sessionName?: string) {
   useEffect(() => {
     if (completePayload) setFetched(true);
   }, [completePayload, setFetched]);
-  return { fold, input, result, resultHtml };
+  return { fold, input, result, resultHtml, fileDiffs, fetchResult, canFetch };
 }
 
 export function ToolBody({

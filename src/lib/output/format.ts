@@ -5,6 +5,14 @@ export function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Escaped text with its URLs as links. */
+function linkedHtml(text: string): string {
+  return escHtml(text).replace(
+    /(https?:\/\/[^\s<>"']+)/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-accent-collaboration underline break-all">${url}</a>`,
+  );
+}
+
 /** Render raw tool output as a pre block: terminal text loses meaning when
  *  markdown re-wraps it into paragraphs (newlines collapse, code becomes prose). */
 export function preHtml(text: string): string {
@@ -12,12 +20,7 @@ export function preHtml(text: string): string {
   // emitted by bash tool results: strip the tags and colourise the streams.
   const tagRe = /<bash-(stdout|stderr)>([\s\S]*?)<\/bash-\1>/g;
   if (!tagRe.test(text)) {
-    const escaped = escHtml(text);
-    const linked = escaped.replace(
-      /(https?:\/\/[^\s<>"']+)/g,
-      (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-accent underline break-all">${url}</a>`,
-    );
-    return `<pre class="whitespace-pre-wrap break-words">${linked}</pre>`;
+    return `<pre class="whitespace-pre-wrap break-words">${linkedHtml(text)}</pre>`;
   }
   // Reset regex lastIndex after test().
   tagRe.lastIndex = 0;
@@ -25,29 +28,15 @@ export function preHtml(text: string): string {
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = tagRe.exec(text)) !== null) {
-    if (m.index > last) {
-      const between = text.slice(last, m.index);
-      const escaped = escHtml(between);
-      out += escaped.replace(
-        /(https?:\/\/[^\s<>"']+)/g,
-        (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-accent underline break-all">${url}</a>`,
-      );
-    }
+    out += linkedHtml(text.slice(last, m.index));
     const stream = m[1];
     const content = m[2] ?? "";
     const escaped = escHtml(content);
-    const cls = stream === "stdout" ? "text-text" : "text-red-400";
+    const cls = stream === "stdout" ? "text-text-primary" : "text-orange";
     out += `<span class="${cls}">${escaped}</span>`;
     last = m.index + m[0].length;
   }
-  if (last < text.length) {
-    const between = text.slice(last);
-    const escaped = escHtml(between);
-    out += escaped.replace(
-      /(https?:\/\/[^\s<>"']+)/g,
-      (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-accent underline break-all">${url}</a>`,
-    );
-  }
+  out += linkedHtml(text.slice(last));
   return `<pre class="whitespace-pre-wrap break-words">${out}</pre>`;
 }
 

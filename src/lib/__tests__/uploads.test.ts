@@ -3,65 +3,74 @@ import { mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureUploadsDir, isUploaded, uploadsDir } from "../uploads";
+import { inTurn } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 let originalDir: string | undefined;
 let tmpRoot: string;
 
-beforeEach(() => {
+const setUp = () => {
   originalDir = process.env.USE_CODE_CLI_UPLOADS_DIR;
   tmpRoot = mkdtempSync(join(tmpdir(), "uploads-"));
-  process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpRoot, "uploads");
-});
+  testEnv.set("USE_CODE_CLI_UPLOADS_DIR", join(tmpRoot, "uploads"));
+};
+beforeEach(setUp);
 
-afterEach(() => {
-  if (originalDir === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
-  else process.env.USE_CODE_CLI_UPLOADS_DIR = originalDir;
+const tearDown = () => {
+  if (originalDir === undefined) testEnv.unset("USE_CODE_CLI_UPLOADS_DIR");
+  else testEnv.set("USE_CODE_CLI_UPLOADS_DIR", originalDir);
   rmSync(tmpRoot, { recursive: true, force: true });
-});
+};
+afterEach(tearDown);
 
 describe("uploadsDir", () => {
-  it("uses USE_CODE_CLI_UPLOADS_DIR when set", () => {
-    expect(uploadsDir()).toBe(join(tmpRoot, "uploads"));
-  });
-
-  it("defaults to the literal /tmp path, ignoring HOME", () => {
-    process.env.USE_CODE_CLI_UPLOADS_DIR = "";
-    expect(uploadsDir()).toBe("/tmp/.use-code-cli/uploads");
-  });
+  it("uploadsDir: the variable, else the literal /tmp path", () => inTurn({
+    "uses USE_CODE_CLI_UPLOADS_DIR when set": () => {
+      expect(uploadsDir()).toBe(join(tmpRoot, "uploads"));
+    },
+    "defaults to the literal /tmp path, ignoring HOME": () => {
+      testEnv.set("USE_CODE_CLI_UPLOADS_DIR", "");
+      expect(uploadsDir()).toBe("/tmp/.use-code-cli/uploads");
+    },
+  }, async () => { await tearDown(); await setUp(); }));
 });
 
 describe("ensureUploadsDir", () => {
-  it("creates the dir owner-only, and tightens a pre-existing loose one", () => {
-    const dir = ensureUploadsDir();
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-    rmSync(dir, { recursive: true });
-    mkdirSync(dir, { mode: 0o755 });
-    ensureUploadsDir();
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-  });
-
-  it("refuses an uploads path that is a symlink (planted dir in shared /tmp)", () => {
-    const real = join(tmpRoot, "elsewhere");
-    mkdirSync(real);
-    symlinkSync(real, uploadsDir());
-    expect(() => ensureUploadsDir()).toThrow(/not a real directory/);
-  });
+  it("the directory is owner-only, and never a symlink", () => inTurn({
+    "creates the dir owner-only, and tightens a pre-existing loose one": () => {
+      const dir = ensureUploadsDir();
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      rmSync(dir, { recursive: true });
+      mkdirSync(dir, { mode: 0o755 });
+      ensureUploadsDir();
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    },
+    "refuses an uploads path that is a symlink (planted dir in shared /tmp)": () => {
+      const real = join(tmpRoot, "elsewhere");
+      mkdirSync(real);
+      symlinkSync(real, uploadsDir());
+      expect(() => ensureUploadsDir()).toThrow(/not a real directory/);
+    },
+  }, async () => { await tearDown(); await setUp(); }));
 });
 
 describe("isUploaded", () => {
-  it("returns true for a path under uploads dir", () => {
-    const dir = uploadsDir();
-    mkdirSync(dir, { recursive: true });
-    const p = join(dir, "a.png");
-    writeFileSync(p, "x");
-    expect(isUploaded(p)).toBe(true);
-  });
-
-  it("returns false for a path outside uploads dir", () => {
-    expect(isUploaded("/etc/passwd")).toBe(false);
-  });
-
-  it("returns false for empty input", () => {
-    expect(isUploaded("")).toBe(false);
-  });
+  it("isUploaded: only a path under the uploads directory", () => inTurn({
+    "returns true for a path under uploads dir": () => {
+      const dir = uploadsDir();
+      mkdirSync(dir, { recursive: true });
+      const p = join(dir, "a.png");
+      writeFileSync(p, "x");
+      expect(isUploaded(p)).toBe(true);
+    },
+    "returns false for a path outside uploads dir": () => {
+      expect(isUploaded("/etc/passwd")).toBe(false);
+      expect(isUploaded(`${uploadsDir()}-other/a.png`)).toBe(false);
+    },
+    "returns false for empty input": () => {
+      expect(isUploaded("")).toBe(false);
+    },
+  }, async () => { await tearDown(); await setUp(); }));
 });

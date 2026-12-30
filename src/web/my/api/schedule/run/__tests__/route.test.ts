@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
+import { named } from "../../../../../../lib/__tests__/named-cases";
 
 const TRASHED_AT = "2026-12-03T00:00:00.000Z";
 
@@ -29,7 +30,7 @@ function resetAiTool() {
 }
 resetAiTool();
 
-const resetStoreModule = await bunMockModule("../../../../../../lib/schedule-store", () => ({
+const resetStoreModule = await bunMockModule("../../../../../../lib/stores/schedule-store", () => ({
   readActiveScheduleStore: () => storeImpl(),
 }), import.meta.dir);
 
@@ -61,48 +62,26 @@ describe("POST /my/api/schedule/run", () => {
     resetAiTool();
   });
 
-  it("returns 400 when id is missing or blank", async () => {
-    for (const body of [{}, { id: "" }, { id: "   " }, { id: 42 }]) {
+  it("refuses a bad id, a missing or trashed entry and a read-only store, and runs nothing", async () => {
+    const store = (recovery: object) => async () => ({ entries: [activeEntry("sched_1")], recovery });
+    const rows: Record<string, [body: unknown, status: number, error: string, store?: () => Promise<unknown>]> = {
+      "no id": [{}, 400, "missing id"],
+      "empty id": [{ id: "" }, 400, "missing id"],
+      "blank id": [{ id: "   " }, 400, "missing id"],
+      "number id": [{ id: 42 }, 400, "missing id"],
+      "unknown id": [{ id: "sched_missing" }, 404, "not found"],
+      "trashed entry": [{ id: "sched_trash" }, 404, "not found"],
+      "writes paused": [{ id: "sched_1" }, 409, "read-only", store({ state: "needs-recovery", writesPaused: true })],
+      "corrupt store": [{ id: "sched_1" }, 409, "read-only", store({ state: "corrupt", writesPaused: false })],
+    };
+    for (const [name, [body, status, error, impl]] of Object.entries(rows)) await named(name, async () => {
+      if (impl) storeImpl = impl;
       const res = await postRun(body);
-      expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ success: false, error: "missing id" });
-    }
-    expect(calls).toHaveLength(0);
-  });
-
-  it("returns 404 for an unknown id", async () => {
-    const res = await postRun({ id: "sched_missing" });
-    expect(res.status).toBe(404);
-    expect((await res.json()).error).toBe("not found");
-    expect(calls).toHaveLength(0);
-  });
-
-  it("returns 404 for a trashed entry", async () => {
-    const res = await postRun({ id: "sched_trash" });
-    expect(res.status).toBe(404);
-    expect((await res.json()).error).toBe("not found");
-    expect(calls).toHaveLength(0);
-  });
-
-  it("returns 409 when the store has paused writes", async () => {
-    storeImpl = async () => ({
-      entries: [activeEntry("sched_1")],
-      recovery: { state: "needs-recovery", writesPaused: true },
+      const json = await res.json();
+      expect([res.status, json.success]).toEqual([status, false]);
+      expect(json.error).toContain(error);
+      expect(calls).toHaveLength(0);
     });
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(409);
-    expect((await res.json()).error).toContain("read-only");
-    expect(calls).toHaveLength(0);
-  });
-
-  it("returns 409 when the store is corrupt", async () => {
-    storeImpl = async () => ({
-      entries: [activeEntry("sched_1")],
-      recovery: { state: "corrupt", writesPaused: false },
-    });
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(409);
-    expect(calls).toHaveLength(0);
   });
 
   it("invokes the schedulers command with the entry id and returns manualDispatch", async () => {
@@ -115,48 +94,17 @@ describe("POST /my/api/schedule/run", () => {
     expect(calls).toEqual([{ command: "schedulers", run: "sched_1" }]);
   });
 
-  it("returns 409 when the dispatch is skipped", async () => {
-    aiToolImpl = async (props: any) => {
-      calls.push(props);
-      return {
-        success: true,
-        data: { manualDispatch: { status: "skipped", reason: "manual" } },
-      };
+  it("maps what the command answers: skipped 409, no data null, failed or thrown 500 with its message", async () => {
+    const rows: Record<string, [answer: () => Promise<any>, status: number, body: unknown]> = {
+      skipped: [async () => ({ success: true, data: { manualDispatch: { status: "skipped", reason: "manual" } } }), 409, { success: false, error: "schedule entry is no longer available" }],
+      "no manualDispatch": [async () => ({ success: true, data: {} }), 200, { success: true, data: null }],
+      failed: [async () => ({ success: false, message: "Manual dispatch failed" }), 500, { success: false, error: "Manual dispatch failed" }],
+      thrown: [async () => { throw new Error("schedulers exploded"); }, 500, { success: false, error: "schedulers exploded" }],
     };
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({
-      success: false,
-      error: "schedule entry is no longer available",
+    for (const [name, [answer, status, body]] of Object.entries(rows)) await named(name, async () => {
+      aiToolImpl = answer;
+      const res = await postRun({ id: "sched_1" });
+      expect([res.status, await res.json()]).toEqual([status, body]);
     });
-  });
-
-  it("returns data null when the command omits manualDispatch", async () => {
-    aiToolImpl = async (props: any) => {
-      calls.push(props);
-      return { success: true, data: {} };
-    };
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ success: true, data: null });
-  });
-
-  it("returns 500 with the command message when the command fails", async () => {
-    aiToolImpl = async (props: any) => {
-      calls.push(props);
-      return { success: false, message: "Manual dispatch failed" };
-    };
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ success: false, error: "Manual dispatch failed" });
-  });
-
-  it("returns 500 when the command throws", async () => {
-    aiToolImpl = async () => {
-      throw new Error("schedulers exploded");
-    };
-    const res = await postRun({ id: "sched_1" });
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ success: false, error: "schedulers exploded" });
   });
 });

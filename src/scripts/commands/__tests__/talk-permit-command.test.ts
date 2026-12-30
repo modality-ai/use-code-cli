@@ -3,6 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { talkPermitCommand } from "../talk-permit";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const dirs: string[] = [];
 const originalEnv = {
@@ -18,8 +22,8 @@ async function setup(): Promise<{ home: string; cwd: string; settings: string }>
   const cwd = join(root, "repo");
   await mkdir(join(home, ".claude"), { recursive: true });
   await mkdir(join(cwd, ".claude"), { recursive: true });
-  process.env.HOME = home;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  testEnv.set("HOME", home);
+  testEnv.unset("CLAUDE_CONFIG_DIR");
   process.chdir(cwd);
   return { home, cwd, settings: join(home, ".claude", "settings.json") };
 }
@@ -31,8 +35,8 @@ function run(args: Record<string, unknown>) {
 afterEach(async () => {
   process.chdir(originalCwd);
   for (const [key, value] of Object.entries(originalEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
+    if (value === undefined) testEnv.unset(key);
+    else testEnv.set(key, value);
   }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -46,36 +50,35 @@ describe("talk-permit command", () => {
     expect(result.message).toContain("crossSessionInbound: unset");
   });
 
-  it("sets the value in the user settings file", async () => {
-    const { settings } = await setup();
-    const result = await run({ value: "hold" });
-    expect(result.success).toBe(true);
-    expect(result.data).toMatchObject({ previous: null, value: "hold", effective: "hold" });
-    expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ crossSessionInbound: "hold" });
-    expect(result.message).toContain('set to "hold"');
-  });
-
-  it("reports the previous value when overwriting", async () => {
-    const { settings } = await setup();
-    await writeFile(settings, JSON.stringify({ crossSessionInbound: "accept" }));
-    const result = await run({ value: "refuse" });
-    expect(result.data).toMatchObject({ previous: "accept", value: "refuse" });
-  });
-
-  it("unsets the value", async () => {
-    const { settings } = await setup();
-    await writeFile(settings, JSON.stringify({ crossSessionInbound: "hold", other: true }));
-    const result = await run({ value: "unset" });
-    expect(result.data).toMatchObject({ previous: "hold", value: null });
-    expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ other: true });
-    expect(result.message).toContain("removed");
-  });
-
-  it("preserves unrelated settings keys", async () => {
-    const { settings } = await setup();
-    await writeFile(settings, JSON.stringify({ other: 1 }));
-    await run({ value: "accept" });
-    expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ other: 1, crossSessionInbound: "accept" });
+  it("sets, overwrites and unsets only its own key in the user settings", async () => {
+    await named("sets the value in the user settings file", async () => {
+      const { settings } = await setup();
+      const result = await run({ value: "hold" });
+      expect(result.success).toBe(true);
+      expect(result.data).toMatchObject({ previous: null, value: "hold", effective: "hold" });
+      expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ crossSessionInbound: "hold" });
+      expect(result.message).toContain('set to "hold"');
+    });
+    await named("reports the previous value when overwriting", async () => {
+      const { settings } = await setup();
+      await writeFile(settings, JSON.stringify({ crossSessionInbound: "accept" }));
+      const result = await run({ value: "refuse" });
+      expect(result.data).toMatchObject({ previous: "accept", value: "refuse" });
+    });
+    await named("unsets the value", async () => {
+      const { settings } = await setup();
+      await writeFile(settings, JSON.stringify({ crossSessionInbound: "hold", other: true }));
+      const result = await run({ value: "unset" });
+      expect(result.data).toMatchObject({ previous: "hold", value: null });
+      expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ other: true });
+      expect(result.message).toContain("removed");
+    });
+    await named("preserves unrelated settings keys", async () => {
+      const { settings } = await setup();
+      await writeFile(settings, JSON.stringify({ other: 1 }));
+      await run({ value: "accept" });
+      expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ other: 1, crossSessionInbound: "accept" });
+    });
   });
 
   it("fails when the settings file is not a JSON object", async () => {

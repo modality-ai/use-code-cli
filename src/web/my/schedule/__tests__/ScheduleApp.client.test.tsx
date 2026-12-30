@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { act, render, waitFor, cleanIt } from "reshow-unit";
 import React from "react";
-import { act, render, waitFor } from "reshow-unit";
 import ScheduleApp from "../ScheduleApp.client";
 import type { ScheduleData } from "../schedule-model";
 import { clearScheduleStorage, query, setFieldValue } from "./helpers";
 import { isolateDom } from "../../../../lib/testing/isolate-dom";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
+import { named } from "../../../../lib/__tests__/named-cases";
 
 const schedule = {
   date: "2026-11-22",
@@ -63,10 +65,16 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
+  cleanIt({ withoutJsdom: true });
   clearScheduleStorage();
 });
 
+/** Between two cases of one test. */
+const fresh = () => {
+  cleanIt({ withoutJsdom: true });
+  clearScheduleStorage();
+  (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM?.setURL?.("http://localhost/my/schedule");
+};
 const mount = async (initial: ScheduleData = schedule) => {
   let result: ReturnType<typeof render>;
   await act(() => { result = render(<ScheduleApp initial={initial} />); });
@@ -147,6 +155,15 @@ const tokenSchedule = {
 
 const allEntries = [
   {
+    id: "multi-1",
+    whatToDo: "Multi-time backup",
+    href: "/my/session/alpha",
+    enabled: true,
+    endsOn: null,
+    timing: { kind: "routine" as const, cron: "0 9,18 * * *", timeZone: "UTC" },
+    updatedAt: "v1",
+  },
+  {
     id: "once-2",
     whatToDo: "Renew passport",
     href: "/my/session/alpha",
@@ -198,95 +215,152 @@ describe("schedule add affordance", () => {
 });
 
 describe("ScheduleApp", () => {
-  it("renders the header, tabs, today cards, and routines", async () => {
-    const { container } = await mount();
-    const text = container.textContent ?? "";
-    expect(text).toContain("Sunday, 22 Nov");
-    expect(text).toContain("Schedule");
-    expect(text).toContain("2 scheduled");
-    expect(text).toContain("All");
-    expect(text).toContain("Once");
-    expect(text).toContain("Routines");
-    expect(text).toContain("Today");
-    expect(text).toContain("Morning stretch");
-    expect(text).toContain("Call the landlord");
-    expect(text).toContain("Your routines");
-    expect(text).toContain("Manage");
-    expect(container.querySelector('[role="tablist"]')).not.toBeNull();
+  it("renders the header with its breadcrumb, the tabs and today's cards", async () => {
+    await named("renders the header, tabs, today cards, and routines", async () => {
+      const { container } = await mount();
+      const text = container.textContent ?? "";
+      expect(text).toContain("Sunday, 22 Nov");
+      expect(text).toContain("Schedule");
+      expect(text).toContain("2 scheduled");
+      expect(text).toContain("All");
+      expect(text).toContain("Once");
+      expect(text).toContain("Routines");
+      expect(text).toContain("Today");
+      expect(text).toContain("Morning stretch");
+      expect(text).toContain("Call the landlord");
+      expect(text).not.toContain("Your routines");
+      expect(container.querySelector('[role="tablist"]')).not.toBeNull();
+    });
+    fresh();
+    await named("renders a keyboard-accessible Home breadcrumb with the Schedule heading", async () => {
+      const { container } = await mount();
+      const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement;
+      expect(nav).not.toBeNull();
+      const home = [...nav.querySelectorAll('a[href="/"]')].find(
+        (node) => node.textContent === "Home",
+      ) as HTMLAnchorElement;
+      expect(home).not.toBeNull();
+      expect(home.tagName).toBe("A");
+      expect(home.getAttribute("href")).toBe("/");
+      expect(home.textContent).toBe("Home");
+      expect(home.className).toContain("text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus");
+      const separator = [...nav.querySelectorAll('span[aria-hidden="true"]')].find(
+        (node) => node.textContent === "/",
+      ) as HTMLElement;
+      expect(separator).not.toBeNull();
+      const h1 = nav.querySelector("h1") as HTMLElement;
+      expect(h1).not.toBeNull();
+      expect(h1.textContent).toBe("Schedule");
+      expect(h1.className).toContain("text-2xl font-semibold font-display");
+      expect(nav.querySelectorAll('span[aria-hidden="true"]').length).toBe(1);
+      expect(nav.lastElementChild?.getAttribute("aria-live")).toBe("polite");
+    });
   });
 
-  it("initializes from a valid date query", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-12-05");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: { ...schedule, date: "2026-12-05" } } },
-      ...projectionRoutes,
+  it("the day comes from the query, the picker or the week, and goes to the URL", async () => {
+    await named("initializes from a valid date query", async () => {
+      const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
+      happy?.setURL?.("http://localhost/my/schedule?date=2026-12-05");
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: { ...schedule, date: "2026-12-05" } } },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      const picker = query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement;
+      expect(picker.value).toBe("2026-12-05");
+      expect(fetchCalls[0]?.url).toBe("/my/api/schedule?date=2026-12-05");
     });
-    const { container } = await mount();
-    const picker = query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement;
-    expect(picker.value).toBe("2026-12-05");
-    expect(fetchCalls[0]?.url).toBe("/my/api/schedule?date=2026-12-05");
+    fresh();
+    await named("loads the date chosen in the picker and syncs the URL", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/schedule?date=2026-12-05": {
+          body: { success: true, data: { ...schedule, date: "2026-12-05" } },
+        },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      const picker = query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement;
+      expect(picker).not.toBeNull();
+      expect(picker.getAttribute("aria-label")).toBe("Choose schedule date");
+      expect(picker.value).toBe("2026-11-22");
+
+      await act(() => { setFieldValue(picker, "2026-12-05"); });
+
+      await waitForText(container, "Saturday, 5 Dec");
+      expect(fetchCalls.some((call) => call.url === "/my/api/schedule?date=2026-12-05")).toBe(true);
+      expect(window.location.search).toBe("?date=2026-12-05");
+    });
+    fresh();
+    await named("selects a date from the This week sidebar", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/schedule?date=2026-11-25": {
+          body: { success: true, data: { ...schedule, date: "2026-11-25" } },
+        },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      const day = query(container, '[data-testid="week-day-2026-11-25"]') as HTMLButtonElement;
+      expect(day).not.toBeNull();
+      expect(day.tagName).toBe("BUTTON");
+      expect(day.getAttribute("aria-label")).toBe("Show schedule for Wednesday, 25 November");
+
+      await act(() => { day.click(); });
+
+      await waitForText(container, "Wednesday, 25 Nov");
+      expect(fetchCalls.some((call) => call.url === "/my/api/schedule?date=2026-11-25")).toBe(true);
+      const selected = query(container, '[data-testid="week-day-2026-11-25"]');
+      expect(selected?.getAttribute("aria-current")).toBe("date");
+      expect((query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement).value)
+        .toBe("2026-11-25");
+    });
   });
 
-  it("loads the date chosen in the picker and syncs the URL", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?date=2026-12-05": {
-        body: { success: true, data: { ...schedule, date: "2026-12-05" } },
-      },
-      ...projectionRoutes,
+  it("?view=all opens All without a day fetch; Day comes back to the selected date", async () => {
+    await named("initializes in All view from ?view=all without a day fetch", async () => {
+      const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
+      happy?.setURL?.("http://localhost/my/schedule?view=all");
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/schedule?all=1": { body: allPayload },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+
+      await waitForText(container, "Renew passport");
+      expect(query(container, '[data-testid="schedule-all-list"]')).not.toBeNull();
+      expect(fetchCalls.some((call) => call.url === "/my/api/schedule?all=1")).toBe(true);
+      expect(fetchCalls.some((call) => call.url.startsWith("/my/api/schedule?date="))).toBe(false);
     });
-    const { container } = await mount();
-    const picker = query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement;
-    expect(picker).not.toBeNull();
-    expect(picker.getAttribute("aria-label")).toBe("Choose schedule date");
-    expect(picker.value).toBe("2026-11-22");
+    fresh();
+    await named("returns to Day from All and keeps the selected date", async () => {
+      const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
+      happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/schedule?all=1": { body: allPayload },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
 
-    await act(() => { setFieldValue(picker, "2026-12-05"); });
+      await act(() => {
+        (query(container, '[data-testid="schedule-view-all"]') as HTMLButtonElement).click();
+      });
+      await waitForText(container, "Renew passport");
+      expect(window.location.search).toBe("?date=2026-11-22&view=all");
 
-    await waitForText(container, "Saturday, 5 Dec");
-    expect(fetchCalls.some((call) => call.url === "/my/api/schedule?date=2026-12-05")).toBe(true);
-    expect(window.location.search).toBe("?date=2026-12-05");
-  });
+      await act(() => {
+        (query(container, '[data-testid="schedule-view-day"]') as HTMLButtonElement).click();
+      });
+      await waitForText(container, "Morning stretch");
 
-  it("selects a date from the This week sidebar", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?date=2026-11-25": {
-        body: { success: true, data: { ...schedule, date: "2026-11-25" } },
-      },
-      ...projectionRoutes,
+      expect(window.location.search).toBe("?date=2026-11-22");
+      expect(query(container, '[data-testid="schedule-all-list"]')).toBeNull();
+      expect((query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement).value)
+        .toBe("2026-11-22");
+      expect(container.querySelector('[aria-label^="Mark complete"]')).not.toBeNull();
     });
-    const { container } = await mount();
-    const day = query(container, '[data-testid="week-day-2026-11-25"]') as HTMLButtonElement;
-    expect(day).not.toBeNull();
-    expect(day.tagName).toBe("BUTTON");
-    expect(day.getAttribute("aria-label")).toBe("Show schedule for Wednesday, 25 November");
-
-    await act(() => { day.click(); });
-
-    await waitForText(container, "Wednesday, 25 Nov");
-    expect(fetchCalls.some((call) => call.url === "/my/api/schedule?date=2026-11-25")).toBe(true);
-    const selected = query(container, '[data-testid="week-day-2026-11-25"]');
-    expect(selected?.getAttribute("aria-current")).toBe("date");
-    expect((query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement).value)
-      .toBe("2026-11-25");
-  });
-
-  it("initializes in All view from ?view=all without a day fetch", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?view=all");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    await waitForText(container, "Renew passport");
-    expect(query(container, '[data-testid="schedule-all-list"]')).not.toBeNull();
-    expect(fetchCalls.some((call) => call.url === "/my/api/schedule?all=1")).toBe(true);
-    expect(fetchCalls.some((call) => call.url.startsWith("/my/api/schedule?date="))).toBe(false);
   });
 
   it("switches to All, fetches every entry, and renders it read-only", async () => {
@@ -321,8 +395,21 @@ describe("ScheduleApp", () => {
     expect(links).toEqual([
       "/my/schedule/once-1",
       "/my/schedule/once-2",
+      "/my/schedule/multi-1",
       "/my/schedule/routine-2",
     ]);
+
+    // A cron with several times still shows a real HH:MM - the next run -
+    // never the "--:--" cronTime gives when hour/minute are not single numbers.
+    const multiCard = container.querySelector('[data-schedule-id="multi-1"]') as HTMLElement;
+    const multiTime = multiCard.querySelector("time") as HTMLTimeElement;
+    expect(multiTime.textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(multiTime.textContent).not.toBe("--:--");
+    // The full rule stays available on the card (the time's title).
+    expect(multiTime.getAttribute("title")).toBe("0 9,18 * * *");
+    // The column never shrinks and never wraps: the title truncates instead.
+    expect(multiTime.className).toContain("whitespace-nowrap");
+    expect(multiTime.className).toContain("shrink-0");
 
     expect(container.querySelector('[aria-label^="Mark complete"]')).toBeNull();
     expect(container.querySelector('[aria-label^="Mark incomplete"]')).toBeNull();
@@ -336,58 +423,6 @@ describe("ScheduleApp", () => {
     expect(container.textContent).toContain("Renew passport");
   });
 
-  it("returns to Day from All and keeps the selected date", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    await act(() => {
-      (query(container, '[data-testid="schedule-view-all"]') as HTMLButtonElement).click();
-    });
-    await waitForText(container, "Renew passport");
-    expect(window.location.search).toBe("?date=2026-11-22&view=all");
-
-    await act(() => {
-      (query(container, '[data-testid="schedule-view-day"]') as HTMLButtonElement).click();
-    });
-    await waitForText(container, "Morning stretch");
-
-    expect(window.location.search).toBe("?date=2026-11-22");
-    expect(query(container, '[data-testid="schedule-all-list"]')).toBeNull();
-    expect((query(container, '[data-testid="schedule-date-picker"]') as HTMLInputElement).value)
-      .toBe("2026-11-22");
-    expect(container.querySelector('[aria-label^="Mark complete"]')).not.toBeNull();
-  });
-
-  it("renders a keyboard-accessible Home breadcrumb with the Schedule heading", async () => {
-    const { container } = await mount();
-    const nav = container.querySelector('nav[aria-label="Breadcrumb"]') as HTMLElement;
-    expect(nav).not.toBeNull();
-    const home = [...nav.querySelectorAll('a[href="/"]')].find(
-      (node) => node.textContent === "Home",
-    ) as HTMLAnchorElement;
-    expect(home).not.toBeNull();
-    expect(home.tagName).toBe("A");
-    expect(home.getAttribute("href")).toBe("/");
-    expect(home.textContent).toBe("Home");
-    expect(home.className).toContain("text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus");
-    const separator = [...nav.querySelectorAll('span[aria-hidden="true"]')].find(
-      (node) => node.textContent === "/",
-    ) as HTMLElement;
-    expect(separator).not.toBeNull();
-    const h1 = nav.querySelector("h1") as HTMLElement;
-    expect(h1).not.toBeNull();
-    expect(h1.textContent).toBe("Schedule");
-    expect(h1.className).toContain("text-[28px] font-semibold leading-8 tracking-[-0.02em] font-display text-balance text-text-primary");
-    expect(nav.querySelectorAll('span[aria-hidden="true"]').length).toBe(1);
-    expect(nav.lastElementChild?.getAttribute("aria-live")).toBe("polite");
-  });
-
   it("toggles a completion circle locally", async () => {
     const { container } = await mount();
     const button = query(container, 'button[aria-label^="Mark complete"]') as HTMLButtonElement;
@@ -397,121 +432,64 @@ describe("ScheduleApp", () => {
     expect(button.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("filters the today list by tab", async () => {
-    const { container } = await mount();
-    const onceTab = [...container.querySelectorAll('[role="tab"]')].find((node) => node.textContent === "Once") as HTMLButtonElement;
-    expect(onceTab).not.toBeNull();
-    await act(() => { onceTab.click(); });
-    const panelText = query(container, '[role="tabpanel"]')?.textContent ?? "";
-    expect(panelText).toContain("Call the landlord");
-    expect(panelText).not.toContain("Morning stretch");
-  });
-
-  it("ignores stale local schedule keys and renders only server data", async () => {
-    window.localStorage.setItem("schedule:local-adds", JSON.stringify([{
-      id: "local-stale",
-      title: "Stale local item",
-      kind: "once",
-      project: "alpha",
-      targetDate: schedule.date,
-      item: {
+  it("only server data is shown: no stale local item, and none in place of a failed load", async () => {
+    await named("ignores stale local schedule keys and renders only server data", async () => {
+      window.localStorage.setItem("schedule:local-adds", JSON.stringify([{
         id: "local-stale",
-        sessionIdOrName: "alpha",
         title: "Stale local item",
-        time: "09:30",
         kind: "once",
-        cadence: "Today only",
-        days: [0],
-        completed: false,
-        href: "/my/project/alpha",
         project: "alpha",
-      },
-    }]));
-    const { container } = await mount();
-    const text = container.textContent ?? "";
-    expect(text).not.toContain("Stale local item");
-    expect(text).toContain("Call the landlord");
-  });
-
-  it("shows a server error and no local fallback when the schedule request fails", async () => {
-    window.localStorage.setItem("schedule:local-adds", JSON.stringify([{
-      id: "local-offline",
-      title: "Offline item",
-      kind: "once",
-      project: "alpha",
-      targetDate: schedule.date,
-      item: {
+        targetDate: schedule.date,
+        item: {
+          id: "local-stale",
+          sessionIdOrName: "alpha",
+          title: "Stale local item",
+          time: "09:30",
+          kind: "once",
+          cadence: "Today only",
+          days: [0],
+          completed: false,
+          href: "/my/project/alpha",
+          project: "alpha",
+        },
+      }]));
+      const { container } = await mount();
+      const text = container.textContent ?? "";
+      expect(text).not.toContain("Stale local item");
+      expect(text).toContain("Call the landlord");
+    });
+    fresh();
+    await named("shows a server error and no local fallback when the schedule request fails", async () => {
+      window.localStorage.setItem("schedule:local-adds", JSON.stringify([{
         id: "local-offline",
-        sessionIdOrName: "alpha",
         title: "Offline item",
-        time: "09:30",
         kind: "once",
-        cadence: "Today only",
-        days: [0],
-        completed: false,
-        href: "/my/project/alpha",
         project: "alpha",
-      },
-    }]));
-    dom.setFetch((async () => ({
-      ok: false,
-      status: 500,
-      json: async () => ({ success: false }),
-    })) as unknown as typeof fetch);
+        targetDate: schedule.date,
+        item: {
+          id: "local-offline",
+          sessionIdOrName: "alpha",
+          title: "Offline item",
+          time: "09:30",
+          kind: "once",
+          cadence: "Today only",
+          days: [0],
+          completed: false,
+          href: "/my/project/alpha",
+          project: "alpha",
+        },
+      }]));
+      dom.setFetch((async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ success: false }),
+      })) as unknown as typeof fetch);
 
-    const { container } = await mount();
-    const text = container.textContent ?? "";
-    expect(text).toContain("Could not load the schedule");
-    expect(text).not.toContain("Offline item");
-  });
-
-  it("renders Claude loops and monitors as separate read-only sections", async () => {
-    dom.setFetch((async (input: unknown) => {
-      const url = String(input);
-      if (url === "/my/api/loops") {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            success: true,
-            data: {
-              date: schedule.date,
-              loops: [{
-                id: "claude:cron:alpha:j1", source: "loop", readOnly: true, sessionIdOrName: "alpha", title: "Loop job", time: "09:00", cron: "0 9 * * *",
-                cadence: "Daily", days: [0], href: "/my/session/alpha",
-              }],
-            },
-          }),
-        };
-      }
-      if (url === "/my/api/monitors") {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            success: true,
-            data: {
-              date: schedule.date,
-              monitors: [{
-                id: "claude:monitor:alpha:m1", source: "monitor", readOnly: true, sessionIdOrName: "alpha", title: "Watch build", time: "09:30", href: "/my/session/alpha",
-              }],
-            },
-          }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ success: true, data: schedule }) };
-    }) as unknown as unknown as typeof fetch);
-
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Loop job"));
-    const text = container.textContent ?? "";
-    expect(text).toContain("Claude loops");
-    expect(text).toContain("Monitors");
-    expect(text).toContain("Watch build");
-    expect(container.querySelector('[aria-labelledby="schedule-loops-heading"]')).not.toBeNull();
-    expect(container.querySelector('[aria-labelledby="schedule-monitors-heading"]')).not.toBeNull();
-    // The schedule list stays domain 1: no projection rows leak into its panel.
-    expect(query(container, '[role="tabpanel"]')?.textContent ?? "").not.toContain("Loop job");
+      const { container } = await mount();
+      const text = container.textContent ?? "";
+      expect(text).toContain("Could not load the schedule");
+      expect(text).not.toContain("Offline item");
+    });
   });
 
   it("marks disabled entries as muted and Disabled, excludes them from today count and dots, and blocks completion", async () => {
@@ -541,9 +519,9 @@ describe("ScheduleApp", () => {
     const { container } = await mount(empty);
     expect(container.textContent).toContain("0 scheduled");
     expect(container.textContent).toContain("Disabled once");
-    expect(container.textContent).toContain("Disabled routine");
+    // The day view lists today's items only; the routine feed is in Routines/All.
     const articles = [...container.querySelectorAll("article")];
-    expect(articles).toHaveLength(2);
+    expect(articles).toHaveLength(1);
     for (const article of articles) {
       expect(article.textContent).toContain("Disabled");
       expect(article.className).toContain("opacity-50");
@@ -552,112 +530,134 @@ describe("ScheduleApp", () => {
       ...container.querySelectorAll('button[aria-label^="Mark complete"], button[aria-label^="Mark incomplete"]'),
     ];
     expect(completionButtons).toHaveLength(0);
-    const activeDots = [...container.querySelectorAll('[aria-label*="active routine day"]')];
-    expect(activeDots).toHaveLength(0);
   });
 });
 
 
 describe("Revision 2 domain separation", () => {
-  it("renders three separately labelled sections with independent counts and no merged list", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      ...projectionRoutes,
+  it("three labelled sections, each with its own count and empty state, never merged", async () => {
+    await named("renders three separately labelled sections with independent counts and no merged list", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Loop job"));
+
+      const headings = [...container.querySelectorAll("h2")].map((node) => node.textContent);
+      expect(headings).toContain("Your schedule");
+      expect(headings).toContain("Claude loops");
+      expect(headings).toContain("Monitors");
+      expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("2 scheduled");
+      expect(query(container, '[data-testid="loops-count"]')?.textContent).toBe("1");
+      expect(query(container, '[data-testid="monitors-count"]')?.textContent).toBe("1");
+
+      const scheduleSection = query(container, 'section[aria-labelledby="schedule-your-heading"]')!;
+      expect(scheduleSection.textContent).not.toContain("Loop job");
+      expect(scheduleSection.textContent).not.toContain("Watch build");
+      // Two today items, both domain 1: no projection row is merged in.
+      expect([...scheduleSection.querySelectorAll("article")].map((article) => article.getAttribute("data-source")))
+        .toEqual(["schedule", "schedule"]);
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Loop job"));
+    fresh();
+    await named("renders independent empty states for all three domains", async () => {
+      installRouter({
+        "/my/api/schedule": {
+          body: { success: true, data: { date: schedule.date, countToday: 0, items: [], routines: [] } },
+        },
+        "/my/api/loops": { body: { success: true, data: { date: schedule.date, loops: [] } } },
+        "/my/api/monitors": { body: { success: true, data: { date: schedule.date, monitors: [] } } },
+      });
+      const { container } = await mount({ date: schedule.date, countToday: 0, items: [], routines: [] });
+      await waitFor(() => (container.textContent ?? "").includes("No active monitors."));
 
-    const headings = [...container.querySelectorAll("h2")].map((node) => node.textContent);
-    expect(headings).toContain("Your schedule");
-    expect(headings).toContain("Claude loops");
-    expect(headings).toContain("Monitors");
-    expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("2 scheduled");
-    expect(query(container, '[data-testid="loops-count"]')?.textContent).toBe("1");
-    expect(query(container, '[data-testid="monitors-count"]')?.textContent).toBe("1");
-
-    const scheduleSection = query(container, 'section[aria-labelledby="schedule-your-heading"]')!;
-    expect(scheduleSection.textContent).not.toContain("Loop job");
-    expect(scheduleSection.textContent).not.toContain("Watch build");
-    expect([...scheduleSection.querySelectorAll("article")].map((article) => article.getAttribute("data-source")))
-      .toEqual(["schedule", "schedule", "schedule"]);
+      const text = container.textContent ?? "";
+      expect(text).toContain("Nothing scheduled for Sunday, 22 November.");
+      expect(text).toContain("No active Claude loops.");
+      expect(text).toContain("No active monitors.");
+      expect(query(container, '[data-testid="loops-count"]')?.textContent).toBe("0");
+      expect(query(container, '[data-testid="monitors-count"]')?.textContent).toBe("0");
+    });
   });
 
-  it("links domain-1 item and routine titles to detail pages but not projections", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      ...projectionRoutes,
+  it("loops and monitors are read-only: no detail link, no trash, no control", async () => {
+    await named("links domain-1 item and routine titles to detail pages but not projections", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Watch build"));
+
+      const scheduleSection = query(container, 'section[aria-labelledby="schedule-your-heading"]')!;
+      const detailHrefs = [...scheduleSection.querySelectorAll('a[href^="/my/schedule/"]')]
+        .map((anchor) => anchor.getAttribute("href"));
+      expect(detailHrefs).toContain("/my/schedule/routine-1");
+      expect(detailHrefs).toContain("/my/schedule/once-1");
+      expect(scheduleSection.textContent).toContain("Morning stretch");
+      expect(scheduleSection.textContent).toContain("Call the landlord");
+
+      const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
+      const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
+      expect(loopSection.querySelectorAll('a[href^="/my/schedule/"]')).toHaveLength(0);
+      expect(monitorSection.querySelectorAll('a[href^="/my/schedule/"]')).toHaveLength(0);
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Watch build"));
+    fresh();
+    await named("links to Trash from the header action group without adding trash actions to projections", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Watch build"));
 
-    const scheduleSection = query(container, 'section[aria-labelledby="schedule-your-heading"]')!;
-    const detailHrefs = [...scheduleSection.querySelectorAll('a[href^="/my/schedule/"]')]
-      .map((anchor) => anchor.getAttribute("href"));
-    expect(detailHrefs).toContain("/my/schedule/routine-1");
-    expect(detailHrefs).toContain("/my/schedule/once-1");
-    expect(scheduleSection.textContent).toContain("Morning stretch");
-    expect(scheduleSection.textContent).toContain("Call the landlord");
+      const breadcrumb = query(container, 'nav[aria-label="Breadcrumb"]');
+      expect(breadcrumb?.querySelector('a[href="/my/trash"]')).toBeNull();
 
-    const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
-    const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
-    expect(loopSection.querySelectorAll('a[href^="/my/schedule/"]')).toHaveLength(0);
-    expect(monitorSection.querySelectorAll('a[href^="/my/schedule/"]')).toHaveLength(0);
-  });
+      const actions = query(container, '[data-testid="schedule-actions"]') as HTMLElement | null;
+      expect(actions).not.toBeNull();
+      const trash = actions?.querySelector('a[href="/my/trash"]') as HTMLAnchorElement | null;
+      expect(trash?.textContent).toBe("Trash");
+      expect(trash?.getAttribute("aria-label")).toBe("Open Trash");
+      expect(trash?.nextElementSibling?.getAttribute("data-testid")).toBe("schedule-add");
+      expect(actions?.contains(query(container, '[data-testid="schedule-add"]'))).toBe(true);
 
-  it("links to Trash from the header action group without adding trash actions to projections", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      ...projectionRoutes,
+      const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
+      const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
+      for (const section of [loopSection, monitorSection]) {
+        expect(section.textContent).not.toContain("Trash");
+        expect(section.querySelector('a[href="/my/trash"]')).toBeNull();
+      }
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Watch build"));
+    fresh();
+    await named("keeps loops and monitors read-only with namespaced, source-tagged rows", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        ...projectionRoutes,
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Watch build"));
 
-    const breadcrumb = query(container, 'nav[aria-label="Breadcrumb"]');
-    expect(breadcrumb?.querySelector('a[href="/my/trash"]')).toBeNull();
+      const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
+      const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
+      const loopRow = loopSection.querySelector("article")!;
+      const monitorRow = monitorSection.querySelector("article")!;
 
-    const actions = query(container, '[data-testid="schedule-actions"]') as HTMLElement | null;
-    expect(actions).not.toBeNull();
-    const trash = actions?.querySelector('a[href="/my/trash"]') as HTMLAnchorElement | null;
-    expect(trash?.textContent).toBe("Trash");
-    expect(trash?.getAttribute("aria-label")).toBe("Open Trash");
-    expect(trash?.nextElementSibling?.getAttribute("data-testid")).toBe("schedule-add");
-    expect(actions?.contains(query(container, '[data-testid="schedule-add"]'))).toBe(true);
-
-    const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
-    const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
-    for (const section of [loopSection, monitorSection]) {
-      expect(section.textContent).not.toContain("Trash");
-      expect(section.querySelector('a[href="/my/trash"]')).toBeNull();
-    }
-  });
-
-  it("keeps loops and monitors read-only with namespaced, source-tagged rows", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      ...projectionRoutes,
+      expect(loopRow.getAttribute("data-schedule-id")).toBe("claude:cron:alpha:j1");
+      expect(loopRow.getAttribute("data-source")).toBe("loop");
+      expect(loopRow.getAttribute("data-readonly")).toBe("true");
+      expect(loopRow.textContent).toContain("Claude loop");
+      expect(loopRow.textContent).toContain("Read-only");
+      expect(monitorRow.getAttribute("data-schedule-id")).toBe("claude:monitor:alpha:m1");
+      expect(monitorRow.getAttribute("data-source")).toBe("monitor");
+      expect(monitorRow.getAttribute("data-readonly")).toBe("true");
+      expect(monitorRow.textContent).toContain("Monitor");
+      expect(monitorRow.textContent).toContain("Read-only");
+      expect(loopSection.querySelectorAll("button, input, select")).toHaveLength(0);
+      expect(monitorSection.querySelectorAll("button, input, select")).toHaveLength(0);
+      expect([...container.querySelectorAll("article")].filter((article) => article.querySelector("button[aria-pressed]")))
+        .toHaveLength(2);
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Watch build"));
-
-    const loopSection = query(container, 'section[aria-labelledby="schedule-loops-heading"]')!;
-    const monitorSection = query(container, 'section[aria-labelledby="schedule-monitors-heading"]')!;
-    const loopRow = loopSection.querySelector("article")!;
-    const monitorRow = monitorSection.querySelector("article")!;
-
-    expect(loopRow.getAttribute("data-schedule-id")).toBe("claude:cron:alpha:j1");
-    expect(loopRow.getAttribute("data-source")).toBe("loop");
-    expect(loopRow.getAttribute("data-readonly")).toBe("true");
-    expect(loopRow.textContent).toContain("Claude loop");
-    expect(loopRow.textContent).toContain("Read-only");
-    expect(monitorRow.getAttribute("data-schedule-id")).toBe("claude:monitor:alpha:m1");
-    expect(monitorRow.getAttribute("data-source")).toBe("monitor");
-    expect(monitorRow.getAttribute("data-readonly")).toBe("true");
-    expect(monitorRow.textContent).toContain("Monitor");
-    expect(monitorRow.textContent).toContain("Read-only");
-    expect(loopSection.querySelectorAll("button, input, select")).toHaveLength(0);
-    expect(monitorSection.querySelectorAll("button, input, select")).toHaveLength(0);
-    expect([...container.querySelectorAll("article")].filter((article) => article.querySelector("button[aria-pressed]")))
-      .toHaveLength(2);
   });
 
   it("PATCHes completions with the concurrency token", async () => {
@@ -738,108 +738,41 @@ describe("Revision 2 domain separation", () => {
     expect(container.textContent).toContain("writes are paused");
   });
 
-  it("scopes a loops failure to loops and keeps monitors and schedule usable", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/loops": { status: 500, ok: false, body: { success: false, error: "sessions offline" } },
-      "/my/api/monitors": projectionRoutes["/my/api/monitors"],
+  it("a failed loops or monitors load stays in its own section", async () => {
+    await named("scopes a loops failure to loops and keeps monitors and schedule usable", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/loops": { status: 500, ok: false, body: { success: false, error: "sessions offline" } },
+        "/my/api/monitors": projectionRoutes["/my/api/monitors"],
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Could not load Claude loops"));
+
+      const text = container.textContent ?? "";
+      expect(text).toContain("sessions offline");
+      expect(text).toContain("Your schedule is still available");
+      expect(text).toContain("Watch build");
+      expect(text).not.toContain("Could not load monitors");
+      expect(query(container, '[role="tabpanel"]')?.textContent).toContain("Morning stretch");
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Could not load Claude loops"));
+    fresh();
+    await named("scopes a monitors failure to monitors and keeps loops usable", async () => {
+      installRouter({
+        "/my/api/schedule": { body: { success: true, data: schedule } },
+        "/my/api/loops": projectionRoutes["/my/api/loops"],
+        "/my/api/monitors": { status: 500, ok: false, body: { success: false, error: "monitor feed offline" } },
+      });
+      const { container } = await mount();
+      await waitFor(() => (container.textContent ?? "").includes("Could not load monitors"));
 
-    const text = container.textContent ?? "";
-    expect(text).toContain("sessions offline");
-    expect(text).toContain("Your schedule is still available");
-    expect(text).toContain("Watch build");
-    expect(text).not.toContain("Could not load monitors");
-    expect(query(container, '[role="tabpanel"]')?.textContent).toContain("Morning stretch");
-  });
-
-  it("scopes a monitors failure to monitors and keeps loops usable", async () => {
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/loops": projectionRoutes["/my/api/loops"],
-      "/my/api/monitors": { status: 500, ok: false, body: { success: false, error: "monitor feed offline" } },
+      const text = container.textContent ?? "";
+      expect(text).toContain("monitor feed offline");
+      expect(text).toContain("Loop job");
+      expect(text).not.toContain("Could not load Claude loops");
     });
-    const { container } = await mount();
-    await waitFor(() => (container.textContent ?? "").includes("Could not load monitors"));
-
-    const text = container.textContent ?? "";
-    expect(text).toContain("monitor feed offline");
-    expect(text).toContain("Loop job");
-    expect(text).not.toContain("Could not load Claude loops");
-  });
-
-  it("renders independent empty states for all three domains", async () => {
-    installRouter({
-      "/my/api/schedule": {
-        body: { success: true, data: { date: schedule.date, countToday: 0, items: [], routines: [] } },
-      },
-      "/my/api/loops": { body: { success: true, data: { date: schedule.date, loops: [] } } },
-      "/my/api/monitors": { body: { success: true, data: { date: schedule.date, monitors: [] } } },
-    });
-    const { container } = await mount({ date: schedule.date, countToday: 0, items: [], routines: [] });
-    await waitFor(() => (container.textContent ?? "").includes("No active monitors."));
-
-    const text = container.textContent ?? "";
-    expect(text).toContain("Nothing scheduled for Sunday, 22 November.");
-    expect(text).toContain("No active Claude loops.");
-    expect(text).toContain("No active monitors.");
-    expect(query(container, '[data-testid="loops-count"]')?.textContent).toBe("0");
-    expect(query(container, '[data-testid="monitors-count"]')?.textContent).toBe("0");
   });
 });
 
-describe("ScheduleApp routines section per tab", () => {
-  // The Day view carries the routines section; All renders its own flat list.
-  it("hides Your routines on the Once tab and restores it on Routines", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    const tabNamed = (label: string) =>
-      [...container.querySelectorAll('[role="tab"]')]
-        .find((node) => node.textContent === label) as HTMLButtonElement;
-
-    expect(container.textContent).toContain("Your routines");
-
-    await act(() => { tabNamed("Once").click(); });
-    expect(container.textContent).not.toContain("Your routines");
-    expect(container.querySelector("#schedule-routines-heading")).toBeNull();
-
-    await act(() => { tabNamed("Routines").click(); });
-    expect(container.textContent).toContain("Your routines");
-    expect(container.querySelector("#schedule-routines-heading")).not.toBeNull();
-  });
-
-  it("restores Your routines when returning from Once to All", async () => {
-    const happy = (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM;
-    happy?.setURL?.("http://localhost/my/schedule?date=2026-11-22");
-    installRouter({
-      "/my/api/schedule": { body: { success: true, data: schedule } },
-      "/my/api/schedule?all=1": { body: allPayload },
-      ...projectionRoutes,
-    });
-    const { container } = await mount();
-
-    const tabNamed = (label: string) =>
-      [...container.querySelectorAll('[role="tab"]')]
-        .find((node) => node.textContent === label) as HTMLButtonElement;
-
-    await act(() => { tabNamed("Once").click(); });
-    expect(container.textContent).not.toContain("Your routines");
-
-    await act(() => { tabNamed("All").click(); });
-    expect(container.textContent).toContain("Your routines");
-    // The gate is the only thing that changed: the day entries still follow the tab.
-    expect(query(container, '[data-testid="schedule-date-picker"]')).not.toBeNull();
-  });
-});
 
 describe("ScheduleApp tab filtering in the Today list", () => {
   // A user reported the Today list empty with a tab selected while the header
@@ -852,41 +785,43 @@ describe("ScheduleApp tab filtering in the Today list", () => {
   const mountDay = async () =>
     render(<ScheduleApp initial={schedule as ScheduleData} />);
 
-  it("renders the once entry on the Once tab", async () => {
-    const { container } = await mountDay();
-    await act(() => { tabNamed(container, "Once").click(); });
+  it("each tab shows its own kind, and says how many", async () => {
+    await named("renders the once entry on the Once tab", async () => {
+      const { container } = await mountDay();
+      await act(() => { tabNamed(container, "Once").click(); });
 
-    const panel = query(container, "#schedule-panel") as HTMLElement;
-    expect(panel.textContent).toContain("Call the landlord");
-    expect(panel.textContent).not.toContain("Morning stretch");
-  });
+      const panel = query(container, "#schedule-panel") as HTMLElement;
+      expect(panel.textContent).toContain("Call the landlord");
+      expect(panel.textContent).not.toContain("Morning stretch");
+    });
+    fresh();
+    await named("renders the routine entry on the Routines tab", async () => {
+      const { container } = await mountDay();
+      await act(() => { tabNamed(container, "Routines").click(); });
 
-  it("renders the routine entry on the Routines tab", async () => {
-    const { container } = await mountDay();
-    await act(() => { tabNamed(container, "Routines").click(); });
+      const panel = query(container, "#schedule-panel") as HTMLElement;
+      expect(panel.textContent).toContain("Morning stretch");
+      expect(panel.textContent).not.toContain("Call the landlord");
+    });
+    fresh();
+    await named("keeps the header count and the shown list in agreement per tab", async () => {
+      const { container } = await mountDay();
 
-    const panel = query(container, "#schedule-panel") as HTMLElement;
-    expect(panel.textContent).toContain("Morning stretch");
-    expect(panel.textContent).not.toContain("Call the landlord");
-  });
+      // All: two entries today, both shown.
+      expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
 
-  it("keeps the header count and the shown list in agreement per tab", async () => {
-    const { container } = await mountDay();
+      await act(() => { tabNamed(container, "Once").click(); });
+      const onceShown = query(container, "#schedule-panel")?.textContent ?? "";
+      expect(onceShown).toContain("1 shown");
+      const onceCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
+      expect(onceCards).toBe(1);
 
-    // All: two entries today, both shown.
-    expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
-
-    await act(() => { tabNamed(container, "Once").click(); });
-    const onceShown = query(container, "#schedule-panel")?.textContent ?? "";
-    expect(onceShown).toContain("1 shown");
-    const onceCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
-    expect(onceCards).toBe(1);
-
-    await act(() => { tabNamed(container, "Routines").click(); });
-    const routineShown = query(container, "#schedule-panel")?.textContent ?? "";
-    expect(routineShown).toContain("1 shown");
-    const routineCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
-    expect(routineCards).toBe(1);
+      await act(() => { tabNamed(container, "Routines").click(); });
+      const routineShown = query(container, "#schedule-panel")?.textContent ?? "";
+      expect(routineShown).toContain("1 shown");
+      const routineCards = container.querySelectorAll("#schedule-panel [data-schedule-id]").length;
+      expect(routineCards).toBe(1);
+    });
   });
 });
 
@@ -895,48 +830,80 @@ describe("ScheduleApp header count per tab", () => {
     [...container.querySelectorAll('[role="tab"]')]
       .find((node) => node.textContent === label) as HTMLButtonElement;
 
-  it("reports the tab's own total, not every entry today", async () => {
-    const { container } = await mount();
-    const header = () => query(container, '[data-testid="schedule-count"]')?.textContent;
+  it("the header counts the tab's enabled entries", async () => {
+    await named("reports the tab's own total, not every entry today", async () => {
+      const { container } = await mount();
+      const header = () => query(container, '[data-testid="schedule-count"]')?.textContent;
 
-    expect(header()).toBe("2 scheduled");
-    await act(() => { tabNamed(container, "Once").click(); });
-    expect(header()).toBe("1 scheduled");
-    await act(() => { tabNamed(container, "Routines").click(); });
-    expect(header()).toBe("1 scheduled");
-    await act(() => { tabNamed(container, "All").click(); });
-    expect(header()).toBe("2 scheduled");
+      expect(header()).toBe("2 scheduled");
+      await act(() => { tabNamed(container, "Once").click(); });
+      expect(header()).toBe("1 scheduled");
+      await act(() => { tabNamed(container, "Routines").click(); });
+      expect(header()).toBe("1 scheduled");
+      await act(() => { tabNamed(container, "All").click(); });
+      expect(header()).toBe("2 scheduled");
+    });
+    fresh();
+    await named("agrees with the shown count and does not count a disabled entry", async () => {
+      const serverData: ScheduleData = {
+        date: schedule.date,
+        countToday: 1,
+        items: [
+          {
+            id: "disabled-once", sessionIdOrName: "alpha", whatToDo: "Disabled once",
+            time: "09:30", kind: "once", cadence: "Today only", days: [0], completed: false,
+            href: "/my/project/alpha", enabled: false,
+          },
+          {
+            id: "live-once", sessionIdOrName: "alpha", whatToDo: "Live once",
+            time: "11:00", kind: "once", cadence: "Today only", days: [0], completed: false,
+            href: "/my/project/alpha",
+          },
+        ],
+        routines: [],
+      };
+      dom.setFetch((async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: serverData }),
+      })) as unknown as typeof fetch);
+
+      const { container } = await mount(serverData);
+      await act(() => { tabNamed(container, "Once").click(); });
+
+      // Both rows render, but only the enabled one is counted — header and list agree.
+      expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
+      expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("1 scheduled");
+    });
+  });
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/schedule");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
   });
 
-  it("agrees with the shown count and does not count a disabled entry", async () => {
-    const serverData: ScheduleData = {
-      date: schedule.date,
-      countToday: 1,
-      items: [
-        {
-          id: "disabled-once", sessionIdOrName: "alpha", whatToDo: "Disabled once",
-          time: "09:30", kind: "once", cadence: "Today only", days: [0], completed: false,
-          href: "/my/project/alpha", enabled: false,
-        },
-        {
-          id: "live-once", sessionIdOrName: "alpha", whatToDo: "Live once",
-          time: "11:00", kind: "once", cadence: "Today only", days: [0], completed: false,
-          href: "/my/project/alpha",
-        },
-      ],
-      routines: [],
-    };
-    dom.setFetch((async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ success: true, data: serverData }),
-    })) as unknown as typeof fetch);
-
-    const { container } = await mount(serverData);
-    await act(() => { tabNamed(container, "Once").click(); });
-
-    // Both rows render, but only the enabled one is counted — header and list agree.
-    expect(query(container, "#schedule-panel")?.textContent).toContain("2 shown");
-    expect(query(container, '[data-testid="schedule-count"]')?.textContent).toBe("1 scheduled");
+  it("passes returnFor (its own key) and registers the human label 'Schedule'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/schedule");
+    wayBack.recordNavigation("/my/sessions", here);
+    const { container } = await mount();
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/sessions");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Schedule');
+    expect(rec?.label).not.toContain("/");
   });
 });

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { copyFile, mkdir, open, rename, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { useCodeCliDir } from "./state-paths";
 import { withLock } from "./file-lock";
 import { isUploaded } from "./uploads";
 import { redactSecrets } from "./tunnel-redact";
@@ -78,12 +78,8 @@ export interface InboxCounts {
   totalTrash: number;
 }
 
-function stateDir(): string {
-  return join(process.env.HOME || homedir(), ".use-code-cli");
-}
-
 function storePath(): string {
-  return join(stateDir(), "push-inbox.json");
+  return join(useCodeCliDir(), "push-inbox.json");
 }
 
 function lockFile(): string {
@@ -212,7 +208,7 @@ async function writeStore(
   store: PushInboxStoreFile,
   options: { dropBackup?: boolean } = {},
 ): Promise<void> {
-  const dir = stateDir();
+  const dir = useCodeCliDir();
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const path = storePath();
   const tmp = `${path}.tmp.${process.pid}.${randomUUID()}`;

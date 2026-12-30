@@ -96,7 +96,7 @@ export default function PasskeyApp({ initial }: PasskeyAppProps = {}) {
       <p className="text-text-muted mb-4">Register or sign in with a passkey (WebAuthn).</p>
       <div className="flex gap-2 mb-4">
         {!hasCredentials && !loggedIn && (
-          <button onClick={register} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold">Register</button>
+          <button onClick={register} className="px-3 py-2 rounded-sm bg-accent-collaboration text-accent-ink font-semibold">Register</button>
         )}
         <button onClick={login} className="px-3 py-2 rounded-sm border border-border">Login</button>
         <button onClick={logout} className="px-3 py-2 rounded-sm border border-border">Logout</button>

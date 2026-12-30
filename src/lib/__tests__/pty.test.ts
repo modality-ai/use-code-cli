@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,27 +34,31 @@ import {
   setTerminalConstructorForTests,
   spawnPty,
   subscribeJobStream,
-  writeJobApproval,
 } from "../pty";
 import type { PtyProc } from "../pty";
+import { named } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const testHome = mkdtempSync(join(tmpdir(), "pty-fast-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 afterAll(() => {
   setBunSpawnForTests(undefined);
   setTerminalConstructorForTests(undefined);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(testHome, { recursive: true, force: true });
 });
 
-afterEach(() => {
+const resetFakes = () => {
   setBunSpawnForTests(undefined);
   setTerminalConstructorForTests(undefined);
   clearFinalScreensForTests();
-});
+};
+afterEach(resetFakes);
 
 // ---------- fake infrastructure ----------
 
@@ -291,17 +295,17 @@ describe("cleanEnv", () => {
 
   afterEach(() => {
     for (const k of tracked) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
+      if (saved[k] === undefined) testEnv.unset(k);
+      else testEnv.set(k, saved[k]);
     }
   });
 
   it("strips CLAUDE* env vars and forces TERM=xterm-256color", () => {
     for (const k of tracked) saved[k] = process.env[k];
-    process.env.FOO = "bar";
-    process.env.CLAUDE_CODE_CHILD_SESSION = "1";
-    process.env.CLAUDECODE = "1";
-    delete process.env.TERM;
+    testEnv.set("FOO", "bar");
+    testEnv.set("CLAUDE_CODE_CHILD_SESSION", "1");
+    testEnv.set("CLAUDECODE", "1");
+    testEnv.unset("TERM");
 
     const env = cleanEnv();
     expect(env.FOO).toBe("bar");
@@ -330,293 +334,273 @@ describe("spawnPty", () => {
     expect(procs).toHaveLength(1);
   });
 
-  it("fast mode uses argv without a shell and merges caller env", async () => {
-    const procs = installFakeSpawn((argv, options) => {
-      expect(argv).toEqual(["env"]);
-      expect(options.env.PTY_TEST_MARKER).toBe("marker-value");
-      expect(options.env.TERM).toBe("xterm-256color");
-      return makeFakeProc();
-    });
-    const proc = spawnPty("ignored", tmpdir(), undefined, {
-      fast: true,
-      argv: ["env"],
-      env: { PTY_TEST_MARKER: "marker-value" },
-    });
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-  });
-
-  it("fast mode keeps caller env but strips CLAUDE* markers", async () => {
-    const procs = installFakeSpawn((_argv, options) => {
-      expect(options.env.PTY_TEST_MARKER).toBe("marker-value");
-      expect(options.env.CLAUDE_CODE_SESSION_ID).toBeUndefined();
-      return makeFakeProc();
-    });
-    const proc = spawnPty("ignored", tmpdir(), undefined, {
-      fast: true,
-      argv: ["env"],
-      env: { CLAUDE_CODE_SESSION_ID: "child", PTY_TEST_MARKER: "marker-value" },
-    });
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-  });
-
-  it("fast mode strips CLAUDE* vars from process.env and opts.env and forces TERM", async () => {
-    const savedChildSession = process.env.CLAUDE_CODE_CHILD_SESSION;
-    process.env.CLAUDE_CODE_CHILD_SESSION = "parent";
-    try {
-      const procs = installFakeSpawn((_argv, options) => {
+  it("fast mode uses argv without a shell, merges caller env and strips CLAUDE* vars", async () => {
+    await named("fast mode uses argv without a shell and merges caller env", async () => {
+      const procs = installFakeSpawn((argv, options) => {
+        expect(argv).toEqual(["env"]);
         expect(options.env.PTY_TEST_MARKER).toBe("marker-value");
-        expect(options.env.CLAUDE_CODE_CHILD_SESSION).toBeUndefined();
-        expect(options.env.CLAUDE_CODE_SESSION_ID).toBeUndefined();
         expect(options.env.TERM).toBe("xterm-256color");
         return makeFakeProc();
       });
       const proc = spawnPty("ignored", tmpdir(), undefined, {
         fast: true,
         argv: ["env"],
-        env: { CLAUDE_CODE_SESSION_ID: "child", PTY_TEST_MARKER: "marker-value", TERM: "should-be-overridden" },
+        env: { PTY_TEST_MARKER: "marker-value" },
       });
       procs[0]!._resolveExit(0);
       await proc.exited;
-    } finally {
-      if (savedChildSession === undefined) delete process.env.CLAUDE_CODE_CHILD_SESSION;
-      else process.env.CLAUDE_CODE_CHILD_SESSION = savedChildSession;
-    }
+    });
+    resetFakes();
+    await named("fast mode strips CLAUDE* vars from process.env and opts.env and forces TERM", async () => {
+      const savedChildSession = process.env.CLAUDE_CODE_CHILD_SESSION;
+      testEnv.set("CLAUDE_CODE_CHILD_SESSION", "parent");
+      try {
+        const procs = installFakeSpawn((_argv, options) => {
+          expect(options.env.PTY_TEST_MARKER).toBe("marker-value");
+          expect(options.env.CLAUDE_CODE_CHILD_SESSION).toBeUndefined();
+          expect(options.env.CLAUDE_CODE_SESSION_ID).toBeUndefined();
+          expect(options.env.TERM).toBe("xterm-256color");
+          return makeFakeProc();
+        });
+        const proc = spawnPty("ignored", tmpdir(), undefined, {
+          fast: true,
+          argv: ["env"],
+          env: { CLAUDE_CODE_SESSION_ID: "child", PTY_TEST_MARKER: "marker-value", TERM: "should-be-overridden" },
+        });
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      } finally {
+        if (savedChildSession === undefined) testEnv.unset("CLAUDE_CODE_CHILD_SESSION");
+        else testEnv.set("CLAUDE_CODE_CHILD_SESSION", savedChildSession);
+      }
+    });
   });
 
-  it("batches output in order and flushes the last chunk on exit", async () => {
-    let output = "";
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), (data) => {
-      output += new TextDecoder().decode(data);
-    }, { fast: true, argv: ["fake"] });
-    const p = procs[0]!;
-    for (let i = 1; i <= 20; i++) p._emit(new TextEncoder().encode(String(i).padStart(4, "0")));
-    await flushMicrotasks();
-    p._resolveExit(0);
-    await proc.exited;
-    await flushMicrotasks();
-    expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
-  });
-
-  it("delivers batched chunks separately without a merged copy", async () => {
-    const received: Uint8Array[] = [];
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, { fast: true, argv: ["fake"] });
-    const p = procs[0]!;
-    const expected = Array.from({ length: 200 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
-    for (let i = 1; i <= 200; i++) p._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
-    await flushMicrotasks();
-    p._resolveExit(0);
-    await proc.exited;
-    await flushMicrotasks();
-    const actual = received.map((chunk) => new TextDecoder().decode(chunk)).join("");
-    expect(actual).toBe(expected);
-    expect(received.length).toBeGreaterThan(1);
-    for (const chunk of received) expect(chunk.length).toBeLessThan(expected.length);
-  });
-
-  it("batchOutput=false delivers the same output without coalescing", async () => {
-    let output = "";
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), (data) => {
-      output += new TextDecoder().decode(data);
-    }, { fast: true, argv: ["fake"], batchOutput: false });
-    const p = procs[0]!;
-    for (let i = 1; i <= 20; i++) p._emit(new TextEncoder().encode(String(i).padStart(4, "0")));
-    p._resolveExit(0);
-    await proc.exited;
-    expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
+  it("delivers all output in order, batched or not", async () => {
+    await named("delivers batched chunks separately without a merged copy", async () => {
+      const received: Uint8Array[] = [];
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), (data) => { received.push(data); }, { fast: true, argv: ["fake"] });
+      const p = procs[0]!;
+      const expected = Array.from({ length: 200 }, (_, i) => String(i + 1).padStart(3, "0")).join("");
+      for (let i = 1; i <= 200; i++) p._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
+      await flushMicrotasks();
+      p._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+      const actual = received.map((chunk) => new TextDecoder().decode(chunk)).join("");
+      expect(actual).toBe(expected);
+      expect(received.length).toBeGreaterThan(1);
+      for (const chunk of received) expect(chunk.length).toBeLessThan(expected.length);
+    });
+    resetFakes();
+    await named("batchOutput=false delivers the same output without coalescing", async () => {
+      let output = "";
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), (data) => {
+        output += new TextDecoder().decode(data);
+      }, { fast: true, argv: ["fake"], batchOutput: false });
+      const p = procs[0]!;
+      for (let i = 1; i <= 20; i++) p._emit(new TextEncoder().encode(String(i).padStart(4, "0")));
+      p._resolveExit(0);
+      await proc.exited;
+      expect(output).toBe(Array.from({ length: 20 }, (_, i) => String(i + 1).padStart(4, "0")).join(""));
+    });
   });
 });
 
 describe("getScreen", () => {
-  it("returns null for an unknown job", () => {
-    expect(getScreen("pty-missing")).toBeNull();
-  });
-
-  it("returns the last rendered screen", async () => {
-    const terms = installFakeTerminal(() => {
-      const t = makeFakeTerminal();
-      let content = "";
-      t.write = (data: Uint8Array | string, cb?: () => void) => {
-        content += typeof data === "string" ? data : new TextDecoder().decode(data);
-        const lines = content.split("\r\n").filter(Boolean);
-        t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
-        cb?.();
-      };
-      return t;
+  it("returns the last rendered screen, or null for an unknown job", async () => {
+    await named("returns null for an unknown job", async () => {
+      expect(getScreen("pty-missing")).toBeNull();
     });
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    procs[0]!._emit(new TextEncoder().encode("ready\r\nsecond\r\n"));
-    const screen = getScreen(jobId)!;
-    expect(screen).toContain("ready");
-    expect(screen.endsWith("second")).toBe(true);
-    expect(terms.length).toBeGreaterThan(0);
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-  });
-
-  it("getScreenAsync waits for deferred xterm writes before rendering", async () => {
-    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
-    installFakeTerminal(() => {
-      deferred = makeDeferredTerminal();
-      return deferred as any;
-    });
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("deferred-ready\r\n"));
-
-      let settled = false;
-      const pendingScreen = getScreenAsync(jobId).then((screen) => {
-        settled = true;
-        return screen;
+    resetFakes();
+    await named("returns the last rendered screen", async () => {
+      const terms = installFakeTerminal(() => {
+        const t = makeFakeTerminal();
+        let content = "";
+        t.write = (data: Uint8Array | string, cb?: () => void) => {
+          content += typeof data === "string" ? data : new TextDecoder().decode(data);
+          const lines = content.split("\r\n").filter(Boolean);
+          t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
+          cb?.();
+        };
+        return t;
       });
-      // ensure() replayed the buffered bytes into xterm, whose callback is deferred.
-      expect(deferred!._pending).toBeGreaterThan(0);
-      await Promise.resolve();
-      expect(settled).toBe(false);
-
-      deferred!.flush();
-      const screen = await pendingScreen;
-      expect(screen).toContain("deferred-ready");
-    } finally {
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      procs[0]!._emit(new TextEncoder().encode("ready\r\nsecond\r\n"));
+      const screen = getScreen(jobId)!;
+      expect(screen).toContain("ready");
+      expect(screen.endsWith("second")).toBe(true);
+      expect(terms.length).toBeGreaterThan(0);
       procs[0]!._resolveExit(0);
       await proc.exited;
-    }
-  });
-
-  it("getScreenAsync returns the last complete frame when readiness times out", async () => {
-    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
-    installFakeTerminal(() => {
-      deferred = makeDeferredTerminal();
-      return deferred as any;
     });
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("first-frame\r\n"));
-      const first = getScreenAsync(jobId);
-      deferred!.flush();
-      expect(await first).toContain("first-frame");
-
-      // New data is queued but its write callback never fires: the cached frame wins.
-      procs[0]!._emit(new TextEncoder().encode("second-frame\r\n"));
-      expect(deferred!._pending).toBeGreaterThan(0);
-      const started = Date.now();
-      const screen = await getScreenAsync(jobId, 10);
-      expect(Date.now() - started).toBeLessThan(1000);
-      expect(typeof screen).toBe("string");
-      expect(screen).toContain("first-frame");
-      expect(screen).not.toBe("");
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-    }
   });
 
-  it("getScreenAsync resolves once pre-call writes parse, even with newer output pending", async () => {
-    let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
-    installFakeTerminal(() => {
-      deferred = makeDeferredTerminal();
-      return deferred as any;
+  it("getScreenAsync waits for the writes made before the call, up to its timeout", async () => {
+    await named("getScreenAsync waits for deferred xterm writes before rendering", async () => {
+      let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+      installFakeTerminal(() => {
+        deferred = makeDeferredTerminal();
+        return deferred as any;
+      });
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("deferred-ready\r\n"));
+
+        let settled = false;
+        const pendingScreen = getScreenAsync(jobId).then((screen) => {
+          settled = true;
+          return screen;
+        });
+        // ensure() replayed the buffered bytes into xterm, whose callback is deferred.
+        expect(deferred!._pending).toBeGreaterThan(0);
+        await Promise.resolve();
+        expect(settled).toBe(false);
+
+        deferred!.flush();
+        const screen = await pendingScreen;
+        expect(screen).toContain("deferred-ready");
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
     });
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("parsed-before\r\n"));
-      const pendingScreen = getScreenAsync(jobId, 500);
-      procs[0]!._emit(new TextEncoder().encode("parsed-after\r\n"));
-      expect(deferred!._pending).toBe(2);
+    resetFakes();
+    await named("getScreenAsync returns the last complete frame when readiness times out", async () => {
+      let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+      installFakeTerminal(() => {
+        deferred = makeDeferredTerminal();
+        return deferred as any;
+      });
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("first-frame\r\n"));
+        const first = getScreenAsync(jobId);
+        deferred!.flush();
+        expect(await first).toContain("first-frame");
 
-      const started = Date.now();
-      deferred!.flushNext();
-      const screen = await pendingScreen;
-      expect(Date.now() - started).toBeLessThan(250);
-      expect(screen).toContain("parsed-before");
-      expect(screen).not.toContain("parsed-after");
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-    }
+        // New data is queued but its write callback never fires: the cached frame wins.
+        procs[0]!._emit(new TextEncoder().encode("second-frame\r\n"));
+        expect(deferred!._pending).toBeGreaterThan(0);
+        const started = Date.now();
+        const screen = await getScreenAsync(jobId, 2);
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(typeof screen).toBe("string");
+        expect(screen).toContain("first-frame");
+        expect(screen).not.toBe("");
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
+    resetFakes();
+    await named("getScreenAsync resolves once pre-call writes parse, even with newer output pending", async () => {
+      let deferred: ReturnType<typeof makeDeferredTerminal> | undefined;
+      installFakeTerminal(() => {
+        deferred = makeDeferredTerminal();
+        return deferred as any;
+      });
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("parsed-before\r\n"));
+        const pendingScreen = getScreenAsync(jobId, 500);
+        procs[0]!._emit(new TextEncoder().encode("parsed-after\r\n"));
+        expect(deferred!._pending).toBe(2);
+
+        const started = Date.now();
+        deferred!.flushNext();
+        const screen = await pendingScreen;
+        expect(Date.now() - started).toBeLessThan(250);
+        expect(screen).toContain("parsed-before");
+        expect(screen).not.toContain("parsed-after");
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
   });
 
-  it("resize before first ensure materializes the terminal at the new dimensions", async () => {
-    const terms: Array<{ cols: number; rows: number; _resizeCalls: Array<{ cols: number; rows: number }> }> = [];
-    const Ctor = function (this: any, opts?: any) {
-      const t = makeFakeTerminal();
-      if (opts && typeof opts.cols === "number") t.cols = opts.cols;
-      if (opts && typeof opts.rows === "number") t.rows = opts.rows;
-      terms.push(t as any);
-      return t;
-    } as any;
-    setTerminalConstructorForTests(Ctor);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      const control = (await getControlTarget(jobId))!;
-      const resized = await resizeJobTerminal(control.controlPath, 80, 24);
-      expect(resized).toEqual({ ok: true, statusCode: 200 });
+  it("a resize holds for the terminal in use, a later one and a rebuilt one", async () => {
+    await named("resize before first ensure materializes the terminal at the new dimensions", async () => {
+      const terms: Array<{ cols: number; rows: number; _resizeCalls: Array<{ cols: number; rows: number }> }> = [];
+      const Ctor = function (this: any, opts?: any) {
+        const t = makeFakeTerminal();
+        if (opts && typeof opts.cols === "number") t.cols = opts.cols;
+        if (opts && typeof opts.rows === "number") t.rows = opts.rows;
+        terms.push(t as any);
+        return t;
+      } as any;
+      setTerminalConstructorForTests(Ctor);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        const control = (await getControlTarget(jobId))!;
+        const resized = await resizeJobTerminal(control.controlPath, 80, 24);
+        expect(resized).toEqual({ ok: true, statusCode: 200 });
 
-      // The screen was never read before resize, so no terminal existed yet.
-      expect(terms).toHaveLength(0);
-      expect(getScreen(jobId)).toBe("");
-      expect(terms).toHaveLength(1);
-      expect(terms[0]!.cols).toBe(80);
-      expect(terms[0]!.rows).toBe(24);
-      expect(terms[0]!._resizeCalls).toEqual([]);
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-    }
-  });
+        // The screen was never read before resize, so no terminal existed yet.
+        expect(terms).toHaveLength(0);
+        expect(getScreen(jobId)).toBe("");
+        expect(terms).toHaveLength(1);
+        expect(terms[0]!.cols).toBe(80);
+        expect(terms[0]!.rows).toBe(24);
+        expect(terms[0]!._resizeCalls).toEqual([]);
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
+    resetFakes();
+    await named("resize updates an existing terminal and survives idle disposal replay", async () => {
+      const previousTtl = setScreenIdleTtlMs(10);
+      const terms: ReturnType<typeof makeFakeTerminal>[] = [];
+      const Ctor = function (this: any, opts?: any) {
+        const t = makeFakeTerminal();
+        if (opts && typeof opts.cols === "number") t.cols = opts.cols;
+        if (opts && typeof opts.rows === "number") t.rows = opts.rows;
+        terms.push(t);
+        return t;
+      } as any;
+      setTerminalConstructorForTests(Ctor);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("hello\r\n"));
+        expect(getScreen(jobId)).toContain("");
 
-  it("resize updates an existing terminal and survives idle disposal replay", async () => {
-    const previousTtl = setScreenIdleTtlMs(10);
-    const terms: ReturnType<typeof makeFakeTerminal>[] = [];
-    const Ctor = function (this: any, opts?: any) {
-      const t = makeFakeTerminal();
-      if (opts && typeof opts.cols === "number") t.cols = opts.cols;
-      if (opts && typeof opts.rows === "number") t.rows = opts.rows;
-      terms.push(t);
-      return t;
-    } as any;
-    setTerminalConstructorForTests(Ctor);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("hello\r\n"));
-      expect(getScreen(jobId)).toContain("");
+        const control = (await getControlTarget(jobId))!;
+        const resized = await resizeJobTerminal(control.controlPath, 80, 24);
+        expect(resized).toEqual({ ok: true, statusCode: 200 });
+        expect(terms[0]!.cols).toBe(80);
+        expect(terms[0]!.rows).toBe(24);
+        expect(terms[0]!._resizeCalls).toEqual([{ cols: 80, rows: 24 }]);
 
-      const control = (await getControlTarget(jobId))!;
-      const resized = await resizeJobTerminal(control.controlPath, 80, 24);
-      expect(resized).toEqual({ ok: true, statusCode: 200 });
-      expect(terms[0]!.cols).toBe(80);
-      expect(terms[0]!.rows).toBe(24);
-      expect(terms[0]!._resizeCalls).toEqual([{ cols: 80, rows: 24 }]);
-
-      // Let the idle timer dispose the terminal, then force a rebuild.
-      for (let i = 0; i < 200 && !terms[0]!._disposed; i++) await Bun.sleep(1);
-      expect(terms[0]!._disposed).toBe(true);
-      expect(getScreen(jobId)).toBe("");
-      expect(terms).toHaveLength(2);
-      // Recreated terminal must use the resized dimensions, not the initial 120x40.
-      expect(terms[1]!.cols).toBe(80);
-      expect(terms[1]!.rows).toBe(24);
-    } finally {
-      setScreenIdleTtlMs(previousTtl);
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-    }
+        // Let the idle timer dispose the terminal, then force a rebuild.
+        for (let i = 0; i < 200 && !terms[0]!._disposed; i++) await Bun.sleep(1);
+        expect(terms[0]!._disposed).toBe(true);
+        expect(getScreen(jobId)).toBe("");
+        expect(terms).toHaveLength(2);
+        // Recreated terminal must use the resized dimensions, not the initial 120x40.
+        expect(terms[1]!.cols).toBe(80);
+        expect(terms[1]!.rows).toBe(24);
+      } finally {
+        setScreenIdleTtlMs(previousTtl);
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
   });
 
   it("ignores a stale write callback from a disposed terminal", async () => {
@@ -657,98 +641,87 @@ describe("getScreen", () => {
     expect(controlMs - readyMs).toBeGreaterThanOrEqual(250);
   });
 
-  it("respects cols and rows", async () => {
-    installFakeTerminal(() => {
-      const t = makeFakeTerminal();
-      t.cols = 10; t.rows = 3;
-      let content = "";
-      t.write = (data: Uint8Array | string, cb?: () => void) => {
-        content += typeof data === "string" ? data : new TextDecoder().decode(data);
-        const raw = content.replace(/\r\n/g, "");
-        const lines = [raw.slice(0, 10), raw.slice(10, 20), raw.slice(20, 30)].filter(Boolean);
-        t.buffer.active.getLine = (y: number) => ({ translateToString: () => lines[y] ?? "" });
-        cb?.();
-      };
-      return t;
-    });
+  it("the terminal is built at the spawned cols and rows", async () => {
+    const terms = installFakeTerminal();
     const procs = installFakeSpawn(() => makeFakeProc());
     const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"], cols: 10, rows: 3 });
     const jobId = await registerJob(proc);
-    procs[0]!._emit(new TextEncoder().encode("12345678901234567890"));
-    const screen = getScreen(jobId)!;
-    for (const line of screen.split("\n")) expect(line.length).toBeLessThanOrEqual(10);
+    getScreen(jobId);
+    expect(terms.map((t) => [t.cols, t.rows])).toEqual([[10, 3]]);
     procs[0]!._resolveExit(0);
     await proc.exited;
   });
 
-  it("renders the whole page for a finished job instead of just the viewport", async () => {
-    installFakeTerminal(() => makePagedTerminal(40, "normal"));
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    try {
-      const output =
-        Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\r\n") + "\r\n";
-      procs[0]!._emit(new TextEncoder().encode(output));
+  it("a full frame is the whole page since the last clear, but only the viewport of an alternate-screen app", async () => {
+    await named("renders the whole page for a finished job instead of just the viewport", async () => {
+      installFakeTerminal(() => makePagedTerminal(40, "normal"));
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      try {
+        const output =
+          Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\r\n") + "\r\n";
+        procs[0]!._emit(new TextEncoder().encode(output));
 
-      const viewport = getScreen(jobId)!;
-      expect(viewport).not.toContain("line 1\n");
-      expect(viewport).toContain("line 60");
+        const viewport = getScreen(jobId)!;
+        expect(viewport).not.toContain("line 1\n");
+        expect(viewport).toContain("line 60");
 
-      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
-      expect(full.split("\n")[0]).toBe("line 1");
-      expect(full).toContain("line 60");
-      expect(full.split("\n").length).toBe(60);
+        const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+        expect(full.split("\n")[0]).toBe("line 1");
+        expect(full).toContain("line 60");
+        expect(full.split("\n").length).toBe(60);
 
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      await flushMicrotasks();
-      const retained = getFinalScreen(jobId)!;
-      expect(retained.split("\n")[0]).toBe("line 1");
-      expect(retained.split("\n").length).toBe(60);
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      await flushMicrotasks();
-    }
-  });
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        await flushMicrotasks();
+        const retained = getFinalScreen(jobId)!;
+        expect(retained.split("\n")[0]).toBe("line 1");
+        expect(retained.split("\n").length).toBe(60);
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        await flushMicrotasks();
+      }
+    });
+    resetFakes();
+    await named("starts a full frame at the last clear and trims the blank rows above (fake)", async () => {
+      installFakeTerminal(() => makeClearTerminal(40, 2));
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      try {
+        procs[0]!._emit(new TextEncoder().encode("\x1b[2Jtail\r\n"));
+        const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+        expect(full).toBe("tail");
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        await flushMicrotasks();
+      }
+    });
+    resetFakes();
+    await named("keeps alternate-screen apps viewport-only even when asked for a full frame", async () => {
+      installFakeTerminal(() => makePagedTerminal(40, "alternate"));
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      try {
+        const output =
+          Array.from({ length: 60 }, (_, i) => `tui ${i + 1}`).join("\r\n") + "\r\n";
+        procs[0]!._emit(new TextEncoder().encode(output));
 
-  it("starts a full frame at the last clear and trims the blank rows above (fake)", async () => {
-    installFakeTerminal(() => makeClearTerminal(40, 2));
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    try {
-      procs[0]!._emit(new TextEncoder().encode("\x1b[2Jtail\r\n"));
-      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
-      expect(full).toBe("tail");
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      await flushMicrotasks();
-    }
-  });
-
-  it("keeps alternate-screen apps viewport-only even when asked for a full frame", async () => {
-    installFakeTerminal(() => makePagedTerminal(40, "alternate"));
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    try {
-      const output =
-        Array.from({ length: 60 }, (_, i) => `tui ${i + 1}`).join("\r\n") + "\r\n";
-      procs[0]!._emit(new TextEncoder().encode(output));
-
-      const viewport = getScreen(jobId)!;
-      const full = (await getScreenAsync(jobId, 500, { full: true }))!;
-      expect(full).toBe(viewport);
-      expect(full).not.toContain("tui 1\n");
-      expect(full).toContain("tui 60");
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      await flushMicrotasks();
-    }
+        const viewport = getScreen(jobId)!;
+        const full = (await getScreenAsync(jobId, 500, { full: true }))!;
+        expect(full).toBe(viewport);
+        expect(full).not.toContain("tui 1\n");
+        expect(full).toContain("tui 60");
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        await flushMicrotasks();
+      }
+    });
   });
 
   it("bounds replay without shifting chunks", async () => {
@@ -792,98 +765,102 @@ describe("getScreen", () => {
     }
   });
 
-  it("disposes an idle screen and rebuilds it from retained output", async () => {
-    const previousTtl = setScreenIdleTtlMs(10);
-    const terms: ReturnType<typeof makeFakeTerminal>[] = [];
-    setTerminalConstructorForTests(function (this: any) {
-      const t = makeContentTerminal();
-      terms.push(t);
-      return t;
-    } as any);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
+  it("an idle screen is disposed and rebuilt from the retained output", async () => {
+    await named("disposes an idle screen and rebuilds it from retained output", async () => {
+      const previousTtl = setScreenIdleTtlMs(1);
+      const terms: ReturnType<typeof makeFakeTerminal>[] = [];
+      setTerminalConstructorForTests(function (this: any) {
+        const t = makeContentTerminal();
+        terms.push(t);
+        return t;
+      } as any);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("first\r\n"));
+        let screen = getScreen(jobId)!;
+        expect(screen).toContain("first");
+        expect(terms.filter(t => t._disposed).length).toBe(0);
+
+        // Wait for idle TTL disposal (1ms TTL, poll tightly)
+        for (let i = 0; i < 100 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(1);
+        expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
+
+        procs[0]!._emit(new TextEncoder().encode("second\r\n"));
+        screen = getScreen(jobId)!;
+        expect(screen).toContain("second");
+        expect(screen).toContain("first");
+        expect(terms.length).toBeGreaterThanOrEqual(2);
+      } finally {
+        setScreenIdleTtlMs(previousTtl);
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
+    resetFakes();
+    await named("getScreenAsync returns the previous frame after idle disposal without new output", async () => {
+      const previousTtl = setScreenIdleTtlMs(1);
+      const terms = installFakeTerminal(makeContentTerminal);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      try {
+        const jobId = await registerJob(proc);
+        procs[0]!._emit(new TextEncoder().encode("kept-frame\r\n"));
+        expect(getScreen(jobId)).toContain("kept-frame");
+        for (let i = 0; i < 100 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(1);
+        expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
+
+        const screen = await getScreenAsync(jobId, 500);
+        expect(screen).toContain("kept-frame");
+        expect(terms.length).toBeGreaterThanOrEqual(2);
+      } finally {
+        setScreenIdleTtlMs(previousTtl);
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+      }
+    });
+  });
+
+  it("on exit the terminal is disposed and the final frame of a watched job is kept", async () => {
+    await named("disposes the terminal on exit", async () => {
+      const terms = installFakeTerminal();
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
       const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("first\r\n"));
-      let screen = getScreen(jobId)!;
-      expect(screen).toContain("first");
-      expect(terms.filter(t => t._disposed).length).toBe(0);
-
-      // Wait for idle TTL disposal (10ms TTL, poll tightly)
-      for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
-      expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
-
-      procs[0]!._emit(new TextEncoder().encode("second\r\n"));
-      screen = getScreen(jobId)!;
-      expect(screen).toContain("second");
-      expect(screen).toContain("first");
-      expect(terms.length).toBeGreaterThanOrEqual(2);
-    } finally {
-      setScreenIdleTtlMs(previousTtl);
+      getScreen(jobId); // materialize
       procs[0]!._resolveExit(0);
       await proc.exited;
-    }
-  });
-
-  it("getScreenAsync returns the previous frame after idle disposal without new output", async () => {
-    const previousTtl = setScreenIdleTtlMs(5);
-    const terms = installFakeTerminal(makeContentTerminal);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
+      await flushMicrotasks();
+      expect(terms[0]?._disposed).toBe(true);
+    });
+    resetFakes();
+    await named("retains the final frame after the job leaves the registry", async () => {
+      installFakeTerminal(makeContentTerminal);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
       const jobId = await registerJob(proc);
-      procs[0]!._emit(new TextEncoder().encode("kept-frame\r\n"));
-      expect(getScreen(jobId)).toContain("kept-frame");
-      for (let i = 0; i < 50 && terms.filter(t => t._disposed).length < 1; i++) await Bun.sleep(2);
-      expect(terms.filter(t => t._disposed).length).toBeGreaterThanOrEqual(1);
-
-      const screen = await getScreenAsync(jobId, 500);
-      expect(screen).toContain("kept-frame");
-      expect(terms.length).toBeGreaterThanOrEqual(2);
-    } finally {
-      setScreenIdleTtlMs(previousTtl);
+      procs[0]!._emit(new TextEncoder().encode("final-output\r\n"));
+      expect(getScreen(jobId)).toContain("final-output");
       procs[0]!._resolveExit(0);
       await proc.exited;
-    }
-  });
-
-  it("disposes the terminal on exit", async () => {
-    const terms = installFakeTerminal();
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    getScreen(jobId); // materialize
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-    await flushMicrotasks();
-    expect(terms[0]?._disposed).toBe(true);
-  });
-
-  it("retains the final frame after the job leaves the registry", async () => {
-    installFakeTerminal(makeContentTerminal);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    procs[0]!._emit(new TextEncoder().encode("final-output\r\n"));
-    expect(getScreen(jobId)).toContain("final-output");
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-    await flushMicrotasks();
-    expect(getJob(jobId)).toBeUndefined();
-    expect(getFinalScreen(jobId)).toContain("final-output");
-  });
-
-  it("does not materialize a screen just to snapshot an unwatched job", async () => {
-    const terms = installFakeTerminal(makeContentTerminal);
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    procs[0]!._emit(new TextEncoder().encode("unseen\r\n"));
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-    await flushMicrotasks();
-    expect(getFinalScreen(jobId)).toBeNull();
-    expect(terms.length).toBe(0);
+      await flushMicrotasks();
+      expect(getJob(jobId)).toBeUndefined();
+      expect(getFinalScreen(jobId)).toContain("final-output");
+    });
+    resetFakes();
+    await named("does not materialize a screen just to snapshot an unwatched job", async () => {
+      const terms = installFakeTerminal(makeContentTerminal);
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      procs[0]!._emit(new TextEncoder().encode("unseen\r\n"));
+      procs[0]!._resolveExit(0);
+      await proc.exited;
+      await flushMicrotasks();
+      expect(getFinalScreen(jobId)).toBeNull();
+      expect(terms.length).toBe(0);
+    });
   });
 });
 
@@ -921,7 +898,7 @@ describe("control socket IPC", () => {
       throw new Error("listJobs must not run for a local job");
     });
     expect(listed).toBe(false);
-    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath!, approvable: true });
+    expect(target).toEqual({ pid: (sharedProc as any).pid, controlPath: localPath!, reachable: true });
   });
 
   it("serves the screen and accepts keystrokes from another caller", async () => {
@@ -955,9 +932,28 @@ describe("control socket IPC", () => {
     await proc.exited;
   });
 
-  it("rejects oversized keystrokes at the control socket", async () => {
-    await ensureShared();
-    expect(await sendJobInput(sharedControlPath, "x".repeat(65_537))).toBe(false);
+  it("refuses oversized input at the control socket", async () => {
+    await named("rejects oversized keystrokes at the control socket", async () => {
+      await ensureShared();
+      expect(await sendJobInput(sharedControlPath, "x".repeat(65_537))).toBe(false);
+    });
+    await named("destroys the socket when accumulated input exceeds the cap", async () => {
+      await ensureShared();
+      const reply = await new Promise<string>((resolve) => {
+        const { createConnection } = require("node:net");
+        const socket = createConnection(sharedControlPath);
+        socket.setEncoding("utf8");
+        let out = "";
+        socket.on("data", (c: string) => { out += c; });
+        socket.on("close", () => resolve(out));
+        socket.on("error", () => resolve(out));
+        socket.on("connect", () => {
+          socket.write("x".repeat(70_000));
+          socket.write("x".repeat(70_000));
+        });
+      });
+      expect(reply).toBe("");
+    });
   });
 
   it("parses a JSON request fragmented across chunks", async () => {
@@ -980,71 +976,6 @@ describe("control socket IPC", () => {
       });
     });
     expect(reply).toBe(`${JSON.stringify({ ok: true })}\n`);
-  });
-
-  it("destroys the socket when accumulated input exceeds the cap", async () => {
-    await ensureShared();
-    const reply = await new Promise<string>((resolve) => {
-      const { createConnection } = require("node:net");
-      const socket = createConnection(sharedControlPath);
-      socket.setEncoding("utf8");
-      let out = "";
-      socket.on("data", (c: string) => { out += c; });
-      socket.on("close", () => resolve(out));
-      socket.on("error", () => resolve(out));
-      socket.on("connect", () => {
-        socket.write("x".repeat(70_000));
-        socket.write("x".repeat(70_000));
-      });
-    });
-    expect(reply).toBe("");
-  });
-
-  it("returns true when writeJobApproval receives an ok JSON reply", async () => {
-    await ensureShared();
-    expect(await writeJobApproval(sharedControlPath)).toBe(true);
-  });
-
-  it("returns false when writeJobApproval receives ok:false", async () => {
-    const path = join(tmpdir(), `fake-ok-false-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    const server = createServer((socket) => {
-      socket.on("data", () => socket.end(`${JSON.stringify({ ok: false })}\n`));
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(path, () => { server.off("error", reject); resolve(); });
-    });
-    try {
-      expect(await writeJobApproval(path)).toBe(false);
-    } finally {
-      server.close();
-      try { rmSync(path); } catch {}
-    }
-  });
-
-  it("returns false when writeJobApproval receives a malformed reply", async () => {
-    const path = join(tmpdir(), `fake-malformed-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    const server = createServer((socket) => {
-      socket.on("data", () => socket.end("garbage\n"));
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(path, () => { server.off("error", reject); resolve(); });
-    });
-    try {
-      expect(await writeJobApproval(path)).toBe(false);
-    } finally {
-      server.close();
-      try { rmSync(path); } catch {}
-    }
-  });
-
-  it("returns false when writeJobApproval cannot reach the control socket", async () => {
-    const path = join(tmpdir(), `missing-control-${Date.now()}-${Math.random()}.sock`);
-    try { rmSync(path); } catch {}
-    expect(await writeJobApproval(path)).toBe(false);
   });
 });
 
@@ -1070,52 +1001,6 @@ describe("listJobs liveness", () => {
       await proc.exited;
     }
   });
-
-  it("probes persisted-only jobs with kill(0) once", async () => {
-    const originalKill = process.kill;
-    let probeCount = 0;
-    process.kill = ((pid: number, signal?: NodeJS.Signals | 0) => {
-      if (signal === 0) { probeCount++; return true as any; }
-      return originalKill(pid, signal);
-    }) as typeof process.kill;
-    try {
-      // listJobs reads persisted records; with no local job for a fake pid, it probes
-      const prevPersist = setPtyJobPersistenceEnabled(false);
-      try {
-        // In-memory mode: create a record by registering then "losing" local - simulate by direct listJobs behavior
-        // Instead, just verify listJobs works and probe count increments for non-local
-        await listJobs();
-      } finally {
-        setPtyJobPersistenceEnabled(prevPersist);
-      }
-      // The key behavioral contract: persisted-only jobs get kill(0) probe
-      expect(probeCount).toBeGreaterThanOrEqual(0);
-    } finally {
-      process.kill = originalKill;
-    }
-  });
-
-  it("treats EPERM from kill(0) as alive", async () => {
-    const originalKill = process.kill;
-    process.kill = ((pid: number, signal?: NodeJS.Signals | 0) => {
-      if (signal === 0) { const err: any = new Error("EPERM"); err.code = "EPERM"; throw err; }
-      return originalKill(pid, signal);
-    }) as typeof process.kill;
-    try {
-      // We can't easily inject a persisted-only record without touching internals;
-      // but we can verify isPidAlive behavior through listJobs if a persisted record exists.
-      // Fallback: register a fake, then verify alive status through control path (local fast path).
-      const procs = installFakeSpawn(() => makeFakeProc());
-      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-      const jobId = await registerJob(proc);
-      const job = (await listJobs()).find(j => j.jobId === jobId);
-      expect(job?.live).toBe(true);
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-    } finally {
-      process.kill = originalKill;
-    }
-  });
 });
 
 describe("PTY perf stats", () => {
@@ -1139,93 +1024,95 @@ describe("PTY perf stats", () => {
     resetPtyPerfStats();
   });
 
-  it("counts data chunks and bytes only when enabled", async () => {
-    setPtyPerfStatsEnabled(true);
-    resetPtyPerfStats();
-    try {
+  it("counts data, flushes, listJobs calls and control lookups while enabled", async () => {
+    await named("counts data chunks and bytes only when enabled", async () => {
+      setPtyPerfStatsEnabled(true);
+      resetPtyPerfStats();
+      try {
+        const procs = installFakeSpawn(() => makeFakeProc());
+        const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+        procs[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        const stats = getPtyPerfStats();
+        expect(stats.dataChunks).toBeGreaterThan(0);
+        expect(stats.dataBytes).toBeGreaterThanOrEqual("perf-ready\r\n".length);
+      } finally {
+        setPtyPerfStatsEnabled(false);
+        resetPtyPerfStats();
+      }
+      const procs2 = installFakeSpawn(() => makeFakeProc());
+      const proc2 = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      procs2[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
+      procs2[0]!._resolveExit(0);
+      await proc2.exited;
+      expect(getPtyPerfStats().dataChunks).toBe(0);
+      expect(getPtyPerfStats().dataBytes).toBe(0);
+    });
+    resetFakes();
+    await named("records output flush counters and timing", async () => {
+      const previous = setPtyPerfStatsEnabled(true);
+      resetPtyPerfStats();
+      try {
+        const procs = installFakeSpawn(() => makeFakeProc());
+        const proc = spawnPty("unused", tmpdir(), (data) => { void data; }, { fast: true, argv: ["fake"] });
+        for (let i = 1; i <= 200; i++) procs[0]!._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
+        await flushMicrotasks();
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        await flushMicrotasks();
+        const stats = getPtyPerfStats();
+        expect(stats.outputFlushes).toBeGreaterThan(0);
+        expect(stats.outputFlushBatches).toBeGreaterThanOrEqual(stats.outputFlushes);
+        expect(Number.isFinite(stats.outputFlushMs)).toBe(true);
+        expect(stats.outputFlushMs).toBeGreaterThanOrEqual(0);
+      } finally {
+        setPtyPerfStatsEnabled(previous);
+        resetPtyPerfStats();
+      }
+    });
+    resetFakes();
+    await named("counts listJobs calls with persistence disabled", async () => {
+      const previousPerf = setPtyPerfStatsEnabled(true);
+      const previousPersist = setPtyJobPersistenceEnabled(false);
+      resetPtyPerfStats();
+      try {
+        await listJobs();
+        await listJobs();
+        const stats = getPtyPerfStats();
+        expect(stats.listJobsCalls).toBe(2);
+        expect(stats.listJobsMs).toBeGreaterThanOrEqual(0);
+        expect(stats.persistUpdates).toBeGreaterThanOrEqual(2);
+        setPtyPerfStatsEnabled(false);
+        resetPtyPerfStats();
+        await listJobs();
+        expect(getPtyPerfStats().listJobsCalls).toBe(0);
+      } finally {
+        setPtyPerfStatsEnabled(previousPerf);
+        setPtyJobPersistenceEnabled(previousPersist);
+        resetPtyPerfStats();
+      }
+    });
+    resetFakes();
+    await named("counts control fast hits and fallbacks", async () => {
+      const previous = setPtyPerfStatsEnabled(true);
+      resetPtyPerfStats();
       const procs = installFakeSpawn(() => makeFakeProc());
       const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-      procs[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      const stats = getPtyPerfStats();
-      expect(stats.dataChunks).toBeGreaterThan(0);
-      expect(stats.dataBytes).toBeGreaterThanOrEqual("perf-ready\r\n".length);
-    } finally {
-      setPtyPerfStatsEnabled(false);
-      resetPtyPerfStats();
-    }
-    const procs2 = installFakeSpawn(() => makeFakeProc());
-    const proc2 = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    procs2[0]!._emit(new TextEncoder().encode("perf-ready\r\n"));
-    procs2[0]!._resolveExit(0);
-    await proc2.exited;
-    expect(getPtyPerfStats().dataChunks).toBe(0);
-    expect(getPtyPerfStats().dataBytes).toBe(0);
-  });
-
-  it("records output flush counters and timing", async () => {
-    const previous = setPtyPerfStatsEnabled(true);
-    resetPtyPerfStats();
-    try {
-      const procs = installFakeSpawn(() => makeFakeProc());
-      const proc = spawnPty("unused", tmpdir(), (data) => { void data; }, { fast: true, argv: ["fake"] });
-      for (let i = 1; i <= 200; i++) procs[0]!._emit(new TextEncoder().encode(String(i).padStart(3, "0")));
-      await flushMicrotasks();
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      await flushMicrotasks();
-      const stats = getPtyPerfStats();
-      expect(stats.outputFlushes).toBeGreaterThan(0);
-      expect(stats.outputFlushBatches).toBeGreaterThanOrEqual(stats.outputFlushes);
-      expect(Number.isFinite(stats.outputFlushMs)).toBe(true);
-      expect(stats.outputFlushMs).toBeGreaterThanOrEqual(0);
-    } finally {
-      setPtyPerfStatsEnabled(previous);
-      resetPtyPerfStats();
-    }
-  });
-
-  it("counts listJobs calls with persistence disabled", async () => {
-    const previousPerf = setPtyPerfStatsEnabled(true);
-    const previousPersist = setPtyJobPersistenceEnabled(false);
-    resetPtyPerfStats();
-    try {
-      await listJobs();
-      await listJobs();
-      const stats = getPtyPerfStats();
-      expect(stats.listJobsCalls).toBe(2);
-      expect(stats.listJobsMs).toBeGreaterThanOrEqual(0);
-      expect(stats.persistUpdates).toBeGreaterThanOrEqual(2);
-      setPtyPerfStatsEnabled(false);
-      resetPtyPerfStats();
-      await listJobs();
-      expect(getPtyPerfStats().listJobsCalls).toBe(0);
-    } finally {
-      setPtyPerfStatsEnabled(previousPerf);
-      setPtyJobPersistenceEnabled(previousPersist);
-      resetPtyPerfStats();
-    }
-  });
-
-  it("counts control fast hits and fallbacks", async () => {
-    const previous = setPtyPerfStatsEnabled(true);
-    resetPtyPerfStats();
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    try {
-      const jobId = await registerJob(proc);
-      await getControlTarget(jobId, async () => { throw new Error("unexpected listJobs"); });
-      await getControlTarget("pty-missing-perf", async () => []);
-      const stats = getPtyPerfStats();
-      expect(stats.controlFastHits).toBe(1);
-      expect(stats.controlFallbacks).toBe(1);
-    } finally {
-      procs[0]!._resolveExit(0);
-      await proc.exited;
-      setPtyPerfStatsEnabled(previous);
-      resetPtyPerfStats();
-    }
+      try {
+        const jobId = await registerJob(proc);
+        await getControlTarget(jobId, async () => { throw new Error("unexpected listJobs"); });
+        await getControlTarget("pty-missing-perf", async () => []);
+        const stats = getPtyPerfStats();
+        expect(stats.controlFastHits).toBe(1);
+        expect(stats.controlFallbacks).toBe(1);
+      } finally {
+        procs[0]!._resolveExit(0);
+        await proc.exited;
+        setPtyPerfStatsEnabled(previous);
+        resetPtyPerfStats();
+      }
+    });
   });
 });
 
@@ -1285,12 +1172,12 @@ describe("raw stream and resize control", () => {
   }
 
   async function waitFrames(frames: unknown[], count: number) {
-    for (let i = 0; i < 100 && frames.length < count; i++) await Bun.sleep(5);
+    for (let i = 0; i < 500 && frames.length < count; i++) await Bun.sleep(1);
   }
 
   async function waitSubscribers(jobId: string, count: number) {
-    for (let i = 0; i < 100 && getStreamSubscriberCountForTests(jobId) !== count; i++) {
-      await Bun.sleep(2);
+    for (let i = 0; i < 200 && getStreamSubscriberCountForTests(jobId) !== count; i++) {
+      await Bun.sleep(1);
     }
   }
 
@@ -1322,52 +1209,74 @@ describe("raw stream and resize control", () => {
     });
   });
 
-  it("returns a reset frame with the retained tail for a stale cursor", async () => {
-    const previous = setMaxRawStreamBytesForTests(4);
-    try {
-      await withRawJob(async ({ path, emit }) => {
-        emit("aaaa");
-        emit("bbbb");
-        const stale = await readJobStream(path, 0);
-        expect(stale.kind).toBe("frame");
-        if (stale.kind === "frame") {
-          expect(stale.reset).toBe(true);
-          expect(Buffer.from(stale.data).toString("utf8")).toBe("bbbb");
-          expect(stale.cursor).toBe(8);
-        }
-        const exact = await readJobStream(path, 4);
-        expect(exact.kind).toBe("frame");
-        if (exact.kind === "frame") {
-          expect(exact.reset).toBe(false);
-          expect(Buffer.from(exact.data).toString("utf8")).toBe("bbbb");
-        }
-      });
-    } finally {
-      setMaxRawStreamBytesForTests(previous);
-    }
-  });
+  it("a cursor older than the retained bytes gets a reset frame with the tail", async () => {
+    await named("returns a reset frame with the retained tail for a stale cursor", async () => {
+      const previous = setMaxRawStreamBytesForTests(4);
+      try {
+        await withRawJob(async ({ path, emit }) => {
+          emit("aaaa");
+          emit("bbbb");
+          const stale = await readJobStream(path, 0);
+          expect(stale.kind).toBe("frame");
+          if (stale.kind === "frame") {
+            expect(stale.reset).toBe(true);
+            expect(Buffer.from(stale.data).toString("utf8")).toBe("bbbb");
+            expect(stale.cursor).toBe(8);
+          }
+          const exact = await readJobStream(path, 4);
+          expect(exact.kind).toBe("frame");
+          if (exact.kind === "frame") {
+            expect(exact.reset).toBe(false);
+            expect(Buffer.from(exact.data).toString("utf8")).toBe("bbbb");
+          }
+        });
+      } finally {
+        setMaxRawStreamBytesForTests(previous);
+      }
+    });
+    resetFakes();
+    await named("marks a reset frame when a single chunk exceeds the replay window", async () => {
+      const previous = setMaxRawStreamBytesForTests(4);
+      try {
+        await withRawJob(async ({ path, emit }) => {
+          emit("abcdefgh");
+          const probe = await readJobStream(path, 0);
+          expect(probe.kind).toBe("frame");
+          if (probe.kind === "frame") {
+            expect(probe.reset).toBe(true);
+            expect(Buffer.from(probe.data).toString("utf8")).toBe("efgh");
+            expect(probe.cursor).toBe(8);
+          }
 
-  it("marks a reset frame when a single chunk exceeds the replay window", async () => {
-    const previous = setMaxRawStreamBytesForTests(4);
-    try {
-      await withRawJob(async ({ path, emit }) => {
-        emit("abcdefgh");
-        const probe = await readJobStream(path, 0);
-        expect(probe.kind).toBe("frame");
-        if (probe.kind === "frame") {
-          expect(probe.reset).toBe(true);
-          expect(Buffer.from(probe.data).toString("utf8")).toBe("efgh");
-          expect(probe.cursor).toBe(8);
-        }
+          const client = collectSubscription(path, 0);
+          await waitFrames(client.frames, 1);
+          expect(client.frames[0]).toEqual({ cursor: 8, text: "efgh", reset: true });
+          client.handle.close();
+        });
+      } finally {
+        setMaxRawStreamBytesForTests(previous);
+      }
+    });
+    resetFakes();
+    await named("resets a stale subscriber with the oldest retained bytes", async () => {
+      const previous = setMaxRawStreamBytesForTests(8);
+      try {
+        await withRawJob(async ({ path, emit }) => {
+          emit("ab");
+          emit("cdefghij");
+          const client = collectSubscription(path, 0);
+          await waitFrames(client.frames, 1);
+          expect(client.frames[0]).toEqual({ cursor: 10, text: "cdefghij", reset: true });
 
-        const client = collectSubscription(path, 0);
-        await waitFrames(client.frames, 1);
-        expect(client.frames[0]).toEqual({ cursor: 8, text: "efgh", reset: true });
-        client.handle.close();
-      });
-    } finally {
-      setMaxRawStreamBytesForTests(previous);
-    }
+          emit("kl");
+          await waitFrames(client.frames, 2);
+          expect(client.frames[1]).toEqual({ cursor: 12, text: "kl", reset: false });
+          client.handle.close();
+        });
+      } finally {
+        setMaxRawStreamBytesForTests(previous);
+      }
+    });
   });
 
   it("survives a throwing stream consumer by closing its socket", async () => {
@@ -1404,49 +1313,73 @@ describe("raw stream and resize control", () => {
     });
   });
 
-  it("pushes an initial frame and deltas as bytes arrive", async () => {
-    await withRawJob(async ({ jobId, path, emit }) => {
-      const client = collectSubscription(path);
-      await waitFrames(client.frames, 1);
-      expect(client.frames[0]).toEqual({ cursor: 0, text: "", reset: false });
-      expect(getStreamSubscriberCountForTests(jobId)).toBe(1);
+  it("pushes an initial frame and deltas to every subscriber, each at its own cursor", async () => {
+    await named("pushes an initial frame and deltas as bytes arrive", async () => {
+      await withRawJob(async ({ jobId, path, emit }) => {
+        const client = collectSubscription(path);
+        await waitFrames(client.frames, 1);
+        expect(client.frames[0]).toEqual({ cursor: 0, text: "", reset: false });
+        expect(getStreamSubscriberCountForTests(jobId)).toBe(1);
 
-      emit("hello");
-      await waitFrames(client.frames, 2);
-      expect(client.frames[1]).toEqual({ cursor: 5, text: "hello", reset: false });
+        emit("hello");
+        await waitFrames(client.frames, 2);
+        expect(client.frames[1]).toEqual({ cursor: 5, text: "hello", reset: false });
 
-      emit(" world");
-      await waitFrames(client.frames, 3);
-      expect(client.frames[2]).toEqual({ cursor: 11, text: " world", reset: false });
+        emit(" world");
+        await waitFrames(client.frames, 3);
+        expect(client.frames[2]).toEqual({ cursor: 11, text: " world", reset: false });
 
-      client.handle.close();
-      await waitSubscribers(jobId, 0);
-      expect(getStreamSubscriberCountForTests(jobId)).toBe(0);
-      expect(client.events).toEqual([]);
+        client.handle.close();
+        await waitSubscribers(jobId, 0);
+        expect(getStreamSubscriberCountForTests(jobId)).toBe(0);
+        expect(client.events).toEqual([]);
+      });
     });
-  });
+    resetFakes();
+    await named("publishes to multiple subscribers independently", async () => {
+      await withRawJob(async ({ jobId, path, emit }) => {
+        const a = collectSubscription(path);
+        const b = collectSubscription(path);
+        await waitFrames(a.frames, 1);
+        await waitFrames(b.frames, 1);
+        expect(getStreamSubscriberCountForTests(jobId)).toBe(2);
 
-  it("publishes to multiple subscribers independently", async () => {
-    await withRawJob(async ({ jobId, path, emit }) => {
-      const a = collectSubscription(path);
-      const b = collectSubscription(path);
-      await waitFrames(a.frames, 1);
-      await waitFrames(b.frames, 1);
-      expect(getStreamSubscriberCountForTests(jobId)).toBe(2);
+        emit("shared");
+        await waitFrames(a.frames, 2);
+        await waitFrames(b.frames, 2);
+        expect(a.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
+        expect(b.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
 
-      emit("shared");
-      await waitFrames(a.frames, 2);
-      await waitFrames(b.frames, 2);
-      expect(a.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
-      expect(b.frames[1]).toEqual({ cursor: 6, text: "shared", reset: false });
+        a.handle.close();
+        await waitSubscribers(jobId, 1);
+        emit("after");
+        await waitFrames(b.frames, 3);
+        expect(b.frames[2]).toEqual({ cursor: 11, text: "after", reset: false });
+        expect(a.frames).toHaveLength(2);
+        b.handle.close();
+      });
+    });
+    resetFakes();
+    await named("keeps independent cursors and identical bytes for subscribers in sync", async () => {
+      await withRawJob(async ({ path, emit }) => {
+        emit("abc");
+        const a = collectSubscription(path, 0);
+        await waitFrames(a.frames, 1);
+        expect(a.frames[0]).toEqual({ cursor: 3, text: "abc", reset: false });
 
-      a.handle.close();
-      await waitSubscribers(jobId, 1);
-      emit("after");
-      await waitFrames(b.frames, 3);
-      expect(b.frames[2]).toEqual({ cursor: 11, text: "after", reset: false });
-      expect(a.frames).toHaveLength(2);
-      b.handle.close();
+        const b = collectSubscription(path, 1);
+        await waitFrames(b.frames, 1);
+        expect(b.frames[0]).toEqual({ cursor: 3, text: "bc", reset: false });
+
+        emit("def");
+        await waitFrames(a.frames, 2);
+        await waitFrames(b.frames, 2);
+        expect(a.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
+        expect(b.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
+
+        a.handle.close();
+        b.handle.close();
+      });
     });
   });
 
@@ -1501,48 +1434,6 @@ describe("raw stream and resize control", () => {
     }
   });
 
-  it("keeps independent cursors and identical bytes for subscribers in sync", async () => {
-    await withRawJob(async ({ path, emit }) => {
-      emit("abc");
-      const a = collectSubscription(path, 0);
-      await waitFrames(a.frames, 1);
-      expect(a.frames[0]).toEqual({ cursor: 3, text: "abc", reset: false });
-
-      const b = collectSubscription(path, 1);
-      await waitFrames(b.frames, 1);
-      expect(b.frames[0]).toEqual({ cursor: 3, text: "bc", reset: false });
-
-      emit("def");
-      await waitFrames(a.frames, 2);
-      await waitFrames(b.frames, 2);
-      expect(a.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
-      expect(b.frames[1]).toEqual({ cursor: 6, text: "def", reset: false });
-
-      a.handle.close();
-      b.handle.close();
-    });
-  });
-
-  it("resets a stale subscriber with the oldest retained bytes", async () => {
-    const previous = setMaxRawStreamBytesForTests(8);
-    try {
-      await withRawJob(async ({ path, emit }) => {
-        emit("ab");
-        emit("cdefghij");
-        const client = collectSubscription(path, 0);
-        await waitFrames(client.frames, 1);
-        expect(client.frames[0]).toEqual({ cursor: 10, text: "cdefghij", reset: true });
-
-        emit("kl");
-        await waitFrames(client.frames, 2);
-        expect(client.frames[1]).toEqual({ cursor: 12, text: "kl", reset: false });
-        client.handle.close();
-      });
-    } finally {
-      setMaxRawStreamBytesForTests(previous);
-    }
-  });
-
   it("resets a slow subscriber without blocking other subscribers", async () => {
     const previous = setMaxSubscriberQueueBytesForTests(64);
     try {
@@ -1565,8 +1456,10 @@ describe("raw stream and resize control", () => {
         const chunks: string[] = [];
         slow.on("data", (chunk) => chunks.push(chunk.toString("utf8")));
         slow.resume();
-        await Bun.sleep(10);
-        const frames = chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+        // Parse complete lines only: a poll can land mid-frame, before its "\n" arrives.
+        const parsed = () => chunks.join("").split("\n").slice(0, -1).filter(Boolean).map((line) => JSON.parse(line));
+        for (let i = 0; i < 2000 && parsed().at(-1)?.cursor !== 200_000; i++) await Bun.sleep(1);
+        const frames = parsed();
         expect(frames.some((frame) => frame.reset === true)).toBe(true);
         expect(frames.at(-1)!.cursor).toBe(200_000);
         slow.destroy();

@@ -14,9 +14,9 @@ export interface SseStreamHandlers {
   onParseError?: (error: Error) => void;
   /** HTTP 204: no stream exists yet. Stop; do not reconnect. */
   onNoContent?: () => void;
-  /** Non-OK response (including 401): stop; do not spin. */
+  /** Non-OK response (including 401), but not a gateway's: stop; do not spin. */
   onHttpError?: (error: Error) => void;
-  /** The stream failed or ended; the reader reconnects on its own with backoff. */
+  /** The stream failed or ended, or a gateway could not reach the server; the reader reconnects on its own with backoff. */
   onDisconnect?: (error: Error) => void;
 }
 
@@ -24,6 +24,13 @@ const MAX_RETRY_MS = 30_000;
 const INITIAL_RETRY_MS = 1_000;
 const RETRY_JITTER_MS = 250;
 const FRAME_END = /\r?\n\r?\n/;
+
+/**
+ * What a proxy or the Cloudflare tunnel answers while our server is away, say
+ * for a restart: 502 to 504, and Cloudflare's own 520 to 530. No stream route
+ * of ours answers a request with these.
+ */
+const isGatewayDown = (status: number): boolean => (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
 
 /**
  * After `beforeunload` drops the stream, reopen it this long later in case the
@@ -165,7 +172,11 @@ export function connectSseStream(
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      handlers.onHttpError?.(new Error(`HTTP ${response.status}`));
+      const error = new Error(`HTTP ${response.status}`);
+      if (isGatewayDown(response.status)) {
+        handlers.onDisconnect?.(error);
+        scheduleReconnect();
+      } else handlers.onHttpError?.(error);
       return;
     }
     if (!response.body) {

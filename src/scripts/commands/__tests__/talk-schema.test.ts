@@ -7,13 +7,4 @@ describe("TalkArgsSchema", () => {
     expect(parsed.target).toBe("s1");
     expect(parsed.message).toBe("hi");
   });
-
-  it("accepts an optional image path", () => {
-    const parsed: any = talkCommand.inputSchema!.parse({
-      target: "s1",
-      message: "hi",
-      image: "/tmp/.use-code-cli/uploads/x.png",
-    });
-    expect(parsed.image).toBe("/tmp/.use-code-cli/uploads/x.png");
-  });
 });

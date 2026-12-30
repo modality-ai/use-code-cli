@@ -26,14 +26,13 @@
  * and rotate on "log out everywhere".
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { useCodeCliDir } from "../state-paths";
 
 export const SESSION_COOKIE = "session";
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 function secretPath() {
-  // Lazily resolved so tests can override HOME.
-  const home = process.env.HOME || "";
-  return `${home}/.use-code-cli/webauthn-secret`;
+  return `${useCodeCliDir()}/webauthn-secret`;
 }
 
 async function loadOrCreateSecret(): Promise<Buffer> {
@@ -45,16 +44,15 @@ async function loadOrCreateSecret(): Promise<Buffer> {
     if (buf.length >= 32) return buf;
   } catch {}
   const buf = randomBytes(32);
-  await fs.mkdir(`${process.env.HOME}/.use-code-cli`, { recursive: true }).catch(() => {});
+  await fs.mkdir(useCodeCliDir(), { recursive: true, mode: 0o700 }).catch(() => {});
   await fs.writeFile(path, buf.toString("base64"), { mode: 0o600 }).catch(() => {});
   return buf;
 }
 
-let cachedSecret: Buffer | null = null;
-export async function getSecret(): Promise<Buffer> {
-  if (cachedSecret) return cachedSecret;
-  cachedSecret = await loadOrCreateSecret();
-  return cachedSecret;
+// The promise, not the value: concurrent first calls must share one new secret.
+let cachedSecret: Promise<Buffer> | null = null;
+export function getSecret(): Promise<Buffer> {
+  return (cachedSecret ??= loadOrCreateSecret());
 }
 
 export function resetSecretCache() {

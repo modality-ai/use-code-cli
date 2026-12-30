@@ -7,6 +7,9 @@ import { stopTurn } from "../../../lib/peer";
 import { enqueueHold, listPending } from "../../../lib/send-hold";
 import { interruptTarget } from "../../../lib/session-interrupt";
 import { sendHoldCommand } from "../send-hold";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 /**
  * End-to-end coverage of `send-hold --stop` against real processes: the stop
@@ -62,15 +65,15 @@ function setup() {
   /** Run the command in-process under the temporary HOME. */
   async function run<T>(fn: () => Promise<T>): Promise<T> {
     const previousHome = process.env.HOME;
-    process.env.HOME = home;
+    testEnv.set("HOME", home);
     const originalLog = console.log;
     console.log = () => {};
     try {
       return await fn();
     } finally {
       console.log = originalLog;
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
+      if (previousHome === undefined) testEnv.unset("HOME");
+      else testEnv.set("HOME", previousHome);
     }
   }
 
@@ -140,7 +143,7 @@ describe("send-hold --stop end to end", () => {
         // idle state this fixture can never reach; only the confirmation is
         // stubbed, the priority-"now" delivery below stays real.
         interruptTarget: (s: any) =>
-          interruptTarget(s, { stopTurn: (live) => stopTurn(live, { confirmStop: async () => false }) }),
+          interruptTarget(s, { stopTurn: (live, deps) => stopTurn(live, { ...deps, confirmStop: async () => false }) }),
       })({ stop: true, drain: false, target: "po-now" }),
     );
 

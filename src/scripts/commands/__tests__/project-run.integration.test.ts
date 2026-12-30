@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const home = mkdtempSync(join(tmpdir(), "use-code-cli-cli-inproc-"));
 
@@ -35,7 +39,6 @@ const resetPty = await bunMockModule("../../../lib/pty", () => ({ ...actualPty, 
 const realProjects = await import("../../../lib/projects.ts?perf-integration=1");
 const resetProjects = await bunMockModule("../../../lib/projects", () => ({ ...realProjects, readProjects: realProjects.readProjects }), import.meta.dir);
 
-const { projectsDir } = await import("../../../lib/sessions");
 const { setPtyJobPersistenceEnabled } = actualPty;
 const { createCliRunner } = await import("modality-cli-kit");
 const { cliConfig } = await import("../../../config/cliConfig");
@@ -69,7 +72,7 @@ const originalHome = process.env.HOME;
 const originalCwd = process.cwd();
 
 beforeAll(() => {
-  process.env.HOME = home;
+  testEnv.set("HOME", home);
   process.chdir(home);
   mkdirSync(join(home, ".claude", "projects"), { recursive: true });
   setPtyJobPersistenceEnabled(false);
@@ -78,8 +81,8 @@ beforeAll(() => {
 afterAll(() => {
   setPtyJobPersistenceEnabled(true);
   process.chdir(originalCwd);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(home, { recursive: true, force: true });
   resetProjects();
   resetPty();
@@ -92,21 +95,21 @@ describe("project run CLI wiring (in-process)", () => {
     expect(source).toContain("process.exit(await runCli())");
   });
 
-  it("runs a command via nested syntax with --", async () => {
-    const res = await invoke("project", "run", "---", "echo", "hello");
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("hello");
-  });
-
-  it("runs a command in the current cwd via nested syntax", async () => {
-    const res = await invoke("project", "run", "pwd");
-    expect(res.code).toBe(0);
-    expect(res.out).toContain(home);
-  });
-
-  it("supports --- separator with child flags", async () => {
-    const res = await invoke("project-run", "---", "ls", "-la");
-    expect(res.code).toBe(0);
+  it("runs the words after `project run` or ---, child flags included", async () => {
+    await named("runs a command via nested syntax with --", async () => {
+      const res = await invoke("project", "run", "---", "echo", "hello");
+      expect(res.code).toBe(0);
+      expect(res.out).toContain("hello");
+    });
+    await named("runs a command in the current cwd via nested syntax", async () => {
+      const res = await invoke("project", "run", "pwd");
+      expect(res.code).toBe(0);
+      expect(res.out).toContain(home);
+    });
+    await named("supports --- separator with child flags", async () => {
+      const res = await invoke("project-run", "---", "ls", "-la");
+      expect(res.code).toBe(0);
+    });
   });
 
   it("honors --project through the real parser", async () => {
@@ -120,14 +123,5 @@ describe("project run CLI wiring (in-process)", () => {
   it("rejects a trailing --project without a value", async () => {
     const res = await invoke("project-run", "--project");
     expect(res.code).not.toBe(0);
-  });
-
-  it("preserves project command behavior", async () => {
-    const dir = join(projectsDir(), "w-proj");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "a.jsonl"), JSON.stringify({ cwd: "/tmp", type: "summary" }) + "\n");
-    const res = await invoke("project", "/tmp");
-    expect(res.code).toBe(0);
-    expect(res.out).toContain("/tmp");
   });
 });

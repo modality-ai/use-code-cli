@@ -2,15 +2,15 @@ import { readFileSync } from "node:fs";
 import { normalizeText } from "../../../../lib/output/format";
 import { LABEL_META_KEY, matchToolKey } from "../../../../lib/web/tool-label-meta";
 import { sessionStatusRank } from "../../../../lib/status";
-import { findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
+import { encodeProjectDir, findSessionsFuzzy, readSessions, findOfflineTranscriptPath } from "../../../../lib/sessions";
+import { isSessionId } from "../../../../lib/session-id";
+import { getProjectPo } from "../../../../lib/stores/project-store";
 import { parseTranscript } from "../../../../lib/transcript";
 import { aiTool } from "../../../../scripts/index";
-import { isPtyLaunched } from "../../../../lib/pty-launch";
+import { isPtyLaunched } from "../../../../lib/session-pty-id";
+import { endedSession } from "../../../../lib/ended-session";
 import { projectPeers } from "./project-peers";
 import type { PeerSummary } from "./project-sessions";
-
-/** A canonical 8-4-4-4-12 hex id: session ids have this shape, pids and names never do. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Pick the best candidate from a list of sessions (pure). */
 export function pickBestSession<T extends { online?: boolean; status?: string; updatedAt?: number }>(matches: T[]): T | null {
@@ -53,7 +53,7 @@ export function stripToolResults(entries: any[]): void {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
     e.tools = e.tools.map((t: any) => {
-      const { input: _i, result: _r, resultHtml: _h, ...keep } = t ?? {};
+      const { input: _i, result: _r, resultHtml: _h, fileDiffs: _d, ...keep } = t ?? {};
       const nextInput = metadataInput(t);
       return { ...keep, ...(nextInput ? { input: nextInput } : {}) };
     });
@@ -114,12 +114,15 @@ function tailEntriesOf(path: string | undefined, tail: number | undefined): any[
 }
 
 /** Find the tool with the given id across all entries; returns its data or undefined. */
-export function findToolById(entries: any[], toolId: string): { input?: any; result?: string; resultHtml?: string } | undefined {
+export function findToolById(
+  entries: any[],
+  toolId: string,
+): { input?: any; result?: string; resultHtml?: string; fileDiffs?: (string | null)[] } | undefined {
   for (const e of entries) {
     if (!Array.isArray(e?.tools)) continue;
     for (const t of e.tools) {
       if (t?.id === toolId) {
-        return { input: t.input, result: t.result, resultHtml: t.resultHtml };
+        return { input: t.input, result: t.result, resultHtml: t.resultHtml, ...(t.fileDiffs && { fileDiffs: t.fileDiffs }) };
       }
     }
   }
@@ -174,12 +177,17 @@ export interface SessionData {
     hero?: string | null;
     /** Session identity: the same-project session switcher keys off it. */
     sessionId?: string | null;
+    /** The live process behind it (processId): stays the same over /clear. */
+    process?: string;
     cwd?: string | null;
     /** "pty" when the session's process was launched by our pty host. */
     launchedBy?: "pty" | null;
     /** Live sessions sharing this cwd (incl. this one), when requested: lets
      *  the page reserve the switcher strip before the peers arrive. */
     projectSize?: number;
+    /** The project's PO session name (`use-code-cli project` prints `po`), when
+     *  requested: the switcher marks that session and only it. */
+    projectPo?: string;
     /** The switcher strip's chips, when requested: the page renders them in
      *  its HTML, so they no longer wait for the stream's first push. Absent
      *  (never empty) when the listing failed, which keeps the placeholders. */
@@ -208,6 +216,38 @@ async function sessionHero(
 /** "pty" when the session's process tree belongs to a pty job, else null. */
 async function launchedByForPid(pid: number | null | undefined): Promise<"pty" | null> {
   return (await isPtyLaunched(pid)) ? "pty" : null;
+}
+
+/** An offline session's page data, before its entries and project. */
+function endedData(sessionId: string, known: { name?: string; cwd?: string | null }): NonNullable<SessionData["data"]> {
+  return {
+    name: known.name ?? sessionId,
+    transcriptPath: null,
+    entries: [],
+    online: false,
+    status: "offline",
+    waitingFor: null,
+    updatedAt: null,
+    statusUpdatedAt: null,
+    stopped: false,
+    hero: null,
+    sessionId,
+    cwd: known.cwd ?? null,
+    launchedBy: null,
+  };
+}
+
+/**
+ * A session that ended before its first message: not live, no transcript, but
+ * known to have run. Null for every other session, and for an unknown id.
+ */
+export async function fetchEndedWithoutMessages(sessionId: string): Promise<SessionData | null> {
+  if (!isSessionId(sessionId)) return null;
+  const libs = await import("../../../../lib/sessions");
+  if ((await libs.readSessionsLive()).some((s) => s.online && s.sessionId === sessionId)) return null;
+  if (await libs.findOfflineTranscriptPath(sessionId)) return null;
+  const ended = await endedSession(sessionId);
+  return ended && { success: true, data: endedData(sessionId, ended) };
 }
 
 /** Live-only status refresh for SSE pushes; reads transcript hero metadata
@@ -257,6 +297,9 @@ export async function fetchSessionData(
     /** With includeEntries: false, also report data.projectSize (free: counted
      *  from the live session list this path reads anyway). */
     projectSize?: boolean;
+    /** With includeEntries: false, also report data.projectPo (the session the
+     *  project names as its PO) so the switcher marks exactly one. */
+    projectPo?: boolean;
     /** With includeEntries: false, also report data.peers (the switcher's
      *  same-project chips) — one shared session listing, cached for the
      *  stream connect that follows. */
@@ -282,42 +325,40 @@ export async function fetchSessionData(
       options?.projectSize && self.cwd
         ? { projectSize: live.filter((x: any) => x?.cwd === self.cwd && x?.sessionId !== self.sessionId).length + 1 }
         : {};
+    // The PO the project names (stored override or `po-<folder>`). A pure
+    // file read of the project state, so it costs nothing per request.
+    const poOf = (self: { cwd?: string | null }) =>
+      options?.projectPo && self.cwd ? { projectPo: getProjectPo(encodeProjectDir(self.cwd), self.cwd) } : {};
     // Chips for the switcher strip, from the same listing the stream uses
-    // (shared cache), so the SSR markup and the first push agree. An empty
-    // list means the listing failed: omit the field and let the placeholders
-    // stand until the stream answers.
-    const peersOf = async (self: { cwd?: string | null }) => {
+    // (shared cache), so the SSR markup and the first push agree. A live
+    // session is in its own list, so an empty one means the listing failed:
+    // omit the field and let the placeholders stand until the stream answers.
+    // An offline session is not: empty then means no live session here.
+    const peersOf = async (self: { cwd?: string | null; online?: boolean }) => {
       if (!options?.peers || !self.cwd) return {};
       const peers = await projectPeers(self.cwd);
-      return peers.length ? { peers } : {};
+      return peers.length || !self.online ? { peers } : {};
     };
     let matches = libs.findSessionsFuzzy(all, name);
     if (matches.length === 0) {
       const tp = await libs.findOfflineTranscriptPath(name);
+      const offline = async (self: { name?: string; cwd: string | null }): Promise<SessionData> => {
+        const at = { cwd: self.cwd, sessionId: name, online: false };
+        return { success: true, data: { ...endedData(name, self), entries: tailEntriesOf(tp, tail), ...sizeOf(at), ...poOf(at), ...(await peersOf(at)) } };
+      };
       if (tp) {
-        return {
-          success: true,
-          data: {
-            name: name,
-            transcriptPath: null,
-            entries: tailEntriesOf(tp, tail),
-            online: false,
-            status: "offline",
-            waitingFor: null,
-            updatedAt: null,
-            statusUpdatedAt: null,
-            stopped: false,
-            hero: null,
-            sessionId: null,
-            cwd: null,
-            launchedBy: null,
-          },
-        };
+        // From the transcript's first lines, as the full scan reads it: its
+        // project brings the switcher strip, without that scan's ~1.4s.
+        const cwd = (await libs.readTranscriptCwd(tp)) ?? null;
+        return offline({ cwd, name: (await libs.offlineSessionName(name, tp)) ?? (await endedSession(name))?.name });
       }
       // A UUID that has no transcript on disk can never match a session: the
       // full offline scan would only cost ~1.4s before failing. Non-UUID names
       // still get the scan (they may match an offline session by name).
-      if (UUID_RE.test(name)) return { success: false, error: "session not found" };
+      if (isSessionId(name)) {
+        const ended = await endedSession(name);
+        return ended ? offline({ name: ended.name, cwd: ended.cwd ?? null }) : { success: false, error: "session not found" };
+      }
       all = await libs.readSessions(true);
       matches = libs.findSessionsFuzzy(all, name);
     }
@@ -338,9 +379,11 @@ export async function fetchSessionData(
         stopped: s.stopped ?? false,
         hero: await sessionHero(s, libs.readTranscriptMeta),
         sessionId: s.sessionId ?? null,
+        ...(s.online && { process: libs.processId(s) }),
         cwd: s.cwd ?? null,
         launchedBy: await launchedByForPid(s.pid),
         ...sizeOf(s),
+        ...poOf(s),
         ...(await peersOf(s)),
       },
     };
@@ -354,7 +397,7 @@ export async function fetchSessionData(
   };
 
   if (!result?.success) {
-    return { success: false, error: result?.message || "session not found" };
+    return (await fetchEndedWithoutMessages(name)) ?? { success: false, error: result?.message || "session not found" };
   }
 
   const transcriptPath = result.data?.transcriptPath ?? null;
@@ -411,6 +454,8 @@ export interface ToolResultData {
   input?: any;
   result?: string;
   resultHtml?: string;
+  /** Bash file-change diff bodies, one per fileChanges row. */
+  fileDiffs?: (string | null)[];
   error?: string;
 }
 
@@ -441,7 +486,7 @@ export async function fetchToolResult(name: string, toolId: string): Promise<Too
   if ("error" in loaded) return { success: false, error: loaded.error };
   const tool = findToolById(loaded.entries, toolId);
   if (tool) {
-    return { success: true, input: tool.input, result: tool.result, resultHtml: tool.resultHtml };
+    return { success: true, input: tool.input, result: tool.result, resultHtml: tool.resultHtml, ...(tool.fileDiffs && { fileDiffs: tool.fileDiffs }) };
   }
   return { success: false, error: "tool not found" };
 }

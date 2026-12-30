@@ -144,3 +144,71 @@ export function createResizeReporter(
     return true;
   };
 }
+
+/**
+ * How long after a real user event (key, paste, IME commit, mouse press) the
+ * data xterm emits counts as that person's. xterm sends keys and pastes
+ * synchronously and an IME commit on a zero-delay timer, so this only has to
+ * outlast one task.
+ */
+export const USER_EVENT_WINDOW_MS = 100;
+
+/** Focus-in/out reports xterm emits on its own when focus reporting (1004) is on. */
+const FOCUS_REPORT = /^(?:\x1b\[[IO])+$/;
+/** DEC private mode set/reset that names 1004 (alone or among others). */
+const PRIVATE_MODE = /\x1b\[\?([\d;]+)([hl])/g;
+
+/**
+ * Decides which of xterm's onData payloads may reach the PTY.
+ *
+ * xterm answers terminal queries on its own (device attributes, cursor
+ * position, OSC colours, focus reports). The stream replays the job's history
+ * on every open, so without this gate an old query in that history is
+ * answered again - into whatever program reads the PTY now. Rules:
+ *  1. Nothing is sent until the person interacts (`userEvent`). Automatic
+ *     replies never unlock the gate: only DOM input events do.
+ *  2. While a replay chunk is being parsed (`beginReplay`/`endReplay` around
+ *     its write), only data inside a user-event window is sent, so a reply to
+ *     a replayed query is never sent, even after the person has typed.
+ *  3. Focus reports are sent only when focus reporting was turned on by live
+ *     output after the page opened; a 1004 mode left in the replayed history
+ *     belongs to a program that may be long gone.
+ * Pure: the caller passes the clock.
+ */
+export function createInputGate() {
+  let armed = false;
+  let userUntil = -Infinity;
+  let replaying = 0;
+  let liveFocusMode = false;
+  return {
+    /** A real input event happened at `now` (ms). */
+    userEvent(now: number) {
+      armed = true;
+      userUntil = now + USER_EVENT_WINDOW_MS;
+    },
+    get armed() {
+      return armed;
+    },
+    /** Bracket the write of a replayed chunk (the first frame of a connection, or a reset frame). */
+    beginReplay() {
+      replaying++;
+    },
+    endReplay() {
+      replaying = Math.max(0, replaying - 1);
+    },
+    /** Live output about to be written: tracks whether it turned focus reporting on or off. */
+    noteLiveOutput(data: string) {
+      for (const m of data.matchAll(PRIVATE_MODE)) {
+        if (m[1]!.split(";").includes("1004")) liveFocusMode = m[2] === "h";
+      }
+    },
+    /** Whether this onData payload may be sent now. */
+    allow(data: string, now: number): boolean {
+      if (!data || !armed) return false;
+      const byUser = now <= userUntil;
+      if (replaying > 0 && !byUser) return false;
+      if (FOCUS_REPORT.test(data)) return liveFocusMode;
+      return true;
+    },
+  };
+}

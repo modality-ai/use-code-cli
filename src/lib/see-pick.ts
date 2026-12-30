@@ -1,3 +1,5 @@
+import { CDP_ABORTED_STDERR, CDP_BIN, runCdpCli } from "./cdp-cli";
+
 /**
  * Browser side of the selector picker (phrase-14 spec §9, flow §7): one
  * in-page script, run through `use-cdp-cli eval`, that dumps element rects
@@ -26,6 +28,25 @@ export interface PageMeta {
   doc: { w: number; h: number };
   /** Captured page URL (location.href) at dump time; optional for older fixtures. */
   pageUrl?: string;
+  /**
+   * S10: set (true) only when the page reported document.visibilityState
+   * "hidden" at dump time: a background tab. Chrome may not draw it, so a
+   * screenshot of it can stall until use-cdp-cli times out.
+   */
+  hidden?: true;
+  /** Names this scan: a later lookup can say which of its rows an element is (see ScanRow). */
+  scanId?: string;
+}
+
+/**
+ * Which row of which scan an element is, asked of the page itself: the scan
+ * leaves its elements there. Its place on the page is no proof, as a changed
+ * page width moves or resizes everything. `i` is null when the scan did not
+ * have this element, or had other text in it.
+ */
+export interface ScanRow {
+  scan: string;
+  i: number | null;
 }
 
 interface PageDump extends PageMeta {
@@ -122,6 +143,7 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
   const doc = win.document;
   const SKIP = new Set(["HEAD", "SCRIPT", "STYLE", "LINK", "META", "TITLE", "NOSCRIPT", "TEMPLATE"]);
   const scroll = () => ({ x: win.scrollX, y: win.scrollY });
+  const viewport = () => ({ w: win.innerWidth, h: win.innerHeight });
 
   /** Approximate ARIA role (§3c table): explicit role first, else from the tag. */
   function roleOf(el: Element): string {
@@ -292,9 +314,11 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
     if (id && uniqueTo(root, id, el)) return { selector: id, kind: "id", matchCount: 1 };
     const path = structural(root, el);
     if (uniqueTo(root, path, el)) return { selector: path, kind: "structural", matchCount: 1 };
-    // Nothing pins it: offer the best candidate with its real (per-root) count.
-    const selector = testid ?? id ?? path;
-    return { selector, kind: "ambiguous", matchCount: matchesIn(root, selector)?.length ?? 0 };
+    // Nothing pins it: the structural path is the selector - it is the narrowest
+    // honest one, and a shared testid/id offered here would be sent as if it
+    // pinned the element and measure every match (the whole-page capture bug).
+    // The testid/id stays only as a display hint on the card.
+    return { selector: path, kind: "ambiguous", matchCount: matchesIn(root, testid ?? id ?? path)?.length ?? 0 };
   }
 
   /**
@@ -411,17 +435,31 @@ export function pickerPage(win: Window, stableId: (id: string) => boolean, reque
   }
 
   try {
-    if (request.op === "scroll") return scroll();
+    if (request.op === "scroll") return { ...scroll(), viewport: viewport() };
     if (request.op === "pick") return pick(request);
     if (request.op === "rank") return rankRows(request.is);
     const root = doc.documentElement;
+    const { els, nodes } = walk(true);
+    const scanId = Math.random().toString(36).slice(2);
+    // Weak, so an element that leaves the page is not kept. The scripts of the
+    // lookups (documentRects, shadowResolve) read this property by name.
+    const rows = new WeakMap(els.map((el, i) => [el, i]));
+    const rowOf = (el: Element) => {
+      const i = rows.get(el);
+      return { scan: scanId, i: i !== undefined && nameOf(el) === nodes[i]![8] ? i : null };
+    };
+    try {
+      Object.defineProperty(win, "__useCodeCliScan", { value: rowOf, configurable: true });
+    } catch { /* lookups then go by position */ }
     return {
       dpr: win.devicePixelRatio,
       scroll: scroll(),
-      viewport: { w: win.innerWidth, h: win.innerHeight },
+      viewport: viewport(),
       doc: { w: root.scrollWidth, h: root.scrollHeight },
       pageUrl: win.location.href,
-      nodes: walk(true).nodes,
+      ...(doc.visibilityState === "hidden" ? { hidden: true } : {}),
+      scanId,
+      nodes,
     };
   } catch (err) {
     return { pageError: String(err) };
@@ -443,7 +481,7 @@ export function pageScript(request: PageOp): string {
  * ADVISORY_BOX_CAP. A single-segment path resolves in the document.
  */
 export type ShadowResolution =
-  | { ok: true; count: number; tag: string; rects?: ShadowRect[] }
+  | { ok: true; count: number; tag: string; rects?: ShadowRect[]; first?: ScanRow }
   | { ok: false; code: ShadowErrorCode; error: string };
 
 /** Advisory rects are capped in DOM order: a model constant so the client's `+N more` and the server agree. */
@@ -514,7 +552,8 @@ export function shadowResolve(win: Window, sel: string, rectsCap?: number): Shad
           const r = el.getBoundingClientRect();
           return { x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height) };
         });
-        return { ok: true, count: found.length, tag: found[0]?.localName ?? "", rects };
+        const rowOf = (win as Window & { __useCodeCliScan?: (el: Element) => ScanRow }).__useCodeCliScan;
+        return { ok: true, count: found.length, tag: found[0]?.localName ?? "", rects, ...(found[0] && rowOf && { first: rowOf(found[0]) }) };
       }
       return { ok: true, count: found.length, tag: found[0]?.localName ?? "" };
     }
@@ -557,7 +596,7 @@ export async function resolveShadow(
   selector: string,
   rectsCap?: number,
 ): Promise<
-  | { success: true; value: { count: number; tag: string; rects?: ShadowRect[] } }
+  | { success: true; value: { count: number; tag: string; rects?: ShadowRect[]; first?: ScanRow } }
   | { success: false; error: string; code: CdpErrorCode | "not-found" }
 > {
   const result = await cdpResult(run, ["eval", shadowScript(selector, rectsCap)]);
@@ -574,7 +613,7 @@ export async function resolveShadow(
   if (!value.ok) return { success: false, error: value.error, code: value.code };
   return {
     success: true,
-    value: { count: value.count, tag: value.tag, ...(value.rects ? { rects: value.rects } : {}) },
+    value: { count: value.count, tag: value.tag, ...(value.rects ? { rects: value.rects } : {}), ...(value.first && { first: value.first }) },
   };
 }
 
@@ -585,7 +624,7 @@ export async function resolveShadow(
  * A CSS SyntaxError is `invalid-selector` (matching the count route).
  */
 export async function resolveRects(run: CdpRunner, selector: string, cap = ADVISORY_BOX_CAP): Promise<
-  | { success: true; value: { count: number; rects: ShadowRect[] } }
+  | { success: true; value: { count: number; rects: ShadowRect[]; first?: ScanRow } }
   | { success: false; error: string; code: CdpErrorCode }
 > {
   const result = await cdpResult(run, ["eval", rectsScript(selector, cap)]);
@@ -593,7 +632,7 @@ export async function resolveRects(run: CdpRunner, selector: string, cap = ADVIS
   const text = typeof result.value === "string" ? result.value : "";
   const match = EVAL_VALUE.exec(text);
   if (!match) return unreachable(text.trim() || `${CDP_BIN} eval returned no value`);
-  let value: { count?: unknown; rects?: unknown; error?: unknown };
+  let value: { count?: unknown; rects?: unknown; error?: unknown; first?: ScanRow };
   try {
     value = JSON.parse(match[1] ?? "");
   } catch {
@@ -603,7 +642,7 @@ export async function resolveRects(run: CdpRunner, selector: string, cap = ADVIS
     return { success: false, error: `Invalid selector "${selector}": ${value.error}`, code: "invalid-selector" };
   }
   if (typeof value.count === "number" && Array.isArray(value.rects)) {
-    return { success: true, value: { count: value.count, rects: value.rects as ShadowRect[] } };
+    return { success: true, value: { count: value.count, rects: value.rects as ShadowRect[], ...(value.first && { first: value.first }) } };
   }
   return unreachable(`${CDP_BIN} eval returned no count`);
 }
@@ -613,7 +652,7 @@ export async function resolveRects(run: CdpRunner, selector: string, cap = ADVIS
  * `{error}` for a CSS SyntaxError, mirroring the resolver's honesty (never a
  * silent zero). Serialized by `toString`, so it must stay self-contained.
  */
-function documentRects(win: Window, selector: string, cap: number): { count: number; rects: ShadowRect[] } | { error: string } {
+function documentRects(win: Window, selector: string, cap: number): { count: number; rects: ShadowRect[]; first?: ScanRow } | { error: string } {
   let found: Element[];
   try {
     found = Array.from(win.document.querySelectorAll(selector));
@@ -626,7 +665,8 @@ function documentRects(win: Window, selector: string, cap: number): { count: num
     const r = el.getBoundingClientRect();
     return { x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height) };
   });
-  return { count: found.length, rects };
+  const rowOf = (win as Window & { __useCodeCliScan?: (el: Element) => ScanRow }).__useCodeCliScan;
+  return { count: found.length, rects, ...(found[0] && rowOf && { first: rowOf(found[0]) }) };
 }
 
 /** The `use-cdp-cli eval` source for `resolveRects` (self-contained, like pageScript). */
@@ -634,30 +674,107 @@ export function rectsScript(selector: string, cap = ADVISORY_BOX_CAP): string {
   return `() => (${documentRects.toString()})(window, ${JSON.stringify(selector)}, ${cap})`;
 }
 
-const CDP_BIN = "use-cdp-cli";
+/**
+ * Raw output of one use-cdp-cli call; injectable so tests never touch a browser.
+ * `signal` stops the call (the default runner kills the process).
+ */
+export type CdpRunner = (args: string[], signal?: AbortSignal) => Promise<{ stdout: string; stderr: string }>;
 
-/** Raw output of one use-cdp-cli call; injectable so tests never touch a browser. */
-export type CdpRunner = (args: string[]) => Promise<{ stdout: string; stderr: string }>;
+export const defaultCdpRunner: CdpRunner = (args, signal) => runCdpCli(args, signal ? { signal } : {});
 
-export const defaultCdpRunner: CdpRunner = async (args) => {
-  // env: the current PATH; without it Bun resolves the binary on the PATH it started with.
-  const proc = Bun.spawn([CDP_BIN, ...args, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: process.env });
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-  await proc.exited;
-  return { stdout, stderr };
-};
+/** The code of a step stopped because its web request was aborted (the client went away). */
+export const CDP_ABORTED = "aborted";
+
+/**
+ * S7: the header naming a picker request: `<pickerId>:<kind>:<number>`. A newer
+ * request with the same picker and kind supersedes the older one on the server too (see-runner
+ * seeSignal), where the client's own abort may never arrive (quick tunnel).
+ */
+export const SEE_FLIGHT_HEADER = "x-see-flight";
+
+/** Thrown by an abortable runner instead of starting (or finishing) a call. */
+class CdpAbortedError extends Error {
+  constructor() {
+    super("The request was cancelled.");
+    this.name = "CdpAbortedError";
+  }
+}
+
+/**
+ * `run`, bound to a web request's signal: once it aborts no further command
+ * starts, a running one is stopped (its signal), and its output is discarded.
+ * Every picker step goes through cdpResult, so a multi-step operation stops
+ * at the next step and reports code "aborted" (never "unreachable", so
+ * withReconnect does not retry it).
+ */
+export function abortableRunner(run: CdpRunner, signal: AbortSignal): CdpRunner {
+  return async (args) => {
+    if (signal.aborted) throw new CdpAbortedError();
+    let out: { stdout: string; stderr: string };
+    try {
+      out = await run(args, signal);
+    } catch (err) {
+      // A call killed by the abort may fail any way: it is the abort, not a missing CLI.
+      if (signal.aborted) throw new CdpAbortedError();
+      throw err;
+    }
+    if (signal.aborted || (out.stderr === CDP_ABORTED_STDERR && !out.stdout)) throw new CdpAbortedError();
+    return out;
+  };
+}
 
 /** `unreachable` covers a missing CLI, no connected browser and any other cdp failure. */
-type CdpErrorCode = "unreachable" | "invalid-selector";
+type CdpErrorCode = "unreachable" | "invalid-selector" | typeof CDP_ABORTED | typeof CDP_TIMEOUT;
+
+/**
+ * S10: a browser command that did not finish in time: use-cdp-cli's own
+ * per-command limit ("Operation timeout after 10000ms") or runCdpCli's
+ * ("use-cdp-cli connect timed out after 30000 ms"). The connection is not
+ * lost (a lost one is "unreachable"), so it is never reconnected or retried:
+ * the same stalled page would most likely stall the retry too, doubling the
+ * wait to ~20 s before the user hears anything. The picker says so at once
+ * and offers Rescan.
+ */
+const CDP_TIMEOUT = "timeout";
+/** S10: appended to a capture timeout when the page reported it was hidden. */
+export const BACKGROUND_TAB_NOTE = "The page was in a background tab, which the browser may not draw: bring it to the front, then Rescan.";
+/**
+ * The texts that mean "ran out of time", NOT "connection lost": use-cdp-cli's
+ * per-command limit, the daemon's stuck-call guard (it answers after 28 s and
+ * restarts its chrome-devtools-mcp, see DAEMON_RECOVERING_NOTE), use-cdp-cli's
+ * socket client giving up on the daemon, and runCdpCli's own limit.
+ * "Connection timed out after 5s" / "CDP connect timed out" are connection
+ * failures and stay "unreachable".
+ */
+const TIMEOUT_TEXTS = [
+  /\bOperation timeout after \d+ ?ms\b/i,
+  /\btimed out after \d+ ?s\b.*\bdaemon is recovering\b/i,
+  /\bDaemon request timed out after \d+ ?s\b/i,
+  /^use-cdp-cli \S+ timed out after \d+ ms$/,
+];
+export const isCdpTimeoutText = (text: string): boolean => TIMEOUT_TEXTS.some((re) => re.test(text));
+
+/**
+ * The daemon's guard fired: it restarted chrome-devtools-mcp, which comes back
+ * with a fresh page list (tab numbers can change; its selected page resets).
+ */
+export const isDaemonRecoveringText = (text: string): boolean => /\bdaemon is recovering\b/i.test(text);
+export const DAEMON_RECOVERING_NOTE = "The browser tool restarted after a stuck command: tab numbers may have changed. Retry in a few seconds.";
 type CdpOutcome<T> = { success: true; value: T } | { success: false; error: string; code: CdpErrorCode };
-const unreachable = (error: string) => ({ success: false as const, error, code: "unreachable" as const });
+/** A failed command: "timeout" when it ran out of time, else "unreachable" (S10). */
+const unreachable = (error: string): { success: false; error: string; code: "unreachable" | typeof CDP_TIMEOUT } => ({
+  success: false,
+  error: isDaemonRecoveringText(error) ? `${error} ${DAEMON_RECOVERING_NOTE}` : error,
+  code: isCdpTimeoutText(error) ? CDP_TIMEOUT : "unreachable",
+});
 
 /** Run one use-cdp-cli command and return its `result`, or its error verbatim. */
 async function cdpResult(run: CdpRunner, args: string[]): Promise<CdpOutcome<unknown>> {
   let out: { stdout: string; stderr: string };
   try {
     out = await run(args);
-  } catch {
+  } catch (err) {
+    if (err instanceof CdpAbortedError) return { success: false, error: err.message, code: CDP_ABORTED };
     return unreachable(`${CDP_BIN} not found on PATH.`);
   }
   try {
@@ -705,7 +822,7 @@ export async function countMatches(run: CdpRunner, selector: string): Promise<Cd
 }
 
 /** What the picker needs from `see`: its JSON-mode result (same code path as `see --json`). */
-export type SeeRunner = (args: { full?: boolean; selector?: string }) => Promise<
+export type SeeRunner = (args: { full?: boolean; selector?: string; pageUrl?: boolean }) => Promise<
   | { success: true; data: { path: string; url: string; marker: string } & Record<string, unknown> }
   | { success: false; message: string; code: string }
 >;
@@ -717,12 +834,25 @@ export interface PickCapture {
     marker: string;
     mode: "page" | "full";
     capturedAt: string;
+    /** The picture's real size in px, read from the file. */
+    width?: number;
+    height?: number;
     /** Set only when see re-captured an over-limit PNG as JPEG. */
     jpegQuality?: number;
+    /** The capture tool's own words when the picture lacks a part of the page. */
+    warning?: string;
+    /** The source folder that renders pageUrl, when it is this app's own page (set by the web API). */
+    source?: string;
   };
   nodes: PickNode[];
+  /** The page was laid out or scrolled differently for the picture than for the scan: the nodes' places are not the picture's. */
+  pictureDiffers?: true;
   /** Scroll read right after the screenshot; differs from capture.scroll when the page moved (V4). */
   scrollAfter: { x: number; y: number };
+  /** The browser tab this capture came from (the pin, else the focused tab); absent when the list could not be read. */
+  tab?: number;
+  /** That tab's title text from the same list: with `tab` it names the captured page for every later request. */
+  tabTitle?: string;
 }
 
 type PickCaptureOutcome = { success: true; data: PickCapture } | { success: false; error: string; code: string };
@@ -736,30 +866,101 @@ type PickCaptureOutcome = { success: true; data: PickCapture } | { success: fals
  * pin's title fragment re-verified, then Chrome is switched to that tab. A pin
  * that no longer matches refuses with `tab-gone`; a bad page id (nested
  * `Error: No page found` under outer success) refuses with `no-page`. No pin
- * skips all of this: the focused tab, byte for byte as before.
+ * captures the focused tab; its index is read best effort for `tab` only.
  */
-export async function pickCapture(mode: "page" | "full", run: CdpRunner, see: SeeRunner, pin?: TabPin | null): Promise<PickCaptureOutcome> {
+export async function pickCapture(
+  mode: "page" | "full",
+  run: CdpRunner,
+  see: SeeRunner,
+  pin?: TabPin | null,
+  /**
+   * The web request's `signal` (pair it with abortableRunner(run, signal)) and
+   * `discard`, which deletes a screenshot the client no longer wants. Passed in
+   * by the server route: this module is also bundled for the browser, so it
+   * never touches the file system itself.
+   */
+  abort?: { signal: AbortSignal; discard: (path: string) => void },
+  /** Set by its own second try: a page that still moves is reported, not tried again. */
+  again = false,
+): Promise<PickCaptureOutcome> {
+  const signal = abort?.signal;
+  const discard = (path: string) => abort?.discard(path);
+  const stopped = () => ({ success: false as const, error: "The request was cancelled.", code: CDP_ABORTED });
+  // The tab the capture really comes from: the pin when one was switched to,
+  // else the focused tab named by the list read here. Reported with the
+  // capture so the appended command can carry `--tab N`; never invented.
+  let capturedTab: TabPin | null = null;
   if (pin) {
-    const tabs = await listTabs(run);
-    if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
-    if (tabPinMismatch(pin, tabs.value)) {
-      return { success: false, error: `Tab ${pin.index} is gone or changed.`, code: "tab-gone" };
-    }
-    const switched = await selectTab(run, pin.index);
-    if (!switched.success) return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
+    const failed = await bringTabToFront(run, pin);
+    if (failed) return failed;
+    capturedTab = pin;
   }
+  // S7: with no pin, the tab list is best effort (a missing list only means
+  // the tab is unknown) and independent of the dump: both read the focused
+  // tab, so they run together instead of one after the other.
+  const unpinnedTabs = pin ? null : listTabs(run);
   const dump = await evalInPage<PageDump>(run, { op: "dump" });
+  if (unpinnedTabs) {
+    const tabs = await unpinnedTabs;
+    const front = tabs.success ? tabs.value.find((r) => r.focused) : undefined;
+    if (front) capturedTab = { index: front.index, titleFragment: front.titleFragment };
+  }
   if (!dump.success) return dump;
-  const shot = await see({ full: mode === "full" });
-  if (!shot.success) return { success: false, error: shot.message, code: shot.code };
-  const after = await evalInPage<{ x: number; y: number }>(run, { op: "scroll" });
-  if (!after.success) return after;
+  // The screenshot is the one step that writes a file (the uploads copy): never
+  // start it for a request that is gone, and delete it if the abort landed while
+  // it ran, so an aborted capture leaves nothing behind.
+  if (signal?.aborted) return stopped();
+  // S7: pageUrl:false: the dump already carries the page URL, so see's own
+  // lookup (one more browser call, ~0.4 s) is skipped.
+  const shot = await see({ full: mode === "full", pageUrl: false });
+  if (!shot.success) {
+    // S10: the dump said the tab was in the background, where Chrome may not
+    // draw it: the likely cause of a screenshot timeout, so say it.
+    const background = shot.code === CDP_TIMEOUT && dump.value.hidden === true ? ` ${BACKGROUND_TAB_NOTE}` : "";
+    return { success: false, error: shot.message + background, code: shot.code };
+  }
+  if (signal?.aborted) {
+    discard(shot.data.path);
+    return stopped();
+  }
+  const after = await evalInPage<{ x: number; y: number; viewport?: { w: number; h: number } }>(run, { op: "scroll" });
+  if (!after.success) {
+    // The scroll read stopped by the abort: the screenshot is orphaned too.
+    if (after.code === CDP_ABORTED) discard(shot.data.path);
+    return after;
+  }
+  // The browser may have been switched to another tab while this ran: then the
+  // picture, or part of the data, is that tab's. Never hand it out as this one.
+  if (capturedTab) {
+    const tabs = await listTabs(run, false);
+    const failed = !tabs.success ? tabs : focusedTabIndex(tabs.value) === capturedTab.index ? null : tabNotFront(capturedTab.index);
+    if (failed) {
+      discard(shot.data.path);
+      return { success: false, error: failed.error, code: failed.code };
+    }
+  }
   const { nodes, ...meta } = dump.value;
-  const { path, url, marker, jpegQuality } = shot.data;
+  const { path, url, marker, jpegQuality, width, height, warning } = shot.data;
+  const size = typeof width === "number" && typeof height === "number" ? { width, height } : {};
   const quality = typeof jpegQuality === "number" ? { jpegQuality } : {};
+  const { viewport, ...scrollAfter } = after.value;
+  const near = (px: number, css: number) => Math.abs(px - css * meta.dpr) <= meta.dpr + 1;
+  // A full picture has the size of the page it shows (one that was cut says so).
+  const otherSize = mode === "full" && size.width && !warning && !(near(size.width, meta.doc.w) && near(size.height, meta.doc.h));
+  const scrolled = mode === "page" && (scrollAfter.x !== meta.scroll.x || scrollAfter.y !== meta.scroll.y);
+  const otherWidth = viewport && viewport.w !== meta.viewport.w;
+  // Taking the picture can move the page itself: Chrome hides the scrollbars for
+  // it, so a page at its far edge comes back 15px further in. That picture shows
+  // the page before the move (measured), but one that moved by itself may show
+  // either, so take both again: from its new place the page has nothing to jump.
+  if (scrolled && !otherWidth && !again) {
+    discard(path);
+    return pickCapture(mode, run, see, pin, abort, true);
+  }
+  const pictureDiffers = otherSize || scrolled || otherWidth;
   return {
     success: true,
-    data: { capture: { path, url, marker, mode, ...quality, ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter: after.value },
+    data: { ...(pictureDiffers && { pictureDiffers: true as const }), capture: { path, url, marker, mode, ...size, ...quality, ...(typeof warning === "string" && { warning }), ...meta, capturedAt: new Date().toISOString() }, nodes, scrollAfter, ...(capturedTab ? { tab: capturedTab.index, tabTitle: capturedTab.titleFragment } : {}) },
   };
 }
 
@@ -834,12 +1035,22 @@ export function focusedTabIndex(rows: readonly TabRow[]): number | null {
 /**
  * Why a pin no longer matches a fresh list, or null when it does. A different
  * title at the same index means the index now holds another page (a closed
- * tab shifted the list): treated as gone, never captured silently.
+ * tab shifted the list): treated as gone, never captured silently. A page that
+ * only renamed itself ("(1) Inbox") is still the same page: the list line ends
+ * with its URL, and no other tab may show that URL.
  */
 export function tabPinMismatch(pin: TabPin, rows: readonly TabRow[]): "gone" | "changed" | null {
   const row = rows.find((r) => r.index === pin.index);
   if (!row) return "gone";
-  return row.titleFragment === pin.titleFragment ? null : "changed";
+  if (row.titleFragment === pin.titleFragment) return null;
+  const url = lineUrl(pin.titleFragment);
+  const sameUrl = url ? rows.filter((r) => lineUrl(r.titleFragment) === url) : [];
+  return sameUrl.length === 1 && sameUrl[0] === row ? null : "changed";
+}
+
+/** The URL of a `Title (url)` (or bare `url`) list line, or null. */
+function lineUrl(text: string): string | null {
+  return /(?:^|\()([a-z][a-z0-9+.-]*:[^\s]+?)\)?$/i.exec(text)?.[1] ?? null;
 }
 
 /** The nested select_page result's failure text, or null. Outer success must never be trusted (1d). */
@@ -863,13 +1074,17 @@ export function tabSwitchError(result: unknown): string | null {
 
 type TabOutcome<T> = { success: true; value: T } | { success: false; error: string; code: CdpErrorCode | "switch-failed" };
 
-/** `use-cdp-cli tab --json` as rows; `tab focused` is the fallback when no line carries `*`. */
-export async function listTabs(run: CdpRunner): Promise<TabOutcome<TabRow[]>> {
+/**
+ * `use-cdp-cli tab --json` as rows; `tab focused` is the fallback when no line
+ * carries `*`. That command may select a tab itself, so a read-only check
+ * passes `fallback: false` and treats "no line marked" as "not in front".
+ */
+export async function listTabs(run: CdpRunner, fallback = true): Promise<TabOutcome<TabRow[]>> {
   const list = await cdpResult(run, ["tab"]);
   if (!list.success) return list;
   if (typeof list.value !== "string") return unreachable(`${CDP_BIN} tab returned no list`);
   const rows = parseTabList(list.value);
-  if (rows.length && !rows.some((r) => r.focused)) {
+  if (fallback && rows.length && !rows.some((r) => r.focused)) {
     const focused = await cdpResult(run, ["tab", "focused"]);
     const m = focused.success && typeof focused.value === "string" ? /Focused tab (\d+)/.exec(focused.value) : null;
     if (m) for (const r of rows) r.focused = r.index === Number(m[1]);
@@ -888,6 +1103,58 @@ export async function selectTab(run: CdpRunner, index: number): Promise<TabOutco
   const error = tabSwitchError(result.value);
   if (error) return { success: false, error, code: "switch-failed" };
   return { success: true, value: null };
+}
+
+/** The code of a read refused because another tab is in front (not "no match": nothing was checked). */
+export const TAB_NOT_FRONT = "tab-not-front";
+type TabFailure = { success: false; error: string; code: string };
+const tabNotFront = (index: number): TabFailure => ({ success: false, error: `Tab ${index} is not in front, so this can't be checked.`, code: TAB_NOT_FRONT });
+const tabGone = (index: number): TabFailure => ({ success: false, error: `Tab ${index} is gone or changed.`, code: "tab-gone" });
+
+/** Null when `pin` is still open and in front; else why not. Read-only: it never switches tabs. */
+async function tabProblem(run: CdpRunner, pin: TabPin): Promise<TabFailure | null> {
+  const tabs = await listTabs(run, false);
+  if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
+  if (tabPinMismatch(pin, tabs.value)) return tabGone(pin.index);
+  return focusedTabIndex(tabs.value) === pin.index ? null : tabNotFront(pin.index);
+}
+
+/** Show `pin`'s tab, after checking it is still that page. Null when done. For explicit actions only. */
+async function bringTabToFront(run: CdpRunner, pin: TabPin): Promise<TabFailure | null> {
+  const tabs = await listTabs(run, false);
+  if (!tabs.success) return { success: false, error: tabs.error, code: tabs.code };
+  if (tabPinMismatch(pin, tabs.value)) return tabGone(pin.index);
+  const switched = await selectTab(run, pin.index);
+  if (switched.success) return null;
+  return { success: false, error: switched.error, code: switched.code === "switch-failed" ? "no-page" : switched.code };
+}
+
+/** Failures of the browser itself: they say nothing about a page, so which tab is in front does not matter. */
+const NO_ANSWER: ReadonlySet<string> = new Set(["unreachable", CDP_TIMEOUT, CDP_ABORTED]);
+
+/**
+ * Run `read` for `pin`'s tab only. use-cdp-cli has no way to address a page
+ * without selecting it (eval, get and screenshot always run on its selected
+ * tab), so the front tab is compared with the pin before AND after the read: a
+ * different one means the answer is about another page, and it is dropped.
+ * `bring` (explicit actions) shows the tab first instead of refusing; typing
+ * never passes it. No pin (the captured tab is unknown) reads as is.
+ */
+export async function onTab<T extends { success: boolean; code?: string }>(
+  run: CdpRunner,
+  pin: TabPin | null,
+  read: () => Promise<T>,
+  opts: { bring?: boolean; drop?: (result: T) => void } = {},
+): Promise<T | TabFailure> {
+  if (!pin) return read();
+  const before = await (opts.bring ? bringTabToFront(run, pin) : tabProblem(run, pin));
+  if (before) return before;
+  const result = await read();
+  if (!result.success && NO_ANSWER.has(result.code ?? "")) return result;
+  const after = await tabProblem(run, pin);
+  if (!after) return result;
+  opts.drop?.(result);
+  return after;
 }
 
 /** The focused page's URL via `get url`, or null when unavailable (never fetched per row). */

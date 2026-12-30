@@ -1,3 +1,4 @@
+import { senderLabel } from "../../../../lib/message-sender";
 import type { KeyboardEvent, ReactNode } from "react";
 
 /** Pinned context indicator: most recent user entry fully scrolled past. */
@@ -29,7 +30,7 @@ export default function ContextBar({
       tabIndex={bar ? 0 : -1}
       aria-expanded={open}
       aria-label={bar ? `Pinned message: ${bar.teaser}` : "Pinned message"}
-      className="p-1 bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 max-lg:top-12 cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
+      className="p-1 bg-surface focus-visible:ring-accent-collaboration sticky top-0 z-10 flex h-8 max-lg:top-(--sidebar-pin-h) cursor-pointer items-baseline gap-2 text-sm shadow-md focus-visible:ring-2 focus-visible:outline-none"
       style={{ visibility: bar ? "visible" : "hidden" }}
       onClick={onToggle}
       onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
@@ -40,7 +41,7 @@ export default function ContextBar({
       }}
     >
       <span className="text-accent-collaboration shrink-0 font-semibold">
-        ❯ You
+        {senderLabel()}
       </span>
       <span className="text-text-muted min-w-0 flex-1 truncate font-normal">
         {bar ? bar.teaser : " "}

@@ -4,28 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sseResponse } from "../../sse";
 import { htmlResponse, jsonResponse } from "../gzip";
+import { inTurn } from "../../__tests__/named-cases";
 
 const GZIP = { "accept-encoding": "gzip, deflate, br" };
 const body = { success: true, data: { entries: Array.from({ length: 200 }, (_, i) => ({ id: i, text: "hello ".repeat(20) })) } };
 
 describe("jsonResponse", () => {
-  it("returns plain JSON without Accept-Encoding: gzip", async () => {
-    const res = jsonResponse(new Request("http://x/"), body, { status: 404 });
-    expect([res.status, res.headers.get("content-encoding"), res.headers.get("vary")]).toEqual([404, null, "accept-encoding"]);
-    expect(await res.json()).toEqual(body);
-  });
-
-  it("gzips to bytes that decode to the identical JSON when the client accepts gzip", async () => {
-    const res = jsonResponse(new Request("http://x/", { headers: GZIP }), body, { status: 404 });
-    expect([res.status, res.headers.get("content-encoding"), res.headers.get("content-type")]).toEqual([
-      404,
-      "gzip",
-      "application/json;charset=utf-8",
-    ]);
-    const raw = new Uint8Array(await res.arrayBuffer());
-    expect(new TextDecoder().decode(Bun.gunzipSync(raw))).toBe(JSON.stringify(body));
-    expect(raw.length).toBeLessThan(JSON.stringify(body).length / 4);
-  });
+  it("JSON is gzipped only when the client accepts it", () => inTurn({
+    "returns plain JSON without Accept-Encoding: gzip": async () => {
+      const res = jsonResponse(new Request("http://x/"), body, { status: 404 });
+      expect([res.status, res.headers.get("content-encoding"), res.headers.get("vary")]).toEqual([404, null, "accept-encoding"]);
+      expect(await res.json()).toEqual(body);
+    },
+    "gzips to bytes that decode to the identical JSON when the client accepts gzip": async () => {
+      const res = jsonResponse(new Request("http://x/", { headers: GZIP }), body, { status: 404 });
+      expect([res.status, res.headers.get("content-encoding"), res.headers.get("content-type")]).toEqual([
+        404,
+        "gzip",
+        "application/json;charset=utf-8",
+      ]);
+      const raw = new Uint8Array(await res.arrayBuffer());
+      expect(new TextDecoder().decode(Bun.gunzipSync(raw))).toBe(JSON.stringify(body));
+      expect(raw.length).toBeLessThan(JSON.stringify(body).length / 4);
+    },
+  }));
 });
 
 // Each test gets its own transcript dir + server, so the two run concurrently.
@@ -76,17 +78,18 @@ describe.concurrent("sseResponse live appends (real HTTP server)", () => {
     }
   }
 
-  it("delivers an appended line in under 1s over a gzip stream", async () => {
-    const { encoding, ms } = await appendLatencyMs(GZIP);
-    expect(encoding).toBe("gzip");
-    expect(ms).toBeLessThan(1000);
-  });
-
-  it("delivers an appended line in under 1s over a plain stream", async () => {
-    const { encoding, ms } = await appendLatencyMs({ "accept-encoding": "identity" });
-    expect(encoding).toBeNull();
-    expect(ms).toBeLessThan(1000);
-  });
+  it("an appended line arrives in under 1 s, gzipped or plain", () => inTurn({
+    "delivers an appended line in under 1s over a gzip stream": async () => {
+      const { encoding, ms } = await appendLatencyMs(GZIP);
+      expect(encoding).toBe("gzip");
+      expect(ms).toBeLessThan(1000);
+    },
+    "delivers an appended line in under 1s over a plain stream": async () => {
+      const { encoding, ms } = await appendLatencyMs({ "accept-encoding": "identity" });
+      expect(encoding).toBeNull();
+      expect(ms).toBeLessThan(1000);
+    },
+  }));
 });
 
 describe("jsonResponse serialization", () => {

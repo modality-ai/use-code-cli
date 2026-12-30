@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import {
   formatCreatedAt,
   inboxImageUrl,
@@ -36,6 +37,8 @@ const readError = async (res: Response, fallback: string): Promise<string> => {
 };
 
 export default function NotificationsApp() {
+  const here = useHerePath("/my/notifications");
+  useReturnPoint(here, "Notifications");
   const [status, setStatus] = useState<string>("");
   const [subscribed, setSubscribed] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -261,6 +264,7 @@ export default function NotificationsApp() {
       <Breadcrumb
         className="flex items-center gap-2"
         currentClassName="text-2xl font-semibold font-display"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: "Notifications" },
@@ -308,7 +312,7 @@ export default function NotificationsApp() {
           >
             Mark all read
           </button>
-          <a href="/my/trash" className="text-sm text-accent underline underline-offset-2">
+          <a href="/my/trash" className="text-sm text-accent-collaboration underline underline-offset-2">
             View trash
           </a>
         </div>
@@ -317,7 +321,7 @@ export default function NotificationsApp() {
 
         {!inboxLoading && inboxError && (
           <div className="mt-3">
-            <p className="text-danger" role="alert">
+            <p className="text-orange" role="alert">
               {inboxItems.length > 0 ? `Inbox update failed: ${inboxError}` : `Could not load inbox: ${inboxError}`}
             </p>
             <button
@@ -374,7 +378,7 @@ export default function NotificationsApp() {
                             <button
                               type="button"
                               onClick={() => toggleExpanded(item.id)}
-                              className="mt-1 text-xs underline underline-offset-2 text-accent cursor-pointer"
+                              className="mt-1 text-xs underline underline-offset-2 text-accent-collaboration cursor-pointer"
                             >
                               {expanded ? "Show less" : "Show more"}
                             </button>
@@ -385,7 +389,7 @@ export default function NotificationsApp() {
                         <p className="mt-2 text-sm">
                           <a
                             href={inboxImageUrl(item.image)}
-                            className="text-accent underline underline-offset-2 break-all"
+                            className="text-accent-collaboration underline underline-offset-2 break-all"
                             target="_blank"
                             rel="noreferrer"
                           >
@@ -397,7 +401,7 @@ export default function NotificationsApp() {
                         <p className="mt-2 text-sm">
                           <a
                             href={item.url}
-                            className="text-accent underline underline-offset-2 break-all"
+                            className="text-accent-collaboration underline underline-offset-2 break-all"
                             rel="noreferrer"
                           >
                             Open notification
@@ -423,7 +427,7 @@ export default function NotificationsApp() {
                         onClick={() => { void runInboxAction(`delete:${item.id}`, { action: "delete", ids: [item.id] }); }}
                         disabled={inboxBusy}
                         aria-label={`Delete ${item.title || "notification"}`}
-                        className="px-2 py-1 text-sm rounded-sm border border-border bg-surface text-danger cursor-pointer disabled:opacity-50"
+                        className="px-2 py-1 text-sm rounded-sm border border-border bg-surface text-orange cursor-pointer disabled:opacity-50"
                       >
                         {deletePending ? "Deleting…" : "Delete"}
                       </button>

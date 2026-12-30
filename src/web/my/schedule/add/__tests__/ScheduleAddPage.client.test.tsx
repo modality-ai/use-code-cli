@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { act, render, waitFor, cleanIt } from "reshow-unit";
 import React from "react";
-import { act, render, waitFor } from "reshow-unit";
 import { takeScheduleNotice } from "../../schedule-model";
 import {
   clearScheduleStorage,
@@ -12,6 +11,7 @@ import {
   typeInto,
 } from "../../__tests__/helpers";
 import ScheduleAddPage from "../ScheduleAddPage.client";
+import { named } from "../../../../../lib/__tests__/named-cases";
 
 const date = "2026-11-22";
 let navigated: string | null = null;
@@ -33,7 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
+  cleanIt({ withoutJsdom: true });
   clearScheduleStorage();
   globalThis.fetch = originalFetch;
 });
@@ -57,6 +57,14 @@ const submitAndWait = async (container: HTMLElement) => {
   await waitFor(() => navigated === "/my/schedule");
 };
 
+/** Between two cases of one test. */
+const fresh = () => {
+  cleanIt({ withoutJsdom: true });
+  clearScheduleStorage();
+  navigated = null;
+  fetchCalls = [];
+  postedBodies = [];
+};
 describe("schedule add page", () => {
   it("renders one exit, one heading, and an accessible standalone form", async () => {
     const { container } = await mount();
@@ -91,27 +99,38 @@ describe("schedule add page", () => {
     expect(query(container, "#schedule-save-hint")).toBeNull();
   });
 
-  it("saves a multi-line whatToDo with the newline preserved", async () => {
-    const { container } = await mount();
-    const what = query(container, "#schedule-what") as HTMLTextAreaElement;
-    await act(() => { typeInto(what, "Pay\nthe bills"); });
-    await submitAndWait(container);
+  it("saves on the server, newlines kept, then leaves a notice and goes back", async () => {
+    await named("saves a multi-line whatToDo with the newline preserved", async () => {
+      const { container } = await mount();
+      const what = query(container, "#schedule-what") as HTMLTextAreaElement;
+      await act(() => { typeInto(what, "Pay\nthe bills"); });
+      await submitAndWait(container);
 
-    const posted = postedBodies.at(-1) as { whatToDo?: unknown; item?: { whatToDo?: unknown } };
-    expect(posted.whatToDo).toBe("Pay\nthe bills");
-    expect(posted.item?.whatToDo).toBe("Pay\nthe bills");
-    expect(takeScheduleNotice()).toContain("Pay\nthe bills");
-  });
+      const posted = postedBodies.at(-1) as { whatToDo?: unknown; item?: { whatToDo?: unknown } };
+      expect(posted.whatToDo).toBe("Pay\nthe bills");
+      expect(posted.item?.whatToDo).toBe("Pay\nthe bills");
+      expect(takeScheduleNotice()).toContain("Pay\nthe bills");
+    });
+    fresh();
+    await named("submits a Once item, shows a notice, and navigates back", async () => {
+      const { container } = await mount();
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
+      await submitAndWait(container);
 
-  it("submits a Once item, shows a notice, and navigates back", async () => {
-    const { container } = await mount();
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
-    await submitAndWait(container);
+      expect(fetchCalls).toEqual([{ url: "/my/api/schedule", method: "POST" }]);
+      expect(navigated).toBe("/my/schedule");
+      expect(window.localStorage.getItem("schedule:local-adds")).toBeNull();
+      expect(takeScheduleNotice()).toContain("for foo");
+    });
+    fresh();
+    await named("adds a daily routine locally", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Evening walk"); });
+      await submitAndWait(container);
 
-    expect(fetchCalls).toEqual([{ url: "/my/api/schedule", method: "POST" }]);
-    expect(navigated).toBe("/my/schedule");
-    expect(window.localStorage.getItem("schedule:local-adds")).toBeNull();
-    expect(takeScheduleNotice()).toContain("for foo");
+      expect(navigated).toBe("/my/schedule");
+    });
   });
 
   it("shows an error and does not navigate when the API rejects the save", async () => {
@@ -128,120 +147,126 @@ describe("schedule add page", () => {
     expect(container.textContent).toContain("store unavailable");
   });
 
-  it("renders a default-on Enabled switch in both Once and Routine modes", async () => {
-    const { container } = await mount();
-    const getSwitch = () => query(container, '[role="switch"]') as HTMLButtonElement;
-    expect(getSwitch()).not.toBeNull();
-    expect(getSwitch().tagName).toBe("BUTTON");
-    expect(getSwitch().getAttribute("aria-checked")).toBe("true");
-    const labelId = getSwitch().getAttribute("aria-labelledby");
-    expect(labelId).not.toBeNull();
-    expect(query(container, `#${labelId}`)?.textContent).toBe("Enabled");
-    await clickButton(container, "Routine");
-    expect(getSwitch().getAttribute("aria-checked")).toBe("true");
-    await clickButton(container, "Once");
-    expect(getSwitch().getAttribute("aria-checked")).toBe("true");
+  it("Enabled is on by default and saved when turned off, for both kinds", async () => {
+    await named("renders a default-on Enabled switch in both Once and Routine modes", async () => {
+      const { container } = await mount();
+      const getSwitch = () => query(container, '[role="switch"]') as HTMLButtonElement;
+      expect(getSwitch()).not.toBeNull();
+      expect(getSwitch().tagName).toBe("BUTTON");
+      expect(getSwitch().getAttribute("aria-checked")).toBe("true");
+      const labelId = getSwitch().getAttribute("aria-labelledby");
+      expect(labelId).not.toBeNull();
+      expect(query(container, `#${labelId}`)?.textContent).toBe("Enabled");
+      await clickButton(container, "Routine");
+      expect(getSwitch().getAttribute("aria-checked")).toBe("true");
+      await clickButton(container, "Once");
+      expect(getSwitch().getAttribute("aria-checked")).toBe("true");
+    });
+    fresh();
+    await named("persists enabled=false when the switch is turned off for a Once item", async () => {
+      const { container } = await mount();
+      await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
+      expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled bill"); });
+      await submitAndWait(container);
+      expect(postedBodies.at(-1)).toMatchObject({ kind: "once", enabled: false, item: { enabled: false } });
+    });
+    fresh();
+    await named("persists enabled=false when the switch is turned off for a Routine item", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
+      expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled stretch"); });
+      await submitAndWait(container);
+      expect(postedBodies.at(-1)).toMatchObject({ kind: "routine", enabled: false, item: { enabled: false }, routine: { enabled: false } });
+    });
   });
 
-  it("persists enabled=false when the switch is turned off for a Once item", async () => {
-    const { container } = await mount();
-    await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
-    expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled bill"); });
-    await submitAndWait(container);
-  });
+  it("a routine shows its rule, days, state and end as they are chosen", async () => {
+    await named("switches to routine fields and a teal Add button", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      const text = container.textContent ?? "";
+      expect(text).toContain("Repeats");
+      expect(text).toContain("Daily");
+      expect(text).toContain("Weekly");
+      expect(text).toContain("Cron");
+      expect(text).toContain("Time");
+      expect(text).toContain("Ends");
+      expect(text).toContain("Never");
+      expect(text).toContain("Every day at 09:00");
+      expect(text).toContain("Crond job");
+      expect(text).toContain("Next runs");
+      expect(text).not.toContain("Cron equivalent");
+      expect(text).toContain("0 9 * * *");
+      expect(submitButton(container).className).toContain("bg-accent-collaboration");
+    });
+    fresh();
+    await named("renders weekly day pills, summary, and cron equivalent", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      await clickButton(container, "Weekly");
+      const text = container.textContent ?? "";
+      expect(text).toContain("On");
+      expect(text).toContain("Every Mon, Wed, Fri at 09:00");
+      expect(text).toContain("Crond job");
+      expect(text).toContain("Next runs");
+      expect(text).not.toContain("Cron equivalent");
+      expect(text).toContain("0 9 * * 1,3,5");
+      expect((query(container, 'button[aria-label="Monday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+      expect((query(container, 'button[aria-label="Sunday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("false");
 
-  it("persists enabled=false when the switch is turned off for a Routine item", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
-    expect((query(container, '[role="switch"]') as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Disabled stretch"); });
-    await submitAndWait(container);
-  });
+      for (const weekday of ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]) {
+        const button = query(container, `button[aria-label="${weekday}"]`) as HTMLButtonElement;
+        expect(button).not.toBeNull();
+        expect(button.getAttribute("title")).toBe(weekday);
+      }
+    });
+    fresh();
+    await named("shows a Crond job and routine preview only for the routine type", async () => {
+      const { container } = await mount();
+      // Once mode keeps its own fields and shows no crond/routine preview.
+      expect(query(container, '[data-testid="crond-job"]')).toBeNull();
+      expect(query(container, '[data-testid="routine-preview"]')).toBeNull();
 
-  it("switches to routine fields and a teal Add button", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    const text = container.textContent ?? "";
-    expect(text).toContain("Repeats");
-    expect(text).toContain("Daily");
-    expect(text).toContain("Weekly");
-    expect(text).toContain("Cron");
-    expect(text).toContain("Time");
-    expect(text).toContain("Ends");
-    expect(text).toContain("Never");
-    expect(text).toContain("Every day at 09:00");
-    expect(text).toContain("Crond job");
-    expect(text).toContain("Next runs");
-    expect(text).not.toContain("Cron equivalent");
-    expect(text).toContain("0 9 * * *");
-    expect(submitButton(container).className).toContain("bg-accent-collaboration");
-  });
+      await clickButton(container, "Routine");
+      const preview = query(container, 'section[aria-label="Schedule preview"]')!;
+      const crond = query(preview as HTMLElement, '[data-testid="crond-job"]')!;
+      expect(crond).not.toBeNull();
+      expect(crond.querySelector("code")?.textContent).toBe("0 9 * * *");
+      expect(crond.textContent).toBe("0 9 * * *");
+      expect((preview as HTMLElement).textContent).toContain("Every day at 09:00");
 
-  it("renders weekly day pills, summary, and cron equivalent", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    await clickButton(container, "Weekly");
-    const text = container.textContent ?? "";
-    expect(text).toContain("On");
-    expect(text).toContain("Every Mon, Wed, Fri at 09:00");
-    expect(text).toContain("Crond job");
-    expect(text).toContain("Next runs");
-    expect(text).not.toContain("Cron equivalent");
-    expect(text).toContain("0 9 * * 1,3,5");
-    expect((query(container, 'button[aria-label="Monday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
-    expect((query(container, 'button[aria-label="Sunday"]') as HTMLButtonElement).getAttribute("aria-pressed")).toBe("false");
+      const routine = query(preview as HTMLElement, '[data-testid="routine-preview"]')!;
+      expect(routine).not.toBeNull();
+      expect(routine.textContent).toContain("Enabled");
+      expect(routine.textContent).toContain("No end");
+      expect((preview as HTMLElement).textContent).toContain("Next runs");
+      // Every day at 09:00 lights all seven day pills.
+      const activeDays = [...routine.querySelectorAll('[data-day]')].filter(
+        (pill) => pill.getAttribute("data-active") === "true",
+      );
+      expect(activeDays.length).toBe(7);
+    });
+    fresh();
+    await named("shows routine days, enabled state and end date for weekly routines", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      await clickButton(container, "Weekly");
 
-    for (const weekday of ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]) {
-      const button = query(container, `button[aria-label="${weekday}"]`) as HTMLButtonElement;
-      expect(button).not.toBeNull();
-      expect(button.getAttribute("title")).toBe(weekday);
-    }
-  });
+      const routine = query(container, '[data-testid="routine-preview"]')!;
+      const activeDays = [...routine.querySelectorAll('[data-day]')]
+        .filter((pill) => pill.getAttribute("data-active") === "true")
+        .map((pill) => pill.getAttribute("data-day"));
+      expect(activeDays).toEqual(["1", "3", "5"]); // Mon, Wed, Fri
 
-  it("shows a Crond job and routine preview only for the routine type", async () => {
-    const { container } = await mount();
-    // Once mode keeps its own fields and shows no crond/routine preview.
-    expect(query(container, '[data-testid="crond-job"]')).toBeNull();
-    expect(query(container, '[data-testid="routine-preview"]')).toBeNull();
+      await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
+      expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain("Disabled");
 
-    await clickButton(container, "Routine");
-    const preview = query(container, 'section[aria-label="Schedule preview"]')!;
-    const crond = query(preview as HTMLElement, '[data-testid="crond-job"]')!;
-    expect(crond).not.toBeNull();
-    expect(crond.querySelector("code")?.textContent).toBe("0 9 * * *");
-    expect(crond.textContent).toBe("0 9 * * *");
-    expect((preview as HTMLElement).textContent).toContain("Every day at 09:00");
-
-    const routine = query(preview as HTMLElement, '[data-testid="routine-preview"]')!;
-    expect(routine).not.toBeNull();
-    expect(routine.textContent).toContain("Enabled");
-    expect(routine.textContent).toContain("No end");
-    expect((preview as HTMLElement).textContent).toContain("Next runs");
-    // Every day at 09:00 lights all seven day pills.
-    const activeDays = [...routine.querySelectorAll('[data-day]')].filter(
-      (pill) => pill.getAttribute("data-active") === "true",
-    );
-    expect(activeDays.length).toBe(7);
-  });
-
-  it("shows routine days, enabled state and end date for weekly routines", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    await clickButton(container, "Weekly");
-
-    const routine = query(container, '[data-testid="routine-preview"]')!;
-    const activeDays = [...routine.querySelectorAll('[data-day]')]
-      .filter((pill) => pill.getAttribute("data-active") === "true")
-      .map((pill) => pill.getAttribute("data-day"));
-    expect(activeDays).toEqual(["1", "3", "5"]); // Mon, Wed, Fri
-
-    await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
-    expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain("Disabled");
-
-    await act(() => { setFieldValue(query(container, "#schedule-ends") as HTMLSelectElement, "On a date"); });
-    expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain(`Ends ${date}`);
+      await act(() => { setFieldValue(query(container, "#schedule-ends") as HTMLSelectElement, "On a date"); });
+      expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain(`Ends ${date}`);
+    });
   });
 
   it("renders cron chips, live summary, and validation", async () => {
@@ -301,6 +326,7 @@ describe("schedule add page", () => {
     expect(endDate.getAttribute("aria-invalid")).toBe("false");
     expect(submitButton(container).disabled).toBe(false);
     await submitAndWait(container);
+    expect(postedBodies.at(-1)).toMatchObject({ item: { endsOn: "2026-12-01" }, routine: { endsOn: "2026-12-01" } });
 
     expect(navigated).toBe("/my/schedule");
   });
@@ -329,38 +355,33 @@ describe("schedule add page", () => {
     expect(container.textContent).not.toContain(formatRunLabel(afterEnd));
   });
 
-  it("adds a daily routine locally", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Evening walk"); });
-    await submitAndWait(container);
-
-    expect(navigated).toBe("/my/schedule");
-  });
-
-  it("shows the Session ID / Name field in both Once and Routine modes", async () => {
-    const { container } = await mount();
-    const input = query(container, "#schedule-session") as HTMLInputElement;
-    expect(input).not.toBeNull();
-    expect(input.placeholder).toBe("Session id or name");
-    expect((query(container, 'label[for="schedule-session"]') as HTMLLabelElement).textContent).toBe("Session ID / Name");
-    await clickButton(container, "Routine");
-    expect(query(container, "#schedule-session")).not.toBeNull();
-  });
-
-  it("persists a filled session value to a Once item", async () => {
-    const { container } = await mount();
-    await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "  custom-session  "); });
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
-    await submitAndWait(container);
-  });
-
-  it("persists a filled session value to a Routine item and routine", async () => {
-    const { container } = await mount();
-    await clickButton(container, "Routine");
-    await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "routine-session"); });
-    await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Stretch"); });
-    await submitAndWait(container);
+  it("a session can be named for both kinds, and is saved", async () => {
+    await named("shows the Session ID / Name field in both Once and Routine modes", async () => {
+      const { container } = await mount();
+      const input = query(container, "#schedule-session") as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.placeholder).toBe("Session id or name");
+      expect((query(container, 'label[for="schedule-session"]') as HTMLLabelElement).textContent).toBe("Session ID / Name");
+      await clickButton(container, "Routine");
+      expect(query(container, "#schedule-session")).not.toBeNull();
+    });
+    fresh();
+    await named("persists a filled session value to a Once item", async () => {
+      const { container } = await mount();
+      await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "  custom-session  "); });
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Pay the bills"); });
+      await submitAndWait(container);
+      expect(postedBodies.at(-1)).toMatchObject({ item: { sessionIdOrName: "custom-session" } });
+    });
+    fresh();
+    await named("persists a filled session value to a Routine item and routine", async () => {
+      const { container } = await mount();
+      await clickButton(container, "Routine");
+      await act(() => { typeInto(query(container, "#schedule-session") as HTMLInputElement, "routine-session"); });
+      await act(() => { typeInto(query(container, "#schedule-what") as HTMLInputElement, "Stretch"); });
+      await submitAndWait(container);
+      expect(postedBodies.at(-1)).toMatchObject({ item: { sessionIdOrName: "routine-session" }, routine: { sessionIdOrName: "routine-session" } });
+    });
   });
 
   it("redirects to the project picker when no project is selected", async () => {

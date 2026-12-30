@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { render, screen, act, cleanIt } from "reshow-unit";
 import React from "react";
-import { render, screen, act } from "reshow-unit";
-import SessionView from "../SessionView.client";
+import SessionView, { forgetAutoScroll } from "../SessionView.client";
 import { forgetPeers } from "../project-sessions";
 import { createSseTestSession } from "../../../__tests__/sse-test-stream";
+import { inTurn } from "../../../../../lib/__tests__/named-cases";
 
 const defaultInitial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
 let bootInitial: any = defaultInitial;
@@ -12,7 +12,17 @@ const sse = createSseTestSession();
 let originalFetch: typeof fetch;
 let originalGetComputedStyle: unknown;
 
-beforeEach(() => {
+// REASON: Assigning the inherited method back leaves an own copy on happy-dom's shared
+// HTMLElement.prototype, which hides later Element.prototype stubs in other test files. Restoring by
+// descriptor does not.
+const rectDescriptor = (proto: object) => Object.getOwnPropertyDescriptor(proto, "getBoundingClientRect");
+function restoreRect(proto: object, saved: PropertyDescriptor | undefined) {
+  if (saved) Object.defineProperty(proto, "getBoundingClientRect", saved);
+  else delete (proto as Record<string, unknown>).getBoundingClientRect;
+}
+
+const setUp = () => {
+  forgetAutoScroll();
   forgetPeers();
   bootInitial = defaultInitial;
   originalFetch = globalThis.fetch;
@@ -25,7 +35,7 @@ beforeEach(() => {
   // @ts-ignore
   globalThis.fetch = sse.fetchMock(async (url: string) => {
     if (String(url).includes("/my/api/session")) {
-      // Echo the boot payload so the mount catch-up is state-neutral in tests.
+      // REASON: The boot payload is echoed so that the fetch on mount changes no state.
       const boot = bootInitial;
       return { json: async () => boot ?? { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } } as any;
     }
@@ -34,14 +44,17 @@ beforeEach(() => {
     }
     return { json: async () => ({}) } as any;
   });
-});
+};
+beforeEach(setUp);
 
-afterEach(() => {
-  cleanup();
+const tearDown = () => {
+  cleanIt({ withoutJsdom: true });
   globalThis.fetch = originalFetch;
   if (originalGetComputedStyle === undefined) delete (globalThis as any).getComputedStyle;
   else (globalThis as any).getComputedStyle = originalGetComputedStyle;
-});
+};
+afterEach(tearDown);
+const fresh = () => { tearDown(); setUp(); };
 
 describe("SessionView client", () => {
   it("renders the chat input and send button", async () => {
@@ -52,18 +65,6 @@ describe("SessionView client", () => {
     expect(btn).toBeTruthy();
   });
 
-  it("shows sent status after clicking send", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
-    await act();
-    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "hello";
-    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
-    await act(() => { btn.click(); }, 50);
-    // The status row is error-only now: "sent" shows through the entry state.
-    expect(container.textContent).toContain("hello");
-    expect(container.querySelector("#chat-status")).toBeNull();
-  });
-
   const headerFor = async (data: Record<string, unknown>) => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, ...data } };
     bootInitial = initial;
@@ -72,35 +73,33 @@ describe("SessionView client", () => {
     return container.querySelector("#session-state")?.textContent ?? "";
   };
 
-  it("shows an idle status in the header", async () => {
-    expect(await headerFor({ status: "idle" })).toBe("💤 idle · 🟢 online");
-  });
-
-  it("shows a busy status in the header", async () => {
-    expect(await headerFor({ status: "busy" })).toBe("💻 busy · 🟢 online");
-  });
-
-  it("shows a waiting status with its reason in the header", async () => {
-    expect(await headerFor({ status: "waiting", waitingFor: "permission prompt" })).toBe(
-      "✋ waiting — Waiting for approval in the terminal · 🟢 online",
-    );
-  });
-
-  it("names an unknown waiting reason generically and keeps its raw words", async () => {
-    expect(await headerFor({ status: "waiting", waitingFor: "AskUserQuestion" })).toBe(
-      "✋ waiting — Waiting for you · AskUserQuestion · 🟢 online",
-    );
-  });
-
-  it("still says offline clearly in the header", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: false, status: "offline" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    const text = container.querySelector("#session-state")?.textContent ?? "";
-    expect(text).toContain("offline");
-    expect(text).not.toContain("online ·");
-  });
+  it("the header says the state in words, with the reason for a wait", () => inTurn({
+    "shows an idle status in the header": async () => {
+      expect(await headerFor({ status: "idle" })).toBe("💤 idle · 🟢 online");
+    },
+    "shows a busy status in the header": async () => {
+      expect(await headerFor({ status: "busy" })).toBe("💻 busy · 🟢 online");
+    },
+    "shows a waiting status with its reason in the header": async () => {
+      expect(await headerFor({ status: "waiting", waitingFor: "permission prompt" })).toBe(
+        "✋ waiting — Waiting for approval in the terminal · 🟢 online",
+      );
+    },
+    "names an unknown waiting reason generically and keeps its raw words": async () => {
+      expect(await headerFor({ status: "waiting", waitingFor: "AskUserQuestion" })).toBe(
+        "✋ waiting — Waiting for you · AskUserQuestion · 🟢 online",
+      );
+    },
+    "still says offline clearly in the header": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [], online: false, status: "offline" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      const text = container.querySelector("#session-state")?.textContent ?? "";
+      expect(text).toContain("offline");
+      expect(text).not.toContain("online ·");
+    },
+  }, fresh));
 
   it("keeps the frozen caution for a stopped session on load, with no resume control", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
@@ -142,41 +141,43 @@ describe("SessionView entry body order", () => {
     expect(order.indexOf(thinking!)).toBeLessThan(order.indexOf(body!));
   });
 
-  it("marks a truncated (aborted) step so the partial text is not read as complete", async () => {
-    const initial = {
-      success: true,
-      data: {
-        name: "alpha",
-        entries: [{ role: "assistant", text: "1. **Ancient ciphers** Crypto", truncated: true }],
-        online: true,
-        status: "idle",
-      },
-    };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
+  it("marks a truncated (aborted) step, and never a complete answer", () => inTurn({
+    "marks a truncated (aborted) step so the partial text is not read as complete": async () => {
+      const initial = {
+        success: true,
+        data: {
+          name: "alpha",
+          entries: [{ role: "assistant", text: "1. **Ancient ciphers** Crypto", truncated: true }],
+          online: true,
+          status: "idle",
+        },
+      };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
 
-    const marker = container.querySelector('[data-truncated="true"]') as HTMLElement | null;
-    expect(marker).toBeTruthy();
-    expect(marker!.textContent).toContain("the rest of this turn was not generated");
-  });
+      const marker = container.querySelector('[data-truncated="true"]') as HTMLElement | null;
+      expect(marker).toBeTruthy();
+      expect(marker!.textContent).toContain("the rest of this turn was not generated");
+    },
+    "does not mark a complete answer": async () => {
+      const initial = {
+        success: true,
+        data: {
+          name: "alpha",
+          entries: [{ role: "assistant", text: "done" }],
+          online: true,
+          status: "idle",
+        },
+      };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
 
-  it("does not mark a complete answer", async () => {
-    const initial = {
-      success: true,
-      data: {
-        name: "alpha",
-        entries: [{ role: "assistant", text: "done" }],
-        online: true,
-        status: "idle",
-      },
-    };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
+      expect(container.querySelector('[data-truncated="true"]')).toBeNull();
+    },
+  }, fresh));
 
-    expect(container.querySelector('[data-truncated="true"]')).toBeNull();
-  });
 });
 
 describe("SessionView optimistic updates", () => {
@@ -192,90 +193,134 @@ describe("SessionView optimistic updates", () => {
     expect(container.textContent).toContain("hello");
   });
 
-  it("keeps reconnecting visible when an SSE snapshot arrives mid-send", async () => {
-    let resolveTalk: (value: any) => void = () => {};
-    globalThis.fetch = sse.fetchMock(async (url: string) => {
-      if (String(url).includes("/my/api/talk")) {
-        return new Promise((resolve) => { resolveTalk = resolve; }) as any;
-      }
-      return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
-    });
+  it("submit clears the stored draft, so a remount does not restore a sent message", async () => {
+    const key = "draft:Debug --init";
+    window.sessionStorage.setItem(key, "hello");
     const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
     await act();
     const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "hello";
+    expect(input.value).toBe("hello");
     const btn = container.querySelector("#chat-send") as HTMLButtonElement;
-    await act(() => { btn.click(); }, 10);
-    const state = () => container.querySelector("#session-state")?.textContent ?? "";
-    expect(state()).toContain("reconnecting");
-
-    // appendPrompt writes to the transcript, so SSE pushes an unchanged snapshot.
-    await act(() => {
-      sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
-    }, 10);
-    expect(state()).toContain("reconnecting");
-
-    await act(() => {
-      resolveTalk({ json: async () => ({ success: true, data: { success: true } }) });
-    }, 50);
-    expect(state()).not.toContain("reconnecting");
-    expect(state()).toContain("online");
+    await act(() => { btn.click(); });
+    expect(input.value).toBe("");
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    expect(container.textContent).toContain("hello");
+    // REASON: A mouse click blurs the box before the send clears it, so leaving the session could save
+    // the sent text as a draft.
+    cleanIt({ withoutJsdom: true });
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    window.sessionStorage.clear();
   });
 
-  it("clears reconnecting on a meta refresh when SSE never reconnects", async () => {
-    (globalThis as any).fetch = sse.fetchMock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+  it("mouse send (blur first) then leaving does not paste the message back", async () => {
+    const key = "draft:Debug --init";
+    const initial = { success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any;
+    const first = render(<SessionView name="Debug --init" initial={initial} />);
     await act();
-    const state = () => container.querySelector("#session-state")?.textContent ?? "";
-    await act(() => { sse.current().fail(); }, 10);
-    expect(state()).toContain("reconnecting");
-
-    // Toggle auto-scroll off/on to trigger catchUp; SSE sends no snapshot.
-    const autoscroll = container.querySelector("#autoscroll") as HTMLInputElement;
-    await act(() => { autoscroll.click(); }, 10);
-    await act(() => { autoscroll.click(); }, 50);
-    expect(state()).not.toContain("reconnecting");
-    expect(state()).toContain("online");
-  });
-
-  it("POST success keeps optimistic until server batch contains the content", async () => {
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
-    await act();
-    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+    const input = first.container.querySelector("#chat-input") as HTMLTextAreaElement;
+    input.focus();
     input.value = "hello";
-    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
-    await act(() => { btn.click(); }, 50);
-    // fetch mock returns success; optimistic should still be present (no server batch yet)
-    expect(container.querySelector("[data-optimistic]")).toBeTruthy();
-    expect(container.querySelector("[data-optimistic]")?.textContent).toContain("sent");
+    const Win = input.ownerDocument.defaultView as any;
+    await act(() => { input.dispatchEvent(new Win.Event("input", { bubbles: true })); });
+    // INFO: A mouse click blurs the box before the click handler runs, so the draft is saved with the
+    // text that is about to be sent.
+    await act(() => { input.blur(); });
+    expect(window.sessionStorage.getItem(key)).toBe("hello");
+    await act(() => { (first.container.querySelector("#chat-send") as HTMLButtonElement).click(); });
+    cleanIt({ withoutJsdom: true });
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    const second = render(<SessionView name="Debug --init" initial={initial} />);
+    await act();
+    expect((second.container.querySelector("#chat-input") as HTMLTextAreaElement).value).toBe("");
+    window.sessionStorage.clear();
   });
 
-  it("server batch arrival replaces all and removes optimistic", async () => {
-    (window as any).__SERVER_ENTRIES__ = [];
-    // @ts-ignore
-    globalThis.fetch = sse.fetchMock(async (url: string) => {
-      if (String(url).includes("/my/api/session")) {
-        const entries = (window as any).__SERVER_ENTRIES__ ?? [];
-        return { json: async () => ({ success: true, data: { name: "Debug --init", entries, online: true, status: "idle" } }) } as any;
-      }
-      if (String(url).includes("/my/api/talk")) {
-        return { json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
-      }
-      return { json: async () => ({}) } as any;
-    });
-    const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
-    await act();
-    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "hello";
-    const btn = container.querySelector("#chat-send") as HTMLButtonElement;
-    await act(() => { btn.click(); }, 50);
-    // now server has the content
-    (window as any).__SERVER_ENTRIES__ = [{ role: "user", text: "hello" }];
-    const checkbox = container.querySelector("#autoscroll") as HTMLInputElement;
-    await act(() => { checkbox.click(); }, 10);
-    await act(() => { checkbox.click(); }, 50);
-    expect(container.querySelector("[data-optimistic]")).toBeNull();
-  });
+  it("the reconnecting note survives a snapshot mid-send and clears on a meta refresh", () => inTurn({
+    "keeps reconnecting visible when an SSE snapshot arrives mid-send": async () => {
+      let resolveTalk: (value: any) => void = () => {};
+      globalThis.fetch = sse.fetchMock(async (url: string) => {
+        if (String(url).includes("/my/api/talk")) {
+          return new Promise((resolve) => { resolveTalk = resolve; }) as any;
+        }
+        return { json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) } as any;
+      });
+      const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+      await act();
+      const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "hello";
+      const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+      await act(() => { btn.click(); }, 10);
+      const state = () => container.querySelector("#session-state")?.textContent ?? "";
+      expect(state()).toContain("reconnecting");
+
+      // INFO: appendPrompt writes to the transcript, so SSE pushes an unchanged snapshot.
+      await act(() => {
+        sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
+      }, 10);
+      expect(state()).toContain("reconnecting");
+
+      await act(() => {
+        resolveTalk({ json: async () => ({ success: true, data: { success: true } }) });
+      }, 50);
+      expect(state()).not.toContain("reconnecting");
+      expect(state()).toContain("online");
+    },
+    "clears reconnecting on a meta refresh when SSE never reconnects": async () => {
+      (globalThis as any).fetch = sse.fetchMock(async () => ({ json: async () => ({ success: true, data: { entries: [], online: true, status: "idle" } }) }));
+      const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+      await act();
+      const state = () => container.querySelector("#session-state")?.textContent ?? "";
+      await act(() => { sse.current().fail(); }, 10);
+      expect(state()).toContain("reconnecting");
+
+      // REASON: Turning auto-scroll off and on triggers catchUp, because SSE sends no snapshot in this
+      // test.
+      const autoscroll = container.querySelector("#autoscroll") as HTMLInputElement;
+      await act(() => { autoscroll.click(); }, 10);
+      await act(() => { autoscroll.click(); }, 50);
+      expect(state()).not.toContain("reconnecting");
+      expect(state()).toContain("online");
+    },
+  }, fresh));
+
+  it("the pending message stays until the server's batch brings it", () => inTurn({
+    "POST success keeps optimistic until server batch contains the content": async () => {
+      const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+      await act();
+      const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "hello";
+      const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+      await act(() => { btn.click(); }, 50);
+      // INFO: The server has sent no batch yet, so the optimistic row must still be there.
+      expect(container.querySelector("[data-optimistic]")).toBeTruthy();
+      expect(container.querySelector("[data-optimistic]")?.textContent).toContain("sent");
+    },
+    "server batch arrival replaces all and removes optimistic": async () => {
+      (window as any).__SERVER_ENTRIES__ = [];
+      // @ts-ignore
+      globalThis.fetch = sse.fetchMock(async (url: string) => {
+        if (String(url).includes("/my/api/session")) {
+          const entries = (window as any).__SERVER_ENTRIES__ ?? [];
+          return { json: async () => ({ success: true, data: { name: "Debug --init", entries, online: true, status: "idle" } }) } as any;
+        }
+        if (String(url).includes("/my/api/talk")) {
+          return { json: async () => ({ success: true, data: { success: true, message: "sent" } }) } as any;
+        }
+        return { json: async () => ({}) } as any;
+      });
+      const { container } = render(<SessionView name="Debug --init" initial={{ success: true, data: { name: "Debug --init", entries: [], online: true, status: "idle" } } as any} />);
+      await act();
+      const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "hello";
+      const btn = container.querySelector("#chat-send") as HTMLButtonElement;
+      await act(() => { btn.click(); }, 50);
+      (window as any).__SERVER_ENTRIES__ = [{ role: "user", text: "hello" }];
+      const checkbox = container.querySelector("#autoscroll") as HTMLInputElement;
+      await act(() => { checkbox.click(); }, 10);
+      await act(() => { checkbox.click(); }, 50);
+      expect(container.querySelector("[data-optimistic]")).toBeNull();
+    },
+  }, fresh));
 
   it("keeps an optimistic message when an older identical user entry arrives", async () => {
     const existing = { role: "user", text: "hello" };
@@ -301,7 +346,7 @@ describe("SessionView optimistic updates", () => {
 
     const push = (entries: any[]) =>
       sse.current().push({ success: true, data: { name: "alpha", entries, online: true, status: "idle" } });
-    // The pre-existing "hello" sits before the optimistic send's baseCount.
+    // INFO: The older "hello" sits before the baseCount of the optimistic send.
     await act(() => { push([existing]); }, 10);
     expect(container.querySelector("[data-optimistic]")).toBeTruthy();
 
@@ -363,7 +408,7 @@ describe("SessionView optimistic updates", () => {
     await act(() => { btn.click(); }, 50);
     expect(sentBodies[0].message).toBe("hello");
     expect(sentBodies[0].image).toBe("/tmp/uploads/a.png");
-    // Failed send keeps the image so the user can retry without re-uploading.
+    // REASON: A failed send keeps the image so that the user can retry without uploading it again.
     expect(container.querySelector('img[alt="Uploaded image preview"]')).toBeTruthy();
 
     talkOk = true;
@@ -395,30 +440,32 @@ describe("SessionView SSE transport", () => {
     expect(container.querySelector("#session-state")?.textContent ?? "").toContain("reconnecting");
   });
 
-  it("stops without reconnecting on HTTP 204", async () => {
-    let eventCalls = 0;
-    globalThis.fetch = mock(async (url: string) => {
-      if (String(url).includes("/events")) {
-        eventCalls++;
-        return new Response(null, { status: 204 });
-      }
-      return { json: async () => defaultInitial } as any;
-    }) as unknown as typeof fetch;
-    render(<SessionView name="Debug --init" initial={defaultInitial} />);
-    await act();
-    expect(eventCalls).toBe(1);
-    await act(() => {}, 1200);
-    expect(eventCalls).toBe(1);
-  });
+  it("stops for good on HTTP 204, and aborts the request on unmount", () => inTurn({
+    "stops without reconnecting on HTTP 204": async () => {
+      let eventCalls = 0;
+      globalThis.fetch = mock(async (url: string) => {
+        if (String(url).includes("/events")) {
+          eventCalls++;
+          return new Response(null, { status: 204 });
+        }
+        return { json: async () => defaultInitial } as any;
+      }) as unknown as typeof fetch;
+      render(<SessionView name="Debug --init" initial={defaultInitial} />);
+      await act();
+      expect(eventCalls).toBe(1);
+      await act(() => {}, 1200);
+      expect(eventCalls).toBe(1);
+    },
+    "aborts the in-flight request on unmount": async () => {
+      render(<SessionView name="Debug --init" initial={defaultInitial} />);
+      await act();
+      const signal = sse.fetchCalls.find((call) => call.url.includes("/events"))?.init?.signal as AbortSignal | undefined;
+      expect(signal?.aborted).toBe(false);
+      cleanIt({ withoutJsdom: true });
+      expect(signal?.aborted).toBe(true);
+    },
+  }, fresh));
 
-  it("aborts the in-flight request on unmount", async () => {
-    render(<SessionView name="Debug --init" initial={defaultInitial} />);
-    await act();
-    const signal = sse.fetchCalls.find((call) => call.url.includes("/events"))?.init?.signal as AbortSignal | undefined;
-    expect(signal?.aborted).toBe(false);
-    cleanup();
-    expect(signal?.aborted).toBe(true);
-  });
 });
 
 describe("SessionView tool fold refetch", () => {
@@ -443,13 +490,12 @@ describe("SessionView tool fold refetch", () => {
     bootInitial = initial;
     const { container } = render(<SessionView name="Debug --init" initial={initial as any} />);
     await act();
-    // open the tool fold (thinking fold may precede it)
+    // INFO: A thinking fold can come before the tool fold.
     const summary = Array.from(container.querySelectorAll("summary")).find((s) => /bash/i.test(s.textContent || "")) as HTMLElement;
     await act(() => { summary.click(); }, 50);
     expect(toolResultCalls.length).toBe(1);
     const updateBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Update") as HTMLButtonElement;
     expect(updateBtn).toBeTruthy();
-    // click Update -> refetch
     await act(() => { updateBtn.click(); }, 50);
     expect(toolResultCalls.length).toBe(2);
   });
@@ -516,99 +562,115 @@ describe("SessionView tool fold refetch", () => {
     expect(container.textContent).toContain("from catchup");
   });
 
-  it("shows the running indicator in the transcript while busy", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    const running = container.querySelector("#chat-running");
-    expect(running).not.toBeNull();
-    expect(running?.textContent).toContain("Running");
-    // Not duplicated in the input status row.
-    expect(container.querySelector("#chat-status #chat-running")).toBeNull();
-  });
+  it("the running row: shown while busy or waiting, also with no entries; gone when idle", () => inTurn({
+    "shows the running indicator in the transcript while busy": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      const running = container.querySelector("#chat-running");
+      expect(running).not.toBeNull();
+      expect(running?.textContent).toContain("Running");
+      expect(container.querySelector("#chat-status #chat-running")).toBeNull();
+    },
+    "hides the running indicator when idle": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      expect(container.querySelector("#chat-running")).toBeNull();
+    },
+    "shows the running indicator while waiting with the reason": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "waiting", waitingFor: "permission prompt" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      const running = container.querySelector("#chat-running");
+      // REASON: A permission prompt is answered in the terminal, not in this UI.
+      expect(running?.textContent).toContain("Waiting for approval in the terminal");
+      expect(running?.textContent).toContain("permission prompt");
+    },
+    "shows the indicator even when the transcript is empty": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      expect(container.textContent).toContain("Loading session transcript...");
+      expect(container.querySelector("#chat-running")).not.toBeNull();
+    },
+    "drops the running indicator when a busy session becomes idle": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      expect(container.querySelector("#chat-running")).not.toBeNull();
+      await act(() => {
+        sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
+      }, 10);
+      expect(container.querySelector("#chat-running")).toBeNull();
+    },
+  }, fresh));
 
-  it("puts Interrupt in the same row, after the running indicator, in the chat window", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    const row = container.querySelector("[data-running-row]") as HTMLElement;
-    expect(row).not.toBeNull();
-    const running = row.querySelector("#chat-running") as HTMLElement;
-    const interruptBtn = row.querySelector("#chat-interrupt") as HTMLButtonElement;
-    expect(running).not.toBeNull();
-    expect(interruptBtn).not.toBeNull();
-    // DOM order: the indicator comes first, Interrupt right after it.
-    expect(running.compareDocumentPosition(interruptBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(interruptBtn.getAttribute("aria-label")).toBe("Interrupt: stop the running turn (the session keeps running)");
-    // The chat window, not the bottom controls: the row follows the last
-    // entry and precedes the bottom bar.
-    const bar = container.querySelector('[role="region"][aria-label="Session controls"]') as HTMLElement;
-    expect(bar.contains(row)).toBe(false);
-    expect(row.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const lastEntry = container.querySelector(".entry[data-entry-key]") as HTMLElement;
-    expect(lastEntry.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Transcript styling, not the bottom-bar button row.
-    expect(running.className).toContain("entry");
-    expect(running.className).toContain("text-xs");
-    // It is not inside the input's status row either.
-    expect(container.querySelector("#chat-status #chat-interrupt")).toBeNull();
-  });
-
-  it("offers Interrupt anyway while waiting, next to the indicator that explains the wait", async () => {
-    // A waiting session has a live turn (parked on a permission prompt), so the
-    // control belongs here. It is deliberately labelled "anyway": pausing is not
-    // how the prompt gets answered, which is what the wording has always said -
-    // the button just never rendered in the one state those words describe.
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    expect(container.querySelector("#chat-running")).not.toBeNull();
-    const interruptBtn = container.querySelector("#chat-interrupt") as HTMLButtonElement;
-    expect(interruptBtn).not.toBeNull();
-    expect(interruptBtn.textContent).toContain("Interrupt anyway");
-    expect(interruptBtn.getAttribute("aria-label")).toContain("interrupting is not the way to answer it");
-    expect(interruptBtn.disabled).toBe(false);
-  });
-
-  it("offers no Interrupt when idle", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    expect(container.querySelector("#chat-interrupt")).toBeNull();
-    expect(container.querySelector("[data-running-row]")).toBeNull();
-  });
-
-  it("hides the running indicator when idle", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "idle" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    expect(container.querySelector("#chat-running")).toBeNull();
-  });
-
-  it("shows the running indicator while waiting with the reason", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "waiting", waitingFor: "permission prompt" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    const running = container.querySelector("#chat-running");
-    // A permission prompt is answered in the terminal, not in this UI.
-    expect(running?.textContent).toContain("Waiting for approval in the terminal");
-    expect(running?.textContent).toContain("permission prompt");
-  });
-
-  it("shows the indicator even when the transcript is empty", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    expect(container.textContent).toContain("Loading session transcript...");
-    expect(container.querySelector("#chat-running")).not.toBeNull();
-  });
+  it("Interrupt is offered while busy or waiting, never when idle, and never as a Resume", () => inTurn({
+    "puts Interrupt in the same row, after the running indicator, in the chat window": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      const row = container.querySelector("[data-running-row]") as HTMLElement;
+      expect(row).not.toBeNull();
+      const running = row.querySelector("#chat-running") as HTMLElement;
+      const interruptBtn = row.querySelector("#chat-interrupt") as HTMLButtonElement;
+      expect(running).not.toBeNull();
+      expect(interruptBtn).not.toBeNull();
+      expect(running.compareDocumentPosition(interruptBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(interruptBtn.getAttribute("aria-label")).toBe("Interrupt: stop the running turn (the session keeps running)");
+      // INFO: The row belongs to the chat window: it follows the last entry and comes before the
+      // bottom bar.
+      const bar = container.querySelector('[role="region"][aria-label="Session controls"]') as HTMLElement;
+      expect(bar.contains(row)).toBe(false);
+      expect(row.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const lastEntry = container.querySelector(".entry[data-entry-key]") as HTMLElement;
+      expect(lastEntry.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(running.className).toContain("entry");
+      expect(running.className).toContain("text-xs");
+      expect(container.querySelector("#chat-status #chat-interrupt")).toBeNull();
+    },
+    "offers Interrupt anyway while waiting, next to the indicator that explains the wait": async () => {
+      // REASON: A session that waits on a permission prompt has a live turn, so it gets the control.
+      // The label says "anyway" because an interrupt does not answer the prompt.
+      const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "waiting", waitingFor: "permission prompt" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      expect(container.querySelector("#chat-running")).not.toBeNull();
+      const interruptBtn = container.querySelector("#chat-interrupt") as HTMLButtonElement;
+      expect(interruptBtn).not.toBeNull();
+      expect(interruptBtn.textContent).toContain("Interrupt anyway");
+      expect(interruptBtn.getAttribute("aria-label")).toContain("interrupting is not the way to answer it");
+      expect(interruptBtn.disabled).toBe(false);
+    },
+    "offers no Interrupt when idle": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      expect(container.querySelector("#chat-interrupt")).toBeNull();
+      expect(container.querySelector("[data-running-row]")).toBeNull();
+    },
+    "a busy push offers Interrupt, never Resume": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      await act(() => {
+        sse.current().push({ success: true, data: { entries: [], online: true, status: "busy" } });
+      }, 10);
+      expect(container.querySelector("#session-state")?.textContent).toContain("busy");
+      expect(container.querySelector("#chat-interrupt")?.textContent).toContain("Interrupt");
+      expect(container.textContent).not.toContain("Resume");
+    },
+  }, fresh));
 
   it("keeps the running indicator mounted when an optimistic entry reconciles", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
@@ -622,31 +684,14 @@ describe("SessionView tool fold refetch", () => {
     expect(container.querySelector("#chat-running")).not.toBeNull();
   });
 
-  it("drops the running indicator when a busy session becomes idle", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [{ id: 1, role: "user", text: "hi" }], online: true, status: "busy" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    expect(container.querySelector("#chat-running")).not.toBeNull();
-    await act(() => {
-      sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
-    }, 10);
-    expect(container.querySelector("#chat-running")).toBeNull();
-  });
-
-  const ID = "123e4567-e89b-42d3-a456-426614174000";
-  const PROJECT = "/repo/use-code-cli";
-
-  // `stopped` is NOT carried on SSE pushes (src/web/my/api/session/events/route.ts
-  // payload data omits it), so the frozen flag keeps its own state; the badge
-  // derives from meta. These tests pin the resulting behavior.
+  // REASON: SSE pushes do not carry `stopped`, so the frozen flag keeps its own state while the badge
+  // comes from meta.
   it("SIGSTOP-style push (status idle) shows the idle badge and never a Resume", async () => {
     const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
     bootInitial = initial;
     const { container } = render(<SessionView name="alpha" initial={initial as any} />);
     await act();
-    // An idle session has no turn to stop, so no control is offered - and there
-    // is no Resume anywhere in this UI any more.
+    // REASON: An idle session has no turn to stop, so no control is offered.
     expect(container.querySelector("#chat-interrupt")).toBeNull();
     await act(() => {
       sse.current().push({ success: true, data: { entries: [], online: true, status: "idle" } });
@@ -655,21 +700,7 @@ describe("SessionView tool fold refetch", () => {
     expect(container.textContent).not.toContain("Resume");
   });
 
-  it("a busy push offers Interrupt, never Resume", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: [], online: true, status: "idle", stopped: true } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    await act(() => {
-      sse.current().push({ success: true, data: { entries: [], online: true, status: "busy" } });
-    }, 10);
-    expect(container.querySelector("#session-state")?.textContent).toContain("busy");
-    expect(container.querySelector("#chat-interrupt")?.textContent).toContain("Interrupt");
-    expect(container.textContent).not.toContain("Resume");
-  });
-
-  // Interrupt stops the running turn, not the process: the input stays usable and
-  // the next message continues the session.
+  // INFO: An interrupt stops the turn, not the process, so the next message continues the session.
   const mockInterrupt = (interruptResponse: any, statusAfter?: string) => {
     const calls: Array<{ url: string; body: any }> = [];
     globalThis.fetch = sse.fetchMock(async (url: string, init?: any) => {
@@ -690,29 +721,43 @@ describe("SessionView tool fold refetch", () => {
     return calls;
   };
 
-  it("after a stopped turn with an idle status the row says turn stopped, not Running", async () => {
-    mockInterrupt({ success: true, turnStopped: true, idle: false, via: "terminal" }, "idle");
-    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
-    bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
-    await act();
-    await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
-    // The post-interrupt status refresh says idle, so the row must not claim a run.
-    const indicator = container.querySelector("#chat-running") as HTMLElement;
-    expect(indicator).not.toBeNull();
-    expect(indicator.getAttribute("role")).toBe("status");
-    expect(indicator.textContent).toContain("turn stopped");
-    expect(indicator.textContent).not.toContain("Running");
-    expect(indicator.textContent).not.toContain("elapsed");
-    expect(indicator.querySelector(".chat-running-dot")).toBeNull();
-    // The existing marker/hint semantics are untouched.
-    expect(container.querySelector("#turn-stopped")?.textContent).toContain("send a message to start a new turn");
-  });
+  it("after a stopped turn the row says turn stopped, not Running", () => inTurn({
+    "after a stopped turn with an idle status the row says turn stopped, not Running": async () => {
+      mockInterrupt({ success: true, turnStopped: true, idle: false, via: "terminal" }, "idle");
+      const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+      bootInitial = busy;
+      const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+      const indicator = container.querySelector("#chat-running") as HTMLElement;
+      expect(indicator).not.toBeNull();
+      expect(indicator.getAttribute("role")).toBe("status");
+      expect(indicator.textContent).toContain("turn stopped");
+      expect(indicator.textContent).not.toContain("Running");
+      expect(indicator.textContent).not.toContain("elapsed");
+      expect(indicator.querySelector(".chat-running-dot")).toBeNull();
+      expect(container.querySelector("#turn-stopped")?.textContent).toContain("send a message to start a new turn");
+    },
+    "keeps saying turn stopped when the stop is not in doubt": async () => {
+      // INFO: `confirmed` is null when the stop is not in doubt.
+      mockInterrupt(
+        { success: true, turnStopped: true, idle: false, via: "terminal", confirmed: null },
+        "idle",
+      );
+      const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+      bootInitial = busy;
+      const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+      const marker = container.querySelector("#turn-stopped") as HTMLElement;
+      expect(marker.textContent).toContain("turn stopped");
+      expect(marker.textContent).not.toContain("not confirmed");
+    },
+  }, fresh));
 
   it("does not present an unconfirmed \"now\" abort as a stopped turn", async () => {
-    // The "now" path aborts by message and then watches for idle. When that
-    // watch times out the server reports confirmed:false, and the UI must say
-    // what was actually done instead of claiming the turn stopped.
+    // REASON: The server reports confirmed:false when the session did not go idle in time, so the UI
+    // must not claim that the turn stopped.
     mockInterrupt(
       { success: true, turnStopped: true, idle: false, via: "now", confirmed: false },
       "idle",
@@ -726,13 +771,72 @@ describe("SessionView tool fold refetch", () => {
     expect(marker.textContent).toContain("not confirmed");
     expect(marker.textContent).toContain("may still be working");
     expect(marker.textContent).not.toContain("turn stopped ·");
+    const indicator = container.querySelector("#chat-running") as HTMLElement;
+    expect(indicator.textContent).not.toContain("turn stopped");
+    expect(indicator.textContent).toContain("stop not confirmed");
+    expect(indicator.textContent).not.toContain("elapsed");
   });
 
+  describe("after /clear the new conversation starts without the old turn's stop", () => {
+    const at = (transcript: string, over: object = {}) => ({ success: true, data: { name: "alpha", entries: [], online: true, status: "idle", process: "1@a", sessionId: transcript, transcriptPath: `/p/${transcript}.jsonl`, ...over } });
+    const stopRow = (c: HTMLElement) => c.querySelector("[data-running-row]")?.textContent ?? "";
+    const stopThen = async (reply: object) => {
+      mockInterrupt(reply, "idle");
+      bootInitial = at("old", { status: "busy" });
+      const { container } = render(<SessionView name="alpha" initial={bootInitial} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+      return container;
+    };
+
+    it("a confirmed, an unconfirmed and a failed stop are all forgotten", async () => {
+      for (const [reply, says] of [
+        [{ success: true, turnStopped: true, idle: false, via: "terminal", discarded: 2 }, "turn stopped"],
+        [{ success: true, turnStopped: true, idle: false, via: "now", confirmed: false }, "not confirmed"],
+        [{ success: false, error: "no terminal" }, "Could not stop the turn"],
+      ] as const) {
+        const c = await stopThen(reply);
+        expect(stopRow(c)).toContain(says);
+        // INFO: This push has the same transcript, so it changes nothing.
+        await act(() => { sse.current().push(at("old")); }, 10);
+        expect(stopRow(c)).toContain(says);
+        await act(() => { sse.current().push(at("new")); }, 10);
+        expect([says, stopRow(c)]).toEqual([says, ""]);
+        cleanIt({ withoutJsdom: true });
+      }
+    });
+
+    it("a stop still on its way when /clear lands says nothing in the new conversation", () => inTurn({
+      ...Object.fromEntries([{ success: true, turnStopped: true, idle: false, via: "terminal" }, { success: false, error: "no terminal" }].map((reply) => [
+        `a stop still on its way when /clear lands says nothing in the new conversation (success: ${reply.success})`, async () => {
+          let answer!: (v: unknown) => void;
+          mockInterrupt(new Promise((r) => (answer = r)), "idle");
+          bootInitial = at("old", { status: "busy" });
+          const { container } = render(<SessionView name="alpha" initial={bootInitial} />);
+          await act();
+          await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 10);
+          await act(() => { sse.current().push(at("new")); }, 10);
+          await act(() => { answer(reply); }, 50);
+          expect(stopRow(container)).toBe("");
+        }
+      ])),
+    }, fresh));
+  });
+
+  it("an idle answer says turn stopped only when a command was ended", () => inTurn(
+    Object.fromEntries(([[1, true], [0, false]] as const).map(([commandsStopped, says]) => [
+      `commandsStopped: ${commandsStopped}`, async () => {
+        mockInterrupt({ success: true, turnStopped: false, idle: true, via: null, commandsStopped, discarded: 0 }, "idle");
+        bootInitial = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+        const { container } = render(<SessionView name="alpha" initial={bootInitial} />);
+        await act();
+        await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+        expect(container.querySelector("#turn-stopped")?.textContent.includes("turn stopped") ?? false).toBe(says);
+      },
+    ])), fresh));
+
   it("never offers Resume after an ordinary Interrupt, and says what it discarded", async () => {
-    // The point of it: Interrupt ends the agent loop the way Escape does
-    // in claude-code-cli. Nothing is held, so there is nothing to resume - the
-    // user's next message is simply the next turn. The discarded count is their
-    // own typed-ahead messages, so it is named rather than dropped in silence.
+    // REASON: The discarded messages are the user's own, so the UI must say how many were dropped.
     const calls = mockInterrupt(
       { success: true, turnStopped: true, idle: false, via: "terminal", discarded: 2 },
       "idle",
@@ -742,9 +846,7 @@ describe("SessionView tool fold refetch", () => {
     const { container } = render(<SessionView name="alpha" initial={busy as any} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
-    // The session is idle with nothing gated, so there is no control here at
-    // all - least of all a Resume. The old behaviour left one behind on every
-    // interrupt, and pressing it was the only way to get a message delivered.
+    // REASON: The session is idle and nothing is held, so there is nothing to interrupt or resume.
     expect(container.querySelector("#chat-interrupt")).toBeNull();
     expect(container.querySelector("#queue-held")).toBeNull();
     expect(container.querySelector("#turn-frozen")).toBeNull();
@@ -752,32 +854,13 @@ describe("SessionView tool fold refetch", () => {
     const marker = container.querySelector("#turn-stopped");
     expect(marker?.textContent).toContain("discarded 2 queued messages");
     expect(marker?.textContent).toContain("send a message to start a new turn");
-    // Nothing was resumed, because nothing was held.
     expect(calls.filter((c) => c.url.includes("/resume"))).toHaveLength(0);
-    // Input stays usable: the next message is the new turn.
     expect((container.querySelector("#chat-input") as HTMLTextAreaElement).disabled).toBe(false);
   });
 
-  it("keeps saying turn stopped when the stop is not in doubt", async () => {
-    // confirmed is null for every path but "now": those stops are certain.
-    mockInterrupt(
-      { success: true, turnStopped: true, idle: false, via: "terminal", confirmed: null },
-      "idle",
-    );
-    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
-    bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
-    await act();
-    await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
-    const marker = container.querySelector("#turn-stopped") as HTMLElement;
-    expect(marker.textContent).toContain("turn stopped");
-    expect(marker.textContent).not.toContain("not confirmed");
-  });
-
   it("a waiting status after a stop supersedes the stopped turn", async () => {
-    // Existing rule: a session that becomes busy/waiting again is no longer a
-    // stopped turn. The row explains the wait (never "Running") and the marker
-    // goes away, so the stopped phase applies only while the status is idle.
+    // REASON: A session that is busy or waiting again no longer has a stopped turn, so the marker goes
+    // away.
     mockInterrupt({ success: true, turnStopped: true, idle: false, via: "terminal" }, "idle");
     const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
     bootInitial = busy;
@@ -794,51 +877,46 @@ describe("SessionView tool fold refetch", () => {
     expect(container.querySelector("#turn-stopped")).toBeNull();
   });
 
-  it("Interrupt stops the turn (not the process) and keeps the input enabled", async () => {
-    const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
-    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
-    bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
-    await act();
-    await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
-    // One mode only: the route interrupts. There is no `turn` flag to pick a
-    // freeze with any more, and nothing ever calls a resume.
-    expect(calls.find((c) => c.url.includes("/interrupt"))?.body).toEqual({ name: "alpha" });
-    expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
-    // Input still works: enabled, and a message can be typed.
-    const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
-    expect(input.disabled).toBe(false);
-    expect((container.querySelector("#chat-send") as HTMLButtonElement).disabled).toBe(false);
-    // The row says what really happened: the session is still running.
-    const marker = container.querySelector("#turn-stopped");
-    expect(marker?.textContent).toContain("turn stopped");
-    expect(marker?.textContent).toContain("send a message to start a new turn");
-    expect(container.textContent).not.toContain("process frozen");
-    // A confirmed stop has nothing to retry: the label points at the next
-    // message, not at another press.
-    expect(container.querySelector("#chat-interrupt")?.getAttribute("aria-label")).toContain(
-      "The turn was stopped",
-    );
-  });
-
-  // A stop that did not take must be retryable. A lone Escape on an idle
-  // session can exit the TUI, but that guard lives server-side (stopTurn
-  // re-reads the live status and sends nothing when idle), so the client may
-  // send the request again.
-  it("Interrupt can be pressed again to retry a stop that did not take", async () => {
-    const calls = mockInterrupt({ success: true, turnStopped: true, idle: false, via: "now", confirmed: false });
-    const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
-    bootInitial = busy;
-    const { container } = render(<SessionView name="alpha" initial={busy as any} />);
-    await act();
-    const interruptBtn = () => container.querySelector("#chat-interrupt") as HTMLButtonElement;
-    await act(() => { interruptBtn().click(); }, 50);
-    expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(1);
-    expect(interruptBtn().disabled).toBe(false);
-    expect(interruptBtn().getAttribute("aria-label")).toContain("Interrupt again");
-    await act(() => { interruptBtn().click(); }, 50);
-    expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(2);
-  });
+  it("Interrupt stops the turn, keeps the input, and can be pressed again", () => inTurn({
+    "Interrupt stops the turn (not the process) and keeps the input enabled": async () => {
+      const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
+      const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+      bootInitial = busy;
+      const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+      await act();
+      await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
+      // INFO: The route has one mode, so the request carries only the name.
+      expect(calls.find((c) => c.url.includes("/interrupt"))?.body).toEqual({ name: "alpha" });
+      expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
+      const input = container.querySelector("#chat-input") as HTMLTextAreaElement;
+      expect(input.disabled).toBe(false);
+      expect((container.querySelector("#chat-send") as HTMLButtonElement).disabled).toBe(false);
+      const marker = container.querySelector("#turn-stopped");
+      expect(marker?.textContent).toContain("turn stopped");
+      expect(marker?.textContent).toContain("send a message to start a new turn");
+      expect(container.textContent).not.toContain("process frozen");
+      // REASON: A confirmed stop has nothing to retry, so the label points at the next message.
+      expect(container.querySelector("#chat-interrupt")?.getAttribute("aria-label")).toContain(
+        "The turn was stopped",
+      );
+    },
+    // REASON: The client may send the request again because stopTurn re-reads the live status and sends
+    // no Escape to an idle session, which could exit the TUI.
+    "Interrupt can be pressed again to retry a stop that did not take": async () => {
+      const calls = mockInterrupt({ success: true, turnStopped: true, idle: false, via: "now", confirmed: false });
+      const busy = { success: true, data: { name: "alpha", entries: [], online: true, status: "busy" } };
+      bootInitial = busy;
+      const { container } = render(<SessionView name="alpha" initial={busy as any} />);
+      await act();
+      const interruptBtn = () => container.querySelector("#chat-interrupt") as HTMLButtonElement;
+      await act(() => { interruptBtn().click(); }, 50);
+      expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(1);
+      expect(interruptBtn().disabled).toBe(false);
+      expect(interruptBtn().getAttribute("aria-label")).toContain("Interrupt again");
+      await act(() => { interruptBtn().click(); }, 50);
+      expect(calls.filter((c) => c.url.includes("/interrupt"))).toHaveLength(2);
+    },
+  }, fresh));
 
   it("submitting after Interrupt sends the message and continues the turn", async () => {
     const calls = mockInterrupt({ success: true, turnStopped: true, via: "terminal" });
@@ -851,10 +929,9 @@ describe("SessionView tool fold refetch", () => {
     input.value = "keep going with this";
     await act(() => { (container.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
     const talk = calls.find((c) => c.url.includes("/my/api/talk"));
-    expect(talk?.body).toEqual({ name: "alpha", message: "keep going with this" });
-    // No silent resume round-trip: the message itself continues the session.
+    expect(talk?.body).toEqual({ name: "alpha", message: "keep going with this", sendId: expect.any(String) });
+    // INFO: The message itself continues the session; no resume request is sent.
     expect(calls.find((c) => c.url.includes("/resume"))).toBeUndefined();
-    // The stopped marker is cleared by the submit.
     expect(container.querySelector("#turn-stopped")).toBeNull();
     expect(container.textContent).toContain("keep going with this");
   });
@@ -868,16 +945,15 @@ describe("SessionView tool fold refetch", () => {
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
     const frozen = container.querySelector("#turn-frozen");
     expect(frozen?.textContent).toContain("frozen");
-    // Nothing thaws it but the next message, and the frozen turn comes back with
-    // it - the part the user has to know before they send.
+    // REASON: The next message wakes the frozen process and its old turn, and the user must know that
+    // before sending.
     expect(frozen?.textContent).toContain("your next message wakes it");
     expect(frozen?.textContent).toContain("frozen turn continues");
-    // Never "turn stopped" as well: a frozen turn was suspended mid-flight, so
-    // "send a message to start a new turn" would contradict the line above.
+    // REASON: A frozen turn is suspended, not stopped, so "send a message to start a new turn" would
+    // be wrong here.
     expect(container.querySelector("#turn-stopped")).toBeNull();
     expect(frozen?.textContent).not.toContain("Resume");
     expect(container.textContent).not.toContain("Resume");
-    // The input stays usable: sending is the action, not resuming.
     expect((container.querySelector("#chat-input") as HTMLTextAreaElement).disabled).toBe(false);
   });
 
@@ -891,14 +967,12 @@ describe("SessionView tool fold refetch", () => {
     const { container } = render(<SessionView name="alpha" initial={busy as any} />);
     await act();
     await act(() => { (container.querySelector("#chat-interrupt") as HTMLButtonElement).click(); }, 50);
-    // No fake success: no "turn stopped" marker, no frozen state, Interrupt stays offered.
     expect(container.querySelector("#turn-stopped")).toBeNull();
     expect(container.querySelector("#chat-interrupt")?.textContent).toContain("Interrupt");
     expect(container.querySelector("#chat-interrupt")?.textContent).not.toContain("Resume");
     const err = container.querySelector("#interrupt-error");
     expect(err?.textContent).toContain("Could not stop the turn");
     expect(err?.textContent).toContain("does not serve interrupt frames");
-    // The input was usable throughout.
     expect((container.querySelector("#chat-input") as HTMLTextAreaElement).disabled).toBe(false);
   });
 
@@ -907,7 +981,7 @@ describe("SessionView tool fold refetch", () => {
 describe("SessionView with the text-stripped server payload", () => {
   it("renders html-only and text-only entries and still reconciles an optimistic send", async () => {
     const { stripRedundantText } = await import("../session-data");
-    // What /my/api/session and the SSE route now send for these entries.
+    // INFO: The payload has the shape that /my/api/session and the SSE route send for these entries.
     const serverEntries = (extra: any[] = []) => {
       const entries = [
         { role: "assistant", text: "**bold** reply", html: "<p><strong>bold</strong> reply</p>" },
@@ -931,7 +1005,7 @@ describe("SessionView with the text-stripped server payload", () => {
     await act(() => { (container.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
     expect(container.querySelector("[data-optimistic]")).toBeTruthy();
 
-    // The persisted user entry carries both text and html; text survives the strip.
+    // INFO: The saved user entry has both text and html, and text survives the strip.
     const userEntry = { role: "user", text: "hello", html: "<p>hello</p>" };
     const pushed = serverEntries([userEntry]);
     expect(pushed[2]).toEqual(userEntry);
@@ -959,73 +1033,76 @@ describe("SessionView SSR transcript tail", () => {
     return r.container as HTMLElement;
   };
 
-  it("renders the SSR tail immediately, with no loading placeholder", async () => {
-    const c = await mountTail();
-    expect(c.textContent).not.toContain("Loading session transcript...");
-    expect(c.querySelectorAll(".entry")).toHaveLength(TAIL);
-    expect(c.textContent).toContain(`msg-${TOTAL - 1}`);
-    expect(c.textContent).not.toContain(`msg-${TOTAL - TAIL - 1}`);
-  });
+  it("the SSR tail shows at once; the snapshot adds the older rows and keeps its nodes", () => inTurn({
+    "renders the SSR tail immediately, with no loading placeholder": async () => {
+      const c = await mountTail();
+      expect(c.textContent).not.toContain("Loading session transcript...");
+      expect(c.querySelectorAll(".entry")).toHaveLength(TAIL);
+      expect(c.textContent).toContain(`msg-${TOTAL - 1}`);
+      expect(c.textContent).not.toContain(`msg-${TOTAL - TAIL - 1}`);
+    },
+    "the SSE snapshot fills in older entries with no duplicates": async () => {
+      const c = await mountTail();
+      await act(() => { pushSnapshot(full); }, 10);
+      const rows = () => Array.from(c.querySelectorAll(".entry[data-role]")).map((el) => el.textContent?.match(/msg-\d+/)?.[0]);
+      // INFO: Only the newest RENDER_WINDOW (100) of the 120 entries are mounted.
+      expect(rows()).toEqual(full.slice(-100).map((e) => e.text));
+      expect(new Set(rows()).size).toBe(100);
+      await act(() => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); }, 10);
+      expect(rows()).toEqual(full.map((e) => e.text));
+      expect(new Set(rows()).size).toBe(TOTAL);
+    },
+    "keeps each SSR row's DOM node across the snapshot (keyed by entry id)": async () => {
+      const c = await mountTail();
+      const newestBefore = rowFor(c, `msg-${TOTAL - 1}`);
+      const oldestTailBefore = rowFor(c, `msg-${TOTAL - TAIL}`);
+      expect(newestBefore).toBeTruthy();
+      await act(() => { pushSnapshot(full); }, 10);
+      // REASON: Index keys would reuse these nodes for msg-49 and msg-0 and remount the rows at the
+      // end.
+      expect(rowFor(c, `msg-${TOTAL - 1}`)).toBe(newestBefore);
+      expect(rowFor(c, `msg-${TOTAL - TAIL}`)).toBe(oldestTailBefore);
+    },
+  }, fresh));
 
-  it("the SSE snapshot fills in older entries with no duplicates", async () => {
-    const c = await mountTail();
-    await act(() => { pushSnapshot(full); }, 10);
-    const rows = () => Array.from(c.querySelectorAll(".entry[data-role]")).map((el) => el.textContent?.match(/msg-\d+/)?.[0]);
-    // Windowed: the newest RENDER_WINDOW (100) of the 120 mount, in order.
-    expect(rows()).toEqual(full.slice(-100).map((e) => e.text));
-    expect(new Set(rows()).size).toBe(100);
-    // The rest mounts on demand, still with no duplicates.
-    await act(() => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); }, 10);
-    expect(rows()).toEqual(full.map((e) => e.text));
-    expect(new Set(rows()).size).toBe(TOTAL);
-  });
+  it("an older identical message never evicts a send made in the tail-only window", () => inTurn({
+    "a send during the tail-only window is not evicted by an older identical message": async () => {
+      const older = full.map((e) => (e.id === 10 ? { ...e, text: "continue" } : e));
+      const c = await mountTail();
+      const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "continue";
+      await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+      expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+      // INFO: The old "continue" in the full transcript (id 10) is from before the send.
+      await act(() => { pushSnapshot(older); }, 10);
+      expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+      // INFO: This echo has a newer id, so it does replace the optimistic row.
+      await act(() => { pushSnapshot([...older, { id: TOTAL, role: "user", text: "continue" }]); }, 10);
+      expect(c.querySelector("[data-optimistic]")).toBeNull();
+    },
+    "baseId guard: an old identical message beyond the tail's index range is ignored": async () => {
+      // INFO: The entry with id 60 sits at index 60, after baseCount 50, so a check of the index alone
+      // would match it.
+      const older = full.map((e) => (e.id === 60 ? { ...e, text: "again" } : e));
+      const c = await mountTail();
+      const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "again";
+      await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
+      await act(() => { pushSnapshot(older); }, 10);
+      expect(c.querySelector("[data-optimistic]")).toBeTruthy();
+    },
+  }, fresh));
 
-  it("keeps each SSR row's DOM node across the snapshot (keyed by entry id)", async () => {
-    const c = await mountTail();
-    const newestBefore = rowFor(c, `msg-${TOTAL - 1}`);
-    const oldestTailBefore = rowFor(c, `msg-${TOTAL - TAIL}`);
-    expect(newestBefore).toBeTruthy();
-    await act(() => { pushSnapshot(full); }, 10);
-    // Index keys would reuse these nodes for msg-49/msg-0 and remount the tail rows.
-    expect(rowFor(c, `msg-${TOTAL - 1}`)).toBe(newestBefore);
-    expect(rowFor(c, `msg-${TOTAL - TAIL}`)).toBe(oldestTailBefore);
-  });
-
-  it("a send during the tail-only window is not evicted by an older identical message", async () => {
-    const older = full.map((e) => (e.id === 10 ? { ...e, text: "continue" } : e));
-    const c = await mountTail();
-    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "continue";
-    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
-    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
-    // Full transcript arrives: its old "continue" (id 10) predates the send.
-    await act(() => { pushSnapshot(older); }, 10);
-    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
-    // The real echo (a newer id) does reconcile it.
-    await act(() => { pushSnapshot([...older, { id: TOTAL, role: "user", text: "continue" }]); }, 10);
-    expect(c.querySelector("[data-optimistic]")).toBeNull();
-  });
-
-  it("baseId guard: an old identical message beyond the tail's index range is ignored", async () => {
-    // id 60 sits at index 60 >= baseCount 50, so an index-only guard would match it.
-    const older = full.map((e) => (e.id === 60 ? { ...e, text: "again" } : e));
-    const c = await mountTail();
-    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "again";
-    await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
-    await act(() => { pushSnapshot(older); }, 10);
-    expect(c.querySelector("[data-optimistic]")).toBeTruthy();
-  });
 });
 
 describe("SessionView windowed rendering", () => {
-  // The deferred scroll landing is a 300ms setTimeout: fake the timers so
-  // tests advance past it deterministically instead of sleeping for real.
-  // Every act() here is the async form (under fake timers the bare act()
-  // wait, a real setTimeout, never resolves); inside it, advanceTimersByTime
-  // fires the landing and the microtask flush applies it.
-  beforeEach(() => { jest["useFakeTimers"](); });
-  afterEach(() => { jest["useRealTimers"](); });
+  // REASON: The scroll to the bottom comes from a 300 ms setTimeout, so the timers are faked to avoid
+  // a real wait. act() must be the async form here, because its bare form waits on a real timer and
+  // never resolves.
+  const fake = () => { jest["useFakeTimers"](); };
+  beforeEach(fake);
+  const real = () => { jest["useRealTimers"](); };
+  afterEach(real);
   const advance = async (ms: number) => { jest.advanceTimersByTime(ms); };
 
   const TOTAL = 921;
@@ -1044,12 +1121,12 @@ describe("SessionView windowed rendering", () => {
     return r.container as HTMLElement;
   };
 
-  // Simulated layout: every row is 40px tall in DOM order, the page scrolls.
+  // INFO: The simulated layout has rows of 40px in DOM order on a page that scrolls.
   let scrollY = 0;
   let restore: (() => void) | null = null;
   const fakeLayout = () => {
     const proto = (globalThis as any).window.HTMLElement.prototype;
-    const origRect = proto.getBoundingClientRect;
+    const origRect = rectDescriptor(proto);
     const win = (globalThis as any).window;
     const origScrollBy = win.scrollBy;
     const origScrollTo = win.scrollTo;
@@ -1063,14 +1140,15 @@ describe("SessionView windowed rendering", () => {
       return { top, bottom: top + 40, left: 0, right: 0, width: 0, height: 40, x: 0, y: top, toJSON() {} };
     };
     restore = () => {
-      proto.getBoundingClientRect = origRect;
+      restoreRect(proto, origRect);
       win.scrollBy = origScrollBy;
       win.scrollTo = origScrollTo;
       if (desc) Object.defineProperty(win, "scrollY", desc);
       else delete win.scrollY;
     };
   };
-  afterEach(() => { restore?.(); restore = null; });
+  const dropLayout = () => { restore?.(); restore = null; };
+  afterEach(dropLayout);
 
   it("with a 921-entry snapshot mounts at most 100 rows, newest at the bottom", async () => {
     const c = await mount921();
@@ -1084,32 +1162,34 @@ describe("SessionView windowed rendering", () => {
     expect(btn.tagName).toBe("BUTTON");
   });
 
-  it("'Show earlier' mounts the next batch and keeps the first visible row's viewport offset", async () => {
-    const c = await mount921();
-    fakeLayout();
-    const first = rows(c)[0]!;
-    const before = first.getBoundingClientRect().top;
-    await act(async () => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); await advance(10); });
-    expect(rows(c)).toHaveLength(200);
-    expect(textOf(rows(c)[0]!)).toBe("msg-721");
-    // Same DOM node (no remount) and the same viewport offset within a few px.
-    const again = c.querySelector('[data-entry-key="id-821"]') as HTMLElement;
-    expect(again).toBe(first);
-    expect(Math.abs(again.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
-    expect(c.querySelector("[data-show-earlier]")!.textContent).toBe("Show earlier messages (721)");
-  });
-
-  it("the button reaches the start; then it disappears", async () => {
-    const c = await mount921();
-    for (let i = 0; i < 9; i++) {
-      const b = c.querySelector("[data-show-earlier]") as HTMLButtonElement | null;
-      if (!b) break;
-      await act(async () => { b.click(); await advance(5); });
-    }
-    expect(rows(c)).toHaveLength(TOTAL);
-    expect(textOf(rows(c)[0]!)).toBe("msg-0");
-    expect(c.querySelector("[data-show-earlier]")).toBeNull();
-  });
+  it("'Show earlier' mounts batch after batch up to the start, keeping the reader's place", () => inTurn({
+    "'Show earlier' mounts the next batch and keeps the first visible row's viewport offset": async () => {
+      const c = await mount921();
+      fakeLayout();
+      const first = rows(c)[0]!;
+      const before = first.getBoundingClientRect().top;
+      await act(async () => { (c.querySelector("[data-show-earlier]") as HTMLButtonElement).click(); await advance(10); });
+      expect(rows(c)).toHaveLength(200);
+      expect(textOf(rows(c)[0]!)).toBe("msg-721");
+      // REASON: The same DOM node proves that the row was not remounted. The offset may differ by a
+      // few pixels.
+      const again = c.querySelector('[data-entry-key="id-821"]') as HTMLElement;
+      expect(again).toBe(first);
+      expect(Math.abs(again.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+      expect(c.querySelector("[data-show-earlier]")!.textContent).toBe("Show earlier messages (721)");
+    },
+    "the button reaches the start; then it disappears": async () => {
+      const c = await mount921();
+      for (let i = 0; i < 9; i++) {
+        const b = c.querySelector("[data-show-earlier]") as HTMLButtonElement | null;
+        if (!b) break;
+        await act(async () => { b.click(); await advance(5); });
+      }
+      expect(rows(c)).toHaveLength(TOTAL);
+      expect(textOf(rows(c)[0]!)).toBe("msg-0");
+      expect(c.querySelector("[data-show-earlier]")).toBeNull();
+    },
+  }, () => { dropLayout(); real(); fresh(); fake(); }));
 
   it("the top sentinel loads earlier only after real user input", async () => {
     const win = (globalThis as any).window;
@@ -1125,7 +1205,8 @@ describe("SessionView windowed rendering", () => {
       const c = await mount921();
       const fire = () => observers.at(-1)!.cb([{ isIntersecting: true, target: observers.at(-1)!.el }]);
       expect(observers.at(-1)?.el?.hasAttribute("data-earlier-sentinel")).toBe(true);
-      // First paint: sentinel briefly visible before autoscroll, no input yet.
+      // INFO: On first paint the sentinel is visible for a moment before auto-scroll, without any user
+      // input.
       await act(async () => { fire(); await advance(5); });
       expect(rows(c)).toHaveLength(100);
       await act(async () => { win.dispatchEvent(new win.Event("wheel")); await advance(5); });
@@ -1150,12 +1231,13 @@ describe("SessionView windowed rendering", () => {
           appended: [{ id: TOTAL, role: "assistant", text: `msg-${TOTAL}` }],
           data: { name: "alpha", online: true, status: "idle" },
         });
-        // The landing is deferred 300ms after growth so the bottom bar's
-        // padding has settled: fire that timer instead of sleeping for it.
+        // REASON: The scroll waits 300 ms after growth so that the padding of the bottom bar has
+        // settled. The test fires that timer instead of waiting.
         await advance(350);
       });
       const r = rows(c);
-      expect(r).toHaveLength(101); // window grew: msg-821 is still mounted
+      // INFO: The window grew by one row, so msg-821 is still mounted.
+    expect(r).toHaveLength(101);
       expect(textOf(r[0]!)).toBe("msg-821");
       expect(textOf(r.at(-1)!)).toBe(`msg-${TOTAL}`);
       expect(calls.length).toBeGreaterThan(0);
@@ -1167,9 +1249,8 @@ describe("SessionView windowed rendering", () => {
 
   it("the context bar pairs mounted rows with the mounted slice (not the full list)", async () => {
     const c = await mount921();
-    // No layout in the test DOM: every row counts as scrolled past, so the
-    // bar picks the LAST mounted user row. With full-list indexing it would
-    // be entries[99] (msg-98), not the newest user message (msg-920).
+    // INFO: The test DOM has no layout, so every row counts as scrolled past and the bar picks the
+    // last mounted user row. An index into the full list would give msg-98 instead of msg-920.
     await act(async () => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); await advance(30); });
     const label = c.querySelector('[aria-label^="Pinned message"]')?.getAttribute("aria-label") ?? "";
     expect(label).toContain("msg-920");
@@ -1182,43 +1263,45 @@ describe("SessionView row keys across snapshot + live appends", () => {
   const push = (payload: any) => sse.current().push(payload);
   const transcriptRows = (c: HTMLElement) => Array.from(c.querySelectorAll<HTMLElement>(".entry[data-role]")).filter((el) => !el.hasAttribute("data-optimistic"));
 
-  it("every mounted transcript row has a unique data-entry-key after appends", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: snap.slice(-10), online: true, status: "busy" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    const c = container as HTMLElement;
-    await act(() => { push({ success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } }); }, 10);
-    for (let n = 30; n < 34; n++) {
+  it("every row has a unique, stable key after appends, with or without an id", () => inTurn({
+    "every mounted transcript row has a unique data-entry-key after appends": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: snap.slice(-10), online: true, status: "busy" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
+      const c = container as HTMLElement;
+      await act(() => { push({ success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } }); }, 10);
+      for (let n = 30; n < 34; n++) {
+        await act(() => {
+          push({ success: true, append: true, appended: [{ id: n, role: n % 2 ? "assistant" : "user", text: `msg-${n}` }], data: { name: "alpha", online: true, status: "busy" } });
+        }, 5);
+      }
+      const rows = transcriptRows(c);
+      expect(rows).toHaveLength(34);
+      const keys = rows.map((r) => r.getAttribute("data-entry-key"));
+      expect(keys.every((k) => !!k)).toBe(true);
+      expect(new Set(keys).size).toBe(34);
+      expect(keys.slice(-4)).toEqual(["id-30", "id-31", "id-32", "id-33"]);
+      // REASON: The busy indicator uses the .entry class only for its style, so it is not counted as a
+      // transcript row.
+      const running = c.querySelector("#chat-running")!;
+      expect(running).not.toBeNull();
+      expect(running.hasAttribute("data-entry-key")).toBe(false);
+      expect(c.querySelectorAll(".entry[data-entry-key]")).toHaveLength(34);
+    },
+    "an id-less appended entry still gets a stable fallback key": async () => {
+      const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "idle" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act();
       await act(() => {
-        push({ success: true, append: true, appended: [{ id: n, role: n % 2 ? "assistant" : "user", text: `msg-${n}` }], data: { name: "alpha", online: true, status: "busy" } });
-      }, 5);
-    }
-    const rows = transcriptRows(c);
-    expect(rows).toHaveLength(34);
-    const keys = rows.map((r) => r.getAttribute("data-entry-key"));
-    expect(keys.every((k) => !!k)).toBe(true);
-    expect(new Set(keys).size).toBe(34);
-    expect(keys.slice(-4)).toEqual(["id-30", "id-31", "id-32", "id-33"]);
-    // The busy indicator borrows .entry for CSS only: it is not a transcript row.
-    const running = c.querySelector("#chat-running")!;
-    expect(running).not.toBeNull();
-    expect(running.hasAttribute("data-entry-key")).toBe(false);
-    expect(c.querySelectorAll(".entry[data-entry-key]")).toHaveLength(34);
-  });
-
-  it("an id-less appended entry still gets a stable fallback key", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "idle" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    await act(() => {
-      push({ success: true, append: true, appended: [{ role: "assistant", text: "no-id" }], data: { name: "alpha", online: true, status: "idle" } });
-    }, 10);
-    const last = Array.from((container as HTMLElement).querySelectorAll(".entry[data-entry-key]")).at(-1)!;
-    expect(last.textContent).toContain("no-id");
-    expect(last.getAttribute("data-entry-key")).toBe("i-30");
-  });
+        push({ success: true, append: true, appended: [{ role: "assistant", text: "no-id" }], data: { name: "alpha", online: true, status: "idle" } });
+      }, 10);
+      const last = Array.from((container as HTMLElement).querySelectorAll(".entry[data-entry-key]")).at(-1)!;
+      expect(last.textContent).toContain("no-id");
+      expect(last.getAttribute("data-entry-key")).toBe("i-30");
+    },
+  }, fresh));
 
   it("the context bar ignores optimistic and indicator rows (they share .entry)", async () => {
     const initial = { success: true, data: { name: "alpha", entries: snap, online: true, status: "busy" } };
@@ -1230,16 +1313,15 @@ describe("SessionView row keys across snapshot + live appends", () => {
     input.value = "pending one";
     await act(() => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); }, 50);
     expect(c.querySelector("[data-optimistic]")).toBeTruthy();
-    // A live append while the send is pending refreshes updateBar's node list
-    // (it is cached per `entries`), now with the optimistic row in the DOM.
+    // REASON: updateBar caches its node list per `entries`, so an append during the send refreshes it
+    // with the optimistic row in the DOM.
     await act(() => {
       push({ success: true, append: true, appended: [{ id: 30, role: "assistant", text: "msg-30" }], data: { name: "alpha", online: true, status: "busy" } });
     }, 10);
     expect(c.querySelector("[data-optimistic]")).toBeTruthy();
     await act(() => { (globalThis as any).window.dispatchEvent(new (globalThis as any).window.Event("scroll")); }, 30);
-    // No layout: every transcript row counts as scrolled past, so the bar pins
-    // the newest user transcript row (msg-28). Counting the optimistic "user"
-    // row would index past `shown` and hide the bar.
+    // INFO: The test DOM has no layout, so the bar pins the newest user row of the transcript
+    // (msg-28). Counting the optimistic row would index past `shown` and hide the bar.
     const label = c.querySelector('[aria-label^="Pinned message"]')?.getAttribute("aria-label") ?? "";
     expect(label).toContain("msg-28");
   });
@@ -1261,7 +1343,8 @@ describe("SessionView go-to-top with a windowed transcript", () => {
     win.scrollBy = (_x: number, y: number) => { calls.push(`by:${y}`); };
     restore = () => { win.scrollTo = origTo; win.scrollBy = origBy; };
   };
-  afterEach(() => { restore?.(); restore = null; });
+  const dropSpy = () => { restore?.(); restore = null; };
+  afterEach(dropSpy);
   const mount921 = async () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(-50), online: true, status: "idle" } };
     bootInitial = initial;
@@ -1271,84 +1354,195 @@ describe("SessionView go-to-top with a windowed transcript", () => {
     return r.container as HTMLElement;
   };
 
-  it("ONE ↑ Top click mounts the whole history and lands at the first entry", async () => {
-    const c = await mount921();
-    expect(rows(c)).toHaveLength(100);
-    spyScroll();
-    // The click is real user input (the sentinel guard is open from here on).
-    await act(() => { (c.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 20);
-    expect(rows(c)).toHaveLength(TOTAL);
-    expect(textOf(rows(c)[0]!)).toBe("msg-0");
-    expect(c.querySelector("[data-show-earlier]")).toBeNull();
-    expect(c.querySelector("[data-earlier-sentinel]")).toBeNull();
-    // scrollTo(0) is the final scroll and no anchoring scrollBy follows it.
-    expect(calls.at(-1)).toBe("to:0");
-    expect(calls.filter((x) => x.startsWith("by:"))).toEqual([]);
-    // Still there a moment later (nothing re-anchors or re-windows).
-    await act(() => {}, 30);
-    expect(calls.at(-1)).toBe("to:0");
-    expect(rows(c)).toHaveLength(TOTAL);
-  });
+  it("↑ Top, Home and Cmd/Ctrl+↑ mount the whole history and land at the first entry", () => inTurn({
+    "ONE ↑ Top click mounts the whole history and lands at the first entry": async () => {
+      const c = await mount921();
+      expect(rows(c)).toHaveLength(100);
+      spyScroll();
+      // REASON: The click counts as real user input, which opens the guard of the sentinel.
+      await act(() => { (c.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 20);
+      expect(rows(c)).toHaveLength(TOTAL);
+      expect(textOf(rows(c)[0]!)).toBe("msg-0");
+      expect(c.querySelector("[data-show-earlier]")).toBeNull();
+      expect(c.querySelector("[data-earlier-sentinel]")).toBeNull();
+      expect(calls.at(-1)).toBe("to:0");
+      expect(calls.filter((x) => x.startsWith("by:"))).toEqual([]);
+      // REASON: A later scroll or window change would show only after a moment, so the position is
+      // checked again.
+      await act(() => {}, 30);
+      expect(calls.at(-1)).toBe("to:0");
+      expect(rows(c)).toHaveLength(TOTAL);
+    },
+    "Home and Cmd/Ctrl+↑ outside text fields do the same; inside the chat input they do not": async () => {
+      const c = await mount921();
+      const win = (globalThis as any).window;
+      const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+      const typed = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+      await act(() => { input.dispatchEvent(typed); }, 10);
+      expect(typed.defaultPrevented).toBe(false);
+      expect(rows(c)).toHaveLength(100);
 
-  it("Home and Cmd/Ctrl+↑ outside text fields do the same; inside the chat input they do not", async () => {
-    const c = await mount921();
-    const win = (globalThis as any).window;
-    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
-    const typed = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
-    await act(() => { input.dispatchEvent(typed); }, 10);
-    expect(typed.defaultPrevented).toBe(false);
-    expect(rows(c)).toHaveLength(100);
-
-    const home = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
-    await act(() => { document.body.dispatchEvent(home); }, 20);
-    expect(home.defaultPrevented).toBe(true);
-    expect(rows(c)).toHaveLength(TOTAL);
-  });
-
-  it("Cmd+↑ goes to the top too", async () => {
-    const c = await mount921();
-    spyScroll();
-    const win = (globalThis as any).window;
-    const ev = new win.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true });
-    await act(() => { document.body.dispatchEvent(ev); }, 20);
-    expect(rows(c)).toHaveLength(TOTAL);
-    expect(calls.at(-1)).toBe("to:0");
-  });
+      const home = new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+      await act(() => { document.body.dispatchEvent(home); }, 20);
+      expect(home.defaultPrevented).toBe(true);
+      expect(rows(c)).toHaveLength(TOTAL);
+    },
+    "Cmd+↑ goes to the top too": async () => {
+      const c = await mount921();
+      spyScroll();
+      const win = (globalThis as any).window;
+      const ev = new win.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true });
+      await act(() => { document.body.dispatchEvent(ev); }, 20);
+      expect(rows(c)).toHaveLength(TOTAL);
+      expect(calls.at(-1)).toBe("to:0");
+    },
+  }, () => { dropSpy(); fresh(); }));
 
   it("with everything already mounted, ↑ Top is a plain scroll to 0", async () => {
-    const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
-    bootInitial = initial;
-    const { container } = render(<SessionView name="alpha" initial={initial as any} />);
-    await act();
-    spyScroll();
-    await act(() => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); }, 10);
-    expect(calls).toEqual(["to:0"]);
+    // REASON: Mounting schedules a scroll to the bottom after 300 ms, which is also scrollTo(0)
+    // without a layout. Fake timers run it before the spy is set, so it cannot add a stray "to:0".
+    jest["useFakeTimers"]();
+    try {
+      const initial = { success: true, data: { name: "alpha", entries: full.slice(0, 60), online: true, status: "idle" } };
+      bootInitial = initial;
+      const { container } = render(<SessionView name="alpha" initial={initial as any} />);
+      await act(async () => {});
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      spyScroll();
+      await act(async () => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); });
+      expect(calls).toEqual(["to:0"]);
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(calls).toEqual(["to:0"]);
+    } finally {
+      jest["useRealTimers"]();
+    }
   });
 });
 
+describe("the pending bottom landing never outlives what the user asked for", () => {
+  // REASON: Without a layout a scroll to the bottom would look like ↑ Top, so every row reports its
+  // bottom at ROW_BOTTOM: the bottom is "to:<LANDING>" and ↑ Top is "to:0". Fake timers make the 300
+  // ms delay exact.
+  const fake = () => { jest["useFakeTimers"](); };
+  beforeEach(fake);
+  const real = () => { jest["useRealTimers"](); };
+  afterEach(real);
+
+  const VIEWPORT = 800;
+  const ROW_BOTTOM = 5_000;
+  const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
+  let calls: string[] = [];
+  let restore: (() => void) | null = null;
+  const fakeLayout = () => {
+    const win = (globalThis as any).window;
+    const proto = win.HTMLElement.prototype;
+    const origRect = rectDescriptor(proto);
+    const origTo = win.scrollTo;
+    const origBy = win.scrollBy;
+    const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
+    Object.defineProperty(win, "innerHeight", { configurable: true, get: () => VIEWPORT });
+    proto.getBoundingClientRect = () =>
+      ({ top: ROW_BOTTOM - 40, bottom: ROW_BOTTOM, left: 0, right: 0, width: 0, height: 40, x: 0, y: ROW_BOTTOM - 40, toJSON() {} });
+    calls = [];
+    win.scrollTo = (arg: any) => { calls.push(`to:${typeof arg === "object" ? arg.top : arg}`); };
+    win.scrollBy = (_x: number, y: number) => { calls.push(`by:${y}`); };
+    restore = () => {
+      restoreRect(proto, origRect);
+      win.scrollTo = origTo;
+      win.scrollBy = origBy;
+      if (origInner) Object.defineProperty(win, "innerHeight", origInner);
+      else delete win.innerHeight;
+    };
+  };
+  const dropLayout = () => { restore?.(); restore = null; };
+  afterEach(dropLayout);
+  const mount = async () => {
+    const initial = { success: true, data: { name: "alpha", entries, online: true, status: "idle" } };
+    bootInitial = initial;
+    const r = render(<SessionView name="alpha" initial={initial as any} />);
+    await act(async () => {});
+    return r;
+  };
+  const advance = async (ms: number) => { await act(async () => { jest.advanceTimersByTime(ms); }); };
+
+  it("going to the top right after mount cancels the pending landing", () => inTurn({
+    "lands a non-zero bottom in this layout (the probe the tests below rely on)": async () => {
+      fakeLayout();
+      await mount();
+      await advance(1000);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((c) => c.startsWith("to:") && c !== "to:0")).toBe(true);
+    },
+    "↑ Top right after mount stays at the top: the mount's landing is cancelled": async () => {
+      fakeLayout();
+      const { container } = await mount();
+      // INFO: The scroll that the mount scheduled is still pending when ↑ Top is pressed.
+      calls = [];
+      await act(async () => { (container.querySelector("#scroll-top") as HTMLButtonElement).click(); });
+      expect(calls).toEqual(["to:0"]);
+      await advance(1000);
+      expect(calls).toEqual(["to:0"]);
+    },
+    "Home right after mount is the same go-to-top and cancels the landing too": async () => {
+      fakeLayout();
+      await mount();
+      calls = [];
+      const win = (globalThis as any).window;
+      await act(async () => { document.body.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })); });
+      await advance(1000);
+      expect(calls).toEqual(["to:0"]);
+    },
+  }, () => { dropLayout(); real(); fresh(); fake(); }));
+
+  it("one pending landing at most, and none after an unmount", () => inTurn({
+    "a new landing replaces the pending one instead of stacking a second scroll": async () => {
+      fakeLayout();
+      const { container } = await mount();
+      calls = [];
+      await advance(200);
+      expect(calls).toEqual([]);
+      await act(async () => { (container.querySelector("#scroll-bottom") as HTMLButtonElement).click(); });
+      // INFO: The scrolls that the mount scheduled would have fired at 300 ms if they were not
+      // replaced.
+      await advance(200);
+      expect(calls).toEqual([]);
+      await advance(1000);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).not.toBe("to:0");
+    },
+    "an unmount before the landing fires neither throws nor scrolls": async () => {
+      fakeLayout();
+      const { unmount } = await mount();
+      calls = [];
+      unmount();
+      expect(() => jest.advanceTimersByTime(1000)).not.toThrow();
+      expect(calls).toEqual([]);
+    },
+  }, () => { dropLayout(); real(); fresh(); fake(); }));
+
+});
+
 describe("scroll to bottom is bar-aware", () => {
-  // The landing is a deferred setTimeout: fake timers make each assertion
-  // deterministic (advance past the delay inside act) instead of sleeping.
-  // act() here is the async form: a bare act() wait is a real timer and
-  // never resolves while timers are faked.
-  beforeEach(() => { jest["useFakeTimers"](); });
-  afterEach(() => { jest["useRealTimers"](); });
+  // REASON: The scroll is a delayed setTimeout, so fake timers replace a real wait. act() must be the
+  // async form, because its bare form waits on a real timer and never resolves.
+  const fake = () => { jest["useFakeTimers"](); };
+  beforeEach(fake);
+  const real = () => { jest["useRealTimers"](); };
+  afterEach(real);
   const advance = async (ms: number) => { jest.advanceTimersByTime(ms); };
 
   const TOTAL = 400;
   const full = Array.from({ length: TOTAL }, (_, id) => ({ id, role: id % 2 ? "assistant" : "user", text: `msg-${id}` }));
 
-  // The test DOM has no layout, so the geometry the helper reads is glued on:
-  // the bottom bar reports BAR_HEIGHT and the tail row reports a DOM position
-  // measured from the top of a VIEWPORT-tall page. What the helper computes
-  // from those numbers is the whole contract.
+  // REASON: The test DOM has no layout, so the bar reports BAR_HEIGHT and the last row reports a
+  // position on a page of VIEWPORT height.
   const VIEWPORT = 800;
   const BAR_HEIGHT = 186;
   const PAGE_HEIGHT = 10_000;
   const TAIL_TOP = 9_400;
   const TAIL_HEIGHT = 40;
   const GAP = 8;
-  /** Where the tail's LAST edge must sit when the scroll lands. */
+  /** INFO: The position of the bottom edge of the last row after the scroll. */
   const LANDING = TAIL_TOP + TAIL_HEIGHT - (VIEWPORT - BAR_HEIGHT - GAP);
 
   let scrollY = 0;
@@ -1358,7 +1552,7 @@ describe("scroll to bottom is bar-aware", () => {
   const layout = (barHeight: number) => {
     const win = (globalThis as any).window;
     const proto = (globalThis as any).window.HTMLElement.prototype;
-    const origRect = proto.getBoundingClientRect;
+    const origRect = rectDescriptor(proto);
     const origTo = win.scrollTo;
     const origInner = Object.getOwnPropertyDescriptor(win, "innerHeight");
     const origScrollY = Object.getOwnPropertyDescriptor(win, "scrollY");
@@ -1383,9 +1577,9 @@ describe("scroll to bottom is bar-aware", () => {
       return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} };
     };
     restore = () => {
-      proto.getBoundingClientRect = origRect;
-      // Never read `proto.offsetHeight` here: it would invoke the getter above
-      // with the prototype as `this`.
+      restoreRect(proto, origRect);
+      // REASON: Reading `proto.offsetHeight` here would call the getter above with the prototype as
+      // `this`.
       if (origOffset) Object.defineProperty(proto, "offsetHeight", origOffset);
       else delete (proto as any).offsetHeight;
       win.scrollTo = origTo;
@@ -1396,7 +1590,8 @@ describe("scroll to bottom is bar-aware", () => {
       else delete (document.documentElement as any).scrollHeight;
     };
   };
-  afterEach(() => { restore?.(); restore = null; });
+  const dropLayout = () => { restore?.(); restore = null; };
+  afterEach(dropLayout);
 
   const mount = async () => {
     const initial = { success: true, data: { name: "alpha", entries: full.slice(-40), online: true, status: "idle" } };
@@ -1406,45 +1601,45 @@ describe("scroll to bottom is bar-aware", () => {
     return r.container as HTMLElement;
   };
 
-  it("the ↓ button lands the last row just above the bar, not under it", async () => {
-    const c = await mount();
-    layout(BAR_HEIGHT);
-    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
-    expect(scrolls.at(-1)).toBe(LANDING);
-    // Sanity: it is a bar offset SHORT of the naive bottom-of-page scroll.
-    expect(scrolls.at(-1)!).toBeLessThan(PAGE_HEIGHT - VIEWPORT);
-  });
+  it("every way to the bottom lands the last row just above the bar", () => inTurn({
+    "the ↓ button lands the last row just above the bar, not under it": async () => {
+      const c = await mount();
+      layout(BAR_HEIGHT);
+      await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
+      expect(scrolls.at(-1)).toBe(LANDING);
+      // INFO: The scroll ends one bar offset before the bottom of the page.
+      expect(scrolls.at(-1)!).toBeLessThan(PAGE_HEIGHT - VIEWPORT);
+    },
+    "tracks the bar as it grows and shrinks": async () => {
+      const c = await mount();
+      layout(BAR_HEIGHT);
+      await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
+      const tall = scrolls.at(-1)!;
+      restore?.();
+      restore = null;
+      layout(80);
+      await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
+      const short = scrolls.at(-1)!;
+      // REASON: A shorter bar leaves more room below the last row, so the scroll is shorter by the
+      // height that the bar lost.
+      expect(short).toBeLessThan(tall);
+      expect(tall - short).toBe(BAR_HEIGHT - 80);
+    },
+    "a send scrolls the same way (the optimistic row is not left under the bar)": async () => {
+      const c = await mount();
+      layout(BAR_HEIGHT);
+      const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
+      input.value = "hello";
+      await act(async () => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); await advance(350); });
+      expect(scrolls.length).toBeGreaterThan(0);
+      expect(scrolls.at(-1)).toBe(LANDING);
+    },
+    "autoscroll on transcript growth uses the bar-aware target": async () => {
+      await mount();
+      layout(BAR_HEIGHT);
+      await act(async () => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); await advance(350); });
+      expect(scrolls.at(-1)).toBe(LANDING);
+    },
+  }, () => { dropLayout(); real(); fresh(); fake(); }));
 
-  it("tracks the bar as it grows and shrinks", async () => {
-    const c = await mount();
-    layout(BAR_HEIGHT);
-    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
-    const tall = scrolls.at(-1)!;
-    restore?.();
-    restore = null;
-    layout(80);
-    await act(async () => { (c.querySelector("#scroll-bottom") as HTMLButtonElement).click(); await advance(350); });
-    const short = scrolls.at(-1)!;
-    // A shorter bar leaves more room below the tail, so it has to scroll less:
-    // the landing moves UP the page by exactly the height the bar gave back.
-    expect(short).toBeLessThan(tall);
-    expect(tall - short).toBe(BAR_HEIGHT - 80);
-  });
-
-  it("a send scrolls the same way (the optimistic row is not left under the bar)", async () => {
-    const c = await mount();
-    layout(BAR_HEIGHT);
-    const input = c.querySelector("#chat-input") as HTMLTextAreaElement;
-    input.value = "hello";
-    await act(async () => { (c.querySelector("#chat-send") as HTMLButtonElement).click(); await advance(350); });
-    expect(scrolls.length).toBeGreaterThan(0);
-    expect(scrolls.at(-1)).toBe(LANDING);
-  });
-
-  it("autoscroll on transcript growth uses the bar-aware target", async () => {
-    const c = await mount();
-    layout(BAR_HEIGHT);
-    await act(async () => { sse.current().push({ success: true, data: { name: "alpha", entries: full, online: true, status: "idle" } }); await advance(350); });
-    expect(scrolls.at(-1)).toBe(LANDING);
-  });
 });

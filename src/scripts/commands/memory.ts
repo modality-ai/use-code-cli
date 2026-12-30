@@ -1,4 +1,4 @@
-import { homedir } from "node:os";
+import { homeDir } from "../../lib/state-paths";
 import { filterByProject } from "../../lib/filterProject";
 import { z } from "zod";
 import { optionalValueFlag, type CLICommand } from "modality-cli-kit";
@@ -63,7 +63,7 @@ function baseRow(f: MemoryFile): Row {
 }
 
 function shortPath(path: string): string {
-  const home = process.env.HOME || homedir();
+  const home = homeDir();
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
 

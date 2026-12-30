@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { act, render, waitFor, cleanIt } from "reshow-unit";
 import React from "react";
-import { act, render, waitFor } from "reshow-unit";
-import type { ScheduleEntry } from "../../../../lib/schedule-store";
+import type { ScheduleEntry } from "../../../../lib/stores/helper/schedule-entry";
 import { clickButton } from "../../schedule/__tests__/helpers";
 import TrashPageClient from "../TrashPage.client";
+import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
+import * as wayBack from "../../../../lib/web/return-point";
 
 const scheduleTrashUrl = "/my/api/schedule?trash=1";
-const schedulePatchUrl = "/my/api/schedule";
 const inboxTrashUrl = "/my/api/push/inbox?status=trash&limit=50";
 const inboxActionUrl = "/my/api/push/inbox";
 const inboxEmptyUrl = "/my/api/push/inbox?trash=1";
@@ -108,7 +108,7 @@ afterEach(async () => {
     lastRender = null;
   }
   try {
-    cleanup();
+    cleanIt({ withoutJsdom: true });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -205,6 +205,19 @@ describe("TrashPage.client", () => {
     expect(container.textContent).toContain("Trash is empty.");
   });
 
+  it("cannot empty the trash while schedule writes are paused", async () => {
+    installRoutes({
+      [scheduleTrashUrl]: { body: schedulePayload([makeScheduleEntry()], { state: "corrupt", writesPaused: true }) },
+      [inboxTrashUrl]: { body: inboxTrashPayload([makeInboxItem()]) },
+    });
+    const { container } = await mount();
+    await waitFor(() => (container.textContent ?? "").includes("Evening walk"));
+    await waitFor(() => (container.textContent ?? "").includes("Deploy finished"));
+    const buttons = [...container.querySelectorAll("button")].filter((node) => node.textContent?.trim() === "Empty trash");
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+  });
+
   it("shows partial failure naming which store failed and refreshes both lists", async () => {
     let scheduleItems = [makeScheduleEntry()];
     let inboxItems = [makeInboxItem()];
@@ -266,5 +279,35 @@ describe("TrashPage.client", () => {
     await clickButton(container, "Restore");
     await waitFor(() => (container.textContent ?? "").includes("Notification trash is empty."));
     expect(container.textContent).toContain("Restored notification");
+  });
+});
+
+describe("way back (Phase 20)", () => {
+  let fake: ReturnType<typeof installFakeSessionStorage>;
+  let unpin: () => void = () => {};
+  beforeEach(() => {
+    fake = installFakeSessionStorage();
+    unpin = pinUrl("http://localhost/my/trash");
+    wayBack.resetReturnPointForTests();
+  });
+  afterEach(() => {
+    fake.restore();
+    unpin();
+    wayBack.resetReturnPointForTests();
+  });
+
+  it("passes returnFor (its own key) and registers the human label 'Trash'", async () => {
+    const here = wayBack.herePath("/x");
+    expect(here).toBe("/my/trash");
+    wayBack.recordNavigation("/my/sessions", here);
+    const { container } = await mount();
+    await act(() => {}, 10);
+    const chip = container.querySelector("[data-crumb-chip]");
+    expect(chip?.getAttribute("href")).toBe("/my/sessions");
+    // A page left from here offers its human label, never a raw path.
+    wayBack.recordNavigation(here, "/my/elsewhere");
+    const rec = wayBack.originOf("/my/elsewhere");
+    expect(rec?.label).toBe('Trash');
+    expect(rec?.label).not.toContain("/");
   });
 });

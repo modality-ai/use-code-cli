@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spkiSha256 } from "../../lib/dev-cert";
 import { buildServeOptions, createApp, listeningLines, resolveTls, SELF_SIGNED, tunnelBlockedByTls } from "../server";
-import { httpsEnv } from "../../lib/server-entry";
+import { httpsEnv } from "../../lib/server/launch";
+import { inTurn } from "../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const handler = () => new Response("ok");
 // Loopback default is dual-stack: the ::1 companion listener rides along.
@@ -14,15 +18,16 @@ const PLAIN = { fetch: handler, port: 4000, hostname: "127.0.0.1", idleTimeout: 
 const opts = { fetch: handler, port: 4000, host: "127.0.0.1" };
 
 describe("buildServeOptions", () => {
-  it("is exactly the plain http config by default", () => {
-    expect([buildServeOptions(opts, {}), buildServeOptions(opts, { HTTPS: "0" })]).toEqual([PLAIN, PLAIN]);
-  });
-
-  it("adds the ::1 companion only for the loopback default", () => {
-    expect(buildServeOptions(opts, {}).companion).toEqual(COMPANION);
-    expect(buildServeOptions({ fetch: handler, host: "0.0.0.0" }, {}).companion).toBeUndefined();
-    expect(buildServeOptions({ fetch: handler, host: "::" }, {}).companion).toBeUndefined();
-  });
+  it("plain http by default, with the ::1 companion for the loopback host only", () => inTurn({
+    "is exactly the plain http config by default": () => {
+      expect([buildServeOptions(opts, {}), buildServeOptions(opts, { HTTPS: "0" })]).toEqual([PLAIN, PLAIN]);
+    },
+    "adds the ::1 companion only for the loopback default": () => {
+      expect(buildServeOptions(opts, {}).companion).toEqual(COMPANION);
+      expect(buildServeOptions({ fetch: handler, host: "0.0.0.0" }, {}).companion).toBeUndefined();
+      expect(buildServeOptions({ fetch: handler, host: "::" }, {}).companion).toBeUndefined();
+    },
+  }));
 
   it("--https / HTTPS=1|true|yes|on turns on the self-signed TLS intent plus http3, options beating env", () => {
     const secure = { ...PLAIN, tls: SELF_SIGNED, http3: true } as const;
@@ -61,9 +66,9 @@ describe("--https with the self-signed dev cert (live)", () => {
   // The dev cert lives under ~/.use-code-cli; point HOME at a throwaway dir.
   const home = mkdtempSync(join(tmpdir(), "tls-default-"));
   const originalHome = process.env.HOME;
-  process.env.HOME = home;
+  testEnv.set("HOME", home);
   afterAll(() => {
-    process.env.HOME = originalHome;
+    testEnv.set("HOME", originalHome);
     rmSync(home, { recursive: true, force: true });
   });
 

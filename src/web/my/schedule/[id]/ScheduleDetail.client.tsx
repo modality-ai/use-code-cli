@@ -1,16 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { cronSummary, cronTime, cronWeekdays, isCronValid, nextCronRuns } from "../../../../lib/cron";
+import { cronSummary, cronWeekdays, isCronValid, nextCronRuns, nextCronTime } from "../../../../lib/cron";
 import { cadenceForDays } from "../../../../lib/schedule";
 import AutoGrowTextarea from "../AutoGrowTextarea";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 import MdContent from "../../../../lib/ui/molecules/MdContent";
 import ConfirmDialog from "../ConfirmDialog";
 import EnabledSwitch from "../EnabledSwitch";
 import { SchedulePreview } from "../SchedulePreview.client";
 import { parseDate, WEEKDAYS } from "../../../../lib/schedule-date";
-import type { ScheduleEntry } from "../../../../lib/schedule-store";
+import type { ScheduleEntry } from "../../../../lib/stores/helper/schedule-entry";
 import { dash, formatDeletedAt } from "../schedule-model";
 
 export type ScheduleRecovery = {
@@ -42,7 +43,7 @@ function entryRows(entry: ScheduleEntry, cronCell?: React.ReactNode): Array<[str
   const routine = timing.kind === "routine";
   const cron = timing.cron;
   const days = routine ? cronWeekdays(cron) : [];
-  const time = cronTime(cron);
+  const time = nextCronTime(cron);
   const weekdays = days.length > 0 && days.length < 7
     ? days.map((day) => WEEKDAYS[day] ?? "").join(", ")
     : "-";
@@ -495,16 +496,19 @@ export default function ScheduleDetail({
   };
 
   const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
+  const here = useHerePath(`/my/schedule/${encodeURIComponent(id ?? "")}`);
+  useReturnPoint(here, breadcrumbTitle);
 
   return (
-    <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-16 pt-5 md:max-w-[720px]" data-testid="schedule-detail">
+    <main className="schedule-page w-full max-w-[440px] pb-16 md:max-w-[720px]" data-testid="schedule-detail">
       <Breadcrumb
         className="flex flex-wrap items-center gap-2"
         currentAs="span"
+        returnFor={here}
         items={[
           { label: "Home", href: "/" },
           { label: isTrashed ? "Trash" : "Schedule", href: isTrashed ? "/my/trash" : "/my/schedule" },
-          { label: breadcrumbTitle },
+          { label: breadcrumbTitle, truncate: true },
         ]}
       />
 
@@ -515,8 +519,8 @@ export default function ScheduleDetail({
       {notFound && (
         <div className="mt-6 rounded-[16px] border border-border bg-surface p-4" role="status">
           <h1 className="text-xl font-semibold font-display text-text-primary">Schedule item not found</h1>
+          {/* The way out is the breadcrumb (Schedule / Trash crumb). */}
           <p className="mt-2 text-sm text-text-muted">It may have been deleted or is no longer available.</p>
-          <a href="/my/schedule" className="mt-3 inline-flex text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Schedule</a>
         </div>
       )}
 
@@ -551,15 +555,20 @@ export default function ScheduleDetail({
 
       {entry && (
         <section className="mt-5 rounded-[16px] border border-border bg-surface p-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <h1 className="text-2xl font-semibold font-display text-text-primary">{entry.whatToDo}</h1>
+          <div className="flex items-start justify-between gap-2">
+            <h1
+              title={entry.whatToDo}
+              className="min-w-0 flex-1 truncate text-2xl font-semibold font-display text-text-primary md:whitespace-normal md:break-words"
+            >
+              {entry.whatToDo}
+            </h1>
             {canEdit && editingField !== "whatToDo" && (
               <button
                 type="button"
                 onClick={() => startEditField("whatToDo")}
                 aria-label="Edit what to do"
                 disabled={editDisabled}
-                className="cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0 cursor-pointer rounded-[10px] border border-border px-2 py-1 text-xs font-medium text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Edit
               </button>
@@ -666,7 +675,6 @@ export default function ScheduleDetail({
                 >
                   {busyAction === "delete" ? "Deleting…" : "Delete permanently"}
                 </button>
-                <a href="/my/trash" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Trash</a>
               </>
             ) : (
               <>
@@ -686,7 +694,6 @@ export default function ScheduleDetail({
                 >
                   {busyAction === "delete" ? "Moving…" : "Move to trash"}
                 </button>
-                <a href="/my/schedule" className="text-sm text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">Back to Schedule</a>
               </>
             )}
           </div>

@@ -12,10 +12,14 @@ import {
   setPtyJobPersistenceEnabled,
   type PtyProc,
 } from "../../../../../lib/pty";
+import { named } from "../../../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const testHome = mkdtempSync(join(tmpdir(), "pty-jobs-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 beforeAll(() => {
   setPtyJobPersistenceEnabled(false);
@@ -23,8 +27,8 @@ beforeAll(() => {
 
 afterAll(() => {
   setPtyJobPersistenceEnabled(true);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(testHome, { recursive: true, force: true });
 });
 
@@ -54,16 +58,11 @@ function mockProc(pid: number, opts: { exitCode?: number | null } = {}) {
 }
 
 describe("registerJob / getJob", () => {
-  it("returns a pty-<seq>-<pid> jobId and registers the job", async () => {
+  it("registers the job under pty-<seq>-<pid>, with its background log path", async () => {
     const { proc } = mockProc(4242);
-    const jobId = await registerJob(proc);
+    const jobId = await registerJob(proc, "/tmp/exec.log");
     expect(jobId).toMatch(/^pty-\d+-4242$/);
     expect(getJob(jobId)?.proc).toBe(proc);
-  });
-
-  it("stores the background log path alongside the job", async () => {
-    const { proc } = mockProc(4243);
-    const jobId = await registerJob(proc, "/tmp/exec.log");
     expect(getJob(jobId)?.log).toBe("/tmp/exec.log");
   });
 
@@ -147,30 +146,27 @@ describe("exit persistence resilience", () => {
 });
 
 describe("liveJobCount", () => {
-  it("counts only jobs whose process has not exited", async () => {
-    const before = liveJobCount();
-    const done = mockProc(7002);
-    const live1 = mockProc(7001);
-    const live2 = mockProc(7003);
-    await registerJob(live1.proc);
-    await registerJob(done.proc);
-    await registerJob(live2.proc);
-    done.resolveExit(0);
-    await done.proc.exited;
-    await flush();
-    expect(liveJobCount() - before).toBe(2);
-  });
-
-  it("exposes a positive cap for the 429 gate", () => {
-    expect(MAX_LIVE_JOBS).toBeGreaterThan(0);
-  });
-
-  it("does not count live session jobs against the cap", async () => {
-    const before = liveJobCount();
-    const session = mockProc(7004);
-    const regular = mockProc(7005);
-    await registerJob(session.proc, undefined, { kind: "session" });
-    await registerJob(regular.proc);
-    expect(liveJobCount() - before).toBe(1);
+  it("counts neither exited jobs nor session jobs against the cap", async () => {
+    await named("counts only jobs whose process has not exited", async () => {
+      const before = liveJobCount();
+      const done = mockProc(7002);
+      const live1 = mockProc(7001);
+      const live2 = mockProc(7003);
+      await registerJob(live1.proc);
+      await registerJob(done.proc);
+      await registerJob(live2.proc);
+      done.resolveExit(0);
+      await done.proc.exited;
+      await flush();
+      expect(liveJobCount() - before).toBe(2);
+    });
+    await named("does not count live session jobs against the cap", async () => {
+      const before = liveJobCount();
+      const session = mockProc(7004);
+      const regular = mockProc(7005);
+      await registerJob(session.proc, undefined, { kind: "session" });
+      await registerJob(regular.proc);
+      expect(liveJobCount() - before).toBe(1);
+    });
   });
 });

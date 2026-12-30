@@ -3,7 +3,7 @@ import { SSE_MAX_STREAM_MS, SSE_ROTATE_COMMENT } from "../config/constants";
 import { requestAcceptsGzip, streamSink } from "./web/gzip";
 
 /** MIME/headers for every SSE response produced here. */
-const SSE_HEADERS: Record<string, string> = {
+export const SSE_HEADERS: Record<string, string> = {
   "Content-Type": "text/event-stream",
   "Cache-Control": "no-cache",
   "Connection": "keep-alive",
@@ -12,6 +12,8 @@ const SSE_HEADERS: Record<string, string> = {
 interface SsePushOptions {
   /** Build the payload to push (called once on connect, then on every change). */
   payload: () => Promise<unknown> | unknown;
+  /** Asked after each payload: messages to write after it, each as its own event. An undefined payload is not written. */
+  extra?: () => unknown[] | Promise<unknown[]>;
   /** Directories to watch for filesystem changes (transcript/session write bursts). */
   watchDirs?: string[];
   /** Optional per-event filter: the changed filename (null when the platform
@@ -28,6 +30,10 @@ interface SsePushOptions {
   /** Checked after each payload build: true ends the stream instead of
    *  writing, so a reconnecting client gets a fresh connect (new source). */
   ended?: () => boolean;
+  /** Checked after each write: true closes the stream, as nothing more will come. */
+  done?: () => boolean;
+  /** Called once when the stream is over, for whatever reason. */
+  onClose?: () => void;
 }
 
 /**
@@ -39,7 +45,7 @@ interface SsePushOptions {
  * trailing catch-up push, and abort cleanup — all in one place.
  */
 export function sseResponse(request: Request, options: SsePushOptions): Response {
-  const { payload, watchDirs = [], watchFilter, unchanged, minIntervalMs = 0, debounceMs = 300, pollIntervalMs = 0, ended } = options;
+  const { payload, watchDirs = [], watchFilter, unchanged, minIntervalMs = 0, debounceMs = 300, pollIntervalMs = 0, ended, extra, done, onClose } = options;
   const pollMs = Math.max(0, pollIntervalMs);
   // The connect snapshot is the whole transcript (hundreds of KB of JSON);
   // gzip it when the client allows. Every event is flushed on its own, so live
@@ -65,6 +71,7 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
     for (const w of watchers) w.close();
     request.signal.removeEventListener("abort", cleanup);
     try { closeStream?.(); } catch { /* already closed */ }
+    onClose?.();
   };
 
   const stream = new ReadableStream({
@@ -91,7 +98,12 @@ export function sseResponse(request: Request, options: SsePushOptions): Response
             cleanup();
             return;
           }
-          sink.write(`data: ${JSON.stringify(body)}\n\n`);
+          // Awaited only if it has to be: a push that waits here could lose its messages to one that closes.
+          const asked = extra?.() ?? [];
+          const more = asked instanceof Promise ? await asked : asked;
+          if (closed) return;
+          for (const message of [...(body === undefined ? [] : [body]), ...more]) sink.write(`data: ${JSON.stringify(message)}\n\n`);
+          if (done?.()) cleanup();
         } catch {
           // payload raced with a write (transcript rebuild mid-read); next event retries
         }

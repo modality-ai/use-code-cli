@@ -8,7 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { clearRepoTunnelEnv } from "../testing/tunnel-env";
 import { stopScheduler } from "../../runner/scheduler";
+import { inTurn } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
+
+clearRepoTunnelEnv();
 
 type Tunnel = typeof import("../tunnel");
 
@@ -102,17 +109,18 @@ async function init(mod: Tunnel, deps: unknown) {
 const intent = () => JSON.parse(readFileSync(join(tmpHome, ".use-code-cli", "tunnel-intent.json"), "utf8"));
 const log = () => readFileSync(join(tmpHome, ".use-code-cli", "tunnel.log"), "utf8");
 
-beforeEach(() => {
+const setUp = () => {
   originalHome = process.env.HOME;
   tmpHome = mkdtempSync(join(tmpdir(), "use-code-cli-reload-"));
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   mkdirSync(join(tmpHome, ".cloudflared"), { recursive: true });
   writeFileSync(join(tmpHome, ".cloudflared", "cert.pem"), "test cert");
   writeFileSync(join(tmpHome, ".cloudflared", "tid-reload.json"), "{}");
-  delete process.env.TUNNEL_HOST_NAME;
-});
+  testEnv.unset("TUNNEL_HOST_NAME");
+};
+beforeEach(setUp);
 
-afterEach(async () => {
+const tearDown = async () => {
   const quiet: any = { lookup: () => "", kill: () => true };
   for (const mod of evaluations.splice(0)) {
     await mod.stopTunnel(quiet).catch(() => {});
@@ -120,49 +128,51 @@ afterEach(async () => {
   }
   stopScheduler();
   for (const p of sleepers.splice(0)) p.kill();
-  delete process.env.TUNNEL_HOST_NAME;
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  testEnv.unset("TUNNEL_HOST_NAME");
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(tmpHome, { recursive: true, force: true });
-});
+};
+afterEach(tearDown);
 
 describe("bun --hot reload keeps one connector (OQ-22)", () => {
-  it("named: a reload with our connector still running adopts it — no second spawn", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    const pid = liveConnectorPid();
-    const a = await fresh();
-    const before = launchDeps(pid, "named");
-    await a.startTunnel(before.deps);
-    await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
-    expect(before.spawns).toHaveLength(1);
+  it("named: reloads adopt our running connector and never spawn", () => inTurn({
+    "named: a reload with our connector still running adopts it — no second spawn": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      const pid = liveConnectorPid();
+      const a = await fresh();
+      const before = launchDeps(pid, "named");
+      await a.startTunnel(before.deps);
+      await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
+      expect(before.spawns).toHaveLength(1);
 
-    const b = await fresh();
-    const after = launchDeps(pid, "named");
-    await init(b, after.deps);
-    expect(after.spawns).toHaveLength(0);
-    expect(after.signalled).toHaveLength(0);
-    const status = b.getTunnelStatus();
-    expect(status.isTunnelAlive).toBe(true);
-    expect(status.tunnelUrl).toBe(NAMED_URL);
-    expect(intent()).toMatchObject({ pid: process.pid, connectorPid: pid, stopped: false });
-    expect(log()).toContain(`adopting our running cloudflared pid ${pid}`);
-  }, 10000);
-
-  it("named: several reloads in a row still never spawn", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    const pid = liveConnectorPid();
-    const a = await fresh();
-    await a.startTunnel(launchDeps(pid, "named").deps);
-    await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
-    for (let k = 0; k < 3; k++) {
-      const next = launchDeps(pid, "named");
-      await init(await fresh(), next.deps);
-      expect(next.spawns).toHaveLength(0);
-    }
-  }, 10000);
+      const b = await fresh();
+      const after = launchDeps(pid, "named");
+      await init(b, after.deps);
+      expect(after.spawns).toHaveLength(0);
+      expect(after.signalled).toHaveLength(0);
+      const status = b.getTunnelStatus();
+      expect(status.isTunnelAlive).toBe(true);
+      expect(status.tunnelUrl).toBe(NAMED_URL);
+      expect(intent()).toMatchObject({ pid: process.pid, connectorPid: pid, stopped: false });
+      expect(log()).toContain(`adopting our running cloudflared pid ${pid}`);
+    },
+    "named: several reloads in a row still never spawn": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      const pid = liveConnectorPid();
+      const a = await fresh();
+      await a.startTunnel(launchDeps(pid, "named").deps);
+      await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
+      for (let k = 0; k < 3; k++) {
+        const next = launchDeps(pid, "named");
+        await init(await fresh(), next.deps);
+        expect(next.spawns).toHaveLength(0);
+      }
+    },
+  }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("a stale evaluation's reconnect and exit handler are harmless", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     const pid = liveConnectorPid();
     const a = await fresh();
     const before = launchDeps(pid, "named");
@@ -181,38 +191,39 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
     expect(b.readPersistedState()?.url).toBe(NAMED_URL);
   }, 10000);
 
-  it("named: no live connector after the reload → spawns as today", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    const a = await fresh();
-    const deadPid = liveConnectorPid();
-    await a.startTunnel(launchDeps(deadPid, "named").deps);
-    await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
-    sleepers.at(-1)!.kill();
-    await sleepers.at(-1)!.exited;
+  it("named: spawns when no connector of ours is alive, whatever holds the pid", () => inTurn({
+    "named: no live connector after the reload → spawns as today": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      const a = await fresh();
+      const deadPid = liveConnectorPid();
+      await a.startTunnel(launchDeps(deadPid, "named").deps);
+      await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
+      sleepers.at(-1)!.kill();
+      await sleepers.at(-1)!.exited;
 
-    const b = await fresh();
-    const after = launchDeps(liveConnectorPid(), "named");
-    await init(b, after.deps);
-    expect(after.spawns).toHaveLength(1);
-  }, 10000);
+      const b = await fresh();
+      const after = launchDeps(liveConnectorPid(), "named");
+      await init(b, after.deps);
+      expect(after.spawns).toHaveLength(1);
+    },
+    "a pid that is alive but not our cloudflared is never adopted": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      const pid = liveConnectorPid();
+      const a = await fresh();
+      await a.startTunnel(launchDeps(pid, "named").deps);
+      await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
 
-  it("a pid that is alive but not our cloudflared is never adopted", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    const pid = liveConnectorPid();
-    const a = await fresh();
-    await a.startTunnel(launchDeps(pid, "named").deps);
-    await waitFor(() => a.getTunnelStatus().tunnelUrl, "A's named URL");
-
-    const b = await fresh();
-    const after = launchDeps(liveConnectorPid(), "named");
-    after.deps.lookup = (bin: string) => (bin === "ps" ? "sleep 60\n" : "");
-    await init(b, after.deps);
-    expect(after.spawns).toHaveLength(1);
-    expect(log()).toContain("is not our running child cloudflared");
-  }, 10000);
+      const b = await fresh();
+      const after = launchDeps(liveConnectorPid(), "named");
+      after.deps.lookup = (bin: string) => (bin === "ps" ? "sleep 60\n" : "");
+      await init(b, after.deps);
+      expect(after.spawns).toHaveLength(1);
+      expect(log()).toContain("is not our running child cloudflared");
+    },
+  }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("an explicit stop survives the reload (connector gone, no reconnect); a manual start clears it", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     const pid = liveConnectorPid();
     const a = await fresh();
     const before = launchDeps(pid, "named");
@@ -234,7 +245,7 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
   }, 10000);
 
   it("a restarted server (different pid) keeps today's semantics: the record is not trusted", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
     writeFileSync(
       join(tmpHome, ".use-code-cli", "tunnel-intent.json"),
@@ -263,7 +274,7 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
     expect(existsSync(join(tmpHome, ".use-code-cli", "tunnel-intent.json"))).toBe(true);
   }, 10000);
   it("first reload after upgrading (no intent record yet): our child in cloudflared.pid is adopted", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     const pid = liveConnectorPid();
     mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
     writeFileSync(join(tmpHome, ".use-code-cli", "cloudflared.pid"), String(pid));
@@ -277,7 +288,7 @@ describe("bun --hot reload keeps one connector (OQ-22)", () => {
   }, 10000);
 
   it("a connector whose parent is not this process (restart orphan) is left to today's restart path", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     const pid = liveConnectorPid();
     mkdirSync(join(tmpHome, ".use-code-cli"), { recursive: true });
     writeFileSync(join(tmpHome, ".use-code-cli", "cloudflared.pid"), String(pid));

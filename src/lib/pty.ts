@@ -10,10 +10,8 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import {
   createConnection,
@@ -21,8 +19,10 @@ import {
   type Server,
   type Socket,
 } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useCodeCliDir } from "./state-paths";
+import { writeFileAtomicSync } from "./atomic-write";
 import { withLock } from "./file-lock";
 import { removeFinalScreenSidecar } from "./pty-final-frame";
 
@@ -322,7 +322,6 @@ interface SpawnPtyOptions {
 // This socket lets a later process read the screen or deliver keystrokes to the
 // owning process.
 type ControlRequest =
-  | { type: "approve" }
   | { type: "screen" }
   | { type: "input"; data: string }
   | { type: "stream"; cursor: number }
@@ -360,7 +359,7 @@ interface JobResizeResult {
 export interface ControlTarget {
   pid: number;
   controlPath: string;
-  approvable: boolean;
+  reachable: boolean;
   // Job log beside which a detached host writes its final-frame sidecar.
   logPath?: string;
 }
@@ -687,17 +686,16 @@ export function getPtyPerfStats(): PtyPerfStats {
 }
 
 function resolveStatePaths(): CachedStatePaths {
-  const home = process.env.HOME || homedir();
-  let cached = statePathsCache.get(home);
+  const dir = useCodeCliDir();
+  let cached = statePathsCache.get(dir);
   if (!cached) {
-    const dir = join(home, ".use-code-cli");
     cached = {
       stateDir: dir,
       jobsFile: join(dir, "pty-jobs.json"),
       jobsLock: join(dir, "pty-jobs.lock"),
       journalFile: join(dir, "pty-jobs.journal.ndjson"),
     };
-    statePathsCache.set(home, cached);
+    statePathsCache.set(dir, cached);
   }
   return cached;
 }
@@ -798,23 +796,14 @@ export function readJournalRecords(): PtyJobRecord[] {
 
 export function compactJournal(records: PtyJobRecord[]): void {
   ensureStateDir();
-  const path = journalFile();
-  const temp = `${path}.tmp`;
   const event: PtyJournalEvent = {
     v: 1,
     at: Date.now(),
     op: "snapshot",
     records,
   };
-  try {
-    writeFileSync(temp, `${JSON.stringify(event)}\n`);
-    renameSync(temp, path);
-  } catch (error) {
-    try {
-      unlinkSync(temp);
-    } catch {}
-    throw error;
-  }
+  // The snapshot replaces every record, so a torn write would lose all jobs.
+  writeFileAtomicSync(journalFile(), `${JSON.stringify(event)}\n`);
 }
 
 // Sorted entries make property order irrelevant; nested objects remain order-sensitive.
@@ -939,7 +928,7 @@ async function updatePersistedJobs(
             compactJournal(after);
             journalCompactCooldown = 1;
             try {
-              writeFileSync(jobsFile(), JSON.stringify(after));
+              writeFileAtomicSync(jobsFile(), JSON.stringify(after));
             } catch {}
           }
           return after;
@@ -1497,10 +1486,6 @@ async function startControlSocket(
               return reply(socket, { ok: false, reason: "resize-failed" });
             }
           }
-          if (request.type === "approve") {
-            proc.terminal.write("y\r");
-            return reply(socket, { ok: true });
-          }
           if (request.type === "stop") {
             // The owner knows the real pid and can kill the whole group; the
             // caller may only have the journal's bash child pid.
@@ -1637,17 +1622,6 @@ async function requestControl<T extends { ok: boolean }>(
 ): Promise<T | null> {
   const reply = await requestControlRaw<T>(controlPath, request);
   return reply?.ok ? reply : null;
-}
-
-export async function writeJobApproval(controlPath: string): Promise<boolean> {
-  try {
-    const result = await requestControl<{ ok: boolean }>(controlPath, {
-      type: "approve",
-    });
-    return result?.ok === true;
-  } catch {
-    return false;
-  }
 }
 
 export async function readJobScreen(
@@ -2127,7 +2101,7 @@ function evictStaleJobs(max = 50): void {
 }
 
 export async function listJobs(): Promise<
-  Array<PtyJobRecord & { live: boolean; status: string; approvable: boolean }>
+  Array<PtyJobRecord & { live: boolean; status: string; reachable: boolean }>
 > {
   const timing = perfStatsEnabled ? performance.now() : 0;
   if (perfStatsEnabled) perfStats.listJobsCalls++;
@@ -2154,7 +2128,7 @@ export async function listJobs(): Promise<
         ...r,
         live,
         status: live ? "running" : "exited",
-        approvable:
+        reachable:
           r.finishedAt === undefined &&
           r.controlPath !== undefined &&
           existsSync(r.controlPath),
@@ -2177,7 +2151,7 @@ export async function getControlTarget(
     return {
       pid: local.proc.pid,
       controlPath: local.control.path,
-      approvable: local.proc.exitCode === null,
+      reachable: local.proc.exitCode === null,
       logPath: local.log,
     };
   }
@@ -2187,7 +2161,7 @@ export async function getControlTarget(
   return {
     pid: record.pid,
     controlPath: record.controlPath,
-    approvable: record.approvable,
+    reachable: record.reachable,
     logPath: record.log,
   };
 }

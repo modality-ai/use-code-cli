@@ -4,6 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as second from "../second";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const g = globalThis as { __secondIntervals?: unknown[]; __secondStop?: () => void };
 const fixtureDir = join(import.meta.dir, "fixture");
@@ -44,7 +48,7 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<vo
 beforeEach(() => {
   originalHome = process.env.HOME;
   tmpHome = mkdtempSync(join(tmpdir(), "second-guard-"));
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   lockFile = join(tmpHome, ".use-code-cli", "scheduler-second.lock");
   extraDirs = [];
   second.stopSecondScheduler();
@@ -53,38 +57,46 @@ beforeEach(() => {
 afterEach(() => {
   // Stop before restoring HOME so the lock is removed from the fixture dir.
   second.stopSecondScheduler();
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   for (const dir of extraDirs) rmSync(dir, { recursive: true, force: true });
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
 describe("second parseSchedule", () => {
-  it("validates 5- and 6-field cron expressions", () => {
-    const five = second.parseSchedule("* * * * *");
-    expect(five?.valid).toBe(true);
-    expect(five?.sixStar).toBe(false);
-    expect(five?.fields.length).toBe(5);
+  it("accepts 5- and 6-field cron expressions only", async () => {
+    await named("validates 5- and 6-field cron expressions", async () => {
+      const five = second.parseSchedule("* * * * *");
+      expect(five?.valid).toBe(true);
+      expect(five?.sixStar).toBe(false);
+      expect(five?.fields.length).toBe(5);
 
-    const six = second.parseSchedule("* * * * * *");
-    expect(six?.valid).toBe(true);
-    expect(six?.sixStar).toBe(true);
-    expect(six?.fields.length).toBe(6);
-  });
-
-  it("rejects non-string and wrong field counts", () => {
-    expect(second.parseSchedule(42)).toBeNull();
-    expect((second.parseSchedule("* * *") as any).valid).toBe(false);
-    expect((second.parseSchedule("* * * * * * *") as any).valid).toBe(false);
+      const six = second.parseSchedule("* * * * * *");
+      expect(six?.valid).toBe(true);
+      expect(six?.sixStar).toBe(true);
+      expect(six?.fields.length).toBe(6);
+    });
+    await named("rejects non-string and wrong field counts", async () => {
+      expect(second.parseSchedule(42)).toBeNull();
+      expect((second.parseSchedule("* * *") as any).valid).toBe(false);
+      expect((second.parseSchedule("* * * * * * *") as any).valid).toBe(false);
+    });
   });
 });
 
 describe("second scan", () => {
-  it("returns loaded modules without mutating global modules", async () => {
-    const before = second.modules.length;
-    const loaded = await second.scan(fixtureDir);
-    expect(Array.isArray(loaded)).toBe(true);
-    expect(second.modules.length).toBe(before);
+  it("loads modules with their time zone, without touching the global list", async () => {
+    await named("returns loaded modules without mutating global modules", async () => {
+      const before = second.modules.length;
+      const loaded = await second.scan(fixtureDir);
+      expect(Array.isArray(loaded)).toBe(true);
+      expect(second.modules.length).toBe(before);
+    });
+    await named("captures timeZone from 6-star example", async () => {
+      const loaded = await second.scan(join(import.meta.dir, "fixture"));
+      const captured = loaded.find((m) => m.name.endsWith("example.ts"))?.timeZone;
+      expect(captured).toBe("Asia/Tokyo");
+    });
   });
 });
 
@@ -113,16 +125,6 @@ describe("second singleton guard", () => {
     expect(readLock().instanceId).toContain("other-live-");
   });
 
-  it("stops every interval on the next tick after the lock is stolen", async () => {
-    const r = await second.run(fastModuleDir());
-    expect(r.armed).toBe(true);
-    expect(g.__secondIntervals?.length).toBe(1);
-
-    writeLock({ pid: process.pid, instanceId: `thief-${randomUUID()}` });
-    await waitUntil(() => g.__secondIntervals?.length === 0);
-    expect(g.__secondIntervals?.length).toBe(0);
-  });
-
   it("reclaims a stale lock whose holder process is dead", async () => {
     writeLock({ pid: 999_999, instanceId: "dead-holder", heartbeatAt: Date.now() - 120_000 });
     const r = await second.run(fixtureDir);
@@ -132,7 +134,8 @@ describe("second singleton guard", () => {
   });
 
   it("does not treat a recycled pid with a different token as ownership", async () => {
-    await second.run(fastModuleDir());
+    expect((await second.run(fastModuleDir())).armed).toBe(true);
+    expect(g.__secondIntervals?.length).toBe(1);
     writeLock({ pid: process.pid, instanceId: `reused-pid-${randomUUID()}` });
     await waitUntil(() => g.__secondIntervals?.length === 0);
     expect(g.__secondIntervals?.length).toBe(0);
@@ -141,37 +144,39 @@ describe("second singleton guard", () => {
     expect(readLock().instanceId).toContain("reused-pid-");
   });
 
-  it("refreshes the owner token and lock mtime on each heartbeat", async () => {
-    await second.run(fastModuleDir());
-    const before = readLock();
-    const beforeMtime = statSync(lockFile).mtimeMs;
-    await new Promise((r) => setTimeout(r, 30));
-    const after = readLock();
-    expect(after.token).toBe(before.token);
-    expect(after.heartbeatAt).toBeGreaterThanOrEqual(before.heartbeatAt);
-    expect(statSync(lockFile).mtimeMs).toBeGreaterThanOrEqual(beforeMtime);
+  it("each heartbeat keeps the owner token and leaves no temp file", async () => {
+    await named("refreshes the owner token and lock mtime on each heartbeat", async () => {
+      await second.run(fastModuleDir());
+      const before = readLock();
+      const beforeMtime = statSync(lockFile).mtimeMs;
+      await new Promise((r) => setTimeout(r, 30));
+      const after = readLock();
+      expect(after.token).toBe(before.token);
+      expect(after.heartbeatAt).toBeGreaterThanOrEqual(before.heartbeatAt);
+      expect(statSync(lockFile).mtimeMs).toBeGreaterThanOrEqual(beforeMtime);
+    });
+    await named("publishes heartbeats without leaving temp lock files", async () => {
+      await second.run(fastModuleDir());
+      await new Promise((r) => setTimeout(r, 30));
+      expect(readLock().token).toMatch(/^\d+:/);
+      const temps = readdirSync(join(tmpHome, ".use-code-cli")).filter((f) => f.endsWith(".tmp"));
+      expect(temps).toEqual([]);
+    });
   });
 
-  it("publishes heartbeats without leaving temp lock files", async () => {
-    await second.run(fastModuleDir());
-    await new Promise((r) => setTimeout(r, 30));
-    expect(readLock().token).toMatch(/^\d+:/);
-    const temps = readdirSync(join(tmpHome, ".use-code-cli")).filter((f) => f.endsWith(".tmp"));
-    expect(temps).toEqual([]);
-  });
-
-  it("releases the lock on a clean stop", async () => {
-    await second.run(fixtureDir);
-    expect(existsSync(lockFile)).toBe(true);
-    second.stopSecondScheduler();
-    expect(existsSync(lockFile)).toBe(false);
-  });
-
-  it("does not release a lock that another instance now owns", async () => {
-    await second.run(fixtureDir);
-    writeLock({ pid: process.pid, instanceId: "thief" });
-    second.stopSecondScheduler();
-    expect(readLock().instanceId).toBe("thief");
+  it("a clean stop releases its own lock only", async () => {
+    await named("releases the lock on a clean stop", async () => {
+      await second.run(fixtureDir);
+      expect(existsSync(lockFile)).toBe(true);
+      second.stopSecondScheduler();
+      expect(existsSync(lockFile)).toBe(false);
+    });
+    await named("does not release a lock that another instance now owns", async () => {
+      await second.run(fixtureDir);
+      writeLock({ pid: process.pid, instanceId: "thief" });
+      second.stopSecondScheduler();
+      expect(readLock().instanceId).toBe("thief");
+    });
   });
 
   it("hot reload stops the previous instance's timers without accumulating", async () => {
@@ -185,13 +190,5 @@ describe("second singleton guard", () => {
 
     await second.run(dir);
     expect(g.__secondIntervals?.length).toBe(1);
-  });
-});
-
-describe("second timezone", () => {
-  it("captures timeZone from 6-star example", async () => {
-    const loaded = await second.scan(join(import.meta.dir, "fixture"));
-    const captured = loaded.find((m) => m.name.endsWith("example.ts"))?.timeZone;
-    expect(captured).toBe("Asia/Tokyo");
   });
 });

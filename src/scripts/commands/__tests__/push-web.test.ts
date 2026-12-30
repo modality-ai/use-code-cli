@@ -3,11 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
-import type { PushSubscriptionRecord } from "../../../lib/push-subscriptions";
+import type { PushSubscriptionRecord } from "../../../lib/stores/push-subscription-store";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const testHome = mkdtempSync(join(tmpdir(), "push-web-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 const lib = join(import.meta.dir, "../../../lib");
 const subs: PushSubscriptionRecord[] = [];
@@ -15,11 +19,13 @@ const sent: Array<{ kind: "one" | "all"; title: string; body: string }> = [];
 let listError: Error | undefined;
 
 const resetPush = await bunMockModule(
-  join(lib, "push-subscriptions"),
+  join(lib, "stores/push-subscription-store"),
   () => ({
-    listSubscriptions: async () => {
-      if (listError) throw listError;
-      return subs;
+    pushSubscriptionStore: {
+      read: () => {
+        if (listError) throw listError;
+        return subs;
+      },
     },
   }),
   import.meta.dir,
@@ -67,8 +73,8 @@ afterEach(() => {
 afterAll(() => {
   resetPush();
   resetNotify();
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(testHome, { recursive: true, force: true });
 });
 
@@ -97,17 +103,19 @@ describe("push-web command", () => {
     expect(sent[0]!.body).toBe("hello");
   });
 
-  it("targets one subscription by numeric index", async () => {
-    subs.push(sub("https://push/0"), sub("https://push/1"));
-    const result = await run({ to: "1", message: "hi" });
-    expect(sent).toEqual([{ kind: "one", title: "use-code-cli", body: "hi" }]);
-    expect(result).toMatchObject({ success: true, data: { ok: true, to: 1, endpoint: "https://push/1" } });
-  });
-
-  it("targets one subscription by endpoint substring", async () => {
-    subs.push(sub("https://push/alpha"), sub("https://push/beta"));
-    const result = await run({ to: "beta" });
-    expect(result).toMatchObject({ success: true, data: { to: 1, endpoint: "https://push/beta" } });
+  it("--to picks one subscription by index or endpoint text", async () => {
+    await named("targets one subscription by numeric index", async () => {
+      subs.push(sub("https://push/0"), sub("https://push/1"));
+      const result = await run({ to: "1", message: "hi" });
+      expect(sent).toEqual([{ kind: "one", title: "use-code-cli", body: "hi" }]);
+      expect(result).toMatchObject({ success: true, data: { ok: true, to: 1, endpoint: "https://push/1" } });
+    });
+    (subs.length = sent.length = 0);
+    await named("targets one subscription by endpoint substring", async () => {
+      subs.push(sub("https://push/alpha"), sub("https://push/beta"));
+      const result = await run({ to: "beta" });
+      expect(result).toMatchObject({ success: true, data: { to: 1, endpoint: "https://push/beta" } });
+    });
   });
 
   it("fails when no subscription matches", async () => {

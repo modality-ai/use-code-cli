@@ -13,10 +13,14 @@ import {
   spawnPty,
 } from "../../../lib/pty";
 import { ptyScreenCommand } from "../pty-screen";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const testHome = mkdtempSync(join(tmpdir(), "pty-screen-command-"));
 const originalHome = process.env.HOME;
-process.env.HOME = testHome;
+testEnv.set("HOME", testHome);
 
 afterEach(() => {
   setBunSpawnForTests(undefined);
@@ -26,8 +30,8 @@ afterEach(() => {
 afterAll(() => {
   setBunSpawnForTests(undefined);
   setTerminalConstructorForTests(undefined);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(testHome, { recursive: true, force: true });
 });
 
@@ -165,38 +169,6 @@ describe("pty-screen", () => {
     }
   });
 
-  it("awaits the async local screen read before returning", async () => {
-    const originalLog = console.log;
-    console.log = () => {};
-    let release!: (screen: string) => void;
-    let getScreenCalls = 0;
-    try {
-      const resultPromise = ptyScreenCommand.create!({
-        getScreen: (jobId) => {
-          getScreenCalls++;
-          expect(jobId).toBe("pty-async-1");
-          return new Promise<string>((resolve) => { release = resolve; });
-        },
-        listJobs: async () => [],
-        readScreen: async () => null,
-      })({ jobId: "pty-async-1" } as any);
-
-      let settled = false;
-      void resultPromise.then(() => { settled = true; });
-      await Promise.resolve();
-      expect(settled).toBe(false);
-      expect(getScreenCalls).toBe(1);
-
-      release("async-screen");
-      const result = await resultPromise;
-      expect(result.success).toBe(true);
-      expect(result.data?.statusCode).toBe(200);
-      expect(result.data?.screen).toBe("async-screen");
-    } finally {
-      console.log = originalLog;
-    }
-  });
-
   it("does not load Terminal until getScreen is called, then loads once", async () => {
     resetTerminalLoadCountForTests();
     const terms = installFakeTerminal();
@@ -221,43 +193,44 @@ describe("pty-screen", () => {
     await proc.exited;
   });
 
-  it("renders screen only once until new PTY data arrives", async () => {
-    installFakeTerminal();
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
-    procs[0]!._emit(new TextEncoder().encode("screen-ready\r\n"));
+  it("renders again only after new PTY data", async () => {
+    await named("renders screen only once until new PTY data arrives", async () => {
+      installFakeTerminal();
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
+      procs[0]!._emit(new TextEncoder().encode("screen-ready\r\n"));
 
-    const first = getScreen(jobId);
-    expect(first).toContain("screen-ready");
-    const firstRenderCount = getScreenRenderCountForTests(jobId);
-    expect(firstRenderCount).toBeGreaterThan(0);
+      const first = getScreen(jobId);
+      expect(first).toContain("screen-ready");
+      const firstRenderCount = getScreenRenderCountForTests(jobId);
+      expect(firstRenderCount).toBeGreaterThan(0);
 
-    getScreen(jobId);
-    getScreen(jobId);
-    expect(getScreenRenderCountForTests(jobId)).toBe(firstRenderCount);
+      getScreen(jobId);
+      getScreen(jobId);
+      expect(getScreenRenderCountForTests(jobId)).toBe(firstRenderCount);
 
-    procs[0]!._resolveExit(0);
-    await proc.exited;
-  });
+      procs[0]!._resolveExit(0);
+      await proc.exited;
+    });
+    await named("invalidates cached screen and rerenders after new PTY data", async () => {
+      installFakeTerminal();
+      const procs = installFakeSpawn(() => makeFakeProc());
+      const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
+      const jobId = await registerJob(proc);
 
-  it("invalidates cached screen and rerenders after new PTY data", async () => {
-    installFakeTerminal();
-    const procs = installFakeSpawn(() => makeFakeProc());
-    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: ["fake"] });
-    const jobId = await registerJob(proc);
+      procs[0]!._emit(new TextEncoder().encode("first-screen\r\n"));
+      expect(getScreen(jobId)).toContain("first-screen");
+      const rendersAfterFirst = getScreenRenderCountForTests(jobId);
 
-    procs[0]!._emit(new TextEncoder().encode("first-screen\r\n"));
-    expect(getScreen(jobId)).toContain("first-screen");
-    const rendersAfterFirst = getScreenRenderCountForTests(jobId);
+      procs[0]!._emit(new TextEncoder().encode("second-screen\r\n"));
+      const updated = getScreen(jobId);
+      expect(updated).toContain("second-screen");
+      expect(getScreenRenderCountForTests(jobId)).toBeGreaterThan(rendersAfterFirst);
 
-    procs[0]!._emit(new TextEncoder().encode("second-screen\r\n"));
-    const updated = getScreen(jobId);
-    expect(updated).toContain("second-screen");
-    expect(getScreenRenderCountForTests(jobId)).toBeGreaterThan(rendersAfterFirst);
-
-    procs[0]!._resolveExit(0);
-    await proc.exited;
+      procs[0]!._resolveExit(0);
+      await proc.exited;
+    });
   });
 
   it("returns 404 copy for a missing job", async () => {

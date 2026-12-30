@@ -18,6 +18,14 @@ import {
 } from "../tunnel";
 import { resolveNamedSpec } from "../tunnel-named";
 import { ownIntent, readTunnelIntent, tunnelIntentFile, writeTunnelIntent } from "../tunnel-intent";
+import { inTurn } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv("CLOUDFLARED_BIN");
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+
 
 const PORT = 41234;
 const HOST = "app.example.com";
@@ -72,103 +80,107 @@ function createCredentials(home: string, tunnelId: string) {
 let originalHome: string | undefined;
 let tmpHome: string;
 
-beforeEach(() => {
+const setUp = () => {
   originalHome = process.env.HOME;
   tmpHome = mkdtempSync(join(tmpdir(), "use-code-cli-named-launch-"));
-  process.env.HOME = tmpHome;
-  delete process.env.CLOUDFLARED_BIN;
-  delete process.env.TUNNEL_HOST_NAME;
+  testEnv.set("HOME", tmpHome);
+  testEnv.unset("CLOUDFLARED_BIN");
+  testEnv.unset("TUNNEL_HOST_NAME");
   registerLocalServer({ hostname: "127.0.0.1", port: PORT });
-});
+};
+beforeEach(setUp);
 
-afterEach(async () => {
+const tearDown = async () => {
   setLaunchTimeoutForTests(undefined);
   await stopTunnel({
     lookup: async () => "",
     kill: () => true,
   });
   registerLocalServer(null);
-  delete process.env.TUNNEL_HOST_NAME;
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  testEnv.unset("TUNNEL_HOST_NAME");
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(tmpHome, { recursive: true, force: true });
-});
+};
+afterEach(tearDown);
 
 describe("resolveNamedSpec", () => {
-  it("returns quick for an unset host, named for a valid one, and named-error otherwise", () => {
-    expect(resolveNamedSpec(PORT, { mode: "quick", hostname: null }).mode).toBe("quick");
+  it("the spec for a host: quick, named or named-error, with an explicit null transport", () => inTurn({
+    "returns quick for an unset host, named for a valid one, and named-error otherwise": () => {
+      expect(resolveNamedSpec(PORT, { mode: "quick", hostname: null }).mode).toBe("quick");
 
-    const named = resolveNamedSpec(PORT, { mode: "named", hostname: HOST });
-    expect(named.mode).toBe("named");
-    if (named.mode === "named") {
-      expect(named.expectedUrl).toBe(EXPECTED_URL);
-      expect(named.tunnelName).toBe(TUNNEL_NAME);
-      expect(named.configPath).toBe(join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`));
-      // Unset TUNNEL_TRANSPORT_PROTOCOL defaults to http2.
-      expect(named.args).toEqual([
-        "tunnel", "--protocol", "http2", "--config", named.configPath, "run",
-      ]);
+      const named = resolveNamedSpec(PORT, { mode: "named", hostname: HOST });
+      expect(named.mode).toBe("named");
+      if (named.mode === "named") {
+        expect(named.expectedUrl).toBe(EXPECTED_URL);
+        expect(named.tunnelName).toBe(TUNNEL_NAME);
+        expect(named.configPath).toBe(join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`));
+        // Unset TUNNEL_TRANSPORT_PROTOCOL defaults to http2.
+        expect(named.args).toEqual([
+          "tunnel", "--protocol", "http2", "--config", named.configPath, "run",
+        ]);
+        expect(
+          new RegExp(named.processSignature).test(`cloudflared --config ${named.configPath} tunnel run`),
+        ).toBe(true);
+        expect(named.credentials.dir).toBe(join(tmpHome, ".cloudflared"));
+      }
+
+      const bad = resolveNamedSpec(PORT, { mode: "named-error", hostname: null, reason: "bad host" });
+      expect(bad).toEqual({ mode: "named-error", reason: "bad host" });
+    },
+    "honors an explicit null transport by omitting the flag": () => {
+      const unset = resolveNamedSpec(
+        PORT,
+        { mode: "named", hostname: HOST },
+        { ok: true, value: null },
+      );
+      expect(unset.mode).toBe("named");
+      if (unset.mode === "named") {
+        expect(unset.args).toEqual(["tunnel", "--config", unset.configPath, "run"]);
+      }
+    },
+  }, async () => { await tearDown(); await setUp(); }));
+
+  it("the resolved protocol reaches the arguments; an invalid one fails closed", () => inTurn({
+    "inserts the resolved --protocol into the named args": () => {
+      const http2 = resolveNamedSpec(
+        PORT,
+        { mode: "named", hostname: HOST },
+        { ok: true, value: "http2" },
+      );
+      expect(http2.mode).toBe("named");
+      if (http2.mode === "named") {
+        expect(http2.args).toEqual([
+          "tunnel", "--protocol", "http2", "--config", http2.configPath, "run",
+        ]);
+        // The named config signature still matches the launched command.
+        expect(
+          new RegExp(http2.processSignature).test(
+            `cloudflared tunnel --protocol http2 --config ${http2.configPath} run`,
+          ),
+        ).toBe(true);
+      }
+    },
+    "fails closed with named-error when the transport value is invalid": () => {
       expect(
-        new RegExp(named.processSignature).test(`cloudflared --config ${named.configPath} tunnel run`),
-      ).toBe(true);
-      expect(named.credentials.dir).toBe(join(tmpHome, ".cloudflared"));
-    }
-
-    const bad = resolveNamedSpec(PORT, { mode: "named-error", hostname: null, reason: "bad host" });
-    expect(bad).toEqual({ mode: "named-error", reason: "bad host" });
-  });
-
-  it("honors an explicit null transport by omitting the flag", () => {
-    const unset = resolveNamedSpec(
-      PORT,
-      { mode: "named", hostname: HOST },
-      { ok: true, value: null },
-    );
-    expect(unset.mode).toBe("named");
-    if (unset.mode === "named") {
-      expect(unset.args).toEqual(["tunnel", "--config", unset.configPath, "run"]);
-    }
-  });
-
-  it("inserts the resolved --protocol into the named args", () => {
-    const http2 = resolveNamedSpec(
-      PORT,
-      { mode: "named", hostname: HOST },
-      { ok: true, value: "http2" },
-    );
-    expect(http2.mode).toBe("named");
-    if (http2.mode === "named") {
-      expect(http2.args).toEqual([
-        "tunnel", "--protocol", "http2", "--config", http2.configPath, "run",
-      ]);
-      // The named config signature still matches the launched command.
+        resolveNamedSpec(PORT, { mode: "named", hostname: HOST }, {
+          ok: false,
+          reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
+        }),
+      ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
       expect(
-        new RegExp(http2.processSignature).test(
-          `cloudflared tunnel --protocol http2 --config ${http2.configPath} run`,
-        ),
-      ).toBe(true);
-    }
-  });
-
-  it("fails closed with named-error when the transport value is invalid", () => {
-    expect(
-      resolveNamedSpec(PORT, { mode: "named", hostname: HOST }, {
-        ok: false,
-        reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
-      }),
-    ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
-    expect(
-      resolveNamedSpec(PORT, { mode: "quick", hostname: null }, {
-        ok: false,
-        reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
-      }),
-    ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
-  });
+        resolveNamedSpec(PORT, { mode: "quick", hostname: null }, {
+          ok: false,
+          reason: "invalid TUNNEL_TRANSPORT_PROTOCOL",
+        }),
+      ).toEqual({ mode: "named-error", reason: "invalid TUNNEL_TRANSPORT_PROTOCOL" });
+    },
+  }, async () => { await tearDown(); await setUp(); }));
 });
 
 describe("named launch readiness", () => {
   it("promotes the expected URL only after the registration line and persists tunnelId", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     createCert(tmpHome);
 
     const commands: string[][] = [];
@@ -222,7 +234,7 @@ describe("named launch readiness", () => {
   }, 10000);
 
   it("kills and relaunches a named process that never registers", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     createCert(tmpHome);
     setLaunchTimeoutForTests(0);
 
@@ -267,104 +279,105 @@ describe("named launch readiness", () => {
 });
 
 describe("named restart force-reconnect", () => {
-  it("skips list/create, reuses persisted id, and regenerates config for the current port", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    createCert(tmpHome);
-    createCredentials(tmpHome, "tid-existing");
-    writePersistedState({
-      url: EXPECTED_URL,
-      active: true,
-      autoReconnect: true,
-      lastAliveAt: new Date().toISOString(),
-      tunnelId: "tid-existing",
-    });
+  it("a restart reuses its own tunnel, and creates again for another hostname", () => inTurn({
+    "skips list/create, reuses persisted id, and regenerates config for the current port": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      createCert(tmpHome);
+      createCredentials(tmpHome, "tid-existing");
+      writePersistedState({
+        url: EXPECTED_URL,
+        active: true,
+        autoReconnect: true,
+        lastAliveAt: new Date().toISOString(),
+        tunnelId: "tid-existing",
+      });
 
-    const commands: string[][] = [];
-    const { proc } = makeFakeProc();
-    const spawnCalls: any[] = [];
-    const deps: any = {
-      spawn: (args: string[], opts: any) => {
-        spawnCalls.push({ args, opts });
-        if (typeof opts.stdout === "number") writeSync(opts.stdout, "Registered tunnel connection\n");
-        return proc;
-      },
-      spawnSync: (_bin: string, args: string[]) => {
-        commands.push(args);
-        return { status: 0, stdout: "Created DNS record", stderr: "" };
-      },
-      which: () => "/fake/cloudflared",
-      lookup: async () => "",
-      kill: () => true,
-      tailIntervalMs: 5,
-      setInterval: (fn: () => void) => {
-        const timer = setInterval(fn, 2);
-        timer.unref?.();
-        return timer;
-      },
-    };
+      const commands: string[][] = [];
+      const { proc } = makeFakeProc();
+      const spawnCalls: any[] = [];
+      const deps: any = {
+        spawn: (args: string[], opts: any) => {
+          spawnCalls.push({ args, opts });
+          if (typeof opts.stdout === "number") writeSync(opts.stdout, "Registered tunnel connection\n");
+          return proc;
+        },
+        spawnSync: (_bin: string, args: string[]) => {
+          commands.push(args);
+          return { status: 0, stdout: "Created DNS record", stderr: "" };
+        },
+        which: () => "/fake/cloudflared",
+        lookup: async () => "",
+        kill: () => true,
+        tailIntervalMs: 5,
+        setInterval: (fn: () => void) => {
+          const timer = setInterval(fn, 2);
+          timer.unref?.();
+          return timer;
+        },
+      };
 
-    const started = await startTunnel(deps);
-    expect(started).not.toBeNull();
-    await waitFor(() => getTunnelStatus().tunnelUrl === EXPECTED_URL, "named reconnect URL");
+      const started = await startTunnel(deps);
+      expect(started).not.toBeNull();
+      await waitFor(() => getTunnelStatus().tunnelUrl === EXPECTED_URL, "named reconnect URL");
 
-    expect(commands).toEqual([["tunnel", "route", "dns", TUNNEL_NAME, HOST]]);
+      expect(commands).toEqual([["tunnel", "route", "dns", TUNNEL_NAME, HOST]]);
 
-    const configPath = join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`);
-    const config = readFileSync(configPath, "utf8");
-    expect(config).toContain("tunnel: tid-existing");
-    expect(config).toContain(`service: http://127.0.0.1:${PORT}`);
-    expect(spawnCalls[0].args).toContain(configPath);
+      const configPath = join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`);
+      const config = readFileSync(configPath, "utf8");
+      expect(config).toContain("tunnel: tid-existing");
+      expect(config).toContain(`service: http://127.0.0.1:${PORT}`);
+      expect(spawnCalls[0].args).toContain(configPath);
 
-    await stopTunnel(deps);
-  }, 10000);
+      await stopTunnel(deps);
+    },
+    "re-runs list/create when the persisted tunnel belongs to a different hostname": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      createCert(tmpHome);
+      createCredentials(tmpHome, "tid-old");
+      writePersistedState({
+        url: "https://old.example.com",
+        active: true,
+        tunnelId: "tid-old",
+      });
 
-  it("re-runs list/create when the persisted tunnel belongs to a different hostname", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    createCert(tmpHome);
-    createCredentials(tmpHome, "tid-old");
-    writePersistedState({
-      url: "https://old.example.com",
-      active: true,
-      tunnelId: "tid-old",
-    });
+      const commands: string[][] = [];
+      const { proc } = makeFakeProc();
+      const deps: any = {
+        spawn: (_args: string[], opts: any) => {
+          if (typeof opts.stdout === "number") writeSync(opts.stdout, "Registered tunnel connection\n");
+          return proc;
+        },
+        spawnSync: (_bin: string, args: string[]) => {
+          commands.push(args);
+          if (args[1] === "list") return { status: 0, stdout: "[]", stderr: "" };
+          if (args[1] === "create") return { status: 0, stdout: '{"id":"tid-new"}', stderr: "" };
+          return { status: 0, stdout: "ok", stderr: "" };
+        },
+        which: () => "/fake/cloudflared",
+        lookup: async () => "",
+        kill: () => true,
+        tailIntervalMs: 5,
+        setInterval: (fn: () => void) => {
+          const timer = setInterval(fn, 2);
+          timer.unref?.();
+          return timer;
+        },
+      };
 
-    const commands: string[][] = [];
-    const { proc } = makeFakeProc();
-    const deps: any = {
-      spawn: (_args: string[], opts: any) => {
-        if (typeof opts.stdout === "number") writeSync(opts.stdout, "Registered tunnel connection\n");
-        return proc;
-      },
-      spawnSync: (_bin: string, args: string[]) => {
-        commands.push(args);
-        if (args[1] === "list") return { status: 0, stdout: "[]", stderr: "" };
-        if (args[1] === "create") return { status: 0, stdout: '{"id":"tid-new"}', stderr: "" };
-        return { status: 0, stdout: "ok", stderr: "" };
-      },
-      which: () => "/fake/cloudflared",
-      lookup: async () => "",
-      kill: () => true,
-      tailIntervalMs: 5,
-      setInterval: (fn: () => void) => {
-        const timer = setInterval(fn, 2);
-        timer.unref?.();
-        return timer;
-      },
-    };
+      const started = await startTunnel(deps);
+      expect(started).not.toBeNull();
+      await waitFor(() => getTunnelStatus().tunnelUrl === EXPECTED_URL, "named reconnect URL");
 
-    const started = await startTunnel(deps);
-    expect(started).not.toBeNull();
-    await waitFor(() => getTunnelStatus().tunnelUrl === EXPECTED_URL, "named reconnect URL");
+      expect(commands.map((args) => args[1])).toEqual(["list", "create", "route"]);
+      const config = readFileSync(join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`), "utf8");
+      expect(config).toContain("tunnel: tid-new");
 
-    expect(commands.map((args) => args[1])).toEqual(["list", "create", "route"]);
-    const config = readFileSync(join(tmpHome, ".use-code-cli", `tunnel-${PORT}.yml`), "utf8");
-    expect(config).toContain("tunnel: tid-new");
-
-    await stopTunnel(deps);
-  }, 10000);
+      await stopTunnel(deps);
+    },
+  }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("continues when route-dns fails while reusing an existing tunnel", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     createCert(tmpHome);
     createCredentials(tmpHome, "tid-existing");
     writePersistedState({
@@ -409,70 +422,71 @@ describe("named restart force-reconnect", () => {
     await stopTunnel(deps);
   }, 10000);
 
-  it("fails pre-flight into named-error with no spawn when credentials are missing", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    // No ~/.cloudflared/cert.pem and no persisted credentials.
-    const spawnCalls: any[] = [];
-    const runnerCalls: string[][] = [];
-    const deps: any = {
-      spawn: (args: string[]) => {
-        spawnCalls.push(args);
-        return makeFakeProc().proc;
-      },
-      spawnSync: (_bin: string, args: string[]) => {
-        runnerCalls.push(args);
-        return { status: 0, stdout: "[]", stderr: "" };
-      },
-      which: () => "/fake/cloudflared",
-      lookup: async () => "",
-      kill: () => true,
-      tailIntervalMs: 5,
-    };
+  it("no spawn without credentials, or with an invalid transport", () => inTurn({
+    "fails pre-flight into named-error with no spawn when credentials are missing": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      // No ~/.cloudflared/cert.pem and no persisted credentials.
+      const spawnCalls: any[] = [];
+      const runnerCalls: string[][] = [];
+      const deps: any = {
+        spawn: (args: string[]) => {
+          spawnCalls.push(args);
+          return makeFakeProc().proc;
+        },
+        spawnSync: (_bin: string, args: string[]) => {
+          runnerCalls.push(args);
+          return { status: 0, stdout: "[]", stderr: "" };
+        },
+        which: () => "/fake/cloudflared",
+        lookup: async () => "",
+        kill: () => true,
+        tailIntervalMs: 5,
+      };
 
-    const started = await startTunnel(deps);
-    expect(started).toBeNull();
-    expect(spawnCalls).toHaveLength(0);
-    expect(runnerCalls).toHaveLength(0);
-    const error = getTunnelStatus().tunnelError ?? "";
-    expect(error).toContain("named-error");
-    expect(error).toContain("missing-credentials");
-
-    await stopTunnel(deps);
-  }, 10000);
-
-  it("refuses to spawn in named mode when TUNNEL_TRANSPORT_PROTOCOL is invalid", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
-    process.env.TUNNEL_TRANSPORT_PROTOCOL = "bogus";
-    const spawnCalls: string[][] = [];
-    const runnerCalls: string[][] = [];
-    const deps: any = {
-      spawn: (args: string[]) => {
-        spawnCalls.push(args);
-        return makeFakeProc().proc;
-      },
-      spawnSync: (_bin: string, args: string[]) => {
-        runnerCalls.push(args);
-        return { status: 0, stdout: "[]", stderr: "" };
-      },
-      which: () => "/fake/cloudflared",
-      lookup: async () => "",
-      kill: () => true,
-      tailIntervalMs: 5,
-    };
-
-    try {
       const started = await startTunnel(deps);
       expect(started).toBeNull();
       expect(spawnCalls).toHaveLength(0);
       expect(runnerCalls).toHaveLength(0);
-      expect(getTunnelStatus().tunnelError).toContain("TUNNEL_TRANSPORT_PROTOCOL");
-    } finally {
-      delete process.env.TUNNEL_TRANSPORT_PROTOCOL;
-    }
-  }, 10000);
+      const error = getTunnelStatus().tunnelError ?? "";
+      expect(error).toContain("named-error");
+      expect(error).toContain("missing-credentials");
+
+      await stopTunnel(deps);
+    },
+    "refuses to spawn in named mode when TUNNEL_TRANSPORT_PROTOCOL is invalid": async () => {
+      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      testEnv.set("TUNNEL_TRANSPORT_PROTOCOL", "bogus");
+      const spawnCalls: string[][] = [];
+      const runnerCalls: string[][] = [];
+      const deps: any = {
+        spawn: (args: string[]) => {
+          spawnCalls.push(args);
+          return makeFakeProc().proc;
+        },
+        spawnSync: (_bin: string, args: string[]) => {
+          runnerCalls.push(args);
+          return { status: 0, stdout: "[]", stderr: "" };
+        },
+        which: () => "/fake/cloudflared",
+        lookup: async () => "",
+        kill: () => true,
+        tailIntervalMs: 5,
+      };
+
+      try {
+        const started = await startTunnel(deps);
+        expect(started).toBeNull();
+        expect(spawnCalls).toHaveLength(0);
+        expect(runnerCalls).toHaveLength(0);
+        expect(getTunnelStatus().tunnelError).toContain("TUNNEL_TRANSPORT_PROTOCOL");
+      } finally {
+        testEnv.unset("TUNNEL_TRANSPORT_PROTOCOL");
+      }
+    },
+  }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("rejects a foreign cloudflared for adoption instead of reusing its URL", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     createCert(tmpHome);
     writePersistedState({
       url: EXPECTED_URL,
@@ -558,7 +572,7 @@ describe("orphan sweep and stop", () => {
   });
 
   it("stop clears runtime state but leaves the config and cloudflared assets", async () => {
-    process.env.TUNNEL_HOST_NAME = HOST;
+    testEnv.set("TUNNEL_HOST_NAME", HOST);
     createCert(tmpHome);
     createCredentials(tmpHome, "tid-existing");
     const stateDir = join(tmpHome, ".use-code-cli");
@@ -603,24 +617,25 @@ const writeRaw = (stateDir: string, raw: string) => {
 };
 
 describe("durable tunnel intent (OQ-22)", () => {
-  it("round-trips this process's record and trusts it only when pid matches", () => {
-    const stateDir = dir();
-    writeTunnelIntent(stateDir, { pid: process.pid, supervisor: "sup", connectorPid: 42, stopped: true });
-    expect(readTunnelIntent(stateDir)).toEqual({ pid: process.pid, supervisor: "sup", connectorPid: 42, stopped: true });
-    expect(ownIntent(stateDir)?.supervisor).toBe("sup");
-    // A restarted server (different pid) keeps today's semantics: the record is not ours.
-    writeTunnelIntent(stateDir, { pid: process.pid + 1, supervisor: "old", connectorPid: null, stopped: false });
-    expect(readTunnelIntent(stateDir)?.supervisor).toBe("old");
-    expect(ownIntent(stateDir)).toBeNull();
-  });
-
-  it("rejects a malformed record and coerces missing optional fields", () => {
-    const stateDir = dir();
-    writeRaw(stateDir, "{not json");
-    expect(readTunnelIntent(stateDir)).toBeNull();
-    writeRaw(stateDir, JSON.stringify({ pid: process.pid }));
-    expect(readTunnelIntent(stateDir)).toBeNull();
-    writeRaw(stateDir, JSON.stringify({ pid: process.pid, supervisor: "s", connectorPid: "9", stopped: "yes" }));
-    expect(readTunnelIntent(stateDir)).toEqual({ pid: process.pid, supervisor: "s", connectorPid: null, stopped: false });
-  });
+  it("the intent record is trusted for this pid only, and never when malformed", () => inTurn({
+    "round-trips this process's record and trusts it only when pid matches": () => {
+      const stateDir = dir();
+      writeTunnelIntent(stateDir, { pid: process.pid, supervisor: "sup", connectorPid: 42, stopped: true });
+      expect(readTunnelIntent(stateDir)).toEqual({ pid: process.pid, supervisor: "sup", connectorPid: 42, stopped: true });
+      expect(ownIntent(stateDir)?.supervisor).toBe("sup");
+      // A restarted server (different pid) keeps today's semantics: the record is not ours.
+      writeTunnelIntent(stateDir, { pid: process.pid + 1, supervisor: "old", connectorPid: null, stopped: false });
+      expect(readTunnelIntent(stateDir)?.supervisor).toBe("old");
+      expect(ownIntent(stateDir)).toBeNull();
+    },
+    "rejects a malformed record and coerces missing optional fields": () => {
+      const stateDir = dir();
+      writeRaw(stateDir, "{not json");
+      expect(readTunnelIntent(stateDir)).toBeNull();
+      writeRaw(stateDir, JSON.stringify({ pid: process.pid }));
+      expect(readTunnelIntent(stateDir)).toBeNull();
+      writeRaw(stateDir, JSON.stringify({ pid: process.pid, supervisor: "s", connectorPid: "9", stopped: "yes" }));
+      expect(readTunnelIntent(stateDir)).toEqual({ pid: process.pid, supervisor: "s", connectorPid: null, stopped: false });
+    },
+  }, async () => { await tearDown(); await setUp(); }));
 });

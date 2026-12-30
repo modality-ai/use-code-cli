@@ -33,6 +33,7 @@ import {
   type NamedTunnelSpec,
 } from "./tunnel-named";
 import { redactTunnelText } from "./tunnel-redact";
+import { whichBinary } from "./whichBin";
 const watchdogAction = scheduler.watchdogAction;
 
 function tunnelStateDir(): string {
@@ -1319,7 +1320,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
 
   // Bun.spawn fails asynchronously (the 'error' event), so probe the binary
   // up front to keep the synchronous "failed to spawn" contract.
-  if (!cloudflaredBin.includes("/") && !(deps?.which ?? Bun.which)(cloudflaredBin)) {
+  if (!cloudflaredBin.includes("/") && !(deps?.which ?? whichBinary)(cloudflaredBin)) {
     tunnelEvent(`launch aborted: ${cloudflaredBin} not found on PATH`);
     return null;
   }

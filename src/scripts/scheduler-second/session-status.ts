@@ -2,30 +2,22 @@
 // Triggered by src/scripts/scheduler-tasks/second.ts on its own cadence.
 
 import { aiTool } from "../../scripts/index";
-import { homedir } from "os";
 import { basename, join } from "path";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-} from "fs";
+import { existsSync, mkdirSync, readFileSync } from "fs";
 import { deliver, liveSessions, type LiveSession } from "../../lib/peer";
-import { findRepliesForTarget, removeReply } from "../../lib/reply-ledger";
+import { findRepliesForTarget, removeReply } from "../../lib/stores/reply-store";
 import { withLock } from "../../lib/file-lock";
+import { writeFileAtomicSync } from "../../lib/atomic-write";
 import { createTickLogger } from "../../lib/tick-logger";
+import { useCodeCliDir } from "../../lib/state-paths";
 
 // Declared as a 6-field (seconds) cron expression for documentation/simulation
 // purposes; Bun.cron is minute-level (5 fields).
 export const schedule: string = "*/30 * * * * *";
 export const timeZone: string = "UTC";
 
-function stateDir(): string {
-  return join(process.env.HOME || homedir(), ".use-code-cli");
-}
 function statusFile(): string {
-  return join(stateDir(), "last-statuses.json");
+  return join(useCodeCliDir(), "last-statuses.json");
 }
 
 function loadPersisted(): Map<string, string> | null {
@@ -43,12 +35,10 @@ function loadPersisted(): Map<string, string> | null {
 
 function persist(map: Map<string, string>): void {
   try {
-    if (!existsSync(stateDir())) mkdirSync(stateDir(), { recursive: true });
+    mkdirSync(useCodeCliDir(), { recursive: true });
     const obj: Record<string, string> = {};
     for (const [k, v] of map) obj[k] = v;
-    const tmp = `${statusFile()}.tmp.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(obj));
-    renameSync(tmp, statusFile());
+    writeFileAtomicSync(statusFile(), JSON.stringify(obj));
   } catch (e) {
     console.error("session-status: persist failed", e);
   }
@@ -78,7 +68,7 @@ let lastStatuses: Map<string, string> | null = null;
 export function resetSessionStatusState(): void {
   lastStatuses = null;
   try {
-    if (existsSync(statusFile())) writeFileSync(statusFile(), "{}");
+    if (existsSync(statusFile())) writeFileAtomicSync(statusFile(), "{}");
   } catch {}
 }
 
@@ -96,7 +86,7 @@ export async function run(deps?: SessionStatusDeps): Promise<void> {
   const removeReplyFn = deps?.removeReply ?? removeReply;
   const tickLog = createTickLogger("session-status");
 
-  const lockPath = join(stateDir(), "session-status.lock");
+  const lockPath = join(useCodeCliDir(), "session-status.lock");
   try {
     await withLock(
       lockPath,

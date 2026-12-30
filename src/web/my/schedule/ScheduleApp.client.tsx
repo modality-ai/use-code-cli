@@ -2,11 +2,12 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
-import { cronTime, cronWeekdays } from "../../../lib/cron";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
+import { cronWeekdays, nextCronTime } from "../../../lib/cron";
+import { sortAllEntries } from "./schedule-order";
 import { cadenceForDays } from "../../../lib/schedule";
 import type { LoopProjection, MonitorProjection } from "../../../lib/schedule-projections";
 import {
-  DAY_LETTERS,
   dateKey,
   headerDate,
   longDate,
@@ -110,8 +111,8 @@ function CheckCircle({ checked, onClick, title, disabled = false, blocked = fals
       }`}
     >
       {checked && (
-        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" aria-hidden="true">
-          <path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="white" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" />
+        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 text-accent-ink" aria-hidden="true">
+          <path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       )}
     </span>
@@ -147,6 +148,15 @@ function CheckCircle({ checked, onClick, title, disabled = false, blocked = fals
   );
 }
 
+// The card's meta line never wraps: squeezed beside the check circle on a phone it
+// broke mid-word ("Routin|e") and stacked the cadence. One line instead; what does
+// not fit swipes sideways (hidden scrollbar, the picker's chip-row pattern, minus
+// its touch-action:pan-x: these rows sit in a scrolling list, and pan-x would stop
+// a vertical swipe that starts on one from scrolling the page). The trailing fade
+// says "more"; pr-6 keeps a line that fits (or is scrolled to its end) clear of it.
+const META_ROW =
+  "mt-2 flex items-center gap-2 pr-6 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-xs font-medium leading-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0";
+
 function ScheduleCard({
   item,
   checked,
@@ -174,10 +184,10 @@ function ScheduleCard({
       <div className="flex items-start gap-1.5">
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-3">
-            <time className="font-code text-xs font-medium tabular-nums text-text-muted">{item.time}</time>
+            <time title={item.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{item.time}</time>
             {title}
           </div>
-          <p className="mt-2 flex items-center gap-2 text-xs font-medium leading-4">
+          <p className={META_ROW}>
             <span className="font-medium text-accent-collaboration">Your schedule</span>
             <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
             <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>
@@ -199,26 +209,10 @@ function ScheduleCard({
   );
 }
 
-function sortAllEntries(entries: AllScheduleEntry[]): AllScheduleEntry[] {
-  return [...entries].sort((a, b) => {
-    if (a.endsOn && b.endsOn) {
-      const byEnd = a.endsOn.localeCompare(b.endsOn);
-      if (byEnd !== 0) return byEnd;
-    } else if (a.endsOn) {
-      return -1;
-    } else if (b.endsOn) {
-      return 1;
-    }
-    const byTime = cronTime(a.timing.cron).localeCompare(cronTime(b.timing.cron));
-    if (byTime !== 0) return byTime;
-    return a.whatToDo.localeCompare(b.whatToDo);
-  });
-}
-
 function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
   const isRoutine = entry.timing.kind === "routine";
   const disabled = entry.enabled === false;
-  const time = cronTime(entry.timing.cron);
+  const time = nextCronTime(entry.timing.cron);
   const cadence = isRoutine ? cadenceForDays(cronWeekdays(entry.timing.cron), true) : "One-time";
   const detailHref = `/my/schedule/${encodeURIComponent(entry.id)}`;
 
@@ -231,7 +225,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
       className={`schedule-card ${disabled ? "opacity-50" : ""}`}
     >
       <div className="flex items-baseline gap-3">
-        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{time}</time>
+        <time title={entry.timing.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{time}</time>
         <a
           href={detailHref}
           className="truncate text-[15px] font-semibold leading-5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -239,7 +233,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
           {entry.whatToDo}
         </a>
       </div>
-      <p className="mt-2 flex flex-wrap items-center gap-2 text-xs font-medium leading-4">
+      <p className={META_ROW}>
         <span className="font-medium text-accent-collaboration">Your schedule</span>
         <span className={`h-1.5 w-1.5 rounded-full ${isRoutine ? "bg-accent-collaboration" : "bg-orange"}`} aria-hidden="true" />
         <span className={isRoutine ? "text-accent-collaboration" : "text-orange"}>{isRoutine ? "Routine" : "Once"}</span>
@@ -268,20 +262,6 @@ function SkeletonCards() {
   );
 }
 
-function DayPill({ label, active, today }: { label: string; active: boolean; today: boolean }) {
-  return (
-    <span
-      aria-label={`${label}${active ? ", active routine day" : ""}${today ? ", today" : ""}`}
-      className={`relative flex h-11 w-11 flex-col items-center justify-center rounded-[14px] text-center ${
-        active ? "border border-teal-line bg-teal-soft text-accent-collaboration" : "text-text-muted"
-      }`}
-    >
-      <span className="text-[10px] font-medium uppercase leading-[14px] tracking-[0.12em]">{label}</span>
-      {today && <span className="absolute bottom-1 h-1 w-1 rounded-full bg-orange" aria-hidden="true" />}
-    </span>
-  );
-}
-
 function readDateParam(): string | null {
   if (typeof window === "undefined") return null;
   const value = new URLSearchParams(window.location.search).get("date");
@@ -295,6 +275,8 @@ function readViewParam(): ViewMode {
 }
 
 export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
+  const here = useHerePath("/my/schedule");
+  useReturnPoint(here, "Schedule");
   const [selectedDate, setSelectedDate] = useState(() =>
     readDateParam() ?? initial?.date ?? todayKey());
   const [schedule, setSchedule] = useState<ScheduleData>(() => initial ?? emptySchedule(selectedDate));
@@ -493,7 +475,6 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     [selectedDate],
   );
   const today = todayKey();
-  const todayWeekday = parseDate(today).getDay();
 
   const handleTabKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -506,9 +487,12 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
   return (
     <>
-      <main className="schedule-page mx-auto w-full max-w-[440px] px-5 pb-28 pt-5 md:max-w-[880px] md:pb-8 xl:max-w-[1120px]">
+      {/* #root (src/web/layout.tsx) already owns the page column and padding; no extra inset here so the layout matches /my/sessions. */}
+      <main className="schedule-page w-full pb-28 md:pb-8">
         <Breadcrumb
           className="mb-4 flex flex-wrap items-center gap-2"
+          currentClassName="text-2xl font-semibold font-display"
+          returnFor={here}
           items={[
             { label: "Home", href: "/" },
             { label: "Schedule" },
@@ -560,6 +544,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
             </div>
             {shownView === "day" && (
               <input
+                id="schedule-date-picker"
                 type="date"
                 aria-label="Choose schedule date"
                 data-testid="schedule-date-picker"
@@ -603,7 +588,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                 aria-label="Add schedule item — choose a project"
                 title="Add schedule item — choose a project"
                 data-testid="schedule-add"
-                className="schedule-add flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-white shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
+                className="schedule-add flex h-14 w-14 items-center justify-center rounded-[20px] bg-accent-collaboration text-accent-ink shadow-[0_12px_28px_-10px_rgba(11,101,96,.45)] transition-transform duration-150 hover:-translate-y-0.5 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus md:h-11 md:w-11 md:rounded-[14px] md:bg-transparent md:text-text-muted md:shadow-none md:ring-1 md:ring-border md:translate-y-0 md:hover:translate-y-0 md:hover:bg-surface md:hover:text-text-primary"
               >
                 <svg viewBox="0 0 24 24" className="h-6 w-6 md:h-5 md:w-5" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" />
@@ -809,55 +794,6 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               )}
             </section>
 
-            {/* The Once tab is about one-off entries, so recurring routines are
-                noise there; they stay on All and Routines. */}
-            {tab !== "once" && (
-            <section className="mt-7" aria-labelledby="schedule-routines-heading">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <h3 id="schedule-routines-heading" className={eyebrow}>Your routines</h3>
-                <a href="/my/sessions" className="text-xs font-medium text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-                  Manage
-                </a>
-              </div>
-
-              {schedule.routines.length === 0 ? (
-                <p className="text-sm text-text-muted">
-                  {recovery?.state === "corrupt"
-                    ? "Routines are unavailable while storage recovery is unresolved."
-                    : "No recurring jobs yet."}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {schedule.routines.map((routine) => {
-                    const disabled = routine.enabled === false;
-                    const titleClass = `text-[15px] font-semibold leading-5${disabled ? " text-text-muted" : ""}`;
-                    const detail = routine.endsOn ? `${routine.cadence} · Ends ${shortDate(routine.endsOn)}` : routine.cadence;
-                    const detailHref = `/my/schedule/${encodeURIComponent(routine.id)}`;
-                    return (
-                      <article key={routine.id} data-schedule-id={routine.id} data-source="schedule" className={`schedule-card ${disabled ? "opacity-50" : ""}`}>
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="min-w-0">
-                            <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-                              {routine.whatToDo}
-                            </a>
-                            <p className="mt-2 text-xs leading-4 text-text-muted">
-                              <span className="font-code tabular-nums">{routine.time}</span> • {detail}
-                              {disabled && <span> • Disabled</span>}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 gap-1.5" aria-label={`Runs on ${routine.days.map((day) => WEEKDAYS[day]).join(", ")}`}>
-                            {DAY_LETTERS.map((letter, index) => (
-                              <DayPill key={`${routine.id}-${index}`} label={letter ?? ""} active={!disabled && routine.days.includes(index)} today={index === todayWeekday} />
-                            ))}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-            )}
               </>
             )}
           </div>
@@ -878,7 +814,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                   {loops.map((loop) => (
                     <article key={loop.id} data-schedule-id={loop.id} data-source={loop.source} data-readonly="true" className="schedule-card">
                       <div className="flex items-baseline gap-3">
-                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{loop.time}</time>
+                        <time title={loop.cron} className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{loop.time}</time>
                         <span className="truncate text-[15px] font-semibold leading-5">{loop.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">
@@ -909,7 +845,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
                   {monitors.map((monitor) => (
                     <article key={monitor.id} data-schedule-id={monitor.id} data-source={monitor.source} data-readonly="true" className="schedule-card">
                       <div className="flex items-baseline gap-3">
-                        <time className="font-code text-xs font-medium tabular-nums text-text-muted">{monitor.time}</time>
+                        <time className="shrink-0 whitespace-nowrap font-code text-xs font-medium tabular-nums text-text-muted">{monitor.time}</time>
                         <span className="truncate text-[15px] font-semibold leading-5">{monitor.title}</span>
                       </div>
                       <p className="mt-2 text-xs text-text-muted">

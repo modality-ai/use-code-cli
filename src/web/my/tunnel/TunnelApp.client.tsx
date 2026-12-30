@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import {
   COPY_BTN,
   NAMED_TUNNEL_CERT_HINT,
@@ -37,7 +39,12 @@ function readBool(value: unknown): boolean {
   return value === true;
 }
 
+export const TUNNEL_CRUMBS = [{ label: "Home", href: "/" }, { label: "Tunnel (cloudflared)" }];
+export const TUNNEL_LABEL = "Tunnel";
+
 export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) {
+  const here = useHerePath("/my/tunnel");
+  useReturnPoint(here, TUNNEL_LABEL);
   const [hasUrl, setHasUrl] = useState<boolean>(!!url);
   const [lastAliveAt, setLastAliveAt] = useState<string | null>(null);
   const [mode, setMode] = useState<TunnelMode>("unknown");
@@ -194,6 +201,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       setTimeout(() => { if (copyBtn) copyBtn.textContent = "Copy"; }, 1500);
     } catch {
       const ta = document.createElement("textarea");
+      ta.name = "clipboard-fallback";
       ta.value = text;
       document.body.appendChild(ta);
       ta.select();
@@ -265,12 +273,9 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   const showNamedUnlink = namedConfigured && hasUrl;
 
   return (
-    <div className="max-w-3xl mx-auto my-6 p-4">
-      <div className="flex items-center gap-2 mb-4">
-        <a href="/" className="text-xs text-accent-collaboration hover:underline">Home</a>
-        <span className="text-text-muted">/</span>
-        <h1 className="text-2xl font-semibold font-display">Tunnel (cloudflared)</h1>
-      </div>
+    // #root (src/web/layout.tsx) owns the page column and padding; no extra inset so the layout matches /my/sessions.
+    <div>
+      <Breadcrumb className="mb-4" items={TUNNEL_CRUMBS} returnFor={here} />
       <p>Cloudflare Tunnel client (formerly Argo Tunnel). Integrates the use-code-cli web server with Cloudflare so it can be reached from anywhere.</p>
       <p>Source: <a href="https://formulae.brew.sh/formula/cloudflared" className="text-accent-collaboration hover:underline">https://formulae.brew.sh/formula/cloudflared</a></p>
       <h2>1. Install</h2>
@@ -285,7 +290,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
           <h2>2. Create tunnel &amp; link to this project web url</h2>
           <p>One click creates the tunnel and links it to this project web url.</p>
           {!hasUrl && <p id={TUNNEL_WARNING} className="text-xs text-text-muted mb-1">Creating a new tunnel changes the URL — Quick Tunnel cannot keep the current hostname.</p>}
-          <button id={TUNNEL_BTN} onClick={createAndLink} disabled={hasUrl} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Create &amp; Link tunnel</button>
+          <button id={TUNNEL_BTN} onClick={createAndLink} disabled={hasUrl} className="px-3 py-2 rounded-sm bg-accent-collaboration text-accent-ink font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Create &amp; Link tunnel</button>
         </>
       )}
 
@@ -315,7 +320,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
             )}
             <div className="flex items-center gap-2">
               {showNamedConnect && (
-                <button id={NAMED_TUNNEL_CONNECT} onClick={connectNamed} disabled={namedBusy} className="px-3 py-2 rounded-sm bg-accent-collaboration text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Connect</button>
+                <button id={NAMED_TUNNEL_CONNECT} onClick={connectNamed} disabled={namedBusy} className="px-3 py-2 rounded-sm bg-accent-collaboration text-accent-ink font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Connect</button>
               )}
               {showNamedUnlink && (
                 <button id={NAMED_TUNNEL_UNLINK} onClick={unlinkTunnel} disabled={namedBusy} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>

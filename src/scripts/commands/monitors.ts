@@ -68,7 +68,8 @@ interface Row {
   description: string;
   timeoutMs: number | null;
   createdAt: number | null;
-  line: number;
+  /** null: called before a /clear, in another transcript. */
+  line: number | null;
 }
 
 const READ_CONCURRENCY = 8;
@@ -91,7 +92,7 @@ async function monitorRows(list: SessionInfo[], term: string | undefined): Promi
           description: m.description ?? "",
           timeoutMs: m.timeoutMs ?? null,
           createdAt: m.createdAt ?? null,
-          line: m.line,
+          line: m.line ?? null,
         });
       }
     }
@@ -192,7 +193,7 @@ async function monitors(args: MonitorsArgs) {
       `  description: ${r.description || "—"}`,
       `  timeout:     ${r.timeoutMs !== null ? `${r.timeoutMs}ms` : "—"}`,
       `  created:     ${r.createdAt !== null ? formatTime(r.createdAt) : "—"}`,
-      `  transcript:  line ${r.line}`,
+      `  transcript:  ${r.line === null ? "before a /clear" : `line ${r.line}`}`,
       ``,
       `Stop it: use-code-cli monitor ${r.id} --stop`,
     ];

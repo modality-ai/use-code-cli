@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
+import { recognizePoSession } from "../../../../lib/po-session";
 import Avatar from "./Avatar.client";
+import { SearchIcon, TerminalIcon } from "../../../../lib/web/icons";
 import {
   displayName,
-  hasOthers,
   indexOfCurrent,
   isCurrent,
-  isPo,
   isSameSession,
-  middleTruncate,
-  needsYou,
+  needsOwnTerminal,
+  NO_TERMINAL_TITLE,
+  openTerminalHref,
   placeholderCount,
   sessionHref,
   sessionKey,
@@ -18,16 +19,9 @@ import {
   type LoadState,
   type ProjectSession,
 } from "./project-sessions";
-
-/**
- * Right-edge fade only while chips actually overflow AND more lies to the
- * right: a chip cut at the edge must never read as a complete name.
- * 1px tolerance for fractional layout widths.
- */
-export function shouldFade(scrollWidth: number, clientWidth: number, scrollLeft: number): boolean {
-  if (!(clientWidth > 0) || scrollWidth <= clientWidth + 1) return false;
-  return scrollLeft + clientWidth < scrollWidth - 1;
-}
+import { needsYou } from "../../../../lib/needs-you/waiting-text";
+import { middleTruncate } from "../../../../lib/web/middle-truncate";
+import { shouldFade } from "../../../../lib/web/should-fade";
 
 /**
  * True while the chat textarea is focused on a coarse pointer (soft keyboard
@@ -63,7 +57,7 @@ function useTypingOnTouch(): boolean {
  * waiting > PO (weak accent-po/40) > neutral; fill: current > PO (po-soft) >
  * surface. No stripe on pills (reads as a glitch on rounded-full). PO identity
  * is the violet avatar plus the absolute "PO" tag on the top edge (no inline
- * badge: max-w-52 fits a full middleTruncate(18) name), and the aria-label
+ * badge: it would widen every PO chip), and the aria-label
  * ("Product Owner") speaks it.
  */
 export function chipLook({ current, waiting, po }: { current: boolean; waiting: boolean; po: boolean }): string {
@@ -73,14 +67,15 @@ export function chipLook({ current, waiting, po }: { current: boolean; waiting: 
   return border + " bg-surface text-text-primary hover:bg-border/30";
 }
 
-/** Chip width fits a full middleTruncate(18) label (~143px text + ~56px
- *  avatar/padding), so CSS never re-clips the distinguishing suffix. */
+/** A chip is as wide as its name, which middleTruncate keeps to 18 characters:
+ *  CSS never cuts it a second time. The row scrolls. */
 function SessionChip({
   s,
   current,
   now,
   onSelect,
   same,
+  po = false,
 }: {
   s: ProjectSession;
   current: boolean;
@@ -89,18 +84,23 @@ function SessionChip({
   onSelect?: () => void;
   /** Plain click would re-enter the page already shown: cancel it instead. */
   same?: boolean;
+  /** This session is the project's PO (resolved once per list by recognizePoSession). */
+  po?: boolean;
 }) {
   const waiting = needsYou(s);
   const name = displayName(s);
-  const po = isPo(s);
   const look = chipLook({ current, waiting, po });
   return (
     <a
       href={sessionHref(s)}
       aria-current={current ? "page" : undefined}
-      aria-label={sessionLabel(s, current, now)}
+      aria-label={sessionLabel(s, current, now, po)}
       // A chip has no room for the reason; hover says why it waits.
-      title={waiting ? `${name} — ${statusDetail(s, now)}` : name}
+      title={
+        waiting
+          ? `${name} — ${statusDetail(s, now)}` + (needsOwnTerminal(s) ? `. ${NO_TERMINAL_TITLE}` : "")
+          : name
+      }
       data-session-chip={sessionKey(s)}
       onClick={(e) => {
         // Only a plain click navigates in place; modified clicks open a tab.
@@ -114,15 +114,17 @@ function SessionChip({
         onSelect?.();
       }}
       className={
-        "relative flex h-11 max-w-52 lg:max-w-56 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+        "relative flex h-11 items-center gap-2 rounded-full pr-3 pl-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
         look
       }
     >
       <Avatar hero={s.hero} status={s.status} current={current} po={po} />
-      <span className={"min-w-0 truncate" + (!s.hero && !current ? " text-text-muted" : "")}>{middleTruncate(name)}</span>
+      <span data-chip-name="" className={"whitespace-nowrap" + (!s.hero && !current ? " text-text-muted" : "")}>
+        {middleTruncate(name)}
+      </span>
       {s.launchedBy === "pty" && (
         // Terminal-backed session. aria-hidden: sessionLabel() speaks it, and
-        // shrink-0: the name truncates first, this glyph is dropped last.
+        // shrink-0: never squeezed.
         <span
           aria-hidden="true"
           data-launched-by="pty"
@@ -142,13 +144,37 @@ function SessionChip({
         </span>
       )}
       {waiting && !current && (
-        <span
-          aria-hidden="true"
-          className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-orange text-[10px] font-bold text-surface"
-        >
-          !
+        // Sticky while the row fades (its last 15%): the badge slides along its
+        // chip to stay left of the fade.
+        <span aria-hidden="true" className="pointer-events-none absolute -top-1 -right-1 left-0 flex justify-end">
+          <span className="flex size-4 items-center justify-center rounded-full bg-orange text-[10px] font-bold text-surface group-data-fade/strip:sticky group-data-fade/strip:right-[15%]">
+            !
+          </span>
         </span>
       )}
+    </a>
+  );
+}
+
+/**
+ * "Open terminal" beside a chip that needs you and runs in a use-code-cli pty
+ * job: icon + label on desktop, icon-only (named by aria-label) below lg. A
+ * sibling of the chip link, never nested in it.
+ */
+function OpenTerminalChip({ s }: { s: ProjectSession }) {
+  const href = openTerminalHref(s);
+  if (!href) return null;
+  const name = displayName(s);
+  return (
+    <a
+      href={href}
+      data-open-terminal=""
+      aria-label={"Open terminal of " + name}
+      title={"Open terminal of " + name}
+      className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border border-orange bg-surface px-3 text-sm text-text-primary hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none"
+    >
+      <TerminalIcon className="h-4 w-4 shrink-0" />
+      <span className="hidden lg:inline">Open terminal</span>
     </a>
   );
 }
@@ -157,34 +183,32 @@ function SessionChip({
 const PLACEHOLDER_WIDTHS = ["w-36", "w-32", "w-40", "w-32", "w-36", "w-28"];
 
 /**
- * Same box as the real strip (nav + pt-1.5 pb-0.5 list + h-11 pills + h-11 count
- * button), so real chips replace it in place with zero height change and the
- * transcript / chat input never jump. Static (no animation), hidden from AT.
+ * Same box as the chip list (pt-1.5 pb-0.5 + h-11 pills), so real chips replace
+ * it in place with zero height change and the transcript / chat input never
+ * jump. Static (no animation), hidden from AT.
  */
-function StripPlaceholder({ count, typing }: { count: number; typing: boolean }) {
+function PlaceholderChips({ count }: { count: number }) {
   return (
-    <div
+    <ul
+      role="presentation"
       aria-hidden="true"
-      data-switcher-placeholder=""
-      className={`${typing ? "hidden" : "flex"} w-full items-center gap-1`}
+      className="relative flex min-w-0 flex-1 gap-1.5 overflow-hidden pt-1.5 pb-0.5"
     >
-      <ul role="presentation" className="relative flex min-w-0 flex-1 gap-1.5 overflow-hidden pt-1.5 pb-0.5">
-        {Array.from({ length: count }, (_, i) => (
-          <li
-            key={i}
-            className={`h-11 max-w-52 shrink-0 rounded-full bg-border/30 lg:max-w-56 ${PLACEHOLDER_WIDTHS[i % PLACEHOLDER_WIDTHS.length]}`}
-          />
-        ))}
-      </ul>
-      <span className="h-11 w-14 shrink-0 rounded-full border border-border bg-border/30" />
-    </div>
+      {Array.from({ length: count }, (_, i) => (
+        <li
+          key={i}
+          className={`h-11 shrink-0 rounded-full bg-border/30 ${PLACEHOLDER_WIDTHS[i % PLACEHOLDER_WIDTHS.length]}`}
+        />
+      ))}
+    </ul>
   );
 }
 
 /**
  * Quick-switch strip: the first row of the session page's fixed bottom
- * region. Not rendered with nothing to switch to, while loading, or while
- * typing on touch devices.
+ * region. Its button opens the overlay, which also holds the command palette,
+ * so it is there in every state: one session, none, and while loading (beside
+ * placeholder chips). Hidden while typing on touch devices.
  */
 export default function SwitcherStrip({
   list,
@@ -194,6 +218,7 @@ export default function SwitcherStrip({
   expanded,
   onOpen,
   projectSize,
+  projectPo,
   settled = false,
 }: {
   list: ProjectSession[];
@@ -201,9 +226,13 @@ export default function SwitcherStrip({
   state: LoadState;
   now: number | null;
   expanded: boolean;
-  /** Live sessions in this project, known at SSR (placeholder sizing). */
+  /** Live sessions in this project, known at SSR (placeholder sizing and the
+   *  button's number until the list arrives). */
   projectSize?: number | null;
-  /** The page stream answered; a list still loading then means "no peers". */
+  /** The project's PO session name (`use-code-cli project` → `po`). */
+  projectPo?: string | null;
+  /** The page stream answered; a list still loading then means "no peers",
+   *  and the button shows alone. */
   settled?: boolean;
   /** Receives the clicked trigger so focus can return to it on close. */
   onOpen: (opener?: HTMLElement | null) => void;
@@ -222,8 +251,7 @@ export default function SwitcherStrip({
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const pendingIndex = pendingKey === null ? -1 : list.findIndex((s, i) => sessionKey(s, i) === pendingKey);
   const index = pendingIndex >= 0 ? pendingIndex : indexOfCurrent(list, cur);
-  const visible = state === "ready" && hasOthers(list, cur);
-  const placeholders = state === "ready" || settled ? 0 : placeholderCount(projectSize);
+  const visible = state === "ready" || settled;
   const [fade, setFade] = useState(false);
 
   // Centre the current chip on load and whenever it moves in the order.
@@ -254,57 +282,71 @@ export default function SwitcherStrip({
     };
   }, [list, visible, typing]);
 
-  if (placeholders > 0) return <StripPlaceholder count={placeholders} typing={typing} />;
-  if (!visible) return null;
-
   const others = list.filter((s) => !isCurrent(s, cur));
   const needOthers = others.filter(needsYou).length;
+  // One PO per project, resolved over the whole list (never per chip).
+  const poSession = recognizePoSession(list, projectPo);
+  const count = visible ? list.length : (projectSize ?? 0);
 
   return (
     <nav
-      aria-label="Switch session in this project"
-      data-switcher-strip=""
+      aria-label="Sessions and commands"
+      data-switcher-strip={visible ? "" : undefined}
+      data-switcher-placeholder={visible ? undefined : ""}
       // Full width, aligned with the toolbar and ChatInput below.
       className={`${typing ? "hidden" : "flex"} w-full items-center gap-1`}
     >
-      <ul
-        ref={ulRef}
-        role="list"
-        data-fade={fade ? "" : undefined}
-        className={
-          "relative flex min-w-0 flex-1 snap-x gap-1.5 overflow-x-auto pt-1.5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" +
-          (fade ? " [mask-image:linear-gradient(90deg,#000_85%,transparent)]" : "")
-        }
-      >
-        {list.map((s, i) => (
-          <li key={sessionKey(s, i)} className="shrink-0 snap-start">
-            <SessionChip
-              s={s}
-              current={i === index}
-              now={now}
-              same={isSameSession(s, cur, here)}
-              onSelect={() => setPendingKey(sessionKey(s, i))}
-            />
-          </li>
-        ))}
-      </ul>
+      {!visible ? (
+        <PlaceholderChips count={placeholderCount(projectSize)} />
+      ) : list.length === 0 ? (
+        // The chip row's height (h-11 + its padding), so chips arriving later move nothing.
+        <div className="h-13 flex-1" />
+      ) : (
+        <ul
+          ref={ulRef}
+          role="list"
+          data-fade={fade ? "" : undefined}
+          className={
+            "group/strip relative flex min-w-0 flex-1 snap-x gap-1.5 overflow-x-auto pt-1.5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" +
+            (fade ? " [mask-image:linear-gradient(90deg,#000_85%,transparent)]" : "")
+          }
+        >
+          {list.map((s, i) => (
+            <li key={sessionKey(s, i)} className="flex shrink-0 snap-start items-center gap-1">
+              <SessionChip
+                s={s}
+                current={i === index}
+                now={now}
+                po={s === poSession}
+                same={isSameSession(s, cur, here)}
+                onSelect={() => setPendingKey(sessionKey(s, i))}
+              />
+              <OpenTerminalChip s={s} />
+            </li>
+          ))}
+        </ul>
+      )}
       <button
         type="button"
         aria-haspopup="dialog"
         aria-expanded={expanded}
         aria-controls="session-switcher"
         aria-label={
-          `All ${list.length} sessions in this project` +
+          "Sessions and commands" +
+          (count > 1 ? `, ${count} sessions` : "") +
           (needOthers ? `, ${needOthers} need${needOthers === 1 ? "s" : ""} you` : "")
         }
+        title="Sessions and commands (Alt+K)"
         onClick={(e) => onOpen(e.currentTarget)}
         data-switcher-open=""
         className={
-          "flex h-11 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-3 text-xs text-text-muted hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
+          // mt-1: level with the chips, whose row is padded 6px above, 2px below.
+          "mt-1 flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full border px-3 text-xs text-text-muted hover:bg-border/30 focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:outline-none " +
           (needOthers ? "border-orange" : "border-border")
         }
       >
-        <span className="font-code tabular-nums">{list.length}</span>
+        <SearchIcon className="h-4 w-4 shrink-0" />
+        {count > 1 && <span className="font-code tabular-nums">{count}</span>}
         {needOthers > 0 && <span aria-hidden="true" className="size-2 rounded-full bg-orange" />}
         <span aria-hidden="true">▴</span>
       </button>

@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { entryFromDraft } from "../schedule-store";
+import { entryFromDraft } from "../stores/helper/schedule-entry";
 import {
   formatMissedNote,
   missedOccurrences,
@@ -10,6 +10,7 @@ import {
   schedulerHeartbeatFile,
   writeSchedulerHeartbeat,
 } from "../schedule-observability";
+import { named } from "./named-cases";
 
 const testHome = mkdtempSync(join(tmpdir(), "schedule-observability-"));
 afterAll(() => rmSync(testHome, { recursive: true, force: true }));
@@ -53,63 +54,61 @@ function routine(
 }
 
 describe("missedOccurrences", () => {
-  it("finds the occurrence that matched between two ticks", () => {
-    const entry = routine();
-    const missed = missedOccurrences(
-      entry,
-      new Date("2026-12-10T00:22:00Z"),
-      new Date("2026-12-10T00:37:00Z"),
-    );
-    expect(missed).toEqual(["2026-12-10T08:30"]);
-  });
-
-  it("returns nothing when no cron minute falls in the window", () => {
-    const entry = routine();
-    const missed = missedOccurrences(
-      entry,
-      new Date("2026-12-10T00:31:00Z"),
-      new Date("2026-12-10T00:37:00Z"),
-    );
-    expect(missed).toEqual([]);
-  });
-
-  it("skips occurrences that already have a marker of any state", () => {
-    const entry = routine();
-    entry.dispatches["2026-12-10T08:30"] = {
-      state: "sent",
-      at: "2026-12-10T00:30:00.000Z",
-      sessionId: "news",
-      attempts: 1,
-    };
-    const missed = missedOccurrences(
-      entry,
-      new Date("2026-12-10T00:22:00Z"),
-      new Date("2026-12-10T00:37:00Z"),
-    );
-    expect(missed).toEqual([]);
-  });
-
-  it("ignores disabled, deleted, and non-runnable entries", () => {
-    const from = new Date("2026-12-10T00:22:00Z");
-    const to = new Date("2026-12-10T00:37:00Z");
-    const disabled = routine();
-    disabled.enabled = false;
-    const deleted = routine();
-    deleted.deletedAt = deleted.updatedAt;
-    const notRunnable = routine();
-    notRunnable.runnable = false;
-    expect(missedOccurrences(disabled, from, to)).toEqual([]);
-    expect(missedOccurrences(deleted, from, to)).toEqual([]);
-    expect(missedOccurrences(notRunnable, from, to)).toEqual([]);
-  });
-
-  it("respects startsAt and endsOn", () => {
-    const from = new Date("2026-12-10T00:22:00Z");
-    const to = new Date("2026-12-10T00:37:00Z");
-    const tooEarly = routine("30 8 * * *", { startsAt: "2026-12-11T00:00:00.000Z" });
-    expect(missedOccurrences(tooEarly, from, to)).toEqual([]);
-    const ended = routine("30 8 * * *", { endsOn: "2026-12-09" });
-    expect(missedOccurrences(ended, from, to)).toEqual([]);
+  it("finds the unmarked occurrences between two ticks, for a live entry in its date range", async () => {
+    await named("finds the occurrence that matched between two ticks", async () => {
+      const entry = routine();
+      const missed = missedOccurrences(
+        entry,
+        new Date("2026-12-10T00:22:00Z"),
+        new Date("2026-12-10T00:37:00Z"),
+      );
+      expect(missed).toEqual(["2026-12-10T08:30"]);
+    });
+    await named("returns nothing when no cron minute falls in the window", async () => {
+      const entry = routine();
+      const missed = missedOccurrences(
+        entry,
+        new Date("2026-12-10T00:31:00Z"),
+        new Date("2026-12-10T00:37:00Z"),
+      );
+      expect(missed).toEqual([]);
+    });
+    await named("skips occurrences that already have a marker of any state", async () => {
+      const entry = routine();
+      entry.dispatches["2026-12-10T08:30"] = {
+        state: "sent",
+        at: "2026-12-10T00:30:00.000Z",
+        sessionId: "news",
+        attempts: 1,
+      };
+      const missed = missedOccurrences(
+        entry,
+        new Date("2026-12-10T00:22:00Z"),
+        new Date("2026-12-10T00:37:00Z"),
+      );
+      expect(missed).toEqual([]);
+    });
+    await named("ignores disabled, deleted, and non-runnable entries", async () => {
+      const from = new Date("2026-12-10T00:22:00Z");
+      const to = new Date("2026-12-10T00:37:00Z");
+      const disabled = routine();
+      disabled.enabled = false;
+      const deleted = routine();
+      deleted.deletedAt = deleted.updatedAt;
+      const notRunnable = routine();
+      notRunnable.runnable = false;
+      expect(missedOccurrences(disabled, from, to)).toEqual([]);
+      expect(missedOccurrences(deleted, from, to)).toEqual([]);
+      expect(missedOccurrences(notRunnable, from, to)).toEqual([]);
+    });
+    await named("respects startsAt and endsOn", async () => {
+      const from = new Date("2026-12-10T00:22:00Z");
+      const to = new Date("2026-12-10T00:37:00Z");
+      const tooEarly = routine("30 8 * * *", { startsAt: "2026-12-11T00:00:00.000Z" });
+      expect(missedOccurrences(tooEarly, from, to)).toEqual([]);
+      const ended = routine("30 8 * * *", { endsOn: "2026-12-09" });
+      expect(missedOccurrences(ended, from, to)).toEqual([]);
+    });
   });
 
   it("caps the scan at the lookback window", () => {
@@ -141,35 +140,37 @@ describe("heartbeat file", () => {
     await writeSchedulerHeartbeat({ at: 1234, pid: 42 }, path);
     expect(readSchedulerHeartbeat(path)).toEqual({ at: 1234, pid: 42 });
 
-    const broken = join(testHome, "broken.json");
-    await writeSchedulerHeartbeat({ at: 1, pid: 2 }, broken);
-    rmSync(broken);
-    expect(readSchedulerHeartbeat(broken)).toBeNull();
+    const torn = join(testHome, "torn.json");
+    writeFileSync(torn, '{"at": 12');
+    expect(readSchedulerHeartbeat(torn)).toBeNull();
+    writeFileSync(torn, '{"at": 12}');
+    expect(readSchedulerHeartbeat(torn)).toBeNull();
   });
 });
 
 describe("formatMissedNote", () => {
-  it("names the occurrence, the gap, the reason, and the manual escape hatch", () => {
-    const entry = routine();
-    const note = formatMissedNote(
-      entry,
-      ["2026-12-11T08:30"],
-      { at: Date.parse("2026-12-11T00:22:00Z"), pid: process.pid },
-      new Date("2026-12-11T00:37:00Z"),
-    );
-    expect(note).toContain("Missed occurrence(s): 2026-12-11T08:30");
-    expect(note).toContain('Cron "30 8 * * *" (Asia/Taipei)');
-    expect(note).toContain("likely asleep");
-    expect(note).toContain(`use-code-cli schedulers ${entry.id}`);
-  });
-
-  it("reports a server restart when the previous tick came from another process", () => {
-    const note = formatMissedNote(
-      routine(),
-      ["2026-12-11T08:30"],
-      { at: Date.parse("2026-12-11T00:22:00Z"), pid: process.pid + 1 },
-      new Date("2026-12-11T00:37:00Z"),
-    );
-    expect(note).toContain("server was restarted");
+  it("the note names the occurrence, the gap, the reason and the manual way out", async () => {
+    await named("names the occurrence, the gap, the reason, and the manual escape hatch", async () => {
+      const entry = routine();
+      const note = formatMissedNote(
+        entry,
+        ["2026-12-11T08:30"],
+        { at: Date.parse("2026-12-11T00:22:00Z"), pid: process.pid },
+        new Date("2026-12-11T00:37:00Z"),
+      );
+      expect(note).toContain("Missed occurrence(s): 2026-12-11T08:30");
+      expect(note).toContain('Cron "30 8 * * *" (Asia/Taipei)');
+      expect(note).toContain("likely asleep");
+      expect(note).toContain(`use-code-cli schedulers ${entry.id}`);
+    });
+    await named("reports a server restart when the previous tick came from another process", async () => {
+      const note = formatMissedNote(
+        routine(),
+        ["2026-12-11T08:30"],
+        { at: Date.parse("2026-12-11T00:22:00Z"), pid: process.pid + 1 },
+        new Date("2026-12-11T00:37:00Z"),
+      );
+      expect(note).toContain("server was restarted");
+    });
   });
 });

@@ -55,7 +55,7 @@ describe("stopJob", () => {
         startedAt: 0,
         live: true,
         status: "running",
-        approvable: true,
+        reachable: true,
         controlPath: "/tmp/pty-control/pty-host-1.sock",
       }] as any,
       exists: () => true,
@@ -80,7 +80,7 @@ describe("stopJob", () => {
         startedAt: 0,
         live: true,
         status: "running",
-        approvable: true,
+        reachable: true,
         controlPath: "/tmp/pty-control/pty-host-2.sock",
       }] as any,
       exists: () => true,
@@ -99,13 +99,31 @@ describe("stopJob", () => {
     expect(signals).toContain("SIGTERM");
   });
 
+  it("signals only the named job among several, and nothing for an unknown one", async () => {
+    const signalled: number[] = [];
+    const deps = {
+      localProc: () => undefined,
+      listJobs: async () => [101, 102, 103].map((pid) => ({ jobId: `pty-${pid}`, pid, startedAt: 0, live: true, status: "running", reachable: false })),
+      kill: (pid: number, signal: NodeJS.Signals | 0) => {
+        signalled.push(pid);
+        if (signal === 0) throw new Error("ESRCH");
+      },
+      sleep: () => {},
+    };
+    expect(await stopJob("pty-102", deps)).toEqual({ ok: true, jobId: "pty-102", pid: 102 });
+    expect(new Set(signalled)).toEqual(new Set([102]));
+    signalled.length = 0;
+    expect(await stopJob("pty-10", deps)).toMatchObject({ ok: false, reason: "not-found" });
+    expect(signalled).toEqual([]);
+  });
+
   it("falls back to listJobs and polling for remote jobs", async () => {
     const sleeps: number[] = [];
     const signals: string[] = [];
     let polls = 0;
     const result = await stopJob("pty-remote", {
       localProc: () => undefined,
-      listJobs: async () => [{ jobId: "pty-remote", pid: 99, startedAt: 0, live: true, status: "running", approvable: false }],
+      listJobs: async () => [{ jobId: "pty-remote", pid: 99, startedAt: 0, live: true, status: "running", reachable: false }],
       kill: (_pid, signal) => {
         signals.push(String(signal));
         if (signal === 0) {

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { render, act, cleanIt } from "reshow-unit";
 import React from "react";
-import { render, act } from "reshow-unit";
 import SessionsApp from "../SessionsApp.client";
 import { createSseTestSession } from "../../__tests__/sse-test-stream";
 
@@ -19,7 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
+  cleanIt({ withoutJsdom: true });
   globalThis.fetch = originalFetch;
 });
 
@@ -45,7 +44,7 @@ describe("SessionsApp SSE transport", () => {
     await act(() => {}, 10);
     const signal = sse.fetchCalls[0]?.init?.signal as AbortSignal | undefined;
     expect(signal?.aborted).toBe(false);
-    cleanup();
+    cleanIt({ withoutJsdom: true });
     expect(signal?.aborted).toBe(true);
   });
 

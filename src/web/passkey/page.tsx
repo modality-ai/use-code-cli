@@ -1,6 +1,6 @@
 import React from "react";
 import PasskeyApp from "./PasskeyApp.client";
-import { loadStore } from "../api/webauthn/store";
+import { loadStore } from "../../lib/stores/webauthn-store";
 import { getRpConfig } from "../../lib/web/auth";
 
 export interface PasskeyPageProps {

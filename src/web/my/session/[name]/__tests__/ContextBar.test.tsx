@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
-import { cleanup } from "@testing-library/react";
+import { act, render, cleanIt } from "reshow-unit";
 import React from "react";
-import { act, render } from "reshow-unit";
 import ContextBar from "../ContextBar.client";
+import { inTurn } from "../../../../../lib/__tests__/named-cases";
 
-afterEach(() => cleanup());
+afterEach(() => cleanIt({ withoutJsdom: true }));
 
 function barEl(container: HTMLElement): HTMLElement {
   return container.querySelector("#context-bar") as HTMLElement;
@@ -24,56 +24,71 @@ async function fireKey(el: HTMLElement, key: string): Promise<KeyboardEvent> {
 }
 
 describe("ContextBar", () => {
-  it("is hidden and inert when there is no pinned message", () => {
-    const { container } = render(
-      <ContextBar bar={null} open={false} onToggle={() => {}} />,
-    );
-    const bar = barEl(container);
-    expect(bar).not.toBeNull();
-    expect(bar.style.visibility).toBe("hidden");
-    expect(bar.getAttribute("tabindex")).toBe("-1");
-    expect(bar.getAttribute("aria-label")).toBe("Pinned message");
-    expect(bar.getAttribute("aria-expanded")).toBe("false");
-  });
+  it("shows a labelled teaser, or is hidden and inert without one", () => inTurn({
+    "is hidden and inert when there is no pinned message": () => {
+      const { container } = render(
+        <ContextBar bar={null} open={false} onToggle={() => {}} />,
+      );
+      const bar = barEl(container);
+      expect(bar).not.toBeNull();
+      expect(bar.style.visibility).toBe("hidden");
+      expect(bar.getAttribute("tabindex")).toBe("-1");
+      expect(bar.getAttribute("aria-label")).toBe("Pinned message");
+      expect(bar.getAttribute("aria-expanded")).toBe("false");
+    },
+    "shows the teaser and its accessible label": () => {
+      const { container } = render(
+        <ContextBar bar={{ index: 2, teaser: "hello world" }} open={false} onToggle={() => {}} />,
+      );
+      const bar = barEl(container);
+      expect(bar.style.visibility).toBe("visible");
+      expect(bar.getAttribute("tabindex")).toBe("0");
+      expect(bar.getAttribute("aria-label")).toBe("Pinned message: hello world");
+      expect(bar.textContent).toContain("❯ You");
+      expect(bar.textContent).toContain("hello world");
+    },
+  }, () => cleanIt({ withoutJsdom: true })));
 
-  it("shows the teaser and its accessible label", () => {
-    const { container } = render(
-      <ContextBar bar={{ index: 2, teaser: "hello world" }} open={false} onToggle={() => {}} />,
-    );
-    const bar = barEl(container);
-    expect(bar.style.visibility).toBe("visible");
-    expect(bar.getAttribute("tabindex")).toBe("0");
-    expect(bar.getAttribute("aria-label")).toBe("Pinned message: hello world");
-    expect(bar.textContent).toContain("❯ You");
-    expect(bar.textContent).toContain("hello world");
-  });
+  it("toggles on a click, Enter and Space, not on other keys or inside the open panel", () => inTurn({
+    "toggles on click": async () => {
+      const onToggle = mock(() => {});
+      const { container } = render(
+        <ContextBar bar={{ index: 0, teaser: "hi" }} open={false} onToggle={onToggle} />,
+      );
+      await act(() => {
+        barEl(container).click();
+      });
+      expect(onToggle).toHaveBeenCalledTimes(1);
+    },
+    "toggles on Enter and Space but not other keys": async () => {
+      const onToggle = mock(() => {});
+      const { container } = render(
+        <ContextBar bar={{ index: 0, teaser: "hi" }} open={false} onToggle={onToggle} />,
+      );
+      const bar = barEl(container);
 
-  it("toggles on click", async () => {
-    const onToggle = mock(() => {});
-    const { container } = render(
-      <ContextBar bar={{ index: 0, teaser: "hi" }} open={false} onToggle={onToggle} />,
-    );
-    await act(() => {
-      barEl(container).click();
-    });
-    expect(onToggle).toHaveBeenCalledTimes(1);
-  });
+      const enter = await fireKey(bar, "Enter");
+      expect(enter.defaultPrevented).toBe(true);
+      const space = await fireKey(bar, " ");
+      expect(space.defaultPrevented).toBe(true);
+      await fireKey(bar, "a");
 
-  it("toggles on Enter and Space but not other keys", async () => {
-    const onToggle = mock(() => {});
-    const { container } = render(
-      <ContextBar bar={{ index: 0, teaser: "hi" }} open={false} onToggle={onToggle} />,
-    );
-    const bar = barEl(container);
-
-    const enter = await fireKey(bar, "Enter");
-    expect(enter.defaultPrevented).toBe(true);
-    const space = await fireKey(bar, " ");
-    expect(space.defaultPrevented).toBe(true);
-    await fireKey(bar, "a");
-
-    expect(onToggle).toHaveBeenCalledTimes(2);
-  });
+      expect(onToggle).toHaveBeenCalledTimes(2);
+    },
+    "does not toggle when clicking inside the expanded panel": async () => {
+      const onToggle = mock(() => {});
+      const { container } = render(
+        <ContextBar bar={{ index: 0, teaser: "hi" }} open onToggle={onToggle}>
+          <p>body</p>
+        </ContextBar>,
+      );
+      const panel = barEl(container).querySelector("p") as HTMLElement;
+      await act(() => {
+        panel.click();
+      });
+      expect(onToggle).not.toHaveBeenCalled();
+    },
+  }, () => cleanIt({ withoutJsdom: true })));
 
   it("reflects the open state and renders children only when open", () => {
     const closed = render(
@@ -94,17 +109,4 @@ describe("ContextBar", () => {
     expect(barEl(opened.container).getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("does not toggle when clicking inside the expanded panel", async () => {
-    const onToggle = mock(() => {});
-    const { container } = render(
-      <ContextBar bar={{ index: 0, teaser: "hi" }} open onToggle={onToggle}>
-        <p>body</p>
-      </ContextBar>,
-    );
-    const panel = barEl(container).querySelector("p") as HTMLElement;
-    await act(() => {
-      panel.click();
-    });
-    expect(onToggle).not.toHaveBeenCalled();
-  });
 });

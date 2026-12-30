@@ -1,11 +1,17 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
+import { named } from "../../../lib/__tests__/named-cases";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
 
-const home = join(tmpdir(), "use-code-cli-perf-commands");
+const testEnv = scopedEnv();
+
+// Unique per run: the sibling projects.test.ts uses this same home name, so a
+// fixed path races when Bun runs test files in parallel workers.
+const home = mkdtempSync(join(tmpdir(), "use-code-cli-perf-project-"));
 mkdirSync(home, { recursive: true });
 
 const actualOs = await import("node:os");
@@ -51,14 +57,14 @@ const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
 const originalCwd = process.cwd();
 
 beforeAll(() => {
-  process.env.HOME = home;
+  testEnv.set("HOME", home);
   process.chdir(home);
 });
 
 afterAll(() => {
   process.chdir(originalCwd);
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
   rmSync(home, { recursive: true, force: true });
   resetProjects();
   resetSessions();
@@ -66,8 +72,8 @@ afterAll(() => {
 });
 
 afterEach(() => {
-  if (originalGlobalAgentBin === undefined) delete process.env.GLOBAL_AGENT_BIN;
-  else process.env.GLOBAL_AGENT_BIN = originalGlobalAgentBin;
+  if (originalGlobalAgentBin === undefined) testEnv.unset("GLOBAL_AGENT_BIN");
+  else testEnv.set("GLOBAL_AGENT_BIN", originalGlobalAgentBin);
 });
 
 function setup() {
@@ -116,75 +122,61 @@ describe("project", () => {
     expect(res.out).toContain("2 sessions");
   });
 
-  it("uses a stored agent binary override", async () => {
-    const h = setup();
-    const { dir } = h.addProject("/tmp", ["a"]);
-    mkdirSync(join(h.home, ".use-code-cli"), { recursive: true });
-    writeFileSync(
-      join(h.home, ".use-code-cli", "projects.json"),
-      JSON.stringify({ [dir]: { agentBin: "/custom/claude" } }),
-    );
+  it("agentBin comes from the project, then GLOBAL_AGENT_BIN, then PATH", async () => {
+    await named("prefers stored agentBin over GLOBAL_AGENT_BIN", async () => {
+      const h = setup();
+      const { dir } = h.addProject("/tmp", ["a"]);
+      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      writeAgentBinConfig(dir, "/custom/claude");
 
-    const res = await h.run("project", "/tmp", "--json");
+      const res = await h.run("project", "/tmp", "--json");
 
-    expect(res.code).toBe(0);
-    expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
+      expect(res.code).toBe(0);
+      expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
+    });
+    await named("uses GLOBAL_AGENT_BIN when stored agentBin is blank", async () => {
+      const h = setup();
+      const { dir } = h.addProject("/tmp", ["a"]);
+      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      writeAgentBinConfig(dir, "   ");
+
+      const res = await h.run("project", "/tmp", "--json");
+
+      expect(res.code).toBe(0);
+      expect(JSON.parse(res.out).data.agentBin).toBe("/tmp/global-agent");
+    });
+    await named("falls back to Bun.which when neither stored nor global agentBin is usable", async () => {
+      const h = setup();
+      const { dir } = h.addProject("/tmp", ["a"]);
+      testEnv.set("GLOBAL_AGENT_BIN", "");
+      writeAgentBinConfig(dir, "   ");
+
+      const res = await h.run("project", "/tmp", "--json");
+
+      expect(res.code).toBe(0);
+      expect(JSON.parse(res.out).data.agentBin).toBe(Bun.which("claude") ?? "");
+    });
   });
 
-  it("prefers stored agentBin over GLOBAL_AGENT_BIN", async () => {
-    const h = setup();
-    const { dir } = h.addProject("/tmp", ["a"]);
-    process.env.GLOBAL_AGENT_BIN = "/tmp/global-agent";
-    writeAgentBinConfig(dir, "/custom/claude");
+  it("an ambiguous or unknown target is an error", async () => {
+    await named("reports an ambiguous target", async () => {
+      const h = setup();
+      h.addProject("/a/proj", ["a"]);
+      h.addProject("/x/proj", ["b"]);
 
-    const res = await h.run("project", "/tmp", "--json");
+      const res = await h.run("project", "proj");
 
-    expect(res.code).toBe(0);
-    expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
-  });
+      expect(res.code).toBe(1);
+      expect(res.err + res.out).toContain("is ambiguous");
+    });
+    await named("errors on an unknown project", async () => {
+      const h = setup();
 
-  it("uses GLOBAL_AGENT_BIN when stored agentBin is blank", async () => {
-    const h = setup();
-    const { dir } = h.addProject("/tmp", ["a"]);
-    process.env.GLOBAL_AGENT_BIN = "/tmp/global-agent";
-    writeAgentBinConfig(dir, "   ");
+      const res = await h.run("project", "/no/such/project");
 
-    const res = await h.run("project", "/tmp", "--json");
-
-    expect(res.code).toBe(0);
-    expect(JSON.parse(res.out).data.agentBin).toBe("/tmp/global-agent");
-  });
-
-  it("falls back to Bun.which when neither stored nor global agentBin is usable", async () => {
-    const h = setup();
-    const { dir } = h.addProject("/tmp", ["a"]);
-    process.env.GLOBAL_AGENT_BIN = "";
-    writeAgentBinConfig(dir, "   ");
-
-    const res = await h.run("project", "/tmp", "--json");
-
-    expect(res.code).toBe(0);
-    expect(JSON.parse(res.out).data.agentBin).toBe(Bun.which("claude") ?? "");
-  });
-
-  it("reports an ambiguous target", async () => {
-    const h = setup();
-    h.addProject("/a/proj", ["a"]);
-    h.addProject("/x/proj", ["b"]);
-
-    const res = await h.run("project", "proj");
-
-    expect(res.code).toBe(1);
-    expect(res.err + res.out).toContain("is ambiguous");
-  });
-
-  it("errors on an unknown project", async () => {
-    const h = setup();
-
-    const res = await h.run("project", "/no/such/project");
-
-    expect(res.code).toBe(1);
-    expect(res.err + res.out).toContain("No project matches");
+      expect(res.code).toBe(1);
+      expect(res.err + res.out).toContain("No project matches");
+    });
   });
 
   it("falls back to an existing directory with no transcripts", async () => {

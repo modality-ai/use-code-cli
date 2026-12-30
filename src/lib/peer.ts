@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createConnection } from "node:net";
 import { readdir, readFile } from "node:fs/promises";
 import { parentPid } from "./process-info";
-import { getControlTarget, listJobs, sendJobInput } from "./pty";
+import { getControlTarget, listJobs, readJobScreen, sendJobInput } from "./pty";
 import {
   readSessionsLive,
   readTranscriptModel,
@@ -15,39 +15,38 @@ export interface LiveSession {
   pid: number;
   sessionId: string;
   name?: string;
-  /** "busy" | "waiting" | "idle" while the session is running. */
+  /** INFO: The last Counter hero deployed in the session, such as "SARAH"; null when it is not known. */
+  hero?: string | null;
+  /** INFO: "busy", "waiting" or "idle" while the session is running. */
   status?: string;
-  /** Human-readable reason when status === "waiting". */
+  /** INFO: Set only when `status` is "waiting". */
   waitingFor?: string;
   cwd: string;
   messagingSocketPath?: string;
-  /** True when the live process is frozen (SIGSTOP); reported as idle. */
+  /** INFO: True when the process is frozen by SIGSTOP. Such a session is reported as idle. */
   stopped?: boolean;
   procStart?: string;
-  /** What this session's messaging socket advertises it serves (session file). */
+  startedAt?: number;
+  /** INFO: The features that the messaging socket of the session advertises in its session file. */
   peerFeatures?: string[];
   peerProtocol?: number;
 }
 
-/** Who a message is attributed to on the wire. */
 export interface SenderIdentity {
-  /** The sender's messaging socket path; its `uds:` address becomes `from`. */
+  /** INFO: The path of the sender's messaging socket. Its `uds:` address becomes `from`. */
   socketPath?: string;
-  /** Sender session id, for the `from-session` envelope attribute. */
+  /** INFO: Sent as the `from-session` attribute of the envelope. */
   sessionId?: string;
-  /** Sender display name, for the `from-name` envelope attribute. */
+  /** INFO: Sent as the `from-name` attribute of the envelope. */
   name?: string;
 }
 
-/** Cap on the ancestor walk — the chain is short in practice. */
+/** INFO: The chain is short in practice. */
 const MAX_ANCESTOR_DEPTH = 16;
 
 /**
- * Pids of this process's ancestors, nearest first.
- *
- * A Claude Code session is not always the direct parent: a `!` command runs
- * through a shell, so `process.ppid` would point at that shell instead. Walking
- * the chain finds the session that actually launched this CLI.
+ * REASON: All ancestors are collected, nearest first, because a `!` command runs through a shell, so
+ * process.ppid can be that shell and not the session that launched this CLI.
  */
 export function ancestorPids(): Set<number> {
   const pids = new Set<number>();
@@ -61,15 +60,13 @@ export function ancestorPids(): Set<number> {
   return pids;
 }
 
-/** Every live session — session files tagged online by `readSessionsLive`. */
 export async function liveSessions(): Promise<LiveSession[]> {
   return (await readSessionsLive()).filter((s) => s.online);
 }
 
 /**
- * The live session that launched this CLI — the nearest ancestor pid that is
- * registered as a session. Undefined when the caller is not a Claude session
- * (a plain shell, CI, or a test harness without one).
+ * INFO: The result is undefined when no ancestor is a Claude session, as in a plain shell, in CI or in
+ * a test.
  */
 export async function currentSession(
   sessions?: LiveSession[],
@@ -83,13 +80,13 @@ export async function currentSession(
   return undefined;
 }
 
-/** The peer token lives in ~/.claude/sessions/<pid>.<hash>.key */
+/** INFO: The token is stored in ~/.claude/sessions/<pid>.<hash>.key. */
 async function peerToken(pid: number): Promise<string | undefined> {
   let files: string[];
   try {
     files = await readdir(sessionsDir());
   } catch {
-    // No sessions dir yet (first run, or an isolated HOME): no token exists.
+    // REASON: The folder is missing on a first run or with an isolated HOME, and then no token exists.
     return undefined;
   }
   for (const f of files.filter((name) => name.startsWith(`${pid}.`) && name.endsWith(".key"))) {
@@ -97,22 +94,21 @@ async function peerToken(pid: number): Promise<string | undefined> {
       const k = JSON.parse(await readFile(join(sessionsDir(), f), "utf8"));
       if (typeof k.peerToken === "string") return k.peerToken;
     } catch {
-      // try next
+      // REASON: An unreadable key file is skipped because another file can hold the token.
     }
   }
   return undefined;
 }
 
-/** Cap on one socket delivery — an absolute deadline is required because the
- * socket's idle timeout alone would never fire against a peer that streams
- * non-stop. */
+/**
+ * REASON: This is an absolute deadline in milliseconds, because an idle timeout would never fire
+ * against a peer that streams without a pause.
+ */
 const DELIVER_TIMEOUT_MS = 5000;
 
 /**
- * Write `payload` to a Unix socket and resolve once the kernel has accepted
- * every byte — the peer's read speed and whether it ever closes no longer
- * gate the sender. An absolute deadline caps the whole exchange and rejects
- * with a clear error when the bytes cannot be handed over in time.
+ * REASON: The promise resolves once the kernel has accepted every byte, so the sender does not wait
+ * for a peer that reads slowly or never closes.
  */
 function writeLine(sock: string, payload: string, timeoutMs: number = DELIVER_TIMEOUT_MS): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -122,7 +118,7 @@ function writeLine(sock: string, payload: string, timeoutMs: number = DELIVER_TI
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      try { c.destroy(); } catch { /* already gone */ }
+      try { c.destroy(); } catch { /* REASON: The socket can be closed already. */ }
       if (err) reject(err); else resolve();
     };
     const deadline = setTimeout(
@@ -131,8 +127,8 @@ function writeLine(sock: string, payload: string, timeoutMs: number = DELIVER_TI
     );
     c.on("error", (e) => settle(e));
     c.on("connect", () => {
-      // The write callback fires when the socket buffer accepted the whole
-      // payload — the peer can still read every byte after we destroy.
+      // REASON: The write callback fires when the socket buffer holds the whole payload, so the peer
+      // can still read all of it after the destroy.
       c.write(payload, (err) => {
         if (err) settle(err);
         else settle();
@@ -142,9 +138,8 @@ function writeLine(sock: string, payload: string, timeoutMs: number = DELIVER_TI
 }
 
 /**
- * The socket's control-protocol interrupt frame: it stops the session's active
- * turn while leaving the process, the session, and any queued prompts alive.
- * This is the same request the SDK's `interrupt()` sends on the CLI's stdin.
+ * INFO: This is the request that the SDK's interrupt() sends. It stops the running turn and leaves the
+ * process, the session and the queued prompts alive.
  */
 export function interruptFrame(requestId: string = randomUUID(), reason = "user-cancel"): string {
   return JSON.stringify({
@@ -154,16 +149,13 @@ export function interruptFrame(requestId: string = randomUUID(), reason = "user-
   });
 }
 
-/** Spelling that resets a session to its default model (CLI 2.1.332 set_model
- *  schema: "Omitted, null, or 'default' resets to the session default model."). */
+/**
+ * INFO: In the set_model schema of CLI 2.1.332, an omitted model, null or "default" resets the session
+ * to its default model.
+ */
 export const DEFAULT_MODEL_KEYWORD = "default";
 
-/**
- * The control-protocol frame that switches a session's model for its next
- * turns. `model` omitted, null, empty or "default" resets the session to its
- * default model — the frame then carries no `model` key, which the CLI's
- * schema documents as the same request as sending "default".
- */
+/** INFO: A reset sends no `model` key, which the CLI treats the same as "default". */
 export function modelFrame(requestId: string = randomUUID(), model?: string | null): string {
   const named = typeof model === "string" ? model.trim() : "";
   const reset = named === "" || named.toLowerCase() === DEFAULT_MODEL_KEYWORD;
@@ -174,40 +166,37 @@ export function modelFrame(requestId: string = randomUUID(), model?: string | nu
   });
 }
 
-/**
- * The one reply to a control_request, as CLI 2.1.332 defines it: a
- * `control_response` envelope wrapping either the success payload (`subtype:
- * "success"`, optional `response` object) or the error payload (`subtype:
- * "error"`, human-readable `error`, optional additive `error_code`).
- */
+/** INFO: The shape of the `response` object in a control_response, as CLI 2.1.332 defines it. */
 interface ControlResponse {
   subtype: "success" | "error";
   request_id: string;
-  /** Success payload, shaped per the answered subtype (set_model: { model }). */
+  /** INFO: Its shape depends on the request; for set_model it is { model }. */
   response?: Record<string, unknown>;
-  /** Human-readable failure description (error answers only). */
+  /** INFO: Set only on an error. */
   error?: string;
-  /** Why the request was refused; additive, so an unknown value is kept verbatim. */
+  /** REASON: The CLI can add new codes, so an unknown value is kept as it is. */
   error_code?: string;
-  /** set_model only: the model the next turn runs as of this answer. */
+  /** INFO: Set only for set_model: the model that the next turn uses. */
   model?: string;
 }
 
-/** A control_response for `requestId`, or undefined when the line is anything else. */
+/** INFO: The result is undefined when the line is not the answer to `requestId`. */
 function matchControlResponse(line: string, requestId: string): ControlResponse | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
-    return undefined; // other traffic on the socket is not an answer
+    // REASON: Other traffic on the socket is not an answer.
+    return undefined;
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
   const frame = parsed as { type?: unknown; response?: unknown };
   if (frame.type !== "control_response" || typeof frame.response !== "object" || frame.response === null) return undefined;
   const body = frame.response as Record<string, unknown>;
-  if (body.request_id !== requestId) return undefined; // answers for other requests are ignored
+  if (body.request_id !== requestId) return undefined;
   const subtype = body.subtype === "error" ? "error" : body.subtype === "success" ? "success" : undefined;
-  // Fail closed: an answer whose subtype we cannot read is not a success.
+  // REASON: An answer with an unreadable subtype counts as an error, so that it is never taken for a
+  // success.
   if (subtype === undefined) {
     return { subtype: "error", request_id: requestId, error: `Unreadable control_response subtype: ${JSON.stringify(body.subtype)}` };
   }
@@ -221,7 +210,7 @@ function matchControlResponse(line: string, requestId: string): ControlResponse 
   };
 }
 
-/** Timings of one control exchange; the defaults are interrupt's proven ones. */
+/** INFO: All values are milliseconds. */
 interface ControlTiming {
   deadlineMs?: number;
   idleMs?: number;
@@ -229,15 +218,8 @@ interface ControlTiming {
 }
 
 /**
- * Send one control frame over a session's messaging socket on a single
- * connection: auth first, let queued bytes drain, then the frame — so the
- * request is never stalled behind a full receive buffer.
- *
- * With `awaitRequestId` the socket is also READ and the first
- * `control_response` carrying that request_id is returned; anything else on
- * the wire is ignored, and a close or a deadline without a match rejects
- * (fail closed). Without it the exchange is fire-and-forget: the frame is
- * written and the socket closed, exactly as `interrupt()` has always behaved.
+ * REASON: The frame goes out only after the queued bytes have drained, so that a full receive buffer
+ * cannot block it. With `awaitRequestId` a missing answer rejects; without it nothing is awaited.
  */
 async function controlExchange(
   s: LiveSession,
@@ -253,7 +235,7 @@ async function controlExchange(
   const idleMs = opts.idleMs ?? 700;
   const settleMs = opts.settleMs ?? 150;
   if (s.stopped) {
-    try { kill(s.pid, "SIGCONT"); } catch { /* best-effort; don't block delivery */ }
+    try { kill(s.pid, "SIGCONT"); } catch { /* REASON: A failed SIGCONT must not block the delivery. */ }
   }
   if (!s.messagingSocketPath) throw new Error(`Session ${s.pid} has no messaging socket.`);
   const token = await peerToken(s.pid);
@@ -270,7 +252,7 @@ async function controlExchange(
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      try { c.destroy(); } catch { /* already gone */ }
+      try { c.destroy(); } catch { /* REASON: The socket can be closed already. */ }
       if (err) reject(err);
       else if (awaitRequestId !== undefined && answer === undefined) {
         reject(new Error(
@@ -283,18 +265,18 @@ async function controlExchange(
     const writeFrame = () => {
       if (sent) return;
       sent = true;
-      try { c.write(payload); } catch { /* socket may already be gone */ }
+      try { c.write(payload); } catch { /* REASON: The socket can be closed already. */ }
     };
     c.setTimeout(idleMs, () => {
       const first = !sent;
       writeFrame();
-      // Fire-and-forget hands the bytes over and leaves; an awaited exchange
-      // keeps the socket open for the answer until the deadline.
+      // REASON: Without an awaited answer the socket closes soon after the write. With one it stays
+      // open until the answer or the deadline.
       if (first && awaitRequestId === undefined) setTimeout(() => settle(), settleMs);
     });
     c.on("error", (e) => settle(e));
     c.on("data", (chunk) => {
-      if (awaitRequestId === undefined) return; // discard queued bytes
+      if (awaitRequestId === undefined) return;
       buffered += chunk.toString();
       for (;;) {
         const nl = buffered.indexOf("\n");
@@ -317,17 +299,9 @@ async function controlExchange(
 }
 
 /**
- * Stop a live session's active turn over its messaging socket, without a
- * signal. Fire-and-forget: the frame is written and the socket is closed
- * without reading a response; the request id is returned for callers that
- * track it out of band. Throws when the session has no socket or the frame
- * cannot be written.
- *
- * Best-effort in Claude Code 2.1.332: the cross-session messaging socket does
- * not serve control_request frames (only the SDK stream-json, IDE and Remote
- * Control transports do), so over that socket this is currently a no-op for
- * interrupt. It stays because it is correct for transports that do serve the
- * frame, and callers must keep treating it as best-effort.
+ * REASON: This is best effort: the messaging socket of CLI 2.1.332 ignores control_request frames,
+ * while the SDK, IDE and Remote Control transports serve them. No answer is read; the id is for the
+ * caller.
  */
 export async function interrupt(
   s: LiveSession,
@@ -339,13 +313,16 @@ export async function interrupt(
   return requestId;
 }
 
-/** Escape, as a terminal delivers it: Claude Code's interrupt key (with the
- *  twice-in-a-row variant for rewinding to an earlier message). */
+/**
+ * INFO: Escape is the interrupt key of Claude Code. Two in a row open the selector for an earlier
+ * message.
+ */
 const ESCAPE_KEY = "\x1b";
 
-/** The pty job whose terminal is this session's process, if any. Sessions
- *  launched by use-code-cli run inside a registered pty job sharing their pid;
- *  a job whose id embeds another pid (a wrapper shell) is not the session. */
+/**
+ * INFO: A session launched by use-code-cli runs in a pty job that has the same pid. A job whose id
+ * embeds another pid is a wrapper shell, not the session.
+ */
 async function terminalJobId(
   pid: number,
   deps: { listJobs?: typeof listJobs } = {},
@@ -354,83 +331,62 @@ async function terminalJobId(
   return jobs.find((j) => j.live && j.pid === pid && j.controlPath)?.jobId;
 }
 
-/**
- * First line of the stop message: names the stop so the transcript says why
- * the turn ended.
- */
+/** INFO: The first line of the stop message, so that the transcript says why the turn ended. */
 export const STOP_MARKER = "Interrupted by the user.";
 
 /**
- * What a stop delivers as a priority-"now" message when no terminal can take
- * Escape: the receiver aborts its running model step and this becomes the next
- * turn.
- *
- * It has to be an instruction, not a note. Measured on a real session, a bare
- * marker was enqueued and dequeued into the running turn and the model simply
- * carried on with the aborted work; the same delivery phrased as an explicit
- * "do not continue, confirm, then wait" made the model stop and answer in one
- * short line.
+ * REASON: The text is an instruction because a real session that got only the marker went on with the
+ * aborted work. Told to confirm and wait, it stopped with one short line.
  */
 export const STOP_INSTRUCTION =
   `${STOP_MARKER} STOP: the user stopped this turn. Do not continue the previous work. ` +
   `Reply with one short line confirming you stopped, then wait for the next instruction.`;
 
 export type StopTurnOutcome =
-  /** The turn was stopped in band (Escape to the session's terminal). */
-  | { stopped: true; via: "terminal"; jobId: string }
-  /** The running step was aborted with a priority-"now" message. The abort is
-   *  step-wise: completed tool calls and the partial text survive, only the
-   *  un-generated remainder is lost, and a running tool finishes first. */
+  /**
+   * INFO: Escape was sent to the terminal. `confirmed` is false when the session's state could not be
+   * read.
+   */
+  | { stopped: true; via: "terminal"; jobId: string; confirmed: boolean }
+  /**
+   * INFO: A "now" message aborted the running step. Finished tool calls and the partial text are kept,
+   * and a running tool finishes first.
+   */
   | { stopped: true; via: "now"; msgId: string; confirmed: boolean }
-  /** The turn was stopped over the messaging socket (control_request). */
+  /** INFO: A control_request on the messaging socket stopped the turn. */
   | { stopped: true; via: "interrupt"; requestId: string }
   /**
-   * Last resort: the process was frozen (SIGSTOP) and the soft stop still could
-   * not be delivered through it. It stays frozen, and the next message sent to
-   * it thaws it on delivery (deliver SIGCONTs a stopped session) - an agent
-   * that cannot be stopped any other way is worse than one that is frozen.
+   * REASON: The process stays frozen because no soft stop reached it, and an agent that cannot be
+   * stopped is worse than a frozen one. Delivering the next message wakes it.
    */
   | { stopped: true; via: "sigstop"; reason: string }
-  /**
-   * Nothing was sent: either no turn is running (idle), or nothing could stop
-   * it (no terminal, no interrupt, and even SIGSTOP failed).
-   */
+  /** INFO: `idle` is set when no turn was running. Without it, nothing could stop the turn. */
   | { stopped: false; via: "none"; reason: string; idle?: true };
 
 export interface StopTurnDeps {
   listJobs?: typeof listJobs;
   getControlTarget?: typeof getControlTarget;
   sendJobInput?: typeof sendJobInput;
-  /** Overrides the socket interrupt; tests pass a stub so no session is touched. */
   interrupt?: (s: LiveSession, reason?: string) => Promise<string>;
-  /** Delivers the priority-"now" stop message; tests pass a stub. */
   deliverNow?: (s: LiveSession, message: string) => Promise<string>;
-  /**
-   * Checks whether the "now" abort really ended the turn: true once the
-   * session is idle, false if it is still busy, undefined when it cannot be
-   * told. The send itself never proves the abort happened.
-   */
+  /** INFO: True: the session is idle. False: it is still busy. Undefined: its state cannot be read. */
   confirmStop?: (s: LiveSession) => Promise<boolean | undefined>;
-  /** Signal delivery for the SIGSTOP fallback; injectable so tests can stub. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
-  /** Re-reads the session's state before sending anything; defaults to reading the live sessions. */
+  readScreen?: (controlPath: string) => Promise<string | null>;
+  sleep?: (ms: number) => Promise<void>;
+  /** INFO: The default reads the live sessions again. */
   refresh?: (s: LiveSession) => Promise<LiveSession | undefined>;
+  /** REASON: Ends the foreground commands. It is passed in so that this module does not depend on shells. */
+  stopForeground?: () => Promise<void>;
 }
 
-/** How long a "now" abort gets to show an effect before it is reported unconfirmed. */
+/** INFO: Milliseconds. A stop that shows no effect within this time is reported as unconfirmed. */
 const CONFIRM_TIMEOUT_MS = 3_000;
 const CONFIRM_POLL_MS = 250;
 
 /**
- * Rung 3 of the stop ladder, used twice: on its own, and again through the
- * freeze of rung 4. `deliverAs` is what deliverNow is handed - the retry marks
- * the session stopped, because deliverNow SIGCONTs a stopped session before
- * writing, which is how that retry thaws the freeze it reaches through.
- *
- * undefined means the delivery itself failed, and that is the only outcome
- * that justifies falling to the next rung. Once the stop message is out, a
- * confirmation that cannot be read is an unconfirmed stop - never a reason to
- * escalate to freezing a process that has just been told to stop.
+ * INFO: The result is undefined only when the delivery failed. A stop that was sent but cannot be
+ * confirmed is an unconfirmed stop, so the caller must not go on to freeze the process.
  */
 async function deliverSoftStop(
   current: LiveSession,
@@ -447,119 +403,213 @@ async function deliverSoftStop(
   try {
     confirmed = await (deps.confirmStop ?? confirmTurnEnded)(current);
   } catch {
-    // The status read failed, so the turn's end cannot be told either way.
+    // REASON: A failed status read does not tell whether the turn ended.
     confirmed = undefined;
   }
   return { stopped: true, via: "now", msgId, confirmed: confirmed === true };
 }
 
+const NO_TURN: StopTurnOutcome = { stopped: false, via: "none", idle: true, reason: "no turn is running on this session" };
+const hasNoTurn = (s: LiveSession) => s.status === "idle" || s.status === "shell";
+
 /**
- * Stop a session's running turn. Paths, tried in order:
- *  1. The session's terminal (pty job sharing its pid): write Escape, the same
- *     abort as the user pressing it. This is the only in-band path that works
- *     on CLI 2.1.332, whose messaging socket does not serve control_request.
- *  2. The messaging socket's interrupt frame, when the build serves it and 1
- *     is unavailable.
- *  3. A priority-"now" message: the receiver aborts its running model step.
- *     Step-wise, not destructive: completed tool calls and their results and
- *     the partial text survive, only the un-generated remainder is lost, and
- *     a running tool finishes first. Whether it worked is checked, never
- *     assumed - the send alone proves nothing.
- *  4. SIGSTOP, as a last resort when even the message cannot be delivered,
- *     followed by one more attempt at (3) through the freeze: SIGSTOP/SIGCONT
- *     interrupts a blocking read, so a receiver that had stopped reading its
- *     socket may take the stop after all. If it does the outcome is (3)'s and
- *     nothing stays frozen; if it does not the process is left frozen and the
- *     next message sent thaws it. An agent that cannot be stopped at all is
- *     worse than a frozen one.
- *
- * Escape is only ever sent while a turn is running: a lone Escape on an idle
- * session is not an interrupt, and pressing Interrupt twice must not turn into a
- * second Escape (which the TUI can read as exit). The session is re-read first,
- * so a second call on an already-stopped session sends nothing.
+ * REASON: The state is read again first because Escape on an idle session can exit the TUI. The steps
+ * go from the gentlest to the harshest: Escape, interrupt frame, "now" message, SIGSTOP.
  */
 export async function stopTurn(s: LiveSession, deps: StopTurnDeps = {}): Promise<StopTurnOutcome> {
   const refresh = deps.refresh ?? (async (cur: LiveSession) =>
     (await liveSessions()).find((x) => x.pid === cur.pid));
   const current = (await refresh(s)) ?? s;
-  if (current.status === "idle" || current.status === "shell") {
-    return { stopped: false, via: "none", idle: true, reason: "no turn is running on this session" };
-  }
+  if (hasNoTurn(current)) return NO_TURN;
 
   let jobId: string | undefined;
+  let escape: "refused" | "unstopped" = "refused";
   try {
     jobId = await terminalJobId(s.pid, deps);
     if (jobId) {
       const target = await (deps.getControlTarget ?? getControlTarget)(jobId);
-      if (target && (await (deps.sendJobInput ?? sendJobInput)(target.controlPath, ESCAPE_KEY))) {
-        return { stopped: true, via: "terminal", jobId };
-      }
+      const landed = target ? await escapeUntilStopped(target.controlPath, current, deps) : "refused";
+      if (typeof landed === "object") return { stopped: true, via: "terminal", jobId, confirmed: landed.confirmed };
+      escape = landed;
     }
   } catch {
-    // A control socket that timed out or went away is a terminal that did not
-    // accept input: fall through to the next path instead of failing the stop.
+    // REASON: A control socket that timed out or closed only means that the terminal took no input, so
+    // the next step is tried.
   }
   if (servesControlRequests(current)) {
     const requestId = await (deps.interrupt ?? interrupt)(current, "user-stop");
     return { stopped: true, via: "interrupt", requestId };
   }
-  // Delivery failure is the only thing that falls through to the freeze.
+  if (deps.stopForeground) {
+    // REASON: A "now" message waits behind the foreground command that Claude waits on, so that command
+    // ends first. An error is ignored because the message must still be sent.
+    await deps.stopForeground().catch(() => {});
+    // REASON: The turn can end together with its command, and a message to an idle session would start
+    // a new turn.
+    if (hasNoTurn((await refresh(s)) ?? current)) return NO_TURN;
+  }
+  // REASON: Only a failed delivery leads to the freeze.
   const landed = await deliverSoftStop(current, deps);
   if (landed) return landed;
-  // Last resort: freeze the process, then try the soft stop once more through
-  // the freeze.
-  //
-  // The freeze is a lever here, not the destination. The rung above failed
-  // because delivery itself threw, and a process wedged on a blocking read is
-  // one reason for that: SIGSTOP/SIGCONT interrupts those syscalls (EINTR), so
-  // a receiver that was not reading its socket can start again. deliverNow
-  // SIGCONTs a stopped session before writing, so the retry thaws it itself.
-  //
-  // When that lands the turn is genuinely stopped and nothing is left frozen,
-  // which is by far the better outcome. When it does not, the thaw deliverNow
-  // performed has to be undone: the freeze is re-applied, because this rung's
-  // whole promise is that an agent nothing else could stop is stopped. Reporting
-  // `sigstop` over a process that is actually running again would be a lie, and
-  // the caller decides what to tell the user from exactly this.
+  // REASON: SIGSTOP and SIGCONT interrupt a blocking read (EINTR), so a process that had stopped
+  // reading its socket can take the message after all. deliverNow sends the SIGCONT, because the
+  // session is marked as stopped.
   const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
   try {
     kill(s.pid, "SIGSTOP");
     const throughTheFreeze = await deliverSoftStop(current, deps, { ...current, stopped: true });
     if (throughTheFreeze) return throughTheFreeze;
-    // Still undeliverable. Re-freeze what deliverNow thawed and say so.
+    // REASON: deliverNow has woken the process, so it is frozen again to make the "sigstop" answer
+    // true.
     kill(s.pid, "SIGSTOP");
     return {
       stopped: true,
       via: "sigstop",
-      reason: `the process was frozen (SIGSTOP) and the stop message could not be delivered through the freeze either${jobId ? ` (pty job ${jobId} did not accept Escape)` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames. The next message sent to it will thaw it on delivery`,
+      reason: `the process was frozen (SIGSTOP) and the stop message could not be delivered through the freeze either${jobId ? ` (pty job ${jobId} ${escape === "unstopped" ? "took Escape but the turn kept running" : "did not accept Escape"})` : " (no use-code-cli terminal to send Escape to)"}; the messaging socket does not serve interrupt frames. The next message sent to it will thaw it on delivery`,
     };
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     return {
       stopped: false,
       via: "none",
-      reason: `${jobId ? `the terminal of pty job ${jobId} did not accept input` : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, the stop message could not be delivered, and SIGSTOP failed: ${why}`,
+      reason: `${jobId ? (escape === "unstopped" ? `Escape to pty job ${jobId} did not end the turn` : `the terminal of pty job ${jobId} did not accept input`) : "this session has no use-code-cli terminal to send Escape to"}, the messaging socket does not serve interrupt frames, the stop message could not be delivered, and SIGSTOP failed: ${why}`,
     };
   }
 }
 
-/** Deliver the stop as a priority-"now" message, waking a frozen process first
- *  (same as deliver: a frozen session cannot read anything). */
+/**
+ * REASON: In vim INSERT mode the first Escape only switches to NORMAL mode, and the second one cancels
+ * the turn. This was measured with Claude Code 2.1.345.
+ */
+const ESCAPE_ATTEMPTS = 2;
+/** INFO: Ctrl-K deletes to the end of the line and Ctrl-U to its start. In turns they empty the box. */
+const CTRL_K = "\x0b";
+const CTRL_U = "\x15";
+/** INFO: Two keys are needed for each visual line of a restored prompt. */
+const CLEAR_MAX_KEYS = 64;
+/**
+ * REASON: Ctrl-K at the end of a line changes nothing, so one key without effect is allowed. A second
+ * one means that the text cannot be removed, and each further key would cost its full wait.
+ */
+const CLEAR_IDLE_KEYS = 2;
+/** INFO: Milliseconds that one key gets to show its effect on the screen. */
+const CLEAR_KEY_WAIT_MS = 600;
+/**
+ * INFO: Milliseconds: how long the screen is watched for the restored prompt, and how often it is
+ * read.
+ */
+const RESTORE_WAIT_MS = 2_000;
+const RESTORE_POLL_MS = 150;
+
+/**
+ * REASON: The box is read before the first Escape because text in it is the user's own draft, which
+ * must not be erased. An unreadable state ends the retries, because Escape on an idle prompt opens the
+ * rewind selector.
+ */
+async function escapeUntilStopped(
+  controlPath: string,
+  current: LiveSession,
+  deps: StopTurnDeps,
+): Promise<{ confirmed: boolean } | "refused" | "unstopped"> {
+  const draft = await readInputBox(controlPath, deps).catch(() => undefined);
+  for (let attempt = 0; attempt < ESCAPE_ATTEMPTS; attempt++) {
+    let landed: boolean;
+    try {
+      landed = await (deps.sendJobInput ?? sendJobInput)(controlPath, ESCAPE_KEY);
+    } catch (err) {
+      // REASON: An error on a retry still follows an Escape that was delivered, so it is not a
+      // refusal.
+      if (attempt === 0) throw err;
+      landed = false;
+    }
+    if (!landed) return attempt === 0 ? "refused" : "unstopped";
+    let ended: boolean | undefined;
+    try {
+      ended = await (deps.confirmStop ?? confirmTurnEnded)(current);
+    } catch {
+      ended = undefined;
+    }
+    if (ended === true && !draft) await clearRestoredPrompt(controlPath, deps);
+    if (ended !== false) return { confirmed: ended === true };
+  }
+  return "unstopped";
+}
+
+/**
+ * REASON: After an early Escape, Claude Code puts the prompt back in the input box, and the next
+ * pasted message would be joined to it. This happens some hundreds of milliseconds after the session
+ * reads as idle, so the screen is watched.
+ */
+async function clearRestoredPrompt(controlPath: string, deps: StopTurnDeps): Promise<void> {
+  const readBox = () => readInputBox(controlPath, deps);
+  const sleep = deps.sleep ?? Bun.sleep;
+  /**
+   * REASON: The first screen read of a new job can time out, so an unreadable screen is tried again
+   * until the wait is over. The result is undefined when it stayed unreadable.
+   */
+  const boxAfter = async (from: string, waitMs: number) => {
+    for (let waited = 0; ; waited += RESTORE_POLL_MS) {
+      const box = await readBox();
+      if ((box !== undefined && box !== from) || waited >= waitMs) return box;
+      await sleep(RESTORE_POLL_MS);
+    }
+  };
+
+  let box = await boxAfter("", RESTORE_WAIT_MS);
+  let idleKeys = 0;
+  // REASON: Claude Code takes several bytes in one read as one key event, so a burst of Ctrl-U is
+  // ignored or inserted as text. Each key waits for its effect before the next one.
+  for (let key = 0; box && key < CLEAR_MAX_KEYS && idleKeys < CLEAR_IDLE_KEYS; key++) {
+    try {
+      await (deps.sendJobInput ?? sendJobInput)(controlPath, key % 2 === 0 ? CTRL_K : CTRL_U);
+    } catch {
+      // REASON: The turn is stopped already, and text left in the box is the smaller problem.
+      return;
+    }
+    const next = await boxAfter(box, CLEAR_KEY_WAIT_MS);
+    idleKeys = next === box ? idleKeys + 1 : 0;
+    box = next;
+  }
+}
+
+/** INFO: The result is undefined when the screen cannot be read. */
+async function readInputBox(controlPath: string, deps: StopTurnDeps): Promise<string | undefined> {
+  const screen = await (deps.readScreen ?? readJobScreen)(controlPath);
+  return screen === null ? undefined : inputBoxText(screen);
+}
+
+/** INFO: A horizontal line of Claude Code's input box. The upper one can carry the session name. */
+const BOX_RULE = /^─{8,}/;
+
+/**
+ * INFO: The box lies between the last two rules, and its first line starts with ❯. The result is ""
+ * for an empty box and undefined when no box is on the screen.
+ */
+export function inputBoxText(screen: string): string | undefined {
+  const lines = screen.split("\n");
+  const rules = lines.flatMap((line, i) => (BOX_RULE.test(line) ? [i] : []));
+  if (rules.length < 2) return undefined;
+  const box = lines.slice(rules[rules.length - 2]! + 1, rules[rules.length - 1]);
+  if (!box[0]?.startsWith("❯")) return undefined;
+  return box
+    .map((line, i) => (i === 0 ? line.slice(1) : line))
+    .join("\n")
+    .trim();
+}
+
+/** REASON: A frozen process cannot read its socket, so it is woken first. */
 async function deliverNow(s: LiveSession, message: string): Promise<string> {
   if (s.stopped) {
     try {
       process.kill(s.pid, "SIGCONT");
     } catch {
-      // best-effort: delivery reports its own failure below
+      // REASON: A failed SIGCONT is ignored because the delivery reports its own failure.
     }
   }
   return deliver(s, message, undefined, { priority: "now" });
 }
 
-/**
- * Whether a "now" abort ended the turn, by watching the session go idle.
- * undefined when the state cannot be read: that is "unconfirmed", not success.
- */
+/** INFO: The result is undefined when the session's state cannot be read, which means unconfirmed. */
 async function confirmTurnEnded(s: LiveSession): Promise<boolean | undefined> {
   const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -571,25 +621,20 @@ async function confirmTurnEnded(s: LiveSession): Promise<boolean | undefined> {
   return false;
 }
 
-/** Feature a build advertises on `peerFeatures` when its messaging socket
- *  serves control_request frames. CLI 2.1.332 (the build pinned by the model
- *  command's wording) does not: it advertises only notify_idle /
- *  reply_across_default_dirs / artifact_yield. A build that does serves them. */
+/**
+ * INFO: A build lists this in `peerFeatures` when its messaging socket serves control_request frames.
+ * CLI 2.1.332 does not list it.
+ */
 const CONTROL_REQUEST_FEATURE = "control_request";
 
-/** Whether this session's socket claims to serve control_request frames. */
 export function servesControlRequests(s: LiveSession): boolean {
   return Array.isArray(s.peerFeatures) && s.peerFeatures.includes(CONTROL_REQUEST_FEATURE);
 }
 
 /**
- * Switch a live session's model for its next turns. Returns the effective
- * model when the answer names one (aliases expand to a real id); throws with
- * the session's own rejection wording and `error_code` when it refuses.
- *
- * Pre-flight: a session whose `peerFeatures` do not advertise
- * CONTROL_REQUEST_FEATURE is refused immediately rather than waited out, since
- * its socket drops the frame unanswered.
+ * REASON: A session that does not advertise control_request is refused at once, because its socket
+ * drops the frame without an answer. An alias comes back as the real model id when the answer names
+ * one.
  */
 export async function setModel(
   s: LiveSession,
@@ -615,13 +660,8 @@ export async function setModel(
 }
 
 /**
- * The model a live session is running.
- *
- * The control protocol reports `current_model` only in the initialize
- * handshake (CLI 2.1.332 builds it in `getInitializeState()`), there is no
- * `get_model` request subtype, and the session file records no model — so the
- * only local read is the model id on the newest assistant turn of the
- * transcript.
+ * REASON: The model is read from the newest assistant turn in the transcript, because the session file
+ * does not hold it and CLI 2.1.332 has no get_model request.
  */
 export async function currentModel(
   s: LiveSession,
@@ -630,26 +670,21 @@ export async function currentModel(
   return { model, source: "transcript" };
 }
 
-/** Envelope tag Claude Code uses for cross-session messages. */
 const PEER_ENVELOPE_TAG = "cross-session-message";
-/** The priorities the messaging protocol accepts on a queued user message. */
 export type MessagePriority = "next" | "now";
-/** Characters stripped from a peer display name (control, format, bidi, quotes). */
+/**
+ * REASON: These characters (control, format, bidi and quotes) could break the envelope or fake its
+ * attributes.
+ */
 const PEER_NAME_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}"<>]/gu;
-/** Session names are local and unbounded; cap the attribute by code point. */
+/** INFO: Counted in code points. Session names have no length limit of their own. */
 const PEER_NAME_MAX = 100;
-/** `from-session` must be a short, id-safe string. */
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
-/** Everything outside this set is percent-encoded in a peer address. */
 const PEER_ADDRESS_UNSAFE = /[^A-Za-z0-9:_/.\-]/gu;
-/** Claude Code rejects a longer peer address, so it cannot attribute the message. */
+/** REASON: Claude Code rejects a longer address and then cannot tell who sent the message. */
 const PEER_ADDRESS_MAX = 300;
 
-/**
- * Encode a messaging socket path the way Claude Code addresses a peer:
- * `uds:` followed by the path, with only `[A-Za-z0-9:_/.-]` left bare and
- * every other byte percent-encoded.
- */
+/** INFO: This is the format that Claude Code uses for the address of a peer. */
 export function encodePeerAddress(socketPath: string): string {
   const encoder = new TextEncoder();
   const encoded = socketPath.replace(PEER_ADDRESS_UNSAFE, (ch) =>
@@ -660,18 +695,14 @@ export function encodePeerAddress(socketPath: string): string {
   return `uds:${encoded}`;
 }
 
-/** Strip characters that would break the envelope or spoof its attributes. */
 export function sanitizePeerName(name: string): string | undefined {
   const cleaned = [...name.replace(PEER_NAME_FORBIDDEN, "").trim()].slice(0, PEER_NAME_MAX).join("").trim();
   return cleaned === "" ? undefined : cleaned;
 }
 
 /**
- * Who this CLI is sending as. The env vars are exported into tool
- * subprocesses; the launching session supplies the display name and is the
- * fallback for the other two. The receiver authenticates the connection with
- * kernel credentials (SO_PEERCRED / LOCAL_PEERPID), so this is attribution
- * for display and reply routing, never authentication.
+ * REASON: The sender is only for display and reply routing, not for authentication: the receiver
+ * checks the connection with kernel credentials (SO_PEERCRED or LOCAL_PEERPID).
  */
 export async function resolveSender(): Promise<SenderIdentity | undefined> {
   const session = await currentSession().catch(() => undefined);
@@ -683,9 +714,8 @@ export async function resolveSender(): Promise<SenderIdentity | undefined> {
 }
 
 /**
- * Wrap the body in Claude Code's cross-session envelope. Without a sender
- * address the body stays plain: a half-attributed envelope would route a
- * reply to nobody.
+ * INFO: Callers use this only with a sender address, because a reply to an envelope without one would
+ * reach nobody.
  */
 function wrapPeerMessage(body: string, sender: SenderIdentity, address: string): string {
   const attrs = [`from="${address}"`];
@@ -697,12 +727,7 @@ function wrapPeerMessage(body: string, sender: SenderIdentity, address: string):
   return `<${PEER_ENVELOPE_TAG} ${attrs.join(" ")}>\n${body}\n</${PEER_ENVELOPE_TAG}>`;
 }
 
-/**
- * Deliver one message to one live session. Throws on failure.
- *
- * `msgId` is caller-supplied when the body needs to carry its own id (the
- * auto-reply marker does); otherwise a fresh one is generated.
- */
+/** INFO: The caller passes `msgId` when the body carries its own id, as the auto-reply marker does. */
 export async function deliver(
   s: LiveSession,
   message: string,
@@ -710,14 +735,11 @@ export async function deliver(
   deps?: {
     kill?: (pid: number, signal: NodeJS.Signals) => void;
     timeoutMs?: number;
-    /** Attribution override; `null` forces a plain, unattributed message. */
+    /** INFO: null forces a plain message without a sender. */
     sender?: SenderIdentity | null;
     /**
-     * Queue priority on the receiver. "next" (default) is folded into the
-     * running turn; "now" aborts the running turn first (same abort as Escape
-     * in the TUI) and the message becomes the next turn. Aborting can discard
-     * work already queued in that turn, so "now" is for an explicit user
-     * intent, never for an ordinary send.
+     * INFO: "next" joins the running turn. "now" aborts that turn first and can lose work queued in
+     * it, so it is only for an explicit request of the user.
      */
     priority?: MessagePriority;
   },
@@ -725,7 +747,7 @@ export async function deliver(
   const kill = deps?.kill ?? ((pid, signal) => process.kill(pid, signal));
   const timeoutMs = deps?.timeoutMs ?? DELIVER_TIMEOUT_MS;
   if (s.stopped) {
-    try { kill(s.pid, "SIGCONT"); } catch { /* best-effort; don't block delivery */ }
+    try { kill(s.pid, "SIGCONT"); } catch { /* REASON: A failed SIGCONT must not block the delivery. */ }
   }
   if (!s.messagingSocketPath) throw new Error(`Session ${s.pid} has no messaging socket.`);
   const token = await peerToken(s.pid);
@@ -734,11 +756,12 @@ export async function deliver(
   const override = deps?.sender;
   const sender = override === null ? undefined : override ?? (await resolveSender());
 
-  // Strip any envelope the caller supplied — attribution must come from the
-  // resolved sender, never from text a caller can forge — then rebuild it.
+  // REASON: An envelope in the text is removed, because the sender must come from resolveSender and
+  // not from text that a caller can fake.
   const stripped = message.replace(/<\/?cross-session-message[^>]*>/g, "").trim();
   const encodedAddress = sender?.socketPath ? encodePeerAddress(sender.socketPath) : undefined;
-  // An over-long address would make the envelope unparseable; send it plain.
+  // REASON: An address that is too long would make the envelope unreadable, so the message goes out
+  // plain.
   const from = encodedAddress !== undefined && encodedAddress.length <= PEER_ADDRESS_MAX
     ? encodedAddress
     : undefined;

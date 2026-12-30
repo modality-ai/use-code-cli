@@ -13,11 +13,10 @@ export interface NormalizedArgv {
 export async function normalizeCliArgv(argv: string[]): Promise<NormalizedArgv> {
   let normalized = argv;
 
+  // Not a kit `routes` entry like `project config`: preprocessProjectRunArgv must
+  // see `project-run` first, and kit routing only happens after this function.
   if (normalized[0] === "project" && normalized[1] === "run") {
     normalized = ["project-run", ...normalized.slice(2)];
-  }
-  if (normalized[0] === "project" && normalized[1] === "ps") {
-    normalized = ["ps", ...normalized.slice(2)];
   }
 
   normalized = preprocessProjectRunArgv(normalized).argv;

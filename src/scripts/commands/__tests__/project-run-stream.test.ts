@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setProjectRunStreamMode } from "../../../lib/project-run-stream-mode";
 import { projectRunStreamCommand } from "../project-run-stream";
+import { named } from "../../../lib/__tests__/named-cases";
 
 const { projectRunStream } = projectRunStreamCommand._internal;
 
@@ -147,74 +148,76 @@ describe("project-run-stream JSONL done signal", () => {
     }
   });
 
-  it("2. exactly one done:true last; success exit has sentinel message, exitCode 0, doneReason exit", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prs-"));
-    try {
-      const { parsed } = await runJsonl(dir, async (h) => {
-        h.onData("one");
-        h.resolveExited(0);
-      });
-      const finishLines = parsed.filter((l: any) => l.done === true);
-      expect(finishLines.length).toBe(1);
-      expect(parsed[parsed.length - 1].done).toBe(true);
-      const t = finishLines[0];
-      expect(t.success).toBe(true);
-      expect(t.message).toContain("[exit code: 0]");
-      expect(t.data.exitCode).toBe(0);
-      expect(t.data.doneReason).toBe("exit");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  it("2. exactly one done:true line, always last, even for a silent command", async () => {
+    await named("2. exactly one done:true last; success exit has sentinel message, exitCode 0, doneReason exit", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "prs-"));
+      try {
+        const { parsed } = await runJsonl(dir, async (h) => {
+          h.onData("one");
+          h.resolveExited(0);
+        });
+        const finishLines = parsed.filter((l: any) => l.done === true);
+        expect(finishLines.length).toBe(1);
+        expect(parsed[parsed.length - 1].done).toBe(true);
+        const t = finishLines[0];
+        expect(t.success).toBe(true);
+        expect(t.message).toContain("[exit code: 0]");
+        expect(t.data.exitCode).toBe(0);
+        expect(t.data.doneReason).toBe("exit");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    await named("5. silent command: exactly one JSONL line and it is the finish line", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "prs-"));
+      try {
+        const { parsed, lines } = await runJsonl(dir, async (h) => {
+          h.resolveExited(0);
+        });
+        expect(lines.length).toBe(1);
+        expect(parsed[0].done).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
-  it("3. nonzero exit: terminal success:false, exitCode 7, error.code E_COMMAND_FAILED, one finish line", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prs-"));
-    try {
-      const { parsed } = await runJsonl(dir, async (h) => {
-        h.onData("oops");
-        h.resolveExited(7);
-      });
-      const finishLines = parsed.filter((l: any) => l.done === true);
-      expect(finishLines.length).toBe(1);
-      const t = finishLines[0];
-      expect(t.success).toBe(false);
-      expect(t.data.exitCode).toBe(7);
-      expect(t.error.code).toBe("E_COMMAND_FAILED");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("4. proc.exited rejection: terminal success:false, exitCode null, doneReason error, E_STREAM_ERROR, stream closes", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prs-"));
-    try {
-      const { parsed } = await runJsonl(dir, async (h) => {
-        h.onData("x");
-        h.rejectExited(new Error("boom"));
-      });
-      const finishLines = parsed.filter((l: any) => l.done === true);
-      expect(finishLines.length).toBe(1);
-      const t = finishLines[0];
-      expect(t.success).toBe(false);
-      expect(t.data.exitCode).toBeNull();
-      expect(t.data.doneReason).toBe("error");
-      expect(t.error.code).toBe("E_STREAM_ERROR");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("5. silent command: exactly one JSONL line and it is the finish line", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prs-"));
-    try {
-      const { parsed, lines } = await runJsonl(dir, async (h) => {
-        h.resolveExited(0);
-      });
-      expect(lines.length).toBe(1);
-      expect(parsed[0].done).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  it("3. a nonzero exit and a broken stream finish with success:false and their own error code", async () => {
+    await named("3. nonzero exit: terminal success:false, exitCode 7, error.code E_COMMAND_FAILED, one finish line", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "prs-"));
+      try {
+        const { parsed } = await runJsonl(dir, async (h) => {
+          h.onData("oops");
+          h.resolveExited(7);
+        });
+        const finishLines = parsed.filter((l: any) => l.done === true);
+        expect(finishLines.length).toBe(1);
+        const t = finishLines[0];
+        expect(t.success).toBe(false);
+        expect(t.data.exitCode).toBe(7);
+        expect(t.error.code).toBe("E_COMMAND_FAILED");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    await named("4. proc.exited rejection: terminal success:false, exitCode null, doneReason error, E_STREAM_ERROR, stream closes", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "prs-"));
+      try {
+        const { parsed } = await runJsonl(dir, async (h) => {
+          h.onData("x");
+          h.rejectExited(new Error("boom"));
+        });
+        const finishLines = parsed.filter((l: any) => l.done === true);
+        expect(finishLines.length).toBe(1);
+        const t = finishLines[0];
+        expect(t.success).toBe(false);
+        expect(t.data.exitCode).toBeNull();
+        expect(t.data.doneReason).toBe("error");
+        expect(t.error.code).toBe("E_STREAM_ERROR");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it("6. split/multibyte chunks and decoder tail: tail before finish, no dup finish, no blank lines", async () => {
@@ -312,13 +315,5 @@ describe("project-run-stream JSONL done signal", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it("9. EOF/no finish frame treated as incomplete by consumer check", async () => {
-    // consumer-side: a stream with no done:true is incomplete
-    const lines = ['{"success":true,"message":"a","done":false,"data":{}}'];
-    const parsed = lines.map((l) => JSON.parse(l));
-    const hasFinish = parsed.some((l: any) => l.done === true);
-    expect(hasFinish).toBe(false);
   });
 });

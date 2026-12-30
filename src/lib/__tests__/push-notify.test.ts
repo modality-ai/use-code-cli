@@ -3,10 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
-import { cleanIt, hideConsoleError } from "reshow-unit";
+import { cleanIt, hideConsoleError } from "reshow-unit-dom";
 import { isUploaded, uploadsDir } from "../uploads";
-import { listSubscriptions, type PushSubscriptionRecord } from "../push-subscriptions";
+import { pushSubscriptionStore, type PushSubscriptionRecord } from "../stores/push-subscription-store";
 import { readStore } from "../push-inbox";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 // Keep VAPID key generation off the real state dir; web-push itself is mocked
 // below so no notification can reach a network endpoint from this suite.
@@ -18,11 +21,11 @@ const originalEnv = {
   VAPID_SUBJECT: process.env.VAPID_SUBJECT,
 };
 const tmpHome = mkdtempSync(join(tmpdir(), "push-notify-"));
-process.env.HOME = tmpHome;
-process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpHome, "uploads");
-process.env.VAPID_PUBLIC_KEY = "test-public";
-process.env.VAPID_PRIVATE_KEY = "test-private";
-process.env.VAPID_SUBJECT = "mailto:test@example.com";
+testEnv.set("HOME", tmpHome);
+testEnv.set("USE_CODE_CLI_UPLOADS_DIR", join(tmpHome, "uploads"));
+testEnv.set("VAPID_PUBLIC_KEY", "test-public");
+testEnv.set("VAPID_PRIVATE_KEY", "test-private");
+testEnv.set("VAPID_SUBJECT", "mailto:test@example.com");
 
 interface SendCall {
   sub: { endpoint: string };
@@ -52,8 +55,8 @@ const { notifyAll, notifyOne } = await import("../push-notify");
 afterAll(() => {
   resetWebPush();
   for (const [key, value] of Object.entries(originalEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
+    if (value === undefined) testEnv.unset(key);
+    else testEnv.set(key, value);
   }
   rmSync(tmpHome, { recursive: true, force: true });
 });
@@ -73,7 +76,7 @@ function seedSubscriptions(records: PushSubscriptionRecord[]): void {
 }
 
 beforeEach(() => {
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   sendCalls.length = 0;
   vapidCalls = 0;
   sendImpl = async () => {};
@@ -119,7 +122,7 @@ describe("push-notify inbox wiring", () => {
     try {
       await notifyAll("still sends", "body");
     } finally {
-      cleanIt();
+      cleanIt({});
       rmSync(storePath, { recursive: true, force: true });
     }
 
@@ -140,7 +143,7 @@ describe("push-notify inbox wiring", () => {
     await notifyAll("cleanup", "body");
 
     expect((await readStore()).entries).toHaveLength(1);
-    expect((await listSubscriptions()).map((record) => record.endpoint)).toEqual(["https://e/live"]);
+    expect(pushSubscriptionStore.read().map((record) => record.endpoint)).toEqual(["https://e/live"]);
   });
 
   it("swallows partial per-sub failures and still creates one inbox item", async () => {

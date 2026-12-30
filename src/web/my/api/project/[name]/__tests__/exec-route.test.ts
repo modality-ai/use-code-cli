@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
 import { stripPtyStreamSentinel } from "../../../../../../lib/pty-stream";
+import { named } from "../../../../../../lib/__tests__/named-cases";
 
 type ToolResult = {
   success?: boolean;
@@ -100,35 +101,38 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     expect(calls[0]).not.toHaveProperty("keepAlive");
   });
 
-  it("maps too many live jobs to 429", async () => {
-    mockResult = { success: false, message: "too many live jobs; wait for one to finish" };
-    const res = await POST(request({ name: "proj", command: "echo hi" }));
-    expect(res.status).toBe(429);
-  });
-
-  it("maps project not found to 404", async () => {
-    mockResult = { success: false, message: 'No project matches "proj".' };
-    const res = await POST(request({ name: "proj", command: "echo hi" }));
-    expect(res.status).toBe(404);
-  });
-
-  it("maps missing fields to 400", async () => {
-    const res1 = await POST(request({ command: "echo hi" }));
-    expect(res1.status).toBe(400);
-    const res2 = await POST(request({ name: "proj" }));
-    expect(res2.status).toBe(400);
+  it("maps a failure to its status", async () => {
+    const run = { name: "proj", command: "echo hi" };
+    const rows: Record<string, [body: unknown, result: ToolResult, status: number]> = {
+      "no name": [{ command: "echo hi" }, { success: true }, 400],
+      "no command": [{ name: "proj" }, { success: true }, 400],
+      "too many live jobs": [run, { success: false, message: "too many live jobs; wait for one to finish" }, 429],
+      "no such project": [run, { success: false, message: 'No project matches "proj".' }, 404],
+      "statusCode of the command": [run, { success: false, message: "boom", data: { statusCode: 409 } }, 409],
+      "any other failure": [run, { success: false, message: "boom" }, 500],
+    };
+    for (const [name, [body, result, status]] of Object.entries(rows)) await named(name, async () => {
+      mockResult = result;
+      expect((await POST(request(body))).status).toBe(status);
+    });
   });
 
   it("emits an early chunk before the command exits", async () => {
     calls.length = 0;
+    // The test cancels after "START"; the pending "DONE" must be cancelled too,
+    // or it fires on a closed controller during whatever test runs 50 ms later.
+    let done: ReturnType<typeof setTimeout> | undefined;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const enc = new TextEncoder();
         controller.enqueue(enc.encode("START\n"));
-        setTimeout(() => {
+        done = setTimeout(() => {
           controller.enqueue(enc.encode("DONE\n[exit code: 0]\n"));
           controller.close();
         }, 50);
+      },
+      cancel() {
+        clearTimeout(done);
       },
     });
     mockResult = { success: true, message: "started", data: { cwd: "/tmp/proj", jobId: "job-3", stream } };
@@ -157,17 +161,5 @@ describe("POST /my/api/project/[name]/exec (delegated)", () => {
     // The header-flush sentinel arrives first; the upstream error follows.
     await reader.read();
     await expect(reader.read()).rejects.toThrow("upstream boom");
-  });
-
-  it("prefers a structured statusCode from the command result", async () => {
-    mockResult = { success: false, message: "boom", data: { statusCode: 409 } };
-    const res = await POST(request({ name: "proj", command: "echo hi" }));
-    expect(res.status).toBe(409);
-  });
-
-  it("maps generic failure to 500", async () => {
-    mockResult = { success: false, message: "boom" };
-    const res = await POST(request({ name: "proj", command: "echo hi" }));
-    expect(res.status).toBe(500);
   });
 });

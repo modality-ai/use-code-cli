@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { findProject, type ProjectInfo } from "../../../../../../lib/projects";
+import { eachCase } from "../../../../../../lib/__tests__/named-cases";
 
 const projects: ProjectInfo[] = [
   { cwd: "/a/use-code-cli", dir: "use-code-cli", sessions: 0, updatedAt: 0 },
@@ -8,24 +9,14 @@ const projects: ProjectInfo[] = [
 ];
 
 describe("findProject", () => {
-  it("matches exact cwd before dir", () => {
-    expect(findProject(projects, "/a/use-code-cli")[0]?.dir).toBe("use-code-cli");
-  });
-
-  it("falls back to basename match", () => {
-    expect(findProject(projects, "demo")[0]?.cwd).toBe("/b/demo");
-  });
-
-  it("falls back to trailing-path suffix match", () => {
-    expect(findProject(projects, "deep-demo")[0]?.cwd).toBe("/c/other/deep-demo");
-  });
-
-  it("returns an empty array when nothing matches", () => {
-    expect(findProject(projects, "nope")).toEqual([]);
+  it("matches the cwd, then the basename, then the end of the path; else nothing", () => {
+    eachCase<[target: string, first: string | undefined]>({
+      "exact cwd": ["/a/use-code-cli", "/a/use-code-cli"],
+      basename: ["demo", "/b/demo"],
+      "end of the path": ["deep-demo", "/c/other/deep-demo"],
+      "no match": ["nope", undefined],
+      "empty name": ["", undefined],
+    }, ([target, first]) => expect(findProject(projects, target)[0]?.cwd).toBe(first));
     expect(findProject([], "demo")).toEqual([]);
-  });
-
-  it("returns an empty array for empty name", () => {
-    expect(findProject(projects, "")).toEqual([]);
   });
 });

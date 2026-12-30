@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { forgetProjectConfig } from "../claude-config";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv();
 
 const dirs: string[] = [];
 const originalEnv = {
@@ -18,12 +21,12 @@ const originalEnv = {
 async function makeHome(): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), "claude-config-"));
   dirs.push(home);
-  process.env.HOME = home;
-  delete process.env.CLAUDE_CONFIG_DIR;
-  delete process.env.CLAUDE_CODE_CUSTOM_OAUTH_URL;
-  delete process.env.USER_TYPE;
-  delete process.env.USE_LOCAL_OAUTH;
-  delete process.env.USE_STAGING_OAUTH;
+  testEnv.set("HOME", home);
+  testEnv.unset("CLAUDE_CONFIG_DIR");
+  testEnv.unset("CLAUDE_CODE_CUSTOM_OAUTH_URL");
+  testEnv.unset("USER_TYPE");
+  testEnv.unset("USE_LOCAL_OAUTH");
+  testEnv.unset("USE_STAGING_OAUTH");
   return home;
 }
 
@@ -52,8 +55,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const [key, value] of Object.entries(originalEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
+    if (value === undefined) testEnv.unset(key);
+    else testEnv.set(key, value);
   }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -130,12 +133,14 @@ describe("forgetProjectConfig", () => {
       projects: { [repo]: { hasTrustDialogAccepted: true } },
     });
 
+    await chmod(path, 0o600); // the config holds account data: never widened
     await forgetProjectConfig(repo);
 
     const backups = await readdir(join(process.env.HOME!, ".claude", "backups"));
     expect(backups.length).toBe(1);
     expect(backups[0]).toStartWith(".claude.json.backup.");
     expect((await readConfig(path)).projects[repo]).toBeUndefined();
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   it("keeps only the newest five backups", async () => {
@@ -160,8 +165,8 @@ describe("forgetProjectConfig", () => {
     const repo = await makeRepo();
     const configDir = await mkdtemp(join(tmpdir(), "claude-config-dir-"));
     dirs.push(configDir);
-    process.env.CLAUDE_CONFIG_DIR = configDir;
-    process.env.CLAUDE_CODE_CUSTOM_OAUTH_URL = "https://example.test";
+    testEnv.set("CLAUDE_CONFIG_DIR", configDir);
+    testEnv.set("CLAUDE_CODE_CUSTOM_OAUTH_URL", "https://example.test");
     const path = await writeConfig(configDir, {
       projects: { [repo]: { hasTrustDialogAccepted: true } },
     }, ".claude-custom-oauth.json");

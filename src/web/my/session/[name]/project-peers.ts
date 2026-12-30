@@ -28,6 +28,7 @@ export async function projectPeers(cwd: string | null | undefined): Promise<Peer
       name: s.name,
       status: s.status,
       waitingFor: s.waitingFor,
+      asksUser: s.asksUser ?? null,
       hero: s.hero,
       updatedAt: s.updatedAt,
       statusUpdatedAt: s.statusUpdatedAt,
@@ -35,5 +36,6 @@ export async function projectPeers(cwd: string | null | undefined): Promise<Peer
       branch: s.branch,
       lastPrompt: s.lastPrompt,
       launchedBy: s.launchedBy,
+      ptyJobId: s.ptyJobId ?? null,
     }));
 }

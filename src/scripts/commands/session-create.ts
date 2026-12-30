@@ -4,16 +4,20 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "../../lib/file-lock";
+import { defaultSessionName, sameProject } from "../../lib/session-create";
+import { looksLikeAgentBin } from "../../lib/agent-command";
+import { isSessionId } from "../../lib/session-id";
 import type { ProjectInfo } from "../../lib/projects";
 import { resolveProject } from "../../lib/project-run";
 import { findExistingSession } from "../../lib/session-create-verify";
-import { spawnSession, type SpawnSessionInput, type SpawnSessionResult } from "../../lib/session-create-spawn";
+import { agentHelpFailure, runAgentHelp, spawnSession, type SpawnSessionInput, type SpawnSessionResult } from "../../lib/session-create-spawn";
+import { resolveAgentBin } from "../../lib/agent-bin";
 import {
   waitForSpawnedSession,
   type WaitForSpawnedSessionInput,
   type WaitForSpawnedSessionResult,
 } from "../../lib/session-create-verify";
-import { readSessions } from "../../lib/sessions";
+import { encodeProjectDir, readSessions } from "../../lib/sessions";
 
 const SessionCreateArgsSchema = z.object({
   target: z
@@ -28,11 +32,23 @@ const SessionCreateArgsSchema = z.object({
   name: z
     .string()
     .optional()
-    .describe("Session name to create or reuse (required)"),
+    .describe("Session name to create or reuse, or the id of an existing session in the project (default: <project>-<MMDD-HHmm>)"),
   id: z
     .string()
     .optional()
     .describe("Optional session id to reuse (must be a valid UUID)"),
+  agentBin: z
+    .string()
+    .optional()
+    .describe("Agent binary for this session only (no extra arguments); default: project config → GLOBAL_AGENT_BIN → use-code-cli config → which claude"),
+  args: z
+    .string()
+    .optional()
+    .describe("Extra arguments for the agent, appended to its command, e.g. \"James\" or \"--model opus\""),
+  agentHelp: z
+    .boolean()
+    .optional()
+    .describe("Print `<agent bin> --help` (run in a PTY) and exit, without creating a session"),
   timeout: z
     .union([z.number(), z.string()])
     .optional()
@@ -47,7 +63,9 @@ export interface SessionCreateDeps {
   readSessions?: typeof readSessions;
   readProjects?: () => Promise<ProjectInfo[]>;
   uuid?: () => string;
+  now?: () => Date;
   spawnSession?: (input: SpawnSessionInput) => Promise<SpawnSessionResult>;
+  runAgentHelp?: typeof runAgentHelp;
   waitForSpawnedSession?: (
     input: WaitForSpawnedSessionInput,
   ) => Promise<WaitForSpawnedSessionResult>;
@@ -85,8 +103,6 @@ export interface SessionCreateResult {
   data: SessionCreateData;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function errorResult(message: string): SessionCreateResult {
   return { success: false, message, data: { statusCode: 400 } };
 }
@@ -95,16 +111,39 @@ async function sessionCreate(
   args: SessionCreateArgs,
   deps: SessionCreateDeps = {},
 ): Promise<SessionCreateResult> {
-  const name = (args.name ?? "").trim();
-  if (!name) {
-    return errorResult("--name is required");
+  const requestedName = (args.name ?? "").trim();
+  const agentBin = (args.agentBin ?? "").trim() || undefined;
+  if (agentBin && !looksLikeAgentBin(agentBin)) {
+    return errorResult(
+      `--agent-bin must be the agent binary alone, without arguments: "${agentBin}". Put extra arguments in --args.`,
+    );
+  }
+  const extraArgs = (args.args ?? "").trim() || undefined;
+
+  if (args.agentHelp) {
+    let bin = agentBin;
+    if (!bin) {
+      // Same project lookup as a create, so a name or path suffix finds its configured bin;
+      // an unknown project still falls back to GLOBAL_AGENT_BIN / use-code-cli config / PATH.
+      const target = args.project ?? args.target;
+      const known = await (deps.resolveProject ?? resolveProject)(target, deps.readProjects ? { readProjects: deps.readProjects } : undefined);
+      bin = resolveAgentBin(known.ok ? known.proj.dir : encodeProjectDir(target || process.cwd())).bin;
+    }
+    if (!bin) return errorResult("No agent found: pass --agent-bin, set GLOBAL_AGENT_BIN, or run `use-code-cli config set agentBin <path>`");
+    const help = await (deps.runAgentHelp ?? runAgentHelp)({ bin });
+    if (help.timedOut) {
+      return { success: false, message: `\`${bin} --help\` did not finish in time.`, data: { statusCode: 504 } };
+    }
+    const failure = agentHelpFailure(bin, help);
+    if (failure) return { success: false, message: `${failure}\n${help.output}`, data: { statusCode: 400 } };
+    return { success: true, message: help.output, data: { statusCode: 200 } };
   }
 
   const id = args.id !== undefined ? args.id.trim() : undefined;
   if (args.id !== undefined && id === "") {
     return errorResult("--id must not be blank");
   }
-  if (id !== undefined && !UUID_RE.test(id)) {
+  if (id !== undefined && !isSessionId(id)) {
     return errorResult("--id must be a valid UUID");
   }
 
@@ -126,11 +165,23 @@ async function sessionCreate(
     };
   }
   const proj = resolved.proj;
-  const lockKey = createHash("sha256").update(`${proj.dir}\0${name}`).digest("hex");
+  // Blank names share one per-project lock and are derived inside it, so two
+  // blank creates in the same minute cannot pick the same default name.
+  let name = requestedName;
+  const lockName = requestedName || "\0default-name";
+  const lockKey = createHash("sha256").update(`${proj.dir}\0${lockName}`).digest("hex");
   const lockFile = join(tmpdir(), `use-code-cli-session-create-${lockKey}.lock`);
 
   try {
     return await withLock(lockFile, async () => {
+      if (!name) {
+        const now = (deps.now ?? (() => new Date()))();
+        const all = await (deps.readSessions ?? readSessions)(true);
+        const taken = all
+          .filter((s) => sameProject(s, proj.cwd, proj.dir))
+          .map((s) => String(s.name ?? ""));
+        name = defaultSessionName(proj.cwd, now, taken);
+      }
       const readForFind = deps.readSessions;
       const sessions = readForFind ? await readForFind(true) : undefined;
       const finder = deps.findExistingSession ?? findExistingSession;
@@ -146,6 +197,8 @@ async function sessionCreate(
           name: resumeName,
           id: sessionId,
           resume: true,
+          ...(agentBin ? { agentBin } : {}),
+          ...(extraArgs ? { args: extraArgs } : {}),
         });
 
         if (!spawnRes?.success) {
@@ -180,7 +233,14 @@ async function sessionCreate(
           return {
             success: false,
             message: `Resumed session ${resumedSession?.sessionId ?? sessionId} did not become live`,
-            data: { statusCode: 500, logPath: verified.logPath ?? resumeLogPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
+            data: {
+              statusCode: 500,
+              online: false,
+              sessionId: resumedSession?.sessionId ?? sessionId,
+              name: resumedSession?.name ?? resumeName,
+              logPath: verified.logPath ?? resumeLogPath,
+              ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}),
+            },
           };
         }
 
@@ -246,6 +306,8 @@ async function sessionCreate(
         projectTarget: proj.cwd,
         name,
         id: newId,
+        ...(agentBin ? { agentBin } : {}),
+        ...(extraArgs ? { args: extraArgs } : {}),
       });
 
       if (!spawnRes?.success) {
@@ -287,7 +349,14 @@ async function sessionCreate(
         return {
           success: false,
           message: `Created session ${createdSession.sessionId} did not become live`,
-          data: { statusCode: 500, logPath: verified.logPath ?? logPath, ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}) },
+          data: {
+            statusCode: 500,
+            online: false,
+            sessionId: createdSession.sessionId,
+            name: createdSession.name ?? name,
+            logPath: verified.logPath ?? logPath,
+            ...(spawnRes.jobId ? { jobId: spawnRes.jobId } : {}),
+          },
         };
       }
 

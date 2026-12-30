@@ -3,14 +3,15 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
-// Build the client bundle once on startup (Next.js-like: client module is compiled, not transpiled on demand)
-const build = spawn(process.execPath, ["run", "build:client:dev"], { cwd: root, stdio: "inherit" });
-build.on("exit", (code) => { if (code !== 0 && code !== null) console.error("build:client exited", code); });
-
+// The client bundle is compiled, not transpiled on demand (Next.js-like): built
+// on startup and rebuilt on every src/ change, so server-tree.json catches up with
+// a page added or switched between server component and client entry.
+const client = spawn(process.execPath, ["tools/watch-client.ts"], { cwd: root, stdio: "inherit" });
 const css = spawn(process.execPath, ["tools/watch-css.ts"], { cwd: root, stdio: "inherit" });
 const server = spawn(process.execPath, ["--hot", "src/runner/server.ts"], { cwd: root, stdio: "inherit", env: { ...process.env, PORT: process.env.PORT || "3000" } });
 
 function cleanup() {
+  client.kill();
   css.kill();
   server.kill();
   process.exit();
@@ -18,5 +19,6 @@ function cleanup() {
 process.on("SIGINT", cleanup);
 process.on("SIGTERM", cleanup);
 
+client.on("exit", (code) => { if (code !== 0 && code !== null) console.error("watch-client exited", code); });
 css.on("exit", (code) => { if (code !== 0 && code !== null) console.error("watch-css exited", code); });
 server.on("exit", () => { cleanup(); });

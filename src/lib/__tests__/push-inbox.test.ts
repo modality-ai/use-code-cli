@@ -16,6 +16,14 @@ import {
   type PushInboxItem,
 } from "../push-inbox";
 import { uploadsDir } from "../uploads";
+import { named } from "./named-cases";
+import { scopedEnv } from "../testing/scoped-env";
+
+const testEnv = scopedEnv("PUSH_INBOX_ALLOWED_ORIGINS");
+
+// S6: these are deleted outright in tests (not restored); the values they had
+// (normally unset) come back after this file, also on a machine where they are set.
+
 
 // HOME is resolved per call by the store; a temp dir keeps every file this
 // suite touches away from the real ~/.use-code-cli (shared with dev servers).
@@ -26,18 +34,18 @@ const stateDir = join(tmpHome, ".use-code-cli");
 const storeFile = join(stateDir, "push-inbox.json");
 
 beforeEach(() => {
-  process.env.HOME = tmpHome;
-  process.env.USE_CODE_CLI_UPLOADS_DIR = join(tmpHome, "uploads");
+  testEnv.set("HOME", tmpHome);
+  testEnv.set("USE_CODE_CLI_UPLOADS_DIR", join(tmpHome, "uploads"));
   rmSync(storeFile, { force: true });
   rmSync(`${storeFile}.bak`, { force: true });
-  delete process.env.PUSH_INBOX_ALLOWED_ORIGINS;
+  testEnv.unset("PUSH_INBOX_ALLOWED_ORIGINS");
 });
 
 afterAll(() => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
-  if (originalUploadsDir === undefined) delete process.env.USE_CODE_CLI_UPLOADS_DIR;
-  else process.env.USE_CODE_CLI_UPLOADS_DIR = originalUploadsDir;
+  if (originalHome === undefined) testEnv.unset("HOME");
+  else testEnv.set("HOME", originalHome);
+  if (originalUploadsDir === undefined) testEnv.unset("USE_CODE_CLI_UPLOADS_DIR");
+  else testEnv.set("USE_CODE_CLI_UPLOADS_DIR", originalUploadsDir);
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
@@ -130,39 +138,40 @@ describe("push-inbox store", () => {
     expect(record.source).toBe("unknown");
 
     // Absolute origins are only trusted when explicitly allowlisted.
-    process.env.PUSH_INBOX_ALLOWED_ORIGINS = "https://example.com";
+    testEnv.set("PUSH_INBOX_ALLOWED_ORIGINS", "https://example.com");
     const allowed = await appendInboxRecord({ title: "link", url: "https://example.com/my/trash" }, 2000);
     expect(allowed.url).toBe("https://example.com/my/trash");
   });
 
-  it("lists newest-first with an opaque cursor and store-wide counters", async () => {
-    const ids: string[] = ["a".repeat(36), "b".repeat(36), "c".repeat(36), "d".repeat(36), "e".repeat(36)];
-    seed(ids.map((id, index) => item(id, BASE + index)));
+  it("lists newest-first in pages, with an opaque cursor and store-wide counters", async () => {
+    await named("lists newest-first with an opaque cursor and store-wide counters", async () => {
+      const ids: string[] = ["a".repeat(36), "b".repeat(36), "c".repeat(36), "d".repeat(36), "e".repeat(36)];
+      seed(ids.map((id, index) => item(id, BASE + index)));
 
-    const first = await listInbox({ limit: 2 });
-    expect(first.items.map((entry) => entry.id)).toEqual([ids[4]!, ids[3]!]);
-    expect(first.nextCursor).not.toBeNull();
-    expect(first).toMatchObject({ unreadCount: 5, totalActive: 5, totalTrash: 0 });
+      const first = await listInbox({ limit: 2 });
+      expect(first.items.map((entry) => entry.id)).toEqual([ids[4]!, ids[3]!]);
+      expect(first.nextCursor).not.toBeNull();
+      expect(first).toMatchObject({ unreadCount: 5, totalActive: 5, totalTrash: 0 });
 
-    const second = await listInbox({ limit: 2, cursor: first.nextCursor! });
-    expect(second.items.map((entry) => entry.id)).toEqual([ids[2]!, ids[1]!]);
+      const second = await listInbox({ limit: 2, cursor: first.nextCursor! });
+      expect(second.items.map((entry) => entry.id)).toEqual([ids[2]!, ids[1]!]);
 
-    const third = await listInbox({ limit: 2, cursor: second.nextCursor! });
-    expect(third.items.map((entry) => entry.id)).toEqual([ids[0]!]);
-    expect(third.nextCursor).toBeNull();
+      const third = await listInbox({ limit: 2, cursor: second.nextCursor! });
+      expect(third.items.map((entry) => entry.id)).toEqual([ids[0]!]);
+      expect(third.nextCursor).toBeNull();
 
-    await expect(listInbox({ cursor: "not-a-cursor" })).rejects.toThrow("invalid inbox cursor");
-  });
+      await expect(listInbox({ cursor: "not-a-cursor" })).rejects.toThrow("invalid inbox cursor");
+    });
+    await named("continues pagination past ids that are not UUIDs", async () => {
+      seed([item("legacy-id:1", BASE), item("legacy-id:2", BASE + 1)]);
 
-  it("continues pagination past ids that are not UUIDs", async () => {
-    seed([item("legacy-id:1", BASE), item("legacy-id:2", BASE + 1)]);
+      const first = await listInbox({ limit: 1 });
+      expect(first.items.map((entry) => entry.id)).toEqual(["legacy-id:2"]);
 
-    const first = await listInbox({ limit: 1 });
-    expect(first.items.map((entry) => entry.id)).toEqual(["legacy-id:2"]);
-
-    const second = await listInbox({ limit: 1, cursor: first.nextCursor! });
-    expect(second.items.map((entry) => entry.id)).toEqual(["legacy-id:1"]);
-    expect(second.nextCursor).toBeNull();
+      const second = await listInbox({ limit: 1, cursor: first.nextCursor! });
+      expect(second.items.map((entry) => entry.id)).toEqual(["legacy-id:1"]);
+      expect(second.nextCursor).toBeNull();
+    });
   });
 
   it("drops the backup snapshot when a commit removes entries", async () => {

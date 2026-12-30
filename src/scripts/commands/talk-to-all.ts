@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
-import { ancestorPids, deliver, liveSessions, resolveSender } from "../../lib/peer";
+import { ancestorPids, liveSessions } from "../../lib/peer";
 import { filterStatusField } from "../../lib/flags";
+import { sendWithReply, type SendWithReplyDeps } from "../../lib/reply-send";
 import {
   describeSessionFilter,
   matchesSessionFilter,
@@ -38,19 +39,25 @@ export type TalkToAllArgs = z.infer<typeof TalkToAllArgsSchema>;
 export interface TalkToAllDeps {
   liveSessions?: () => Promise<import("../../lib/peer").LiveSession[]>;
   ancestorPids?: () => Set<number>;
-  deliver?: (
-    session: import("../../lib/peer").LiveSession,
-    message: string,
-    msgId?: string,
-    deps?: { sender?: import("../../lib/peer").SenderIdentity | null },
-  ) => Promise<string>;
+  /** Passed through to sendWithReply (delivery, hold queue, sender lookup). */
+  send?: SendWithReplyDeps;
   readTranscriptMeta?: (s: import("../../lib/peer").LiveSession) => Promise<{ hero?: string | null }>;
+}
+
+/** One row of the broadcast; `queued` marks a busy target whose copy waits for idle. */
+interface BroadcastResult {
+  ok: boolean;
+  pid: number;
+  name: string;
+  msgId: string;
+  error: string;
+  queued?: true;
+  queueId?: string;
 }
 
 async function talkToAll(args: TalkToAllArgs, deps?: TalkToAllDeps) {
   const liveSessionsFn = deps?.liveSessions ?? liveSessions;
   const ancestorPidsFn = deps?.ancestorPids ?? ancestorPids;
-  const deliverFn = deps?.deliver ?? deliver;
   const readTranscriptMetaFn = deps?.readTranscriptMeta ?? readTranscriptMeta;
   const filter: SessionFilter = {
     filterName: args["filter-name"],
@@ -81,15 +88,25 @@ async function talkToAll(args: TalkToAllArgs, deps?: TalkToAllDeps) {
     };
   }
 
-  // Resolve once: deliver() would otherwise re-scan live sessions per target.
-  const sender = (await resolveSender()) ?? null;
-
+  // The same send path as talk and talk-hero, so a busy (or mid-interrupt)
+  // target gets the broadcast held until idle instead of folded into its
+  // running turn. One-way: a broadcast asks for no answers, so N targets do
+  // not each reply. `all` is passed so the sender lookup never re-scans.
   const results = await Promise.all(
-    targets.map(async (s) => {
+    targets.map(async (s): Promise<BroadcastResult> => {
       const label = s.name ?? s.sessionId;
       try {
-        const msgId = await deliverFn(s, args.message, undefined, { sender });
-        return { ok: true, pid: s.pid, name: label, msgId, error: "" };
+        const r = await sendWithReply({ session: s, message: args.message, sessions: all, oneWay: true, deps: deps?.send });
+        if (!r.success) return { ok: false, pid: s.pid, name: label, msgId: "", error: r.message };
+        const { data } = r;
+        return {
+          ok: true,
+          pid: s.pid,
+          name: label,
+          msgId: data?.msgId ?? "",
+          error: "",
+          ...(data?.held && { queued: true, queueId: data.queueId }),
+        };
       } catch (err) {
         return { ok: false, pid: s.pid, name: label, msgId: "", error: (err as Error).message };
       }
@@ -97,12 +114,16 @@ async function talkToAll(args: TalkToAllArgs, deps?: TalkToAllDeps) {
   );
 
   const sent = results.filter((r) => r.ok).length;
-  const lines = results.map((r) =>
-    r.ok ? `  ok    ${r.name} (pid ${r.pid})` : `  FAIL  ${r.name} (pid ${r.pid}): ${r.error}`,
-  );
+  const queued = results.filter((r) => r.queued).length;
+  const lines = results.map((r) => {
+    if (!r.ok) return `  FAIL  ${r.name} (pid ${r.pid}): ${r.error}`;
+    if (r.queued) return `  queued ${r.name} (pid ${r.pid}): busy, delivered when idle (queue id ${r.queueId})`;
+    return `  ok    ${r.name} (pid ${r.pid})`;
+  });
+  const queuedNote = queued > 0 ? ` (${queued} queued until idle)` : "";
   return {
     success: sent > 0,
-    message: `Sent to ${sent}/${results.length} active sessions\n${lines.join("\n")}`,
+    message: `Sent to ${sent}/${results.length} active sessions${queuedNote}\n${lines.join("\n")}`,
     data: results,
   };
 }

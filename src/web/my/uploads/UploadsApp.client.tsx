@@ -1,10 +1,17 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
+import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
 interface UploadFile { name: string; url: string; mtime: number; }
 
+export const UPLOADS_CRUMBS = [{ label: "Home", href: "/" }, { label: "Uploads" }];
+export const UPLOADS_LABEL = "Uploads";
+
 export default function UploadsApp() {
+  const here = useHerePath("/my/uploads");
+  useReturnPoint(here, UPLOADS_LABEL);
   const [files, setFiles] = useState<UploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [status, setStatus] = useState("");
@@ -44,16 +51,16 @@ export default function UploadsApp() {
 
   return (
     <div>
-      <h1 className="text-2xl font-semibold font-display">Uploads</h1>
+      <Breadcrumb items={UPLOADS_CRUMBS} returnFor={here} />
       <div className="mt-4">
-        <input type="file" accept="image/*" onChange={onUpload} disabled={uploading} />
+        <input id="uploads-file" name="image" type="file" accept="image/*" onChange={onUpload} disabled={uploading} />
         {uploading && <span className="ml-2 text-text-muted">Uploading…</span>}
       </div>
       {status && <p className="mt-2 text-text-muted">{status}</p>}
       <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
         {files.map((f) => (
           <div key={f.name} className="border border-border rounded-sm overflow-hidden">
-            <img src={f.url} alt={f.name} className="w-full h-40 object-cover" />
+            <img src={f.url} alt={f.name} className="w-full h-40 object-contain" />
             <p className="text-xs text-text-muted p-1 truncate">{f.name}</p>
           </div>
         ))}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { classifyWaiting, waitingFull, waitingSummary } from "../../../../lib/waiting-text";
+import { classifyWaiting, needsYou, waitingFull, waitingSummary } from "../../../../lib/needs-you/waiting-text";
 import type { LiveSession } from "../../../../lib/live";
+import { terminalHref } from "../../../../lib/web/terminal-href";
 
 /**
  * Same-project session list for the chat page switcher.
@@ -13,6 +14,16 @@ import type { LiveSession } from "../../../../lib/live";
 export type ProjectSession = LiveSession;
 export type LoadState = "loading" | "ready";
 export type SwitcherTab = "all" | "needs";
+
+/**
+ * What the open switcher shows: snapshotted when the session page is left
+ * with it open, and handed back on a return.
+ */
+export interface SwitcherState {
+  query: string;
+  selectedKey: string | null;
+  tab: SwitcherTab;
+}
 
 /** Who "current" is: the page's session id when known, else its route name. */
 export interface CurrentRef {
@@ -54,20 +65,6 @@ export function isSameSession(s: ProjectSession, cur: CurrentRef, here?: string 
   return isCurrent(s, cur);
 }
 
-/**
- * Middle-truncate a session name so its distinguishing suffix survives
- * (default names are `<project>-<suffix>`): "use-code-cli-session-abc" ->
- * "use-code…ion-abc". Names up to `max` characters are returned unchanged.
- */
-export function middleTruncate(name: string, max = 18): string {
-  const s = String(name ?? "");
-  if (s.length <= max || max < 4) return s;
-  const keep = max - 3;
-  const head = Math.ceil(keep / 2);
-  const tail = Math.floor(keep / 2);
-  return s.slice(0, head) + "…" + s.slice(s.length - tail);
-}
-
 export const sessionKey = (s: ProjectSession, i = 0): string =>
   String(s?.sessionId || s?.name || `#${i}`);
 
@@ -87,9 +84,6 @@ export const canStop = (s: ProjectSession): boolean =>
  * and Tailwind composes it with ring-* (selection/focus) into one box-shadow.
  */
 export const PO_STRIPE = "shadow-[inset_0_3px_0_0_var(--color-accent-po)]";
-
-/** The product-owner session (hero SARAH) gets an additive PO cue on its card. */
-export const isPo = (s: ProjectSession): boolean => String(s?.hero || "").trim().toUpperCase() === "SARAH";
 
 /** Keep only sessions whose cwd is exactly the given project path. */
 export function sameProject(
@@ -146,18 +140,35 @@ export function neighbors(
   };
 }
 
-/** "Needs you" = server-reported waiting (no unread/"New" dot). */
-export const needsYou = (s: ProjectSession): boolean => s?.status === "waiting";
+/** Title of a needs-you session that has no web terminal to open. */
+export const NO_TERMINAL_TITLE = "Started outside use-code-cli, answer in its own terminal";
+
+/**
+ * Where "Open terminal" goes: the pty job's web terminal, only for a session
+ * that needs you AND runs in a use-code-cli pty job. null = no control.
+ */
+export function openTerminalHref(s: ProjectSession): string | null {
+  return needsYou(s) ? terminalHref(s?.ptyJobId) : null;
+}
+
+/** Needs you, but was started outside use-code-cli's pty: answer it there. */
+export function needsOwnTerminal(s: ProjectSession): boolean {
+  return needsYou(s) && !terminalHref(s?.ptyJobId);
+}
 
 export function needsYouCount(list: ProjectSession[]): number {
   return list.filter(needsYou).length;
 }
 
-/** One status word per state; colour is never the only signal. */
+/**
+ * One status word per state; colour is never the only signal. The busy word
+ * and its hourglass match the sessions list, so one session reads the same
+ * everywhere.
+ */
 export function statusWord(s: ProjectSession): string {
   switch (s?.status) {
     case "busy":
-      return "Running";
+      return "⏳ busy";
     case "waiting":
       return "Needs you";
     case "idle":
@@ -172,7 +183,7 @@ export function statusWord(s: ProjectSession): string {
 /** Why a session waits, in the shared vocabulary. `now` is null until the
  *  client knows the clock, which keeps the stale marker out of SSR markup. */
 export function waitingState(s: ProjectSession, now: number | null = null) {
-  return classifyWaiting({ status: s?.status, waitingFor: s?.waitingFor, statusUpdatedAt: s?.statusUpdatedAt, updatedAt: s?.updatedAt, now });
+  return classifyWaiting({ status: s?.status, waitingFor: s?.waitingFor, statusUpdatedAt: s?.statusUpdatedAt, updatedAt: s?.updatedAt, now, asksUser: s?.asksUser });
 }
 
 /** The visible waiting line on a card or chip (truncated, label-first). */
@@ -207,12 +218,13 @@ function spokenAgo(ago: string): string {
   return ago === "now" ? "active now" : `${ago} ago`;
 }
 
-/** Accessible name shared by chips and cards. */
-export function sessionLabel(s: ProjectSession, current: boolean, now: number | null): string {
+/** Accessible name shared by chips and cards. `po` is the caller's resolved
+ *  marker (see recognizePoSession) - a decision about the whole list, not about `s`. */
+export function sessionLabel(s: ProjectSession, current: boolean, now: number | null, po = false): string {
   const parts = [
     // PO is announced in words; the visual chip is aria-hidden. The terminal
     // badge is aria-hidden too, so its meaning is spoken here, after the PO note.
-    `${displayName(s)} — ${s.hero || "no hero"}${isPo(s) ? " (Product Owner)" : ""}${
+    `${displayName(s)} — ${s.hero || "no hero"}${po ? " (Product Owner)" : ""}${
       s.launchedBy === "pty" ? " (launched from a terminal)" : ""
     }`,
     statusDetail(s, now),
@@ -265,7 +277,7 @@ export function recallPeers(cur: CurrentRef): PeerSummary[] | null {
   if (!lastPeers.some((p) => isCurrent(p, cur))) return null;
   return lastPeers.map((p) => {
     if (!isCurrent(p, cur)) return p;
-    const { status: _status, waitingFor: _waitingFor, ...rest } = p;
+    const { status: _status, waitingFor: _waitingFor, asksUser: _asksUser, ...rest } = p;
     return rest;
   });
 }
@@ -284,6 +296,9 @@ export interface CurrentLive {
  * list is server-cached (SESSION_PEERS_TTL_MS), while `live` comes from every
  * SSE push, so the current chip stays as fresh as the status badge.
  *
+ * An offline session is no peer: the strip lists live ones, and the cached
+ * list may still name a session that just ended.
+ *
  * Returns the same array when nothing changed, so the caller's identity guard
  * keeps the view from re-rendering on unchanged pushes.
  */
@@ -295,12 +310,16 @@ export function hydrateCurrentPeer(
   const ref: CurrentRef = { sessionId: live.sessionId ?? null, name: live.name ?? null };
   const index = peers.findIndex((p) => isCurrent(p, ref));
   if (index < 0) return peers;
+  if (live.online === false) return peers.filter((p) => !isCurrent(p, ref));
   const peer = peers[index]!;
-  const status = live.online === false ? "offline" : live.status || peer.status;
+  const status = live.status || peer.status;
   const waitingFor = status === "waiting" ? live.waitingFor ?? peer.waitingFor : undefined;
-  if (peer.status === status && peer.waitingFor === waitingFor) return peers;
+  // The question belongs to the peer snapshot's turn: once the live status
+  // moves on (a new prompt made it busy), that turn is over.
+  const asksUser = status === peer.status ? peer.asksUser : undefined;
+  if (peer.status === status && peer.waitingFor === waitingFor && peer.asksUser === asksUser) return peers;
   const next = peers.slice();
-  next[index] = { ...peer, status, waitingFor };
+  next[index] = { ...peer, status, waitingFor, asksUser };
   return next;
 }
 
@@ -311,12 +330,12 @@ export function forgetPeers(): void {
 
 /**
  * Placeholder pills reserved while peers load, from the SSR project size.
- * 0 = known single-session project (reserve nothing, so it never flashes);
- * unknown size reserves a default row.
+ * At least one: the strip always follows, so its row is always reserved.
+ * Unknown size reserves a default row.
  */
 export function placeholderCount(projectSize: number | null | undefined): number {
   if (typeof projectSize !== "number") return 3;
-  return projectSize >= 2 ? Math.min(projectSize, 6) : 0;
+  return Math.min(Math.max(projectSize, 1), 6);
 }
 
 interface ProjectSessions {
@@ -327,7 +346,7 @@ interface ProjectSessions {
 /** The peer summaries the session stream multiplexes on the chat page. */
 export type PeerSummary = Pick<
   LiveSession,
-  "sessionId" | "name" | "status" | "waitingFor" | "hero" | "updatedAt" | "statusUpdatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy"
+  "sessionId" | "name" | "status" | "waitingFor" | "asksUser" | "hero" | "updatedAt" | "statusUpdatedAt" | "cwd" | "branch" | "lastPrompt" | "launchedBy" | "ptyJobId"
 >;
 
 /**
@@ -368,4 +387,10 @@ export function useMediaQuery(query: string): boolean {
     return () => mq.removeEventListener?.("change", update);
   }, [query]);
   return matches;
+}
+
+/** A session page's title, in its heading and in the browser tab: the session's
+ *  name, or what the URL asked for when no name is known. */
+export function sessionTitle(asked?: string, initial?: { data?: { name?: string | null } } | null): string {
+  return initial?.data?.name || asked || "Session";
 }

@@ -1,17 +1,20 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
+import { scopedEnv } from "../../../lib/testing/scoped-env";
 
+// HOME comes back after this file.
+const testEnv = scopedEnv("HOME");
 const tmpHome = mkdtempSync(join(tmpdir(), "ss-"));
-process.env.HOME = tmpHome;
+testEnv.set("HOME", tmpHome);
 
 import { resetSessionStatusState, run } from "../session-status";
 import type { SessionStatusDeps } from "../session-status";
 import type { LiveSession } from "../../../lib/peer";
 
 beforeEach(() => {
-  process.env.HOME = tmpHome;
+  testEnv.set("HOME", tmpHome);
   resetSessionStatusState();
   try { rmSync(join(tmpHome, ".use-code-cli", "last-statuses.json"), { force: true }); } catch {}
 });
@@ -129,22 +132,6 @@ describe("session-status run", () => {
     expect(senderMsg).toContain("report the concrete action taken and its result");
     expect(senderMsg).toContain("Do not just acknowledge or describe intent.");
   });
-
-  it("delivers to sender on busy->idle when reply exists", async () => {
-    const delivered: string[] = [];
-    const sessions1 = [{ sessionId: "s1", status: "busy", name: "agent", cwd: "/x/proj" }];
-    const sessions2 = [{ sessionId: "s1", status: "idle", name: "agent", cwd: "/x/proj" }];
-    let call = 0;
-    const aiTool = { execute: async () => ({ data: call++ === 0 ? sessions1 : sessions2 }) };
-    const sender: LiveSession = { pid: 1, sessionId: "sender1", name: "sender", cwd: "/x/proj" };
-    const liveSessions = async () => [sender];
-    const deliver = async (s: LiveSession, m: string) => { delivered.push(`${s.sessionId}:${m}`); return "ok"; };
-    const findRepliesForTarget = async () => [{ inReplyTo: "m1", targetSessionId: "s1", senderSessionId: "sender1", msgId: "a", at: 1 }];
-    const removeReply = async () => 1;
-    await run({ aiTool, liveSessions, deliver, findRepliesForTarget, removeReply } as SessionStatusDeps);
-    await run({ aiTool, liveSessions, deliver, findRepliesForTarget, removeReply } as SessionStatusDeps);
-    expect(delivered.some((d) => d.includes("sender1"))).toBe(true);
-  });
 });
 
 describe("session-status tracked log", () => {
@@ -167,5 +154,47 @@ describe("session-status tracked log", () => {
 
     const line = logged.find((l) => l.includes("session(s) tracked"));
     expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[session-status\] 1 session\(s\) tracked/);
+  });
+});
+
+describe("session-status atomic persist", () => {
+  const stateDir = () => join(tmpHome, ".use-code-cli");
+  const statusPath = () => join(stateDir(), "last-statuses.json");
+  const depsWith = (status: string): SessionStatusDeps => ({
+    aiTool: { execute: async () => ({ data: [{ sessionId: "s1", status, name: "agent", cwd: "/x/proj" }] }) },
+    liveSessions: async () => [],
+    deliver: async () => "ok",
+    findRepliesForTarget: async () => [],
+    removeReply: async () => 0,
+  });
+
+  it("writes valid JSON that the next run reads back as its baseline", async () => {
+    await run(depsWith("busy"));
+    expect(JSON.parse(readFileSync(statusPath(), "utf8"))).toEqual({ s1: "busy" });
+
+    const logged: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { logged.push(args.join(" ")); };
+    try {
+      await run(depsWith("idle"));
+    } finally {
+      console.log = originalLog;
+    }
+    expect(logged.some((l) => l.includes("s1 busy -> idle"))).toBe(true);
+    expect(logged.some((l) => l.includes("(baseline)"))).toBe(false);
+  });
+
+  it("leaves no temp file behind when the write fails", async () => {
+    // A non-empty directory at the status path makes the rename fail.
+    mkdirSync(join(statusPath(), "blocker"), { recursive: true });
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await run(depsWith("busy"));
+      expect(readdirSync(stateDir()).filter((n) => n.includes(".tmp."))).toEqual([]);
+    } finally {
+      console.error = originalError;
+      rmSync(statusPath(), { recursive: true, force: true });
+    }
   });
 });

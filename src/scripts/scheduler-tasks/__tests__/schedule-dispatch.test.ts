@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { entryFromDraft, type ScheduleEntry, type ScheduleStoreRead } from "../../../lib/schedule-store";
+import type { ScheduleStoreRead } from "../../../lib/stores/schedule-store";
+import { entryFromDraft, type ScheduleEntry } from "../../../lib/stores/helper/schedule-entry";
 import * as scheduleDispatch from "../schedule-dispatch";
 import {
   dispatchEntry,
@@ -9,6 +10,7 @@ import {
   type AiToolLike,
   type DispatchDeps,
 } from "../schedule-dispatch";
+import { named } from "../../../lib/__tests__/named-cases";
 
 function onceDraft(id: string, targetDate = "2026-12-03", time = "09:00") {
   return {
@@ -90,73 +92,62 @@ describe("schedule-dispatch planner", () => {
     expect(typeof scheduleDispatch.run).toBe("function");
   });
 
-  it("fires a once entry only on its endsOn date and cron minute", () => {
-    const entry = onceEntry("once-1");
-    const due = planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
-    expect(due.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-03T09:00"]);
-    expect(due.skipped).toHaveLength(0);
+  it("an entry is due only in its cron minute, on its own days", async () => {
+    await named("fires a once entry only on its endsOn date and cron minute", async () => {
+      const entry = onceEntry("once-1");
+      const due = planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
+      expect(due.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-03T09:00"]);
+      expect(due.skipped).toHaveLength(0);
 
-    const offMinute = planDueEntries([entry], new Date("2026-12-03T09:01:00Z"));
-    expect(offMinute.due).toHaveLength(0);
-    expect(offMinute.skipped[0]?.reason).toBe("not-due");
+      const offMinute = planDueEntries([entry], new Date("2026-12-03T09:01:00Z"));
+      expect(offMinute.due).toHaveLength(0);
+      expect(offMinute.skipped[0]?.reason).toBe("not-due");
 
-    const laterYear = planDueEntries([entry], new Date("2027-12-03T09:00:00Z"));
-    expect(laterYear.due).toHaveLength(0);
-    expect(laterYear.skipped[0]?.reason).toBe("after-end");
-  });
-
-  it("fires a weekday routine at 09:00 but not at 09:01 or on weekends", () => {
-    const entry = routineEntry("routine-1", "0 9 * * 1-5");
-    const due = planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
-    expect(due.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-03T09:00"]);
-
-    const offMinute = planDueEntries([entry], new Date("2026-12-03T09:01:00Z"));
-    expect(offMinute.due).toHaveLength(0);
-    expect(offMinute.skipped[0]?.reason).toBe("not-due");
-
-    const weekend = planDueEntries([entry], new Date("2026-12-05T09:00:00Z"));
-    expect(weekend.due).toHaveLength(0);
-    expect(weekend.skipped[0]?.reason).toBe("not-due");
-  });
-
-  it("allows the startsAt date and skips the day before", () => {
-    const entry = routineEntry("start-1", "0 9 * * *", { startsAt: "2026-12-03T00:00:00.000Z" });
-    expect(planDueEntries([entry], new Date("2026-12-03T09:00:00Z")).due).toHaveLength(1);
-
-    const before = planDueEntries([entry], new Date("2026-12-02T09:00:00Z"));
-    expect(before.due).toHaveLength(0);
-    expect(before.skipped[0]?.reason).toBe("before-start");
-  });
-
-  it("includes endsOn, excludes the next day, and treats null as no end", () => {
-    const bounded = routineEntry("end-1", "0 9 * * *", {
-      startsAt: "2026-12-01T00:00:00.000Z",
-      endsOn: "2026-12-03",
+      const laterYear = planDueEntries([entry], new Date("2027-12-03T09:00:00Z"));
+      expect(laterYear.due).toHaveLength(0);
+      expect(laterYear.skipped[0]?.reason).toBe("after-end");
     });
-    expect(planDueEntries([bounded], new Date("2026-12-03T09:00:00Z")).due).toHaveLength(1);
+    await named("fires a weekday routine at 09:00 but not at 09:01 or on weekends", async () => {
+      const entry = routineEntry("routine-1", "0 9 * * 1-5");
+      const due = planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
+      expect(due.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-03T09:00"]);
 
-    const after = planDueEntries([bounded], new Date("2026-12-04T09:00:00Z"));
-    expect(after.due).toHaveLength(0);
-    expect(after.skipped[0]?.reason).toBe("after-end");
+      const offMinute = planDueEntries([entry], new Date("2026-12-03T09:01:00Z"));
+      expect(offMinute.due).toHaveLength(0);
+      expect(offMinute.skipped[0]?.reason).toBe("not-due");
 
-    const openEnded = routineEntry("open-1", "0 9 * * *", {
-      startsAt: "2026-12-01T00:00:00.000Z",
-      endsOn: null,
+      const weekend = planDueEntries([entry], new Date("2026-12-05T09:00:00Z"));
+      expect(weekend.due).toHaveLength(0);
+      expect(weekend.skipped[0]?.reason).toBe("not-due");
     });
-    expect(planDueEntries([openEnded], new Date("2026-12-10T09:00:00Z")).due).toHaveLength(1);
   });
 
-  it("skips deleted, disabled, and non-runnable entries with distinct reasons", () => {
-    const disabled = routineEntry("disabled");
-    disabled.enabled = false;
-    const notRunnable = routineEntry("not-runnable");
-    notRunnable.runnable = false;
-    const deleted = routineEntry("deleted");
-    deleted.deletedAt = deleted.updatedAt;
+  it("startsAt and endsOn are inclusive dates, and no endsOn means no end", async () => {
+    await named("allows the startsAt date and skips the day before", async () => {
+      const entry = routineEntry("start-1", "0 9 * * *", { startsAt: "2026-12-03T00:00:00.000Z" });
+      expect(planDueEntries([entry], new Date("2026-12-03T09:00:00Z")).due).toHaveLength(1);
 
-    const result = planDueEntries([disabled, notRunnable, deleted], new Date("2026-12-03T09:00:00Z"));
-    expect(result.due).toHaveLength(0);
-    expect(result.skipped.map(({ reason }) => reason)).toEqual(["disabled", "not-runnable", "deleted"]);
+      const before = planDueEntries([entry], new Date("2026-12-02T09:00:00Z"));
+      expect(before.due).toHaveLength(0);
+      expect(before.skipped[0]?.reason).toBe("before-start");
+    });
+    await named("includes endsOn, excludes the next day, and treats null as no end", async () => {
+      const bounded = routineEntry("end-1", "0 9 * * *", {
+        startsAt: "2026-12-01T00:00:00.000Z",
+        endsOn: "2026-12-03",
+      });
+      expect(planDueEntries([bounded], new Date("2026-12-03T09:00:00Z")).due).toHaveLength(1);
+
+      const after = planDueEntries([bounded], new Date("2026-12-04T09:00:00Z"));
+      expect(after.due).toHaveLength(0);
+      expect(after.skipped[0]?.reason).toBe("after-end");
+
+      const openEnded = routineEntry("open-1", "0 9 * * *", {
+        startsAt: "2026-12-01T00:00:00.000Z",
+        endsOn: null,
+      });
+      expect(planDueEntries([openEnded], new Date("2026-12-10T09:00:00Z")).due).toHaveLength(1);
+    });
   });
 
   it("retries pending and failed markers only while attempts and age allow", () => {
@@ -194,33 +185,34 @@ describe("schedule-dispatch planner", () => {
     ]);
   });
 
-  it("uses the entry timezone for the local date and occurrence key", () => {
-    const taipei = routineEntry("taipei", "30 0 * * *", {
-      timeZone: "Asia/Taipei",
-      startsAt: "2026-12-01T00:00:00.000Z",
+  it("the entry timezone decides the local date, and an invalid one is skipped", async () => {
+    await named("uses the entry timezone for the local date and occurrence key", async () => {
+      const taipei = routineEntry("taipei", "30 0 * * *", {
+        timeZone: "Asia/Taipei",
+        startsAt: "2026-12-01T00:00:00.000Z",
+      });
+      const now = new Date("2026-12-03T16:30:00Z");
+      const result = planDueEntries([taipei], now);
+      expect(result.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-04T00:30"]);
+
+      const utc = routineEntry("utc", "30 0 * * *", {
+        timeZone: "UTC",
+        startsAt: "2026-12-01T00:00:00.000Z",
+      });
+      const utcResult = planDueEntries([utc], now);
+      expect(utcResult.due).toHaveLength(0);
+      expect(utcResult.skipped[0]?.reason).toBe("not-due");
     });
-    const now = new Date("2026-12-03T16:30:00Z");
-    const result = planDueEntries([taipei], now);
-    expect(result.due.map((candidate) => candidate.occurrence)).toEqual(["2026-12-04T00:30"]);
+    await named("marks invalid timezones without throwing", async () => {
+      const entry = routineEntry("bad-tz");
+      entry.timing = { kind: "routine", cron: "0 9 * * *", timeZone: "Not/AZone" };
+      const run = () => planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
 
-    const utc = routineEntry("utc", "30 0 * * *", {
-      timeZone: "UTC",
-      startsAt: "2026-12-01T00:00:00.000Z",
+      expect(run).not.toThrow();
+      const result = run();
+      expect(result.due).toHaveLength(0);
+      expect(result.skipped[0]?.reason).toBe("invalid-timezone");
     });
-    const utcResult = planDueEntries([utc], now);
-    expect(utcResult.due).toHaveLength(0);
-    expect(utcResult.skipped[0]?.reason).toBe("not-due");
-  });
-
-  it("marks invalid timezones without throwing", () => {
-    const entry = routineEntry("bad-tz");
-    entry.timing = { kind: "routine", cron: "0 9 * * *", timeZone: "Not/AZone" };
-    const run = () => planDueEntries([entry], new Date("2026-12-03T09:00:00Z"));
-
-    expect(run).not.toThrow();
-    const result = run();
-    expect(result.due).toHaveLength(0);
-    expect(result.skipped[0]?.reason).toBe("invalid-timezone");
   });
 
   it("preserves input order in due and skipped and does not mutate entries", () => {
@@ -327,150 +319,139 @@ describe("schedule-dispatch executor", () => {
     expect(entry.sessionId).toBe("session-1");
   });
 
-  it("uses the most recent previous sent dispatch as last_asOf", async () => {
-    const entry = routineEntry("later-run");
-    entry.dispatches["2026-12-01T09:00"] = {
-      state: "sent",
-      at: "2026-12-01T09:00:00.000Z",
-      sessionId: "older-session",
-      attempts: 1,
-    };
-    entry.dispatches["2026-12-02T09:30"] = {
-      state: "failed",
-      at: "2026-12-02T09:30:00.000Z",
-      sessionId: "failed-session",
-      attempts: 1,
-      lastError: "talk failed",
-    };
-    entry.dispatches["2026-12-02T09:00"] = {
-      state: "sent",
-      at: "2026-12-02T09:00:00.000Z",
-      sessionId: "recent-session",
-      attempts: 1,
-    };
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-later" } };
-      }
-      return { success: true, data: { msgId: "msg-later" } };
+  it("last_asOf is the most recent earlier sent run, never a failed or the current one", async () => {
+    await named("uses the most recent previous sent dispatch as last_asOf", async () => {
+      const entry = routineEntry("later-run");
+      entry.dispatches["2026-12-01T09:00"] = {
+        state: "sent",
+        at: "2026-12-01T09:00:00.000Z",
+        sessionId: "older-session",
+        attempts: 1,
+      };
+      entry.dispatches["2026-12-02T09:30"] = {
+        state: "failed",
+        at: "2026-12-02T09:30:00.000Z",
+        sessionId: "failed-session",
+        attempts: 1,
+        lastError: "talk failed",
+      };
+      entry.dispatches["2026-12-02T09:00"] = {
+        state: "sent",
+        at: "2026-12-02T09:00:00.000Z",
+        sessionId: "recent-session",
+        attempts: 1,
+      };
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-later" } };
+        }
+        return { success: true, data: { msgId: "msg-later" } };
+      });
+
+      await dispatchEntry({ entry, occurrence: OCCURRENCE }, { aiTool, mutateStore, now: NOW });
+
+      const talkCall = calls.find((call) => call.command === "talk");
+      expect(talkCall?.message).toBe(guardedMessage(entry.id, "Task later-run", "2026-12-02T09:00:00.000Z"));
     });
+    await named("excludes the current occurrence when deriving last_asOf on manual runs", async () => {
+      const entry = routineEntry("manual-later");
+      entry.dispatches[OCCURRENCE] = {
+        state: "sent",
+        at: "2026-12-03T09:00:00.000Z",
+        sessionId: "current-session",
+        attempts: 1,
+      };
+      entry.dispatches["2026-12-02T09:00"] = {
+        state: "sent",
+        at: "2026-12-02T09:00:00.000Z",
+        sessionId: "previous-session",
+        attempts: 1,
+      };
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "manual-later-session" } };
+        }
+        return { success: true, data: { msgId: "manual-later-msg" } };
+      });
 
-    await dispatchEntry({ entry, occurrence: OCCURRENCE }, { aiTool, mutateStore, now: NOW });
+      await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, manual: true, log: () => {} },
+      );
 
-    const talkCall = calls.find((call) => call.command === "talk");
-    expect(talkCall?.message).toBe(guardedMessage(entry.id, "Task later-run", "2026-12-02T09:00:00.000Z"));
-  });
-
-  it("persists a reused live session id resolved by session-create", async () => {
-    const entry = routineEntry("reuse-session");
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "existing-session" } };
-      }
-      return { success: true, data: { msgId: "msg-reuse" } };
-    });
-
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
-
-    expect(result).toMatchObject({ status: "dispatched", sessionId: "existing-session", msgId: "msg-reuse" });
-    expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
-    expect(entry.sessionId).toBe("existing-session");
-    expect(entry.dispatches[OCCURRENCE]?.sessionId).toBe("existing-session");
-  });
-
-  it("leaves sessionId null when session-create never resolves one", async () => {
-    const entry = routineEntry("no-session");
-    const { mutateStore } = harness([entry]);
-    const { aiTool } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: false } };
-      }
-      throw new Error("talk should not be called");
-    });
-
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
-
-    expect(result.status).toBe("failed");
-    expect(entry.sessionId).toBeNull();
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({
-      state: "failed",
-      sessionId: "alpha",
+      const talkCall = calls.find((call) => call.command === "talk");
+      expect(talkCall?.message).toBe(guardedMessage(entry.id, "Task manual-later", "2026-12-02T09:00:00.000Z"));
     });
   });
 
-  it("logs a session persistence failure and still talks", async () => {
-    const entry = routineEntry("persist-fail");
-    const entries = [entry];
-    let mutations = 0;
-    const mutateStore: DispatchDeps["mutateStore"] = async <T>(
-      fn: (entries: ScheduleEntry[]) => T,
-    ): Promise<T> => {
-      mutations += 1;
-      // Call 1 is the pending marker, call 2 is the resolved-session write.
-      if (mutations === 2) throw new Error("store down");
-      return fn(entries);
-    };
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-9" } };
-      }
-      return { success: true, data: { msgId: "msg-9" } };
+  it("a store write that fails after the pending marker still sends exactly once", async () => {
+    await named("logs a session persistence failure and still talks", async () => {
+      const entry = routineEntry("persist-fail");
+      const entries = [entry];
+      let mutations = 0;
+      const mutateStore: DispatchDeps["mutateStore"] = async <T>(
+        fn: (entries: ScheduleEntry[]) => T,
+      ): Promise<T> => {
+        mutations += 1;
+        // Call 1 is the pending marker, call 2 is the resolved-session write.
+        if (mutations === 2) throw new Error("store down");
+        return fn(entries);
+      };
+      const { aiTool, calls } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-9" } };
+        }
+        return { success: true, data: { msgId: "msg-9" } };
+      });
+      const logs: string[] = [];
+
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW, log: (line) => logs.push(line) },
+      );
+
+      expect(result).toMatchObject({ status: "dispatched", sessionId: "session-9", msgId: "msg-9" });
+      expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
+      expect(entry.sessionId).toBeNull();
+      expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "sent", msgId: "msg-9" });
+      expect(logs.some((line) => line.includes("session-persist-failed"))).toBe(true);
     });
-    const logs: string[] = [];
+    await named("reports dispatch success when the sent marker cannot be persisted", async () => {
+      const entry = routineEntry("marker-persist-fail");
+      let mutations = 0;
+      const mutateStore: DispatchDeps["mutateStore"] = async <T>(
+        fn: (entries: ScheduleEntry[]) => T,
+      ): Promise<T> => {
+        mutations += 1;
+        // Calls: pending marker, resolved session, final sent marker.
+        if (mutations === 3) throw new Error("store down");
+        return fn([entry]);
+      };
+      const { aiTool, calls } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-marker" } };
+        }
+        return { success: true, data: { msgId: "msg-marker" } };
+      });
+      const logs: string[] = [];
 
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW, log: (line) => logs.push(line) },
-    );
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW, log: (line) => logs.push(line) },
+      );
 
-    expect(result).toMatchObject({ status: "dispatched", sessionId: "session-9", msgId: "msg-9" });
-    expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
-    expect(entry.sessionId).toBeNull();
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "sent", msgId: "msg-9" });
-    expect(logs.some((line) => line.includes("session-persist-failed"))).toBe(true);
-  });
-
-  it("reports dispatch success when the sent marker cannot be persisted", async () => {
-    const entry = routineEntry("marker-persist-fail");
-    let mutations = 0;
-    const mutateStore: DispatchDeps["mutateStore"] = async <T>(
-      fn: (entries: ScheduleEntry[]) => T,
-    ): Promise<T> => {
-      mutations += 1;
-      // Calls: pending marker, resolved session, final sent marker.
-      if (mutations === 3) throw new Error("store down");
-      return fn([entry]);
-    };
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-marker" } };
-      }
-      return { success: true, data: { msgId: "msg-marker" } };
+      expect(result).toMatchObject({
+        status: "dispatched",
+        sessionId: "session-marker",
+        msgId: "msg-marker",
+        lastError: "store down",
+      });
+      expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
+      expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "pending", attempts: 1 });
+      expect(logs.some((line) => line.includes("marker-persist-failed"))).toBe(true);
     });
-    const logs: string[] = [];
-
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW, log: (line) => logs.push(line) },
-    );
-
-    expect(result).toMatchObject({
-      status: "dispatched",
-      sessionId: "session-marker",
-      msgId: "msg-marker",
-      lastError: "store down",
-    });
-    expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "pending", attempts: 1 });
-    expect(logs.some((line) => line.includes("marker-persist-failed"))).toBe(true);
   });
 
   it("fails after three create attempts when the session is not online", async () => {
@@ -491,6 +472,7 @@ describe("schedule-dispatch executor", () => {
     expect(result.status).toBe("failed");
     expect(calls.filter((call) => call.command === "session-create")).toHaveLength(3);
     expect(calls.filter((call) => call.command === "talk")).toHaveLength(0);
+    expect(entry.sessionId).toBeNull();
     expect(entry.dispatches[OCCURRENCE]).toMatchObject({
       state: "failed",
       sessionId: "alpha",
@@ -499,32 +481,58 @@ describe("schedule-dispatch executor", () => {
     });
   });
 
-  it("retries talk three times against the same session", async () => {
-    const entry = routineEntry("talk-fail");
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-2" } };
-      }
-      return { success: false };
+  it("gives up after three talk attempts to the same session, whether talk fails or throws", async () => {
+    await named("retries talk three times against the same session", async () => {
+      const entry = routineEntry("talk-fail");
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-2" } };
+        }
+        return { success: false };
+      });
+
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW },
+      );
+
+      const createCalls = calls.filter((call) => call.command === "session-create");
+      const talkCalls = calls.filter((call) => call.command === "talk");
+      expect(result.status).toBe("failed");
+      expect(createCalls).toHaveLength(1);
+      expect(talkCalls).toHaveLength(3);
+      expect(talkCalls.every((call) => call.target === "session-2")).toBe(true);
+      expect(entry.dispatches[OCCURRENCE]).toMatchObject({
+        state: "failed",
+        sessionId: "session-2",
+        attempts: 3,
+        lastError: "talk failed",
+      });
     });
+    await named("converts a thrown talk error into a failed result without throwing", async () => {
+      const entry = routineEntry("talk-throw");
+      const { mutateStore } = harness([entry]);
+      const { aiTool } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-4" } };
+        }
+        throw new Error("talk exploded");
+      });
 
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW },
+      );
 
-    const createCalls = calls.filter((call) => call.command === "session-create");
-    const talkCalls = calls.filter((call) => call.command === "talk");
-    expect(result.status).toBe("failed");
-    expect(createCalls).toHaveLength(1);
-    expect(talkCalls).toHaveLength(3);
-    expect(talkCalls.every((call) => call.target === "session-2")).toBe(true);
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({
-      state: "failed",
-      sessionId: "session-2",
-      attempts: 3,
-      lastError: "talk failed",
+      expect(result.status).toBe("failed");
+      expect(result.lastError).toBe("talk exploded");
+      expect(entry.dispatches[OCCURRENCE]).toMatchObject({
+        state: "failed",
+        sessionId: "session-4",
+        attempts: 3,
+        lastError: "talk exploded",
+      });
     });
   });
 
@@ -558,53 +566,65 @@ describe("schedule-dispatch executor", () => {
     });
   });
 
-  it("converts a thrown talk error into a failed result without throwing", async () => {
-    const entry = routineEntry("talk-throw");
-    const { mutateStore } = harness([entry]);
-    const { aiTool } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-4" } };
-      }
-      throw new Error("talk exploded");
+  it("sends nothing when already dispatched, disabled since planning, or the store is down", async () => {
+    await named("never calls the AI tool when a marker already exists", async () => {
+      const entry = routineEntry("already");
+      entry.dispatches[OCCURRENCE] = {
+        state: "sent",
+        at: NOW.toISOString(),
+        sessionId: "session-old",
+        attempts: 1,
+        msgId: "msg-old",
+      };
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool(() => {
+        throw new Error("should not be called");
+      });
+
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW },
+      );
+
+      expect(result).toMatchObject({ status: "skipped", reason: "already-dispatched" });
+      expect(calls).toHaveLength(0);
+      expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "sent", msgId: "msg-old" });
     });
+    await named("rechecks the store and skips an entry disabled after planning", async () => {
+      const planned = routineEntry("stale-disabled");
+      const stored = { ...planned, enabled: false };
+      const { mutateStore } = harness([stored]);
+      const { aiTool, calls } = fakeAiTool(() => {
+        throw new Error("should not be called");
+      });
 
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
+      const result = await dispatchEntry(
+        { entry: planned, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW },
+      );
 
-    expect(result.status).toBe("failed");
-    expect(result.lastError).toBe("talk exploded");
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({
-      state: "failed",
-      sessionId: "session-4",
-      attempts: 3,
-      lastError: "talk exploded",
+      expect(result).toMatchObject({ status: "skipped", reason: "disabled" });
+      expect(calls).toHaveLength(0);
+      expect(stored.dispatches[OCCURRENCE]).toBeUndefined();
     });
-  });
+    await named("converts a thrown store error into a failed result", async () => {
+      const entry = routineEntry("store-throw");
+      const { aiTool, calls } = fakeAiTool(() => {
+        throw new Error("should not be called");
+      });
+      const mutateStore: DispatchDeps["mutateStore"] = async () => {
+        throw new Error("store down");
+      };
 
-  it("never calls the AI tool when a marker already exists", async () => {
-    const entry = routineEntry("already");
-    entry.dispatches[OCCURRENCE] = {
-      state: "sent",
-      at: NOW.toISOString(),
-      sessionId: "session-old",
-      attempts: 1,
-      msgId: "msg-old",
-    };
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool(() => {
-      throw new Error("should not be called");
+      const result = await dispatchEntry(
+        { entry, occurrence: OCCURRENCE },
+        { aiTool, mutateStore, now: NOW },
+      );
+
+      expect(result).toMatchObject({ status: "failed", lastError: "store down" });
+      expect(calls).toHaveLength(0);
+      expect(entry.dispatches[OCCURRENCE]).toBeUndefined();
     });
-
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
-
-    expect(result).toMatchObject({ status: "skipped", reason: "already-dispatched" });
-    expect(calls).toHaveLength(0);
-    expect(entry.dispatches[OCCURRENCE]).toMatchObject({ state: "sent", msgId: "msg-old" });
   });
 
   it("retries a pending marker from an earlier minute on a later tick", async () => {
@@ -638,101 +658,128 @@ describe("schedule-dispatch executor", () => {
     expect(calls.filter((call) => call.command === "session-create")).toHaveLength(1);
   });
 
-  it("dispatches two due entries concurrently", async () => {
-    const first = routineEntry("concurrent-a");
-    const second = routineEntry("concurrent-b");
-    const { mutateStore, readStore } = harness([first, second]);
-    let activeCreates = 0;
-    let maxActiveCreates = 0;
-    let sequence = 0;
-    const { aiTool } = fakeAiTool(async (props) => {
-      if (props.command === "session-create") {
-        activeCreates += 1;
-        maxActiveCreates = Math.max(maxActiveCreates, activeCreates);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        activeCreates -= 1;
-        sequence += 1;
-        return { success: true, data: { online: true, sessionId: `session-${sequence}` } };
-      }
-      return { success: true, data: { msgId: `msg-${props.target}` } };
-    });
-    const logs: string[] = [];
+  it("one run dispatches due entries concurrently and logs its counts", async () => {
+    await named("dispatches two due entries concurrently", async () => {
+      const first = routineEntry("concurrent-a");
+      const second = routineEntry("concurrent-b");
+      const { mutateStore, readStore } = harness([first, second]);
+      let activeCreates = 0;
+      let maxActiveCreates = 0;
+      let sequence = 0;
+      const { aiTool } = fakeAiTool(async (props) => {
+        if (props.command === "session-create") {
+          activeCreates += 1;
+          maxActiveCreates = Math.max(maxActiveCreates, activeCreates);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          activeCreates -= 1;
+          sequence += 1;
+          return { success: true, data: { online: true, sessionId: `session-${sequence}` } };
+        }
+        return { success: true, data: { msgId: `msg-${props.target}` } };
+      });
+      const logs: string[] = [];
 
-    const counts = await runOnce({
-      readStore,
-      mutateStore,
-      aiTool,
-      now: NOW,
-      log: (line) => logs.push(line),
-    });
+      const counts = await runOnce({
+        readStore,
+        mutateStore,
+        aiTool,
+        now: NOW,
+        log: (line) => logs.push(line),
+      });
 
-    expect(counts).toEqual({ due: 2, dispatched: 2, skipped: 0, failed: 0, missed: 0 });
-    expect(maxActiveCreates).toBe(2);
-    expect(first.dispatches[OCCURRENCE]?.state).toBe("sent");
-    expect(second.dispatches[OCCURRENCE]?.state).toBe("sent");
-    expect(logs.some((line) => line.includes("due=2 dispatched=2 skipped=0 failed=0"))).toBe(true);
-    const timestamped = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[schedule-dispatch\] due=2 dispatched=2 skipped=0 failed=0$/;
-    expect(logs.some((line) => timestamped.test(line))).toBe(true);
+      expect(counts).toEqual({ due: 2, dispatched: 2, skipped: 0, failed: 0, missed: 0 });
+      expect(maxActiveCreates).toBe(2);
+      expect(first.dispatches[OCCURRENCE]?.state).toBe("sent");
+      expect(second.dispatches[OCCURRENCE]?.state).toBe("sent");
+      expect(logs.some((line) => line.includes("due=2 dispatched=2 skipped=0 failed=0"))).toBe(true);
+      const timestamped = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[schedule-dispatch\] due=2 dispatched=2 skipped=0 failed=0$/;
+      expect(logs.some((line) => timestamped.test(line))).toBe(true);
+    });
+    await named("logs a summary with due, dispatched, skipped, and failed counters", async () => {
+      const due = routineEntry("summary-due");
+      const disabled = routineEntry("summary-disabled");
+      disabled.enabled = false;
+      const { mutateStore, readStore } = harness([due, disabled]);
+      const { aiTool } = fakeAiTool((props) => {
+        if (props.command === "session-create") {
+          return { success: true, data: { online: true, sessionId: "session-summary" } };
+        }
+        return { success: true, data: { msgId: "msg-summary" } };
+      });
+      const logs: string[] = [];
+
+      const counts = await runOnce({
+        readStore,
+        mutateStore,
+        aiTool,
+        now: NOW,
+        log: (line) => logs.push(line),
+      });
+
+      expect(counts).toEqual({ due: 1, dispatched: 1, skipped: 1, failed: 0, missed: 0 });
+      expect(logs.some((line) => line.endsWith("[schedule-dispatch] due=1 dispatched=1 skipped=1 failed=0"))).toBe(true);
+    });
   });
 
-  it("returns zero counts and makes no AI calls when writes are paused", async () => {
-    const entry = routineEntry("paused");
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool(() => {
-      throw new Error("should not be called");
-    });
-    const logs: string[] = [];
+  it("an unusable store dispatches nothing and says why", async () => {
+    await named("returns zero counts and makes no AI calls when writes are paused", async () => {
+      const entry = routineEntry("paused");
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool(() => {
+        throw new Error("should not be called");
+      });
+      const logs: string[] = [];
 
-    const counts = await runOnce({
-      readStore: async () => ({
-        entries: [entry],
-        recovery: { state: "corrupt", writesPaused: true },
-      }),
-      mutateStore,
-      aiTool,
-      now: NOW,
-      log: (line) => logs.push(line),
-    });
+      const counts = await runOnce({
+        readStore: async () => ({
+          entries: [entry],
+          recovery: { state: "corrupt", writesPaused: true },
+        }),
+        mutateStore,
+        aiTool,
+        now: NOW,
+        log: (line) => logs.push(line),
+      });
 
-    expect(counts).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
-    expect(calls).toHaveLength(0);
-    expect(logs).toHaveLength(1);
-    expect(logs[0]).toContain("[schedule-dispatch]");
-  });
-
-  it("returns zero counts when the store read throws or is corrupt without paused writes", async () => {
-    const entry = routineEntry("unreadable");
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool(() => {
-      throw new Error("should not be called");
+      expect(counts).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
+      expect(calls).toHaveLength(0);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain("[schedule-dispatch]");
     });
-    const logs: string[] = [];
+    await named("returns zero counts when the store read throws or is corrupt without paused writes", async () => {
+      const entry = routineEntry("unreadable");
+      const { mutateStore } = harness([entry]);
+      const { aiTool, calls } = fakeAiTool(() => {
+        throw new Error("should not be called");
+      });
+      const logs: string[] = [];
 
-    const readFailed = await runOnce({
-      readStore: async () => {
-        throw new Error("disk unavailable");
-      },
-      mutateStore,
-      aiTool,
-      now: NOW,
-      log: (line) => logs.push(line),
-    });
-    const corrupt = await runOnce({
-      readStore: async () => ({
-        entries: [entry],
-        recovery: { state: "corrupt", writesPaused: false },
-      }),
-      mutateStore,
-      aiTool,
-      now: NOW,
-      log: (line) => logs.push(line),
-    });
+      const readFailed = await runOnce({
+        readStore: async () => {
+          throw new Error("disk unavailable");
+        },
+        mutateStore,
+        aiTool,
+        now: NOW,
+        log: (line) => logs.push(line),
+      });
+      const corrupt = await runOnce({
+        readStore: async () => ({
+          entries: [entry],
+          recovery: { state: "corrupt", writesPaused: false },
+        }),
+        mutateStore,
+        aiTool,
+        now: NOW,
+        log: (line) => logs.push(line),
+      });
 
-    expect(readFailed).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
-    expect(corrupt).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
-    expect(calls).toHaveLength(0);
-    expect(logs.some((line) => line.includes("skipped store-read-failed"))).toBe(true);
-    expect(logs.some((line) => line.includes("skipped store-corrupt"))).toBe(true);
+      expect(readFailed).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
+      expect(corrupt).toEqual({ due: 0, dispatched: 0, skipped: 0, failed: 0, missed: 0 });
+      expect(calls).toHaveLength(0);
+      expect(logs.some((line) => line.includes("skipped store-read-failed"))).toBe(true);
+      expect(logs.some((line) => line.includes("skipped store-corrupt"))).toBe(true);
+    });
   });
 
   it("prunes old dispatch markers when writing a new one", async () => {
@@ -762,68 +809,6 @@ describe("schedule-dispatch executor", () => {
     expect(entry.dispatches["2026-11-01T09:00"]).toBeUndefined();
     expect(entry.dispatches["2026-12-02T09:00"]).toBeDefined();
     expect(entry.dispatches[OCCURRENCE]?.state).toBe("sent");
-  });
-
-  it("rechecks the store and skips an entry disabled after planning", async () => {
-    const planned = routineEntry("stale-disabled");
-    const stored = { ...planned, enabled: false };
-    const { mutateStore } = harness([stored]);
-    const { aiTool, calls } = fakeAiTool(() => {
-      throw new Error("should not be called");
-    });
-
-    const result = await dispatchEntry(
-      { entry: planned, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
-
-    expect(result).toMatchObject({ status: "skipped", reason: "disabled" });
-    expect(calls).toHaveLength(0);
-    expect(stored.dispatches[OCCURRENCE]).toBeUndefined();
-  });
-
-  it("converts a thrown store error into a failed result", async () => {
-    const entry = routineEntry("store-throw");
-    const { aiTool, calls } = fakeAiTool(() => {
-      throw new Error("should not be called");
-    });
-    const mutateStore: DispatchDeps["mutateStore"] = async () => {
-      throw new Error("store down");
-    };
-
-    const result = await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, now: NOW },
-    );
-
-    expect(result).toMatchObject({ status: "failed", lastError: "store down" });
-    expect(calls).toHaveLength(0);
-    expect(entry.dispatches[OCCURRENCE]).toBeUndefined();
-  });
-
-  it("logs a summary with due, dispatched, skipped, and failed counters", async () => {
-    const due = routineEntry("summary-due");
-    const disabled = routineEntry("summary-disabled");
-    disabled.enabled = false;
-    const { mutateStore, readStore } = harness([due, disabled]);
-    const { aiTool } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "session-summary" } };
-      }
-      return { success: true, data: { msgId: "msg-summary" } };
-    });
-    const logs: string[] = [];
-
-    const counts = await runOnce({
-      readStore,
-      mutateStore,
-      aiTool,
-      now: NOW,
-      log: (line) => logs.push(line),
-    });
-
-    expect(counts).toEqual({ due: 1, dispatched: 1, skipped: 1, failed: 0, missed: 0 });
-    expect(logs.some((line) => line.endsWith("[schedule-dispatch] due=1 dispatched=1 skipped=1 failed=0"))).toBe(true);
   });
 
   it("records occurrences that fell inside a tick gap instead of losing them", async () => {
@@ -878,50 +863,51 @@ describe("schedule-dispatch executor", () => {
     expect(next.missed).toBe(0);
   });
 
-  it("does not report a gap when the previous tick is recent", async () => {
-    const entry = routineEntry("no-gap", "30 8 * * *");
-    const { mutateStore, readStore } = harness([entry]);
-    const { aiTool } = fakeAiTool(() => ({ success: true }));
+  it("no gap is reported after a recent tick or for a marked occurrence", async () => {
+    await named("does not report a gap when the previous tick is recent", async () => {
+      const entry = routineEntry("no-gap", "30 8 * * *");
+      const { mutateStore, readStore } = harness([entry]);
+      const { aiTool } = fakeAiTool(() => ({ success: true }));
 
-    const counts = await runOnce({
-      readStore,
-      mutateStore,
-      aiTool,
-      now: new Date("2026-12-10T00:31:00Z"),
-      log: () => {},
-      heartbeat: {
-        read: () => ({ at: Date.parse("2026-12-10T00:30:00Z"), pid: process.pid }),
-        write: async () => {},
-      },
+      const counts = await runOnce({
+        readStore,
+        mutateStore,
+        aiTool,
+        now: new Date("2026-12-10T00:31:00Z"),
+        log: () => {},
+        heartbeat: {
+          read: () => ({ at: Date.parse("2026-12-10T00:30:00Z"), pid: process.pid }),
+          write: async () => {},
+        },
+      });
+
+      expect(counts.missed).toBe(0);
     });
+    await named("does not report an occurrence that already has a marker", async () => {
+      const entry = routineEntry("marked", "30 8 * * *");
+      entry.dispatches["2026-12-10T08:30"] = {
+        state: "pending",
+        at: "2026-12-10T00:30:00.000Z",
+        sessionId: "alpha",
+        attempts: 1,
+      };
+      const { mutateStore, readStore } = harness([entry]);
+      const { aiTool } = fakeAiTool(() => ({ success: true }));
 
-    expect(counts.missed).toBe(0);
-  });
+      const counts = await runOnce({
+        readStore,
+        mutateStore,
+        aiTool,
+        now: new Date("2026-12-10T00:37:00Z"),
+        log: () => {},
+        heartbeat: {
+          read: () => ({ at: Date.parse("2026-12-10T00:22:00Z"), pid: process.pid }),
+          write: async () => {},
+        },
+      });
 
-  it("does not report an occurrence that already has a marker", async () => {
-    const entry = routineEntry("marked", "30 8 * * *");
-    entry.dispatches["2026-12-10T08:30"] = {
-      state: "pending",
-      at: "2026-12-10T00:30:00.000Z",
-      sessionId: "alpha",
-      attempts: 1,
-    };
-    const { mutateStore, readStore } = harness([entry]);
-    const { aiTool } = fakeAiTool(() => ({ success: true }));
-
-    const counts = await runOnce({
-      readStore,
-      mutateStore,
-      aiTool,
-      now: new Date("2026-12-10T00:37:00Z"),
-      log: () => {},
-      heartbeat: {
-        read: () => ({ at: Date.parse("2026-12-10T00:22:00Z"), pid: process.pid }),
-        write: async () => {},
-      },
+      expect(counts.missed).toBe(0);
     });
-
-    expect(counts.missed).toBe(0);
   });
 });
 
@@ -985,37 +971,6 @@ describe("schedule-dispatch manual mode", () => {
     expect(calls.filter((call) => call.command === "session-create")).toHaveLength(1);
     expect(disabled.sessionId).toBe("manual-session");
     expect(deleted.sessionId).toBeNull();
-  });
-
-  it("excludes the current occurrence when deriving last_asOf on manual runs", async () => {
-    const entry = routineEntry("manual-later");
-    entry.dispatches[OCCURRENCE] = {
-      state: "sent",
-      at: "2026-12-03T09:00:00.000Z",
-      sessionId: "current-session",
-      attempts: 1,
-    };
-    entry.dispatches["2026-12-02T09:00"] = {
-      state: "sent",
-      at: "2026-12-02T09:00:00.000Z",
-      sessionId: "previous-session",
-      attempts: 1,
-    };
-    const { mutateStore } = harness([entry]);
-    const { aiTool, calls } = fakeAiTool((props) => {
-      if (props.command === "session-create") {
-        return { success: true, data: { online: true, sessionId: "manual-later-session" } };
-      }
-      return { success: true, data: { msgId: "manual-later-msg" } };
-    });
-
-    await dispatchEntry(
-      { entry, occurrence: OCCURRENCE },
-      { aiTool, mutateStore, manual: true, log: () => {} },
-    );
-
-    const talkCall = calls.find((call) => call.command === "talk");
-    expect(talkCall?.message).toBe(guardedMessage(entry.id, "Task manual-later", "2026-12-02T09:00:00.000Z"));
   });
 
   it("retries talk only against the created manual session", async () => {

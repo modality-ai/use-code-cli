@@ -4,7 +4,7 @@
  * shape (parent = DOM parent's row, -1 for html; tag "div", no role/name/flags).
  */
 import type { PickNode } from "../../../../../lib/see-pick";
-import type { CaptureMeta } from "../selector-picker-model";
+import type { CaptureMeta } from "../SelectorPickerModel";
 
 export const nodes: PickNode[] = [];
 export const selectors: string[] = [];
@@ -56,3 +56,18 @@ export const cases: Record<string, { capture: CaptureMeta; scrollAfter: { x: num
 
 /** The selector of a node row (test readability). */
 export const sel = (r: { i: number } | null | undefined) => (r ? selectors[r.i] : undefined);
+
+/**
+ * The block Add to message appends for a selector (labeled lines, task 3a).
+ * Built by hand here, not imported from the model, so the tests pin the wording.
+ */
+export function pickBlock(run: string, o: { tail?: string; page?: string; shot?: string; shows?: string } = {}): string {
+  const tail = o.tail ?? "";
+  return [
+    "Picked element (from the selector picker):",
+    ...(o.shot
+      ? [`- Screenshot: [image: ${o.shot}]`, `- Close-up: the screenshot ${o.shows ?? "shows the part of the page around the element, which is boxed"}. For a close-up of just this element, run: ${run}${tail}`]
+      : [`- Close-up: for a picture of just this element, run: ${run}${tail}`]),
+    ...(o.page ? [`- Page: ${o.page}`] : []),
+  ].join("\n");
+}
