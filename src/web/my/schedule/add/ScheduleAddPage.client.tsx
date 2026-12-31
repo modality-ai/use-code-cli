@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Breadcrumb from "../../../../lib/ui/molecules/Breadcrumb";
 import { useHerePath, useReturnPoint } from "../../../../lib/web/return-point";
 import ScheduleCreateForm from "../ScheduleCreateForm";
-import { setScheduleNotice, type ScheduleDraft } from "../schedule-model";
+import { scheduleTitle, setScheduleNotice, type ScheduleDraft } from "../schedule-model";
 
 export interface ScheduleAddPageProps {
   date: string;
@@ -50,7 +50,7 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
       setError(`Could not save the schedule item.${detail || " The server rejected the change."}`);
       return;
     }
-    setScheduleNotice(`Added "${draft.whatToDo}" for ${draft.project}.`);
+    setScheduleNotice(`Added "${scheduleTitle(draft.whatToDo)}" for ${draft.project}.`);
     navigateTo("/my/schedule");
   };
 
@@ -73,10 +73,10 @@ export default function ScheduleAddPage({ date = "", project, navigate }: Schedu
 
   return (
     <main className="w-full">
-      {/* Full width: the Back chip needs room beside the trail; only the form keeps the narrow column. */}
+      {/* REASON: The Back chip needs room beside the breadcrumb trail, so this row is full width while only the form keeps the narrow column. */}
       <Breadcrumb items={SCHEDULE_ADD_CRUMBS} returnFor={here} />
       <div className="max-w-[440px]" data-testid="schedule-add-column">
-        {/* A forward action to the picker, not a back move: no arrow. */}
+        {/* INFO: This control moves forward to the picker rather than back, so it has no arrow. */}
         <a
           href={PICKER_HREF}
           className="mt-1 inline-flex items-center gap-1 text-xs text-accent-collaboration hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"

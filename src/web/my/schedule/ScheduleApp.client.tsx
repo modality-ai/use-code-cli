@@ -20,6 +20,7 @@ import {
 import {
   eyebrow,
   emptySchedule,
+  scheduleTitle,
   takeScheduleNotice,
   type ScheduleData,
   type ScheduleItem,
@@ -148,12 +149,9 @@ function CheckCircle({ checked, onClick, title, disabled = false, blocked = fals
   );
 }
 
-// The card's meta line never wraps: squeezed beside the check circle on a phone it
-// broke mid-word ("Routin|e") and stacked the cadence. One line instead; what does
-// not fit swipes sideways (hidden scrollbar, the picker's chip-row pattern, minus
-// its touch-action:pan-x: these rows sit in a scrolling list, and pan-x would stop
-// a vertical swipe that starts on one from scrolling the page). The trailing fade
-// says "more"; pr-6 keeps a line that fits (or is scrolled to its end) clear of it.
+// REASON: Wrapping beside the check circle broke words on a phone, so the meta line scrolls sideways. It has no
+// touch-action:pan-x, which would block a vertical page swipe that starts on a row. The trailing fade signals
+// overflow, and pr-6 keeps a complete line clear of it.
 const META_ROW =
   "mt-2 flex items-center gap-2 pr-6 [mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap text-xs font-medium leading-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0";
 
@@ -174,7 +172,7 @@ function ScheduleCard({
   const detailHref = `/my/schedule/${encodeURIComponent(item.id)}`;
   const title = (
     <a href={detailHref} className={`${titleClass} hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
-      {item.whatToDo}
+      {scheduleTitle(item.whatToDo)}
     </a>
   );
   const detail = item.cadence;
@@ -200,7 +198,7 @@ function ScheduleCard({
         <CheckCircle
           checked={checked}
           onClick={() => onToggle(item.id)}
-          title={item.whatToDo}
+          title={scheduleTitle(item.whatToDo)}
           disabled={disabled}
           blocked={writesPaused}
         />
@@ -230,7 +228,7 @@ function AllScheduleCard({ entry }: { entry: AllScheduleEntry }) {
           href={detailHref}
           className="truncate text-[15px] font-semibold leading-5 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
-          {entry.whatToDo}
+          {scheduleTitle(entry.whatToDo)}
         </a>
       </div>
       <p className={META_ROW}>
@@ -335,8 +333,8 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
       if (cancelled) return;
 
-      // Separate read-only domains, each fetched independently: a projection
-      // failure never hides the user's schedule.
+      // REASON: Loops and monitors are separate read-only domains, each fetched with
+      // allSettled so a projection failure never hides the user's schedule.
       const [loopResult, monitorResult] = await Promise.allSettled([
         loadProjection<LoopProjection>("/my/api/loops", "loops"),
         loadProjection<MonitorProjection>("/my/api/monitors", "monitors"),
@@ -370,8 +368,8 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
   }, []);
 
   const writesPaused = recovery?.writesPaused === true;
-  // Render the server's day shell on the first client pass so hydration
-  // matches, then apply ?view=all without a flash of the wrong data.
+  // REASON: The first client pass renders the server's day shell to match hydration,
+  // then applies ?view=all without flashing the wrong data.
   const shownView: ViewMode = hydrated ? viewMode : "day";
 
   const selectDate = (next: string) => {
@@ -432,13 +430,13 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
         return;
       }
 
-      // Revert optimistic state — never leave a rejected toggle looking saved.
+      // REASON: A rejected toggle reverts optimistic state so it never looks saved.
       setCompleted(previousCompleted);
       if (result.kind === "conflict") {
         const current = result.current as { updatedAt?: unknown; whatToDo?: unknown } | undefined;
         const whatToDo = typeof current?.whatToDo === "string" ? current.whatToDo : item.whatToDo;
         setConflict(
-          `Conflict: "${whatToDo}" changed on the server. Your change was not saved. Reload to reconcile the latest state.`,
+          `Conflict: "${scheduleTitle(whatToDo)}" changed on the server. Your change was not saved. Reload to reconcile the latest state.`,
         );
         return;
       }
@@ -448,8 +446,8 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
   const visibleItems = useMemo(() => {
     if (tab === "all") return schedule.items;
-    // The tab id is plural ("routines") while the item kind is singular
-    // ("routine"); comparing them directly matched nothing on the Routines tab.
+    // REASON: The tab id is plural ("routines") while the item kind is singular
+    // ("routine"), so direct comparison matched nothing on the Routines tab.
     const kind = tab === "once" ? "once" : "routine";
     return schedule.items.filter((item) => item.kind === kind);
   }, [schedule.items, tab]);
@@ -461,10 +459,8 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
     return sorted.filter((entry) => entry.timing.kind === kind);
   }, [allEntries, tab]);
 
-  // The header reports what the tab actually shows. countToday has no kind
-  // filter, so with Once or Routines selected it disagreed with the list
-  // underneath; disabled entries still do not count (they render muted, and
-  // their day dots are off), which is why this is not visibleItems.length.
+  // REASON: The header counts what the selected tab shows; countToday has no kind filter, so it would disagree with
+  // the list under Once or Routines. Disabled entries are left out because they render muted with their day dots off.
   const shownCount = useMemo(
     () => visibleItems.filter((item) => item.enabled !== false).length,
     [visibleItems],
@@ -487,7 +483,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
   return (
     <>
-      {/* #root (src/web/layout.tsx) already owns the page column and padding; no extra inset here so the layout matches /my/sessions. */}
+      {/* REASON: #root (src/web/layout.tsx) already owns the page column and padding, so no extra inset is added here and the layout matches /my/sessions. */}
       <main className="schedule-page w-full pb-28 md:pb-8">
         <Breadcrumb
           className="mb-4 flex flex-wrap items-center gap-2"
@@ -599,7 +595,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
         </div>
 
         {notice && (
-          <p className="mt-4 rounded-[12px] border border-teal-line bg-teal-soft p-3 text-sm text-accent-collaboration" role="status">
+          <p className="mt-4 rounded-[12px] border border-teal-line bg-teal-soft p-3 text-sm break-words text-accent-collaboration" role="status">
             {notice}
           </p>
         )}
@@ -757,7 +753,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
 
               {conflict && (
                 <div className="mb-3 rounded-[16px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">
-                  <p>{conflict}</p>
+                  <p className="break-words">{conflict}</p>
                   <button
                     type="button"
                     onClick={() => { setConflict(null); setLoading(true); setReload((value) => value + 1); }}
@@ -800,7 +796,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
         </div>
         </section>
 
-        {/* Domain 2: read-only Claude loops. Never merged into the schedule. */}
+        {/* INFO: Domain 2: read-only Claude loops, never merged into the schedule. */}
             <section className="mt-7" aria-labelledby="schedule-loops-heading">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 id="schedule-loops-heading" className={eyebrow}>Claude loops</h2>
@@ -831,7 +827,7 @@ export default function ScheduleApp({ initial }: { initial?: ScheduleData }) {
               )}
             </section>
 
-            {/* Domain 3: read-only Claude monitors. Never merged into the schedule. */}
+            {/* INFO: Domain 3: read-only Claude monitors, never merged into the schedule. */}
             <section className="mt-7" aria-labelledby="schedule-monitors-heading">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h2 id="schedule-monitors-heading" className={eyebrow}>Monitors</h2>

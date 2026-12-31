@@ -12,6 +12,7 @@ import {
 } from "../../../../lib/schedule-date";
 import {
   emptySchedule,
+  scheduleTitle,
   setScheduleNotice,
   takeScheduleNotice,
 } from "../schedule-model";
@@ -68,5 +69,16 @@ describe("schedule-model notice storage", () => {
     setScheduleNotice("hello");
     expect(takeScheduleNotice()).toBe("hello");
     expect(takeScheduleNotice()).toBeNull();
+  });
+});
+
+describe("scheduleTitle", () => {
+  it("names an entry by its first line, adding lines while that is too short", () => {
+    expect(scheduleTitle("Evening walk")).toBe("Evening walk");
+    expect(scheduleTitle("\n# Hourly report\n\nstep one")).toBe("Hourly report");
+    expect(scheduleTitle("Pepper \n\n任務：定期執行台指期報告\n\n時區：台北")).toBe("Pepper · 任務：定期執行台指期報告");
+    expect(scheduleTitle("Pepper")).toBe("Pepper");
+    expect(scheduleTitle("")).toBe("");
+    expect(Array.from(scheduleTitle("x".repeat(500)))).toHaveLength(120);
   });
 });

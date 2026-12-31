@@ -123,7 +123,7 @@ const mount = async () => {
   return result;
 };
 
-/** Between two cases of one test; each case installs its own routes. */
+/** INFO: Resets routes and state between two cases of one test; each case installs its own routes. */
 const fresh = async () => {
   await act(() => { lastRender?.unmount(); });
   lastRender = null;
@@ -164,6 +164,20 @@ describe("ScheduleTrashApp.client", () => {
       expect(rows[1]?.textContent).toContain("Nov 24, 2026");
       expect(rows[0]?.querySelector('a[href="/my/schedule/trashed_once"]')).not.toBeNull();
       expect(container.textContent).toContain("2 in trash");
+    });
+    await fresh();
+    await named("names a long prompt by its first line in the row and the delete message", async () => {
+      approved = false;
+      installRoutes({ [trashUrl]: { body: payload([makeEntry({ whatToDo: "Hourly report\n\nstep one\nstep two" })]) } });
+      const { container } = await mount();
+      await waitFor(() => container.querySelector('[data-testid="trash-entry"]') !== null);
+      const link = container.querySelector('[data-testid="trash-entry"] a');
+      expect(link?.textContent).toBe("Hourly report");
+      expect(link?.getAttribute("title")).toBe("Hourly report");
+      await act(() => {
+        [...container.querySelectorAll("button")].find((b) => b.textContent === "Delete permanently")?.click();
+      });
+      expect(confirmMessages).toEqual(['Permanently delete "Hourly report" from Trash? This cannot be undone.']);
     });
     await fresh();
     await named("shows an empty state when the trash API returns no entries", async () => {

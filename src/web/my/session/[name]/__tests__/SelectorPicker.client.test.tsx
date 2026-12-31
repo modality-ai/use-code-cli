@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { act, render, cleanIt } from "reshow-unit";
 import React from "react";
 import SelectorPicker from "../SelectorPicker.client";
-import { ADVISORY_BOX_CAP } from "../SelectorPickerModel";
+import { ADVISORY_BOX_CAP } from "../../../../../lib/see-pick";
 import ChatInput from "../ChatInput.client";
 import { named } from "../../../../../lib/__tests__/named-cases";
 import { nodes, pickBlock, selectors } from "./selector-picker-fixture";

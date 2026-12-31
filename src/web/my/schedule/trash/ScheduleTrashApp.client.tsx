@@ -5,7 +5,7 @@ import { cronWeekdays, nextCronTime } from "../../../../lib/cron";
 import { WEEKDAYS } from "../../../../lib/schedule-date";
 import type { ScheduleEntry } from "../../../../lib/stores/helper/schedule-entry";
 import ConfirmDialog from "../ConfirmDialog";
-import { dash, formatDeletedAt } from "../schedule-model";
+import { dash, formatDeletedAt, scheduleTitle } from "../schedule-model";
 
 type ScheduleRecovery = { state: "ok" | "recovered" | "corrupt"; writesPaused: boolean };
 
@@ -162,7 +162,7 @@ export default function ScheduleTrashApp({
         setError(errorMessage(result.body, result.status, "Could not restore this item"));
         return;
       }
-      setNotice(`Restored "${entry.whatToDo}" to your schedule.`);
+      setNotice(`Restored "${scheduleTitle(entry.whatToDo)}" to your schedule.`);
       setReload((value) => value + 1);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -189,7 +189,7 @@ export default function ScheduleTrashApp({
         setError(errorMessage(result.body, result.status, "Could not permanently delete this item"));
         return;
       }
-      setNotice(`Permanently deleted "${entry.whatToDo}".`);
+      setNotice(`Permanently deleted "${scheduleTitle(entry.whatToDo)}".`);
       setPendingFocus(entries.length <= 1 ? "empty-state" : "first-row");
       setReload((value) => value + 1);
     } catch (cause) {
@@ -200,7 +200,8 @@ export default function ScheduleTrashApp({
   };
 
   const deletePermanently = (entry: ScheduleEntry) => {
-    const message = `Permanently delete "${entry.whatToDo}" from Trash? This cannot be undone.`;
+    const title = scheduleTitle(entry.whatToDo);
+    const message = `Permanently delete "${title}" from Trash? This cannot be undone.`;
     if (confirmAction) {
       if (!confirmAction(message)) return;
       void performDeletePermanently(entry);
@@ -211,7 +212,7 @@ export default function ScheduleTrashApp({
       message: (
         <>
           <p>
-            Permanently delete <strong>{entry.whatToDo}</strong> from Trash?
+            Permanently delete <strong className="break-words">{title}</strong> from Trash?
           </p>
           <p className="mt-2 text-text-muted">This cannot be undone.</p>
         </>
@@ -282,7 +283,7 @@ export default function ScheduleTrashApp({
         <p className="mt-3 rounded-[12px] border border-orange bg-orange/10 p-3 text-sm text-orange" role="alert">{error}</p>
       )}
       {notice && (
-        <p className="mt-3 rounded-[12px] border border-teal-line bg-teal-soft p-3 text-sm text-accent-collaboration" role="status">{notice}</p>
+        <p className="mt-3 rounded-[12px] border border-teal-line bg-teal-soft p-3 text-sm break-words text-accent-collaboration" role="status">{notice}</p>
       )}
 
       <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -315,18 +316,19 @@ export default function ScheduleTrashApp({
       {entries.length > 0 && (
         <section aria-label="Trashed schedule items" className="mt-6 space-y-3">
           {entries.map((entry) => {
+            const title = scheduleTitle(entry.whatToDo);
             const rowBusy = busyId === entry.id;
             const disabled = writesPaused || rowBusy || emptying;
             return (
               <article key={entry.id} data-testid="trash-entry" data-schedule-id={entry.id} className="schedule-card">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
+                <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
+                  <div className="w-full min-w-0 sm:flex-1">
                     <a
                       href={`/my/schedule/${encodeURIComponent(entry.id)}`}
-                      className="text-[15px] font-semibold leading-5 text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                      title={entry.whatToDo}
+                      className="line-clamp-2 break-words text-[15px] font-semibold leading-5 text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      title={title}
                     >
-                      {entry.whatToDo}
+                      {title}
                     </a>
                     <dl className="mt-2 grid grid-cols-[minmax(88px,auto)_1fr] gap-x-3 gap-y-1 text-xs text-text-muted">
                       <dt className="font-medium">Project</dt>

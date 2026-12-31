@@ -136,7 +136,7 @@ const saveForm = async (container: HTMLElement, formLabel: string) => {
   await act(() => { save?.click(); });
 };
 
-/** Between two cases of one test; each case installs its own routes. */
+/** INFO: Resets routes and state between two cases of one test; each case installs its own routes. */
 const fresh = () => {
   cleanIt({ withoutJsdom: true });
   fetchCalls = [];
@@ -301,6 +301,26 @@ describe("ScheduleDetail.client", () => {
     });
   });
 
+  it("names a long prompt by its first line and folds the full text", async () => {
+    const whatToDo = ["", "# Hourly report", ...Array.from({ length: 40 }, (_, i) => `step ${i}`)].join("\n");
+    installRoutes({ [detailUrl()]: { body: successPayload(makeEntry({ whatToDo })) } });
+    const { container } = await mount();
+    await waitFor(() => container.querySelector("h1") !== null);
+
+    expect(container.querySelector("h1")?.textContent).toBe("Hourly report");
+    expect(container.querySelector("h1")?.getAttribute("title")).toBe("Hourly report");
+    expect(container.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).not.toContain("step 1");
+
+    const toggle = container.querySelector("dl button[aria-expanded]") as HTMLButtonElement;
+    const text = toggle.previousElementSibling as HTMLElement;
+    expect(toggle.textContent).toBe("Show all 42 lines");
+    expect(text.textContent).toBe(whatToDo);
+    expect(text.className).toContain("line-clamp-6");
+    await act(() => { toggle.click(); });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(text.className).not.toContain("line-clamp-6");
+  });
+
   it("saves an edited text field with the concurrency token", async () => {
     await named("edits whatToDo and updates the heading, breadcrumb, and detail row", async () => {
       const entry = makeEntry();
@@ -323,7 +343,6 @@ describe("ScheduleDetail.client", () => {
       await saveForm(container, "Edit what to do");
 
       await waitFor(() => (container.querySelector("h1")?.textContent ?? "") === "Morning walk");
-      // The heading is cut to one line on a phone; its title keeps the whole text.
       expect(container.querySelector("h1")?.getAttribute("title")).toBe("Morning walk");
       expect(container.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toContain("Morning walk");
       expect(container.textContent).toContain("Morning walk");
@@ -350,7 +369,7 @@ describe("ScheduleDetail.client", () => {
       const labels = [...container.querySelectorAll("dl dt")].map((dt) => dt.textContent);
       expect(labels[labels.length - 1]).toBe("Notes");
       const notesValue = container.querySelector('[data-testid="schedule-detail-notes-value"]') as HTMLElement;
-      // mdHtml output ends with a newline after the closing block tag.
+      // INFO: mdHtml output ends with a newline after the closing block tag.
       expect(notesValue.textContent?.trim()).toBe("Bring shoes");
       expect(notesValue.className).toContain("whitespace-pre-wrap");
       expect(notesValue.className).toContain("[overflow-wrap:anywhere]");
@@ -437,12 +456,12 @@ describe("ScheduleDetail.client", () => {
     );
     expect(active).toEqual(["1", "2", "3", "4", "5"]);
 
-    // An invalid draft renders without crashing and still sends nothing.
+    // INFO: An invalid draft renders without crashing and still sends nothing.
     await setFieldValue(input, "every morning");
     expect(expression()).toBe("every morning");
     expect(container.querySelector('[data-testid="schedule-detail"]')).not.toBeNull();
 
-    // Cancel drops the draft: the preview returns to the saved cron.
+    // INFO: Cancel drops the draft, so the preview returns to the saved cron.
     await clickButton(container, "Cancel");
     expect(expression()).toBe("0 9 * * *");
     expect(fetchCalls.some((call) => call.method === "PATCH")).toBe(false);
@@ -905,7 +924,7 @@ describe("way back (Phase 20)", () => {
     const origin = container.querySelector("[data-crumb-origin]");
     expect(origin?.getAttribute("href")).toBe("/my/schedule");
     expect(origin?.querySelector("[data-crumb-marker]")).not.toBeNull();
-    // A page left from here offers its human label, never a raw path.
+    // INFO: A page left from here offers its human label, never a raw path.
     wayBack.recordNavigation(here, "/my/elsewhere");
     const rec = wayBack.originOf("/my/elsewhere");
     expect(rec?.label).toBe('Evening walk');

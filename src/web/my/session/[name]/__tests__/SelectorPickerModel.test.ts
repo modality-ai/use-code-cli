@@ -1,6 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-// The namespace form is what makes the resolverAvailable() flip stubbable
-// (a local import binding cannot be spied on).
+// REASON: The namespace form makes the resolverAvailable() flip stubbable, because a local import binding cannot be spied on.
 import * as model from "../SelectorPickerModel";
 import type { PickNode } from "../../../../../lib/see-pick";
 import { NODE_FLAG_STABLE_ID, NODE_FLAG_TESTID } from "../../../../../lib/see-pick";
@@ -139,7 +138,7 @@ describe("hit-test and Parent/Child (true DOM ancestry, not area order: F2)", ()
     expect(step(path, path[0]!.i, "parent")!.i).toBe(path[0]!.i);
   });
   it("code under the toast: the code's parents are its article, the toast text's are #toast", () => {
-    // The naive hit is the code hidden under the toast; F2: #toast is larger and on top, yet no ancestor.
+    // INFO: The naive hit is the code hidden under the toast; #toast is larger and on top, yet no ancestor.
     expect(chainAt(nodes, 950, 1340).map(sel)).toEqual([
       "html",
       "body",
@@ -155,14 +154,14 @@ describe("hit-test and Parent/Child (true DOM ancestry, not area order: F2)", ()
   it("zero-size rects are skipped as ancestors and never win a hit; a dangling parent is survived", () => {
     const n: PickNode[] = [
       [0, 0, 0, 100, 100, -1, "div", "", "", 0, 0],
-      [1, 10, 10, 0, 0, 0, "div", "", "", 0, 0], // display:contents wrapper
+      [1, 10, 10, 0, 0, 0, "div", "", "", 0, 0], // INFO: A display:contents wrapper has no box.
       [2, 10, 10, 20, 20, 1, "div", "", "", 0, 0],
-      [3, 50, 50, 5, 5, 99, "div", "", "", 0, 0], // parent not in the dump
+      [3, 50, 50, 5, 5, 99, "div", "", "", 0, 0], // INFO: A parent index absent from the dump.
     ];
     expect(ancestry(n, 2).map((r) => r.i)).toEqual([0, 2]);
     expect(ancestry(n, 3).map((r) => r.i)).toEqual([3]);
     expect(hitTest(n.slice(0, 2), 10, 10)!.i).toBe(0);
-    // A child as big as its parent: the hit is the child, whatever the row order.
+    // REASON: A child as big as its parent wins the hit-test regardless of row order.
     const same: PickNode[] = [[0, 0, 0, 9, 9, -1, "div", "", "", 0, 0], [1, 0, 0, 9, 9, 0, "a", "", "", 0, 0]];
     expect([hitTest(same, 5, 5)!.i, hitTest([...same].reverse(), 5, 5)!.i]).toEqual([1, 1]);
   });
@@ -201,9 +200,7 @@ describe("tag (F1 read-only label, F4 clamping)", () => {
   });
 });
 
-// ---- Append rules (spec §1a, flow §4): exact strings -------------------------
-
-// Add to message (no screenshot): header + Close-up line, notes in plain words.
+// INFO: Add to message (no screenshot) produces the header and Close-up line with notes in plain words.
 const closeUp = (run: string, tail = "") => `${PICK_HEADER}\n- Close-up: for a picture of just this element, run: ${run}${tail}`;
 
 describe("append strings", () => {
@@ -239,7 +236,7 @@ describe("selector classification", () => {
       "CSS": ["#send", "css"],
       "shadow path": [" #host >>> a ", "shadow"],
     }, ([text, kind]) => expect(classify(text)).toBe(kind));
-    // §3f.9.9: the upstream resolver landed, so a >>> path measures like CSS.
+    // INFO: With the upstream resolver available, a >>> path measures like CSS.
     expect(resolverAvailable()).toBe(true);
     eachCase({ "CSS": "#send", "shadow path": "#host >>> #inner" }, (css) => {
       expect(kindBadgeLabel(css)).toEqual({ icon: "measurable", text: "Measurable · CSS" });
@@ -275,8 +272,8 @@ describe("selector classification", () => {
     expect(pickedAnnouncement("nav a", 3, true)).toBe("Picked nav a, measurable, 3 matches, not verified.");
   });
   it("§3f: without a resolver the >>> path still degrades honestly to content-only", () => {
-    // The capability branch itself is unchanged: force the old world and the
-    // content-only copy returns (this is what a future probe would fall back to).
+    // INFO: Forcing resolverAvailable() false returns the content-only copy,
+    // which is the fallback a future probe would hit.
     const flip = spyOn(model, "resolverAvailable").mockReturnValue(false);
     try {
       expect(kindBadgeLabel("#host >>> #inner")).toEqual({ icon: "content", text: "Content only · shadow" });
@@ -299,7 +296,9 @@ describe("capture verdict (see reconcile mirror) and error states", () => {
   it("size verdict: match, mismatch, content only, or no size check", () => {
     const element = { ...base, mode: "element" as const, dpr: 2 };
     eachCase<[Parameters<typeof verdictOf>[0], object]>({
-      "MATCH when round(round(rect)·dpr) equals the pixels": [{ ...element, rect: { x: 0, y: 0, width: 320.4, height: 44 }, pixels: { width: 640, height: 88 } }, { kind: "match" }],
+      "MATCH at a fractional x: the clip edges round, not the width (644..1089 = 445 CSS px)": [{ ...element, rect: { x: 643.6875, y: 10.75, width: 445.625, height: 20.5 }, pixels: { width: 890, height: 40 } }, { kind: "match", expected: { w: 890, h: 40 } }],
+      "MISMATCH at the old round(width) size": [{ ...element, rect: { x: 643.6875, y: 10.75, width: 445.625, height: 20.5 }, pixels: { width: 892, height: 40 } }, { kind: "mismatch", expected: { w: 890, h: 40 }, got: { w: 892, h: 40 } }],
+      "MATCH when the rounded edges times dpr equal the pixels": [{ ...element, rect: { x: 0, y: 0, width: 320.4, height: 44 }, pixels: { width: 640, height: 88 } }, { kind: "match" }],
       "MISMATCH otherwise": [{ ...element, rect: { x: 0, y: 0, width: 320, height: 44 }, pixels: { width: 640, height: 96 } }, { kind: "mismatch", expected: { w: 640, h: 88 }, got: { w: 640, h: 96 } }],
       "@ref": [{ ...base, mode: "element", selector: "@e1" }, { kind: "content" }],
       "page": [{ ...base, mode: "page" }, { kind: "page" }],
@@ -316,7 +315,7 @@ describe("capture verdict (see reconcile mirror) and error states", () => {
     expect(errorView("no-image", "Screenshot produced no image", "@e3").hint).toBe("If this is an @ref, try a CSS selector for a clearer error.");
     expect(errorView("no-image", "Screenshot produced no image", "#a").hint).toBeUndefined();
     expect(errorView("file-error", "x").state).toBe("S8c");
-    // S10: a timeout is its own state, not "Can't reach the browser."
+    // INFO: A timeout is its own state, not "Can't reach the browser."
     expect(errorView("timeout", "Operation timeout after 10000ms")).toEqual({
       state: "S8f",
       title: "The browser didn't respond in time.",
@@ -338,8 +337,6 @@ describe("capture verdict (see reconcile mirror) and error states", () => {
     expect(errorView("unreachable", "x", undefined, "full").state).toBe("S8a");
   });
 });
-
-// ---- Preview zoom + container scroll (OQ-11 interim) --------------------------
 
 describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
   const send = { x: 1028, y: 1840, w: 228, h: 56 };
@@ -363,7 +360,7 @@ describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
     });
   });
   it("a concrete zoomed + scrolled point maps to its doc point; off-image points are null", () => {
-    // display px (500, 160) + scroll (300, 200) = (800, 360) / (0.5·2) = image (800, 360) -> doc (400, 1380)
+    // INFO: (display (500,160) + scroll (300,200)) / (0.5·2) = image (800,360) -> doc (400,1380).
     const v: PreviewView = { fit: 0.5, zoom: 2, scrollX: 300, scrollY: 200 };
     expect(viewToImage(500, 160, v)).toEqual({ px: 800, py: 360 });
     expect(viewToDoc(500, 160, v, cap("page", 2, 0, 1200), { w: 2560, h: 1600 })).toEqual({ x: 400, y: 1380 });
@@ -373,7 +370,7 @@ describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
   });
   it("zoomAt keeps the image point under the cursor fixed, clamps the zoom, and scroll at 0", () => {
     const v: PreviewView = { fit: 0.4, zoom: 1.5, scrollX: 120, scrollY: 60 };
-    for (const next of [2, 4, 1.6]) { // zooming out far enough to hit scroll 0 is clamped by design
+    for (const next of [2, 4, 1.6]) { // INFO: Zooming out far enough hits scroll 0, which is clamped by design.
       const before = viewToImage(333, 211, v);
       const after = viewToImage(333, 211, zoomAt(v, next, 333, 211));
       expect(after.px).toBeCloseTo(before.px, 9);
@@ -383,7 +380,7 @@ describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
     expect(zoomAt(near, 50, 0, 0).zoom).toBe(ZOOM_MAX);
     expect(zoomAt(near, 0.01, 400, 300)).toEqual({ fit: 0.4, zoom: ZOOM_MIN, scrollX: 0, scrollY: 0 });
     expect(clampZoom(NaN)).toBe(ZOOM_FIT);
-    expect(clampZoom(0.5)).toBe(0.5); // below fit-to-width is allowed
+    expect(clampZoom(0.5)).toBe(0.5); // INFO: Zoom below fit-to-width is allowed.
   });
   it("zoomStep walks round stops both ways, inside the range, also from a continuous wheel/pinch zoom", () => {
     const walk = (from: number, dir: 1 | -1, n: number) => {
@@ -395,9 +392,9 @@ describe("preview view maths: display -> /zoom -> /fit -> doc", () => {
       }
       return seen;
     };
-    expect(walk(ZOOM_FIT, -1, 6)).toEqual([75, 67, 50, 33, 25, 25]); // floor holds
-    expect(walk(ZOOM_FIT, 1, 8)).toEqual([125, 150, 200, 300, 400, 600, 800, 800]); // ceiling holds
-    expect(zoomStep(zoomStep(ZOOM_FIT, 1), -1)).toBe(ZOOM_FIT); // + then − is reversible
+    expect(walk(ZOOM_FIT, -1, 6)).toEqual([75, 67, 50, 33, 25, 25]); // INFO: The 25% floor holds.
+    expect(walk(ZOOM_FIT, 1, 8)).toEqual([125, 150, 200, 300, 400, 600, 800, 800]); // INFO: The 800% ceiling holds.
+    expect(zoomStep(zoomStep(ZOOM_FIT, 1), -1)).toBe(ZOOM_FIT); // INFO: + then − is reversible.
     expect(zoomStep(2.72, 1)).toBe(3);
     expect(zoomStep(2.72, -1)).toBe(2);
     expect(zoomStep(0.9, -1)).toBeCloseTo(0.75, 10);
@@ -415,7 +412,7 @@ describe("long pages: nearest scroll, viewport bounds, cut-off page captures", (
     expect(nearestScroll(100, 50, 0, 400)).toBe(0);
     expect(nearestScroll(500, 50, 0, 400)).toBe(150);
     expect(nearestScroll(20, 50, 300, 400)).toBe(20);
-    expect(nearestScroll(100, 900, 0, 400)).toBe(100); // taller than the viewport: its top edge
+    expect(nearestScroll(100, 900, 0, 400)).toBe(100); // INFO: Taller than the viewport, so it scrolls to its top edge.
     expect(nearestScroll(100, 50, 0, 0)).toBe(0);
   });
   it("what a capture leaves out: points outside its viewport, and a page capture of a longer document", () => {
@@ -426,7 +423,7 @@ describe("long pages: nearest scroll, viewport bounds, cut-off page captures", (
       "at the bottom edge": [{ x: 10, y: 2000 }, true],
       "at the right edge": [{ x: 1280, y: 1500 }, true],
     }, ([point, outside]) => expect(outsideViewport(c, point)).toBe(outside));
-    expect(pageCutOff(cap("page", 2, 0, 0))).toBe(true); // doc 2000 > viewport 800
+    expect(pageCutOff(cap("page", 2, 0, 0))).toBe(true); // INFO: A 2000px document exceeds the 800px viewport.
     expect(pageCutOff(cap("full", 2, 0, 0))).toBe(false);
     expect(pageCutOff({ ...cap("page", 1, 0, 0), doc: { w: 1280, h: 800 } })).toBe(false);
   });
@@ -436,18 +433,16 @@ describe("unverified picks (caption + announcement share one rule)", () => {
   const c = cap("full", 1, 0, 0);
   it("only an unverified, unadjusted click outside the capture viewport counts", () => {
     expect(pickUnverified({ verified: false, adjusted: false }, { x: 10, y: 1860 }, c)).toBe(true);
-    expect(pickUnverified({ verified: false, adjusted: false }, { x: 10, y: 100 }, c)).toBe(false); // inside: other reason
+    expect(pickUnverified({ verified: false, adjusted: false }, { x: 10, y: 100 }, c)).toBe(false); // INFO: Inside the viewport, so an unverified pick has another reason.
     expect(pickUnverified({ verified: true, adjusted: false }, { x: 10, y: 1860 }, c)).toBe(false);
     expect(pickUnverified({ verified: false, adjusted: true }, { x: 10, y: 1860 }, c)).toBe(false);
-    expect(pickUnverified({ verified: false, adjusted: false }, null, c)).toBe(false); // Parent/Child step
+    expect(pickUnverified({ verified: false, adjusted: false }, null, c)).toBe(false); // INFO: A Parent/Child step has no point to be outside the viewport.
     expect(pickUnverified({ verified: false, adjusted: false }, { x: 10, y: 1860 }, null)).toBe(false);
   });
 });
 
-// ---- Element list (§3c, OQ-13) ----------------------------------------------
-
 describe("Element list (§3c)", () => {
-  // Page capture: viewport 1280×800 scrolled to y=1000 (in view = y 1000..1800).
+  // INFO: Page capture: viewport 1280×800 scrolled to y=1000, so in view = y 1000..1800.
   const cap = { mode: "page" as const, dpr: 2, scroll: { x: 0, y: 1000 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 4000 } };
   const full = { ...cap, mode: "full" as const };
   const L: PickNode[] = [
@@ -470,8 +465,8 @@ describe("Element list (§3c)", () => {
   it("in view = the rect intersects the viewport rect at capture time", () => {
     expect(inViewAtCapture(L[7]!, cap)).toBe(true);
     expect(inViewAtCapture(L[9]!, cap)).toBe(false);
-    expect(inViewAtCapture([0, 0, 900, 10, 101, -1, "div", "", "", 0, 0], cap)).toBe(true); // straddles the top edge
-    expect(inViewAtCapture([0, 0, 900, 10, 100, -1, "div", "", "", 0, 0], cap)).toBe(false); // ends exactly at it
+    expect(inViewAtCapture([0, 0, 900, 10, 101, -1, "div", "", "", 0, 0], cap)).toBe(true); // INFO: Straddles the top edge.
+    expect(inViewAtCapture([0, 0, 900, 10, 100, -1, "div", "", "", 0, 0], cap)).toBe(false); // INFO: Ends exactly at the top edge.
   });
   it("page capture: in-view interesting rows only, DOM order, group rows + one indent step", () => {
     const m = buildList(L, cap, false);
@@ -520,46 +515,46 @@ describe("Element list (§3c)", () => {
   });
   it("§3j matchesQuery: normalised, multi-term AND in any order, substring not prefix, tag, group row, empty", () => {
     const terms = (q: string) => queryTerms(q);
-    // Case and whitespace are normalised on both sides.
+    // INFO: Case and whitespace are normalised on both sides.
     expect(matchesQuery(L[7]!, terms("  SENd   "))).toBe(true);
     expect(queryTerms("  Send   BTN ")).toEqual(["send", "btn"]);
     expect(queryTerms("   ")).toEqual([]);
-    // Multi-term AND in any order, each a substring anywhere.
+    // INFO: Multi-term AND in any order, each a substring anywhere.
     const btn = [100, 0, 0, 10, 10, -1, "button", "button", "Send message", 0, 0] as PickNode;
     expect(matchesQuery(btn, terms("message send"))).toBe(true);
     expect(matchesQuery(btn, terms("send zzz"))).toBe(false);
-    // Substring, not prefix: "end" matches inside "Send".
+    // INFO: Substring, not prefix: "end" matches inside "Send".
     expect(matchesQuery(btn, terms("end"))).toBe(true);
-    // Tag matches.
+    // INFO: The tag name is searchable.
     expect(matchesQuery(btn, terms("button"))).toBe(true);
     expect(matchesQuery(btn, terms("a"))).toBe(true);
-    // A group row matches on its own name (heading 2, Chat).
+    // INFO: A group row matches on its own name (heading 2, Chat).
     expect(matchesQuery(L[4]!, terms("heading"))).toBe(true);
     expect(matchesQuery(L[4]!, terms("chat"))).toBe(true);
-    // The selector and the id are not searched: node[6] is the tag, nothing else.
+    // INFO: The selector and element id are not searched; node[6] is the tag, nothing else.
     expect(matchesQuery([100, 0, 0, 10, 10, -1, "div", "div", "", 0, 0] as PickNode, terms("#app"))).toBe(false);
-    // Empty query matches everything.
+    // INFO: An empty query matches everything.
     expect(matchesQuery(btn, [])).toBe(true);
   });
   it("§3j buildList: filter after interesting, before the split; total post-filter; cap after; headers only with survivors", () => {
-    // "Send" survives in view; "Privacy" is in rest. Both are interesting.
+    // INFO: "Send" survives in view and "Privacy" in rest; both are interesting.
     const m = buildList(L, full, false, 2000, "send");
     expect(m.options.map((o) => o.i)).toEqual([7]);
     expect(m.total).toBe(1);
     expect(m.items.filter((it) => it.kind === "section").map((it) => (it as { section: string }).section)).toEqual(["view"]);
-    // A rest match still lands in Rest of the page.
+    // INFO: A rest match still lands in Rest of the page.
     const r = buildList(L, full, false, 2000, "privacy");
     expect(r.items.map((it) => (it.kind === "section" ? it.section : it.i))).toEqual(["rest", 9]);
     expect(r.total).toBe(1);
-    // The empty query is the current behaviour, byte-identical.
+    // INFO: An empty query keeps the current behaviour byte-identical.
     expect(buildList(L, full, false, 7, "")).toEqual(buildList(L, full, false, 7));
-    // A group row survives alone, without its children.
+    // INFO: A group row survives on its own match without its children.
     const group = buildList(L, full, false, 2000, "main");
     expect(group.options.map((o) => [o.i, o.group])).toEqual([[3, true]]);
-    // Cap counts after the filter.
+    // INFO: The cap counts rows after the filter.
     const capped = buildList(L, cap, true, 1, "div");
     expect([capped.total, capped.options.length, capped.capped]).toEqual([2, 1, true]);
-    // The interesting filter runs first: with showAll=false, the plain "div" (5) is not searched.
+    // INFO: The interesting filter runs first, so with showAll=false the plain "div" is not searched.
     expect(buildList(L, cap, false, 2000, "plain").options).toEqual([]);
   });
   it("type-ahead: prefix match from the active row, wraps, repeated key cycles, skips (no name)", () => {
@@ -574,7 +569,7 @@ describe("Element list (§3c)", () => {
   });
   it("list picks are verify-only: in-view rows send the visible-part centre, off-view rows no point", () => {
     expect(listPickRequest(L[7]!, cap)).toEqual({ i: 7, keep: true, x: 500, y: 1182 });
-    // Clipped to the viewport: body spans 0..4000, its visible part is 1000..1800.
+    // INFO: Clipped to the viewport: body spans 0..4000, its visible part is 1000..1800.
     expect(listPickRequest(L[0]!, cap)).toEqual({ i: 0, keep: true, x: 640, y: 1400 });
     expect(listPickRequest(L[9]!, cap)).toEqual({ i: 9, keep: true });
   });
@@ -595,13 +590,13 @@ describe("Element list preview crop (§3d)", () => {
 
   it("element + 24px context, fitted to 256×160 and centred: page maths (rect − scroll)·dpr, full rect·dpr", () => {
     const c = crop({ x: 340, y: 1160, w: 320, h: 44 });
-    // context 368×100 CSS px -> 256/368 pane px per CSS px -> /dpr per image px
+    // INFO: context 368×100 CSS px -> 256/368 pane px per CSS px -> /dpr per image px.
     expect(c.kind).toBe("crop");
     expect(c.scale).toBeCloseTo(256 / 368 / 2, 6);
     expect(c.box.width).toBeCloseTo((320 * 256) / 368, 6);
     expect(c.box.left + c.box.width / 2).toBeCloseTo(128, 6);
     expect(c.box.top + c.box.height / 2).toBeCloseTo(80, 6);
-    // the image's own origin: element image x = 680 -> 680·scale + tx = box.left
+    // INFO: From the image's origin: element image x = 680 -> 680·scale + tx = box.left.
     expect(680 * c.scale + c.tx).toBeCloseTo(c.box.left, 6);
     expect(c.clipped).toEqual({ top: false, right: false, bottom: false, left: false });
     const f = crop({ x: 20, y: 3820, w: 64, h: 20 }, { ...cap, mode: "full" as const }, { w: 2560, h: 8000 });
@@ -617,7 +612,7 @@ describe("Element list preview crop (§3d)", () => {
     expect(crop({ x: 10, y: 2500, w: 80, h: 30 })).toEqual({ kind: "outside" });
     const body = crop({ x: 0, y: 0, w: 1280, h: 4000 });
     expect(body.clipped).toEqual({ top: true, right: false, bottom: true, left: false });
-    // only the visible part (the whole 1280×800 viewport) is fitted and outlined
+    // INFO: Only the visible part (the whole 1280×800 viewport) is fitted and outlined.
     expect(body.box.width / body.box.height).toBeCloseTo(1280 / 800, 6);
   });
   it("location strip: element tick and the original viewport box as % of the document", () => {
@@ -626,14 +621,12 @@ describe("Element list preview crop (§3d)", () => {
   });
 });
 
-// ---- Context image (§1b, OQ-20) ---------------------------------------------
-
 it("the file's own size decides what a list preview can show: a part the capture left out is not drawn", () => {
   const cap = { mode: "full" as const, dpr: 2, scroll: { x: 0, y: 0 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 10_000 } };
   const kind = (y: number, size: object) => previewCrop({ x: 100, y, w: 200, h: 40 }, cap, captureImageSize({ ...cap, ...size }), PREVIEW_BOX.dialog).kind;
   const cut = { width: 2560, height: 16_384 };
   expect([kind(8000, cut), kind(9000, cut)]).toEqual(["crop", "outside"]);
-  // A tall picture that is whole shows every part, and so does one of unknown size.
+  // INFO: A tall picture that is whole shows every part, and so does one of unknown size.
   expect([kind(9000, { width: 2560, height: 20_000 }), kind(9000, {})]).toEqual(["crop", "crop"]);
 });
 
@@ -658,14 +651,14 @@ describe("context image plan (§1b)", () => {
   it("full capture: a viewport window centred on the element, clamped to the document, grown and capped for a tall one", () => {
     type Plan = ReturnType<typeof contextPlan>;
     eachCase<[{ x: number; y: number; w: number; h: number }, Partial<Plan>]>({
-      // centre 3050 - 400 = 2650 → image px ×2.
+      // INFO: centre 3050 - 400 = 2650, then ×2 for image px.
       "centred": [{ x: 100, y: 3000, w: 200, h: 100 }, { src: { x: 0, y: 5300, w: 2560, h: 1600 }, out: { w: 1280, h: 800 }, box: { left: 100, top: 350, width: 200, height: 100 } }],
       "document top": [{ x: 0, y: 10, w: 50, h: 20 }, { src: { x: 0, y: 0, w: 2560, h: 1600 } }],
       "document bottom": [{ x: 0, y: 5990, w: 50, h: 10 }, { src: { x: 0, y: (6000 - 800) * 2, w: 2560, h: 1600 } }],
-      // long edge 1280×1200 is within the cap: still 1× CSS px.
+      // INFO: A 1280×1200 long edge is within the cap, so it stays at 1× CSS px.
       "tall element grows the window": [{ x: 0, y: 1000, w: 1280, h: 1200 }, { src: { x: 0, y: 2000, w: 2560, h: 2400 }, out: { w: 1280, h: 1200 }, box: { left: 0, top: 0, width: 1280, height: 1200 } }],
     }, ([rect, plan]) => expect(contextPlan(fullCap, fullImg, { rect, selector: "#a" })).toMatchObject(plan));
-    // Taller than the cap: a capped, top-aligned window.
+    // INFO: Taller than the cap: a capped, top-aligned window.
     const huge = contextPlan(fullCap, fullImg, { rect: { x: 0, y: 1000, w: 1280, h: 3000 }, selector: "#huge" });
     expect([huge.src.y, huge.src.h, Math.max(huge.out.w, huge.out.h), huge.box!.top]).toEqual([2000, CONTEXT_MAX_EDGE * 2, CONTEXT_MAX_EDGE, 0]);
   });
@@ -676,7 +669,7 @@ describe("context image plan (§1b)", () => {
       const p = contextPlan(wide(scrollX), { w: 6000, h: 12000 }, { rect: { x, y: 3000, w, h: 100 }, selector: "#a" });
       return [p.src.x / 2, p.out.w, p.box?.left, p.shows];
     };
-    // [scrollX, x, w] → [window's left, its width, the box's left, shows]
+    // INFO: [scrollX, x, w] -> [window's left, its width, the box's left, shows].
     eachCase<[[number, number, number], ReturnType<typeof plan>]>({
       "wholly in it: stays": [[0, 100, 200], [0, 1280, 100, "around"]],
       "at its very edge: stays": [[300, 1380, 200], [300, 1280, 1080, "around"]],
@@ -733,10 +726,10 @@ describe("context image plan (§1b)", () => {
 });
 
 describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
-  // The fixture capture: dpr 2, scrolled to y=1200, viewport 1280×800 => image 2560×1600.
+  // INFO: The fixture capture: dpr 2, scrolled to y=1200, viewport 1280×800 => image 2560×1600.
   const cap: ContextCap = { mode: "page", dpr: 2, scroll: { x: 0, y: 1200 }, viewport: { w: 1280, h: 800 }, doc: { w: 1280, h: 2000 } };
   const img = { w: 2560, h: 1600 };
-  const scale = 0.5; // the test DOM shows the image at half its pixel size
+  const scale = 0.5; // INFO: The test DOM shows the image at half its pixel size.
   const boxes = (rects: Array<{ x: number; y: number; w: number; h: number }> | null, over: Partial<Parameters<typeof advisoryBoxes>[0]> = {}) =>
     advisoryBoxes({ rects, capture: cap, scale, image: img, picked: false, hover: false, ...over });
 
@@ -745,12 +738,12 @@ describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
     const on = { x: 0, y: 1200, w: 100, h: 40 };
     const onBox = { left: 0, top: 0, width: 100, height: 40 };
     eachCase<[Rect[], ReturnType<typeof boxes>]>({
-      // doc (1060,1852) -> image (2120,1304) -> display (1060,652) at scale 0.5
+      // INFO: doc (1060,1852) -> image (2120,1304) -> display (1060,652) at scale 0.5.
       "N=1": [[{ x: 1060, y: 1852, w: 164, h: 32 }], [{ left: 1060, top: 652, width: 164, height: 32 }]],
       "N>1, no rank": [[on, { ...on, y: 1250 }, { ...on, y: 1300 }], [onBox, { ...onBox, top: 50 }, { ...onBox, top: 100 }]],
       "off the image above and below: only the sibling draws": [[{ ...on, y: 100 }, on, { ...on, y: 5000 }], [onBox]],
       "none on the image": [[{ ...on, y: 10 }, { ...on, y: 9000 }], []],
-      // Straddles the left edge and the bottom one (image h=1600 => doc y 2000).
+      // INFO: Straddles the left edge and the bottom one (image h=1600 => doc y 2000).
       "partly visible is clipped, not dropped": [[{ x: -50, y: 1900, w: 100, h: 200 }], [{ left: 0, top: 700, width: 50, height: 100 }]],
       "an empty rect among others": [[{ x: 0, y: 1200, w: 0, h: 0 }, on], [onBox]],
     }, ([rects, drawn]) => expect(boxes(rects)).toEqual(drawn));
@@ -764,13 +757,13 @@ describe("advisory boxes over the still (OQ-25 §3a.2 D1)", () => {
     expect(boxes(one, { scale: 0 })).toEqual([]);
     expect(boxes(null)).toEqual([]);
     expect(boxes([])).toEqual([]);
-    // No image measured yet: nothing can be placed.
+    // INFO: With no image measured yet, nothing can be placed.
     expect(boxes(one, { image: { w: 0, h: 0 } })).toEqual([]);
   });
 
   it("+N more is cap-driven only: the count above the cap names what was dropped", () => {
     expect(capMoreText(57, 50)).toBe("+7 more");
-    expect(capMoreText(57)).toBe("+7 more"); // default cap is the model's ADVISORY_BOX_CAP
+    expect(capMoreText(57)).toBe("+7 more"); // INFO: The default cap is ADVISORY_BOX_CAP (50) from lib/see-pick.
     expect(capMoreText(50, 50)).toBe("");
     expect(capMoreText(1, 50)).toBe("");
   });
@@ -853,11 +846,11 @@ describe("OQ-26 page context: sanitize + segment + pickMessage assembly", () => 
     const text = pickMessage("#x", { kind: "none" }, { pageUrl: "https://ex.com/a`b", pageRequest: { method: "GE`T", target: "/t`ar\nget" } });
     expect(text).not.toContain("`");
     expect(text).not.toMatch(/[\r\t\u0000]/);
-    // Exactly the header, Close-up and Page lines: the newline in the target did not add one.
+    // INFO: Exactly the header, Close-up and Page lines; the newline in the target added no line.
     expect(text.split("\n")).toHaveLength(3);
     expect(text).toContain(", request: GE T /t ar get");
     expect(text).toMatch(/- Page: https:\/\/ex\.com\/a(%20| )?b/);
-    // Nothing in the block reads as a chat shell command.
+    // INFO: Nothing in the block reads as a chat shell command.
     expect(text.split("\n").filter((line) => line.startsWith("!"))).toEqual([]);
   });
 
@@ -870,7 +863,7 @@ describe("OQ-26 page context: sanitize + segment + pickMessage assembly", () => 
       "page": [image, { mode: "page", pageUrl }, ["Page capture (from the selector picker):", `- Screenshot: ${image}`, `- Page: ${pageUrl}`]],
       "full, with a source folder": [image, { mode: "full", pageUrl, source }, ["Full-page capture (from the selector picker):", `- Screenshot: ${image}`, `- Page: ${pageUrl}`, `- Source: ${source}`]],
       "blank URL: no Page or Source line": [image, { mode: "page", pageUrl: "   ", source }, ["Page capture (from the selector picker):", `- Screenshot: ${image}`]],
-      // The image is not the page: no Page or Source line, but how to read it.
+      // INFO: The image is not the page: no Page or Source line, but instructions for reading it.
       "element": [image, { mode: "element", pageUrl, source }, ["Element capture (from the selector picker):", `- Screenshot: ${image}`, "- Reading the image: if you cannot see images, run: use-code-cli see --file '/u/p.png'"]],
       "element, marker without a path": ["not a marker", { mode: "element" }, ["Element capture (from the selector picker):", "- Screenshot: not a marker"]],
       "desktop is a mode of its own": [image, { mode: "desktop" }, ["Desktop capture (from the selector picker):", `- Image: ${image}`]],
@@ -888,7 +881,7 @@ describe("railOverflow (§3g mobile rail, §4a)", () => {
       "fits": [260, 260, 0, "none"],
       "1px tolerance for fractional widths": [261, 260, 0, "none"],
       "before layout": [0, 0, 0, "none"],
-      // The spec's measurement: 965px of rail in a 260px window.
+      // INFO: The spec's measurement: 965px of rail in a 260px window.
       "at the start": [965, 260, 1, "end"],
       "in the middle": [965, 260, 200, "both"],
       "at the end": [965, 260, 705, "start"],
@@ -923,22 +916,22 @@ describe("browser tab selector copy (§3h)", () => {
     expect(text(rows, pin, true)).toBe("Tab 3");
   });
 
-  // T26: a reconnect can re-read fewer tabs while tabPin still holds the old index.
+  // INFO: A reconnect can re-read fewer tabs while tabPin still holds the old index.
   it("ignores a pin whose index is no longer in the rows (reconnect shrinks the tab list)", () => {
     const stale = { index: 3, titleFragment: "Example" };
     expect(label(rows, stale)).toBe("Browser tab: tab 3 of 2");
     expect(model.tabChipRow(rows, stale)?.index).toBe(3);
-    // Pin 2 survives a shrink to one row, even though the total changed.
+    // INFO: Pin index 3 is absent, so the focused row, tab 2, is used.
     const smaller = [{ index: 2, titleFragment: "my/session/abc", focused: true }];
     expect(label(smaller, stale)).toBe("Browser tab: tab 2 of 1");
     expect(text(smaller, stale, true)).toBe("Tab 2");
     expect(text(smaller, stale, false)).toBe("2");
-    // Pin index 3 (now absent) falls back to the focused row rather than "tab 3 of 1".
+    // INFO: Pin index 3, now absent, falls back to the focused row rather than "tab 3 of 1".
     const shrunk = [{ index: 1, titleFragment: "Other", focused: true }];
     expect(label(shrunk, stale)).toBe("Browser tab: tab 1 of 1");
     expect(text(shrunk, stale, true)).toBe("Tab 1");
     expect(text(shrunk, stale, false)).toBe("1");
-    // No focused row either: bare "Browser tab" / "Tab" / "".
+    // INFO: With no focused row either, the label is bare "Browser tab" / "Tab" / "".
     const unfocused = [{ index: 1, titleFragment: "Other", focused: false }];
     expect(label(unfocused, stale)).toBe("Browser tab");
     expect(text(unfocused, stale, true)).toBe("Tab");
@@ -965,9 +958,9 @@ describe("browser tab selector copy (§3h)", () => {
     expect(model.tabErrorView("no-page", "No page found")).toEqual({ title: "That tab is gone or changed. Pick a tab again.", detail: "No page found" });
     expect(model.tabErrorView("switch-failed", 'No tab found matching "x"')).toEqual({ title: "Couldn't switch tabs.", detail: 'No tab found matching "x"' });
     expect(model.tabErrorView("unreachable", "No browser connected")).toEqual({ title: "Can't reach the browser.", detail: "No browser connected" });
-    // T8 (permission denied) has no invented copy: it reuses T7's until real output is observed (OQ-T2).
+    // REASON: Permission denied has no wording of its own, because its real output has not been observed; it reuses the unreachable title.
     expect(model.tabErrorView("unreachable", "denied")).toEqual({ title: "Can't reach the browser.", detail: "denied" });
-    // The picker shows one unreachable box: the tab alert yields to S8a by this shared title.
+    // INFO: The picker shows one unreachable box; the tab alert yields to S8a by this shared title.
     expect(model.tabErrorView("unreachable", "x").title).toBe(model.BROWSER_UNREACHABLE_TITLE);
     expect(model.errorView("unreachable", "x").title).toBe(model.BROWSER_UNREACHABLE_TITLE);
   });

@@ -9,8 +9,7 @@ const entry = (id: string, cron: string, endsOn: string | null = null, whatToDo 
   timing: { cron },
 });
 
-// The pair that used to flip: a twice-daily rule and a Friday-only one. By
-// next run, multi-1 sorted after routine-2 between 09:00 and 18:00.
+// REASON: multi-1 and routine-2 are here because sorting by next run would swap them between 09:00 and 18:00.
 const entries = [
   entry("routine-2", "0 17 * * 5"),
   entry("once-2", "0 9 1 12 *", "2026-12-01"),
@@ -47,6 +46,10 @@ describe("sortAllEntries", () => {
         entry("a", "0 9 * * *", null, "Same"),
       ]);
       expect(sorted.map((e) => e.id)).toEqual(["z", "a", "b"]);
+    });
+    await named("compares titles as shown, without markdown heading marks", async () => {
+      const sorted = sortAllEntries([entry("z", "0 9 * * *", null, "# Zulu report"), entry("a", "0 9 * * *", null, "Alpha report")]);
+      expect(sorted.map((e) => e.id)).toEqual(["a", "z"]);
     });
     await named("does not mutate its input", async () => {
       const input = [...entries];

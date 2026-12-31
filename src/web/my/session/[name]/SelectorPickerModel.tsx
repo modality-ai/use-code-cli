@@ -1,8 +1,6 @@
 /**
- * Selector picker (phrase-14 spec v3.2 §2/§9, flow §3–§4): the pure maths and
- * text rules behind SelectorPicker.client.tsx. Leaf module: no DOM, no React,
- * no sibling .client imports. Parent/Child walk the dump's parent index
- * (true DOM ancestry, F2).
+ * REASON: The selector picker's maths and text rules live apart from SelectorPicker.client.tsx, with no DOM,
+ * React or sibling .client import, so client components and plain modules can both import them.
  */
 import {
   ADVISORY_BOX_CAP,
@@ -16,16 +14,17 @@ import {
   TAB_NOT_FRONT,
   type ScanRow,
 } from "../../../../lib/see-pick";
+import { reconcileCapture } from "../../../../lib/capture-size";
+import { shellQuote } from "../../../../lib/shell-quote";
 
-// The client derives its `+N more` cap from the same constant the route applies.
-export { ADVISORY_BOX_CAP };
-
-/** Touch tuning (OQ-10: tuned with synthetic pointers only; retune on real devices). */
+/** INFO: Milliseconds a touch is held before aiming starts. Tuned with synthetic pointers only, not on real devices. */
 export const HOLD_MS = 300;
+/** INFO: Screen px a pointer may move and still count as a tap, at any zoom. */
 export const TAP_SLOP = 10;
+/** INFO: Screen px the aim point sits above the finger, so the finger does not cover it. */
 export const AIM_OFFSET = 40;
 
-/** width/height: the picture's real size in px, when the server sent it. */
+/** INFO: `width` and `height` are the picture's real size in px, present when the server sent it. */
 export type CaptureMeta = PageMeta & { mode: "page" | "full"; width?: number; height?: number; warning?: string };
 export interface Rect {
   i: number;
@@ -33,52 +32,46 @@ export interface Rect {
   y: number;
   w: number;
   h: number;
-  /** Lowercase tag name from the dump's 7th column. */
+  /** INFO: Lowercase tag name, from the dump row's 7th column. */
   tag: string;
 }
 
-// ---- coordinates (Spike 1 rule, validated by Spike 2) ----------------------
-
-/** Image px -> document CSS px. Page captures start at the scroll offset; full captures at 0,0. */
+/** INFO: Converts image px to document CSS px. Page captures start at the scroll offset, full captures at 0,0. */
 export function imageToDoc(px: number, py: number, cap: CaptureMeta): { x: number; y: number } {
   if (cap.mode === "page") return { x: px / cap.dpr + cap.scroll.x, y: py / cap.dpr + cap.scroll.y };
   return { x: px / cap.dpr, y: py / cap.dpr };
 }
 
-/** Document CSS rect -> image px rect: rect·dpr, minus scroll·dpr for page captures. */
+/** INFO: Converts a document CSS px rect to image px. Page captures subtract the scroll offset. */
 export function docRectToImage(r: { x: number; y: number; w: number; h: number }, cap: CaptureMeta) {
   const sx = cap.mode === "page" ? cap.scroll.x * cap.dpr : 0;
   const sy = cap.mode === "page" ? cap.scroll.y * cap.dpr : 0;
   return { x: r.x * cap.dpr - sx, y: r.y * cap.dpr - sy, w: r.w * cap.dpr, h: r.h * cap.dpr };
 }
 
-/** The screenshot's pixel size: the file's own, else what the capture implies (page = viewport, full = document). */
+/** INFO: Result in image px. Without a size from the file, a page capture is the viewport and a full capture the document. */
 export function captureImageSize(cap: CaptureMeta): { w: number; h: number } {
-  // The file knows best: the capture tool may have left out a part of the page.
+  // REASON: The file's own size wins, because the capture tool may have left out a part of the page.
   if (cap.width && cap.height) return { w: cap.width, h: cap.height };
   const src = cap.mode === "page" ? cap.viewport : cap.doc;
   return { w: Math.round(src.w * cap.dpr), h: Math.round(src.h * cap.dpr) };
 }
 
-// ---- preview view: fit, zoom and container scroll (OQ-11 interim) ------------
-
-/**
- * The stops the −/+ buttons and keys walk, as round percentages a reader can
- * name (25% … 800%). A fixed factor per press reads as 67%, 44%, 30%; a fixed
- * number of points per press is either 70 presses at the top or a jump the
- * whole image at the bottom. Stops give both ends a sane press count and keep
- * + then − exactly reversible. Wheel and pinch stay continuous between them.
- */
+/** INFO: Zoom factors, where 1 is fit to width: 0.25 is 25% and 8 is 800%. */
 export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 8;
-/** Fit to width: the capture's own 100%, and always a stop. */
+/** INFO: Fit to width, shown as 100%. It is always one of ZOOM_STOPS. */
 export const ZOOM_FIT = 1;
-export const ZOOM_STOPS: number[] = [ZOOM_MIN, 0.33, 0.5, 0.67, 0.75, ZOOM_FIT, 1.25, 1.5, 2, 3, 4, 6, ZOOM_MAX];
+/**
+ * REASON: The −/+ buttons and keys walk fixed stops because a constant factor gives odd percentages (67%, 44%,
+ * 30%) and a constant step is too slow at the top or too coarse at the bottom. Stops also make + then −
+ * exactly reversible.
+ */
+const ZOOM_STOPS: number[] = [ZOOM_MIN, 0.33, 0.5, 0.67, 0.75, ZOOM_FIT, 1.25, 1.5, 2, 3, 4, 6, ZOOM_MAX];
 
 /**
- * How the screenshot sits in its scroll container: `fit` = display px per
- * image px at zoom 1 (container width / image width), `zoom` multiplies it,
- * scroll is the container's scrollLeft/scrollTop in display px.
+ * INFO: How the screenshot sits in its scroll container. `fit` is display px per image px at zoom 1, `zoom`
+ * multiplies it, and `scrollX`/`scrollY` are the container's scrollLeft/scrollTop in display px.
  */
 export interface PreviewView {
   fit: number;
@@ -87,22 +80,22 @@ export interface PreviewView {
   scrollY: number;
 }
 
-/** Display px per image px. */
+/** INFO: Display px per image px. */
 export const viewScale = (v: Pick<PreviewView, "fit" | "zoom">) => v.fit * v.zoom;
 
-/** Container point (CSS px from the container's top-left, as the pointer sees it) -> image px. */
+/** INFO: `vx`/`vy` are CSS px from the container's top-left; the result is in image px. */
 export function viewToImage(vx: number, vy: number, v: PreviewView): { px: number; py: number } {
   const s = viewScale(v);
   return { px: (vx + v.scrollX) / s, py: (vy + v.scrollY) / s };
 }
 
-/** Image px -> container point (inverse of viewToImage). */
+/** INFO: Inverse of viewToImage: takes image px, returns CSS px from the container's top-left. */
 export function imageToView(px: number, py: number, v: PreviewView): { vx: number; vy: number } {
   const s = viewScale(v);
   return { vx: px * s - v.scrollX, vy: py * s - v.scrollY };
 }
 
-/** Container point -> document CSS px, or null off the image: display -> /zoom -> /fit -> doc. */
+/** INFO: Takes CSS px from the container's top-left, returns document CSS px, or null when the point is off the image. */
 export function viewToDoc(vx: number, vy: number, v: PreviewView, cap: CaptureMeta, image: { w: number; h: number }): { x: number; y: number } | null {
   const { px, py } = viewToImage(vx, vy, v);
   if (px < 0 || py < 0 || px >= image.w || py >= image.h) return null;
@@ -112,13 +105,13 @@ export function viewToDoc(vx: number, vy: number, v: PreviewView, cap: CaptureMe
 export const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number.isFinite(z) ? z : ZOOM_FIT));
 
 /**
- * One −/+ press: the next stop below (dir -1) or above (dir 1) the current
- * zoom. A continuous zoom from the wheel or a pinch lands on the stop beyond
- * it, so a press always moves and never snaps backwards.
+ * REASON: A wheel or pinch can leave the zoom between two stops, so a press goes to the next stop beyond it.
+ * The press then always moves and never snaps backwards. `dir` is 1 for +, -1 for −.
  */
 export function zoomStep(zoom: number, dir: 1 | -1): number {
   const z = clampZoom(zoom);
-  const EPSILON = 1e-6; // float zoom from wheel/pinch must not match the stop it sits on
+  // REASON: A float zoom from the wheel or a pinch can miss its stop by rounding, and must still count as on it.
+  const EPSILON = 1e-6;
   if (dir > 0) return ZOOM_STOPS.find((stop) => stop > z + EPSILON) ?? ZOOM_MAX;
   let below = ZOOM_MIN;
   for (const stop of ZOOM_STOPS) if (stop < z - EPSILON) below = stop;
@@ -126,9 +119,8 @@ export function zoomStep(zoom: number, dir: 1 | -1): number {
 }
 
 /**
- * Zoom to `next` keeping the image point under container point (vx, vy)
- * fixed: scroll' = (v + scroll)·(z'/z) − v, never below 0 (the browser
- * clamps the far edge itself).
+ * INFO: Keeps the image point under container point (vx, vy) fixed: scroll' = (v + scroll)·(z'/z) − v.
+ * Only the lower bound is clamped here, because the browser clamps the far edge itself.
  */
 export function zoomAt(v: PreviewView, next: number, vx: number, vy: number): PreviewView {
   const zoom = clampZoom(next);
@@ -136,12 +128,12 @@ export function zoomAt(v: PreviewView, next: number, vx: number, vy: number): Pr
   return { fit: v.fit, zoom, scrollX: Math.max(0, (vx + v.scrollX) * k - vx), scrollY: Math.max(0, (vy + v.scrollY) * k - vy) };
 }
 
-/** Ctrl/⌘+wheel (and trackpad pinch, which arrives as ctrl+wheel) -> zoom factor. */
+/** INFO: Converts a wheel deltaY to a zoom factor. A trackpad pinch also arrives here, as ctrl+wheel. */
 export const wheelZoomFactor = (deltaY: number) => Math.exp(-deltaY * 0.0025);
 
 /**
- * Scroll offset that brings [start, start+size) into a viewport of `viewport`
- * px with the least movement ("nearest"): unchanged when already visible.
+ * INFO: Least-movement scroll offset that brings [start, start+size) into a viewport of `viewport` px.
+ * It is unchanged when the range is already visible.
  */
 export function nearestScroll(start: number, size: number, scroll: number, viewport: number): number {
   if (viewport <= 0) return scroll;
@@ -151,21 +143,18 @@ export function nearestScroll(start: number, size: number, scroll: number, viewp
 }
 
 /**
- * The doc point lies outside the browser viewport the capture was taken in.
- * Full-capture picks there are never verified (the API checks elementFromPoint
- * only inside the current viewport and never scrolls the user's page).
+ * REASON: The API verifies a pick with elementFromPoint, which only works inside the current viewport, and it
+ * never scrolls the user's page. A full-capture pick outside that viewport is therefore never verified.
  */
 export function outsideViewport(cap: Pick<CaptureMeta, "scroll" | "viewport">, pt: { x: number; y: number }): boolean {
   return pt.x < cap.scroll.x || pt.y < cap.scroll.y || pt.x >= cap.scroll.x + cap.viewport.w || pt.y >= cap.scroll.y + cap.viewport.h;
 }
 
-/** A page capture holds only the viewport; the document continues below or beside it. */
+/** REASON: A page capture holds only the viewport, so the document may continue below or beside it. 1px allows for rounding. */
 export const pageCutOff = (cap: CaptureMeta) => cap.mode === "page" && (cap.doc.h > cap.viewport.h + 1 || cap.doc.w > cap.viewport.w + 1);
 
-// ---- OQ-25 (§3a.2): advisory boxes over the still ---------------------------
-
-/** A drawable advisory box, in display px relative to the image canvas. */
-export interface AdvisoryBox {
+/** INFO: A box over the still for one match of the typed selector, in display px relative to the image canvas. */
+interface AdvisoryBox {
   left: number;
   top: number;
   width: number;
@@ -173,14 +162,9 @@ export interface AdvisoryBox {
 }
 
 /**
- * The advisory group for typed text (OQ-25, §3a.2 D1): one box per on-image
- * match, all equal (no rank, no mask, no tag). Rect x/y/w/h are document CSS px
- * from the rect route; `image` is the still's pixel size. A rect is dropped
- * when it is entirely off the image; a partially visible one is clipped to the
- * image edge, exactly as the user sees it. Nothing is drawn while a pick or
- * hover box owns the still, or with no capture/scale. A page that may have
- * changed since the capture still draws: the boxes are of the capture.
- * The cap (ADVISORY_BOX_CAP) is applied server-side; off-image adds no text.
+ * INFO: `rects` are document CSS px, already capped by the server at ADVISORY_BOX_CAP; `image` is the still's
+ * size in px. A rect partly off the image is clipped to its edge, and one entirely off it is dropped.
+ * No boxes are returned while a pick or hover box owns the still.
  */
 export function advisoryBoxes(input: {
   rects: ReadonlyArray<{ x: number; y: number; w: number; h: number }> | null;
@@ -205,26 +189,24 @@ export function advisoryBoxes(input: {
   return boxes;
 }
 
-/** The `+N more` suffix when the server cap hid matches; empty otherwise (§3a.2 D4). */
+/** INFO: `count` is every match, `cap` the most the server returns. Empty when the cap hid nothing. */
 export function capMoreText(count: number, cap: number = ADVISORY_BOX_CAP): string {
   return count > cap ? `+${count - cap} more` : "";
 }
-
-// ---- hit-test and ancestry --------------------------------------------------
 
 export const rectOf = (n: PickNode): Rect => ({ i: n[0], x: n[1], y: n[2], w: n[3], h: n[4], tag: n[6] });
 const contains = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 const area = (r: Rect) => r.w * r.h;
 const visible = (r: Rect) => r.w > 0 && r.h > 0;
 
-/** Nodes by dump index (rows are in DOM order and i is the row, but never assume it). */
+/** REASON: Keyed by each node's own index, because a row's position in the dump is not guaranteed to equal it. */
 function byIndex(nodes: readonly PickNode[]): Map<number, PickNode> {
   return new Map(nodes.map((n) => [n[0], n]));
 }
 
 /**
- * Hover hit-test: the smallest-area visible rect containing the point. Ties go
- * to the later row: DOM order puts descendants after ancestors (html/body).
+ * REASON: The smallest visible rect holding the point wins. A tie goes to the later row, because DOM order puts
+ * descendants after ancestors, such as body after html.
  */
 export function hitTest(nodes: readonly PickNode[], x: number, y: number): Rect | null {
   let best: Rect | null = null;
@@ -237,9 +219,8 @@ export function hitTest(nodes: readonly PickNode[], x: number, y: number): Rect 
 }
 
 /**
- * True DOM ancestry of node i, outermost first, ending at i. Zero-size
- * ancestors (display:contents wrappers) are skipped: they have no box to show.
- * Stops on a dangling or cyclic parent rather than guessing.
+ * REASON: Follows the dump's parent index, outermost first. Zero-size ancestors, such as display:contents wrappers,
+ * are skipped because they have no box to show. A dangling or cyclic parent ends the walk.
  */
 export function ancestry(nodes: readonly PickNode[], i: number): Rect[] {
   const map = byIndex(nodes);
@@ -253,13 +234,13 @@ export function ancestry(nodes: readonly PickNode[], i: number): Rect[] {
   return out;
 }
 
-/** The Parent/Child path at a doc point: the hit-test node's ancestry, outermost first. */
+/** INFO: The Parent/Child path at a document point, outermost first. Empty when no element is there. */
 export function chainAt(nodes: readonly PickNode[], x: number, y: number): Rect[] {
   const hit = hitTest(nodes, x, y);
   return hit ? ancestry(nodes, hit.i) : [];
 }
 
-/** Parent/Child step along a path from the current node; clamps at both ends. */
+/** INFO: `path` is outermost first. The step clamps at both ends, and an element not in the path gives the innermost one. */
 export function step(path: readonly Rect[], currentI: number, dir: "parent" | "child"): Rect | null {
   if (path.length === 0) return null;
   const at = path.findIndex((r) => r.i === currentI);
@@ -268,14 +249,12 @@ export function step(path: readonly Rect[], currentI: number, dir: "parent" | "c
   return path[next] ?? null;
 }
 
-// ---- staleness (V4) --------------------------------------------------------
-
-/** The page scrolled between the dump and the screenshot. */
+/** INFO: True when the page scrolled between the element dump and the screenshot. */
 export function isStale(capture: Pick<PickCapture["capture"], "scroll">, scrollAfter: { x: number; y: number } | null | undefined): boolean {
   return !!scrollAfter && (scrollAfter.x !== capture.scroll.x || scrollAfter.y !== capture.scroll.y);
 }
 
-/** The picked element no longer sits where the dump put it: the DOM changed since the capture (R1). */
+/** INFO: True when the element is no longer where the dump put it, so the DOM changed since the capture. `tolerance` is CSS px. */
 export function rectMoved(dumped: { x: number; y: number; w: number; h: number } | null | undefined, now: { x: number; y: number; w: number; h: number }, tolerance = 1): boolean {
   if (!dumped) return false;
   return (
@@ -286,21 +265,18 @@ export function rectMoved(dumped: { x: number; y: number; w: number; h: number }
   );
 }
 
-// ---- overlay geometry --------------------------------------------------------
-
 /**
- * §3a.1 (OQ-24) D2: the live count while typing is idle-debounced. 400 ms is
- * long enough that a fast typist produces one request per pause, not one per
- * character (a CLI round trip already costs more than a keystroke).
+ * REASON: Milliseconds without typing before the live match count runs. A count is a CLI round trip that costs
+ * more than a keystroke, so 400 gives one request per pause and not one per character.
  */
 export const LIVE_COUNT_DEBOUNCE_MS = 400;
 
-/** `button · 320×44`: the read-only hover tag (F1). */
+/** INFO: Hover tag text, for example `button · 320×44`. */
 export const tagLabel = (tag: string, r: { w: number; h: number }) => `${tag} · ${Math.round(r.w)}×${Math.round(r.h)}`;
 
 /**
- * Tag position inside the screenshot (F4): above the box, flipped below when
- * there is no room, clamped to both edges.
+ * REASON: The tag goes above the box, or below it when there is no room above, and is clamped to `area` so it
+ * stays inside the screenshot.
  */
 export function placeTag(
   box: { left: number; top: number; width: number; height: number },
@@ -314,19 +290,19 @@ export function placeTag(
   return { left: clamp(box.left, area.width - tag.width), top: clamp(top, area.height - tag.height) };
 }
 
-// ---- selector text -----------------------------------------------------------
+/**
+ * INFO: `ref` is a snapshot ref such as `@e12`, `shadow` is a `host >>> inner` path across shadow roots, and
+ * `css` is anything else.
+ */
+type SelectorKind = "css" | "ref" | "shadow";
 
-export type SelectorKind = "css" | "ref" | "shadow";
-
-/** `@e12` = snapshot ref (content only); `host >>> inner` = cross-root (§3f); anything else = CSS. */
 const REF_RE = /^@e\d+$/;
-/** The cross-root separator (§3f.2 A): not valid CSS, so it never collides with a real selector. */
+/** REASON: The separator is not valid CSS, so it never collides with a real selector. */
 export const SHADOW_SEP = ">>>";
 
 /**
- * The kind badge derives from the selector text, never from the path that
- * produced it (flow §7). `shadow` is a `>>>` path; whether it is measurable is
- * decided by `resolverAvailable()`, not by the kind alone.
+ * REASON: The kind comes from the selector text alone, so a picked and a typed selector are treated the same.
+ * Whether a `shadow` path can be measured is decided by resolverAvailable().
  */
 export function classify(selector: string): SelectorKind {
   const s = selector.trim();
@@ -336,44 +312,31 @@ export function classify(selector: string): SelectorKind {
 }
 
 /**
- * §3f.8 capability branch: is a root-aware resolver available to `get count` /
- * `see`? Variant A adds it; Variant B ships without one. The append token, the
- * badge and the note text are all derived from this single flag, so flipping
- * it when A lands needs no other change.
+ * REASON: Whether `get count` and `see` can resolve a `>>>` path. The added command's note, the kind badge and the
+ * notices all read this one flag, so they cannot disagree.
  */
 export function resolverAvailable(): boolean {
-  // §3f.9.6 flip criteria, both now met by the pinned use-cdp-cli: count resolves
-  // (§3f.9.3) AND a `>>>` capture is measurable (rect/dpr/pixels of the inner
-  // element, live-verified upstream). Flipped 2026-12-11 (JAMES-f5).
-  //
-  // Constant `true` per confirmed Q2 and WANDA's upstream ruling: a route-based
-  // probe is structurally blind (the count route intercepts `>>>` itself before
-  // use-cdp-cli is ever called), so it must never be the flip evidence. If a
-  // probe is wanted later it must call use-cdp-cli DIRECTLY (countMatches with a
-  // `>>>` selector), distinguish not-found from invalid-selector, and cache the
-  // answer per session.
+  // REASON: A constant, because the pinned use-cdp-cli supports `>>>`. A probe through the count route proves
+  // nothing, since that route resolves `>>>` itself; a real probe must call use-cdp-cli directly.
   return true;
 }
 
-/** Typed-selector validation (flow A4): empty blocked; a leading "-" blocked with see's wording. */
+/** REASON: A leading "-" is blocked here because `see` rejects it too, with the same error wording. */
 export function selectorProblem(selector: string): string | null {
   const s = selector.trim();
   if (!s) return "Enter a CSS selector or @ref.";
   if (s.startsWith("-")) return `Invalid selector "${s}": it must not start with "-".`;
-  // A backtick in the added text would open a Markdown code span in the chat and garble the run command.
+  // REASON: A backtick would open a Markdown code span in the chat and garble the run command.
   if (s.includes("`")) return "Selector contains a backtick, which breaks the added command. Rename or adjust the attribute.";
-  // Picked selectors come from the page (data-testid / id text) and skip the input's newline stripping;
-  // a line break would split the appended one-line command.
+  // REASON: A picked selector comes from page text and skips the input's newline stripping. A line break in it
+  // would split the added one-line command.
   if (/[\u0000-\u001f\u007f]/.test(s)) return "Selector contains a line break or control character, which breaks the added command.";
   return null;
 }
 
 /**
- * §3a.1 (OQ-24) D2: should an idle-debounced `get count` fire for this field
- * text? Only a typed CSS selector that passes validation, is not a picked
- * selector (the pick's matchCount is authoritative), and while the browser is
- * reachable and the capture is ready. @ref, empty/invalid text and a browser
- * that is down never count.
+ * REASON: Only a typed selector that could match is counted. A picked one already has its match count, an `@ref`
+ * cannot be counted, and a count cannot run while the browser is down or the capture is not ready.
  */
 export function liveCountEligible(input: {
   selector: string;
@@ -383,14 +346,8 @@ export function liveCountEligible(input: {
 }): boolean {
   const s = input.selector.trim();
   const kind = classify(s);
-  // §3f.9.5: a >>> path live-counts too once the resolver is available.
   const countable = kind === "css" || (kind === "shadow" && resolverAvailable());
   return !!s && !input.fromPick && !input.browserDown && input.captureReady && countable && selectorProblem(s) === null;
-}
-
-/** POSIX single-quoting, the same quoting `see` echoes. */
-export function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 export type AppendNote =
@@ -401,6 +358,7 @@ export type AppendNote =
   | { kind: "no-match" }
   | { kind: "unreachable" };
 
+/** INFO: Note wording for a `#` comment. NOTE_WORDS holds the same notes for use inside parentheses. */
 const NOTE_TEXT = {
   ref: "content only: no size check",
   shadow: "content only: no size check (shadow DOM)",
@@ -408,14 +366,14 @@ const NOTE_TEXT = {
   unreachable: "not checked: browser unreachable",
 } as const;
 
-/** Collapse whitespace/control chars and strip backticks so the value stays inside the one-line # comment. */
+/** REASON: Control characters and backticks are replaced so the value stays inside the one-line `#` comment. */
 export function sanitizeContextText(value: string): string {
   return value.replace(/[`\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /**
- * Page URL for the # comment: keep query, strip userinfo and fragment noise is kept only as-is;
- * userinfo is removed so credentials never leak into chat. Returns "" when unusable.
+ * REASON: Userinfo is removed so credentials never reach the chat; the query and fragment are kept.
+ * Returns "" when there is no usable text.
  */
 export function sanitizePageUrl(raw: string | undefined | null): string {
   if (!raw) return "";
@@ -427,17 +385,17 @@ export function sanitizePageUrl(raw: string | undefined | null): string {
     u.password = "";
     return u.toString();
   } catch {
-    // Not a parseable absolute URL: still return the sanitized text (no userinfo-stripping possible).
+    // REASON: The text is not an absolute URL, so userinfo is stripped by pattern instead.
     return clean.replace(/\/\/[^@/\s]+@/g, "//");
   }
 }
 
-export interface PageRequestContext {
+interface PageRequestContext {
   method?: string;
   target?: string;
 }
 
-/** "POST /path" / "GET https://..." / "method unknown"; honest, never guessed from tag. */
+/** INFO: For example `POST /path`. A missing target reads `POST (target unknown)`, and a missing method is left out. */
 export function formatPageRequest(req: PageRequestContext | null | undefined): string {
   if (!req) return "";
   const method = sanitizeContextText(req.method ?? "");
@@ -449,10 +407,8 @@ export function formatPageRequest(req: PageRequestContext | null | undefined): s
 }
 
 /**
- * OQ-26: the page-context segment appended inside the existing # comment.
- * "at <url>" always comes from the capture meta (captured page, not a live fetch).
- * The request part is present only when the picked element yielded one (form/anchor);
- * otherwise the method is omitted/unknown — never guessed from tag. No capture => "".
+ * REASON: The URL is the captured page's, not the browser's current one. The request is added only when the picked
+ * element had one, such as a form or link, and is never guessed from the tag. No URL gives "".
  */
 export function pageContextSegment(input: { pageUrl?: string | null; pageRequest?: PageRequestContext | null }): string {
   const url = sanitizePageUrl(input.pageUrl);
@@ -461,26 +417,23 @@ export function pageContextSegment(input: { pageUrl?: string | null; pageRequest
   return req ? `at ${url} · ${req}` : `at ${url}`;
 }
 
-/** Capture context a command can carry: the page it came from, its request, and its browser tab. */
-export interface CommandContext {
+/** INFO: What a command can say about its capture: the page, the element's request, the browser tab and the source folder. */
+interface CommandContext {
   pageUrl?: string | null;
   pageRequest?: PageRequestContext | null;
-  /** The browser tab the capture came from: `see --tab N` targets it again instead of whichever tab is focused. */
+  /** REASON: The tab the capture came from, so `see --tab N` targets it again and not whichever tab is focused. */
   tab?: number | null;
-  /** The folder that renders the page, when the server matched it to one of this app's routes. */
+  /** INFO: The folder that renders the page, present when the server matched it to one of this app's routes. */
   source?: string | null;
 }
 
-/** `use-code-cli see [--tab N] '<sel>'`: the runnable part shared by Copy command and Add to message. */
+/** INFO: `use-code-cli see [--tab N] '<selector>'`, the runnable part shared by Copy command and Add to message. */
 function seeCommand(selector: string, context?: CommandContext | null): string {
   const tab = typeof context?.tab === "number" ? ` --tab ${context.tab}` : "";
   return `use-code-cli see${tab} ${shellQuote(selector.trim())}`;
 }
 
-/**
- * The command text Copy command puts on the clipboard:
- * `use-code-cli see [--tab N] '<sel>'  # note`. Two spaces before "#".
- */
+/** INFO: Format: `use-code-cli see [--tab N] '<selector>'  # note · at <url>`, with two spaces before the `#`. */
 function commandText(selector: string, note: AppendNote, context?: CommandContext | null): string {
   const base = seeCommand(selector, context);
   const noteText = noteWords(note, NOTE_TEXT);
@@ -490,7 +443,7 @@ function commandText(selector: string, note: AppendNote, context?: CommandContex
   return base + comment;
 }
 
-/** The same notes as NOTE_TEXT, worded to sit in parentheses at the end of a sentence. */
+/** INFO: The same notes as NOTE_TEXT, worded to sit in parentheses at the end of a sentence. */
 const NOTE_WORDS = {
   ref: "content only, no size check",
   shadow: "content only, no size check, shadow DOM",
@@ -498,14 +451,14 @@ const NOTE_WORDS = {
   unreachable: "not checked, browser unreachable",
 } as const;
 
-/** A note's text from one wording table: NOTE_TEXT for a `#` comment, NOTE_WORDS for parentheses. */
+/** INFO: `words` picks the wording: NOTE_TEXT for a `#` comment, NOTE_WORDS for parentheses. */
 function noteWords(note: AppendNote, words: typeof NOTE_TEXT | typeof NOTE_WORDS = NOTE_WORDS): string {
   if (note.kind === "none") return "";
   if (note.kind === "multi") return `matches ${note.count} elements; first is used`;
   return words[note.kind];
 }
 
-/** The picture that goes with a selector, and what it shows (see ContextPlan.shows). */
+/** INFO: The picture sent with a selector. `shows` has the same meaning as ContextPlan.shows. */
 export interface PickShot {
   path: string;
   shows: NonNullable<ContextPlan["shows"]>;
@@ -517,12 +470,12 @@ const SHOT_SHOWS: Record<PickShot["shows"], string> = {
   part: "shows only a part of the element, which is boxed",
 };
 
-/** First line of every selector-picker block, so the agent knows what the lines below are. */
+/** REASON: The first line of every picked-element block, so the agent knows what the lines below it are. */
 export const PICK_HEADER = "Picked element (from the selector picker):";
 
 /**
- * "- Page: <url> (browser tab N)", plus the element's request when it yielded one.
- * No URL => no line (never invented); no tab => no "(browser tab N)".
+ * REASON: The page line is left out without a URL, and the tab part without a tab, so nothing is invented.
+ * Format: `- Page: <url> (browser tab N), request: POST /path`.
  */
 export function pageLine(input: { pageUrl?: string | null; pageRequest?: PageRequestContext | null; tab?: number | null }): string {
   const url = sanitizePageUrl(input.pageUrl);
@@ -533,16 +486,9 @@ export function pageLine(input: { pageUrl?: string | null; pageRequest?: PageReq
 }
 
 /**
- * The block Add to message appends for a selector (spec §1a, flow §4): labeled
- * lines that say what each part is and why to run the command. No backticks and
- * no leading `!`: a mid-message `!` runs nothing and a backtick span reads as a
- * quoted example. Lines whose data is missing are left out.
- *
- *   Picked element (from the selector picker):
- *   - Screenshot: [image: <path>]
- *   - Close-up: <what the screenshot shows>. For a close-up of just this element, run: use-code-cli see --tab N '<sel>'
- *   - Page: <url> (browser tab N)
- *   - Source: <folder that renders the page>/
+ * REASON: Labeled lines tell the agent what each part is and why to run the command. There is no leading `!`,
+ * which runs nothing mid-message, and no backticks, which would read as a quoted example.
+ * Lines whose data is missing are left out.
  */
 export function pickMessage(
   selector: string,
@@ -570,9 +516,8 @@ export function pickMessage(
 }
 
 /**
- * "- Source: <folder>/": the folder that renders the page, so the agent can
- * open the code. The server sends it only for this app's own pages that match
- * a route; it is shown only under a Page line. Missing => no line.
+ * REASON: Names the folder that renders the page so the agent can open the code. The server sends it only for
+ * this app's own pages that match a route, and without it there is no line.
  */
 export function sourceLine(source: string | null | undefined): string {
   const folder = sanitizeContextText(source ?? "");
@@ -580,8 +525,8 @@ export function sourceLine(source: string | null | undefined): string {
 }
 
 /**
- * The exact text Copy command puts on the clipboard: a plain shell command
- * with its notes in a `#` comment, so it runs as-is in a terminal.
+ * REASON: This is the exact clipboard text of Copy command. Its notes sit in a `#` comment so the line runs as-is
+ * in a terminal.
  */
 export function runLine(
   selector: string,
@@ -600,12 +545,9 @@ const CAPTURE_HEADER: Record<CaptureData["mode"], string> = {
 };
 
 /**
- * The block Add to message appends for an image capture, in the same labeled
- * form as pickMessage. An element capture adds a "Reading the image" line with
- * `see --file`: an agent that cannot see images needs a command to run to get
- * the prompt that explains how to read the pixels. It has no Page line: the
- * image is the element, not the page. Page/full/file captures add the Page
- * line when the URL is known, never an invented one. No input => marker alone.
+ * REASON: An element capture gets a `see --file` line, because an agent that cannot see images needs a command
+ * that prints how to read the pixels. It gets no Page line, since the image is the element and not the page.
+ * Without a mode, the marker is returned alone.
  */
 export function markerLine(marker: string, input?: { mode?: CaptureData["mode"]; pageUrl?: string | null; source?: string | null } | null): string {
   if (!input?.mode) return marker;
@@ -624,19 +566,17 @@ export function markerLine(marker: string, input?: { mode?: CaptureData["mode"];
   return lines.join("\n");
 }
 
-/** The element image's marker has no command of its own; this one prints see's prompt. */
+/** REASON: An image marker carries no command of its own, so this one prints the image-reading prompt from `see`. */
 const fileCommandLine = (path: string) => `use-code-cli see --file ${shellQuote(path)}`;
 
 /**
- * Which comment a selector line carries. @ref -> content only; unreachable
- * browser -> not checked (P2+P7); 0 matches after Add anyway -> no match (P7);
- * N>1 -> matches N (P6). N is the pick-time / get-count value, never refreshed.
+ * INFO: `matchCount` is the value from pick time or the last `get count` and is not refreshed here. `addAnyway`
+ * means the user added a selector that matched nothing.
  */
 export function appendNote(input: { selector: string; matchCount?: number | null; unreachable?: boolean; addAnyway?: boolean }): AppendNote {
   const kind = classify(input.selector);
   if (kind === "ref") return { kind: "ref" };
-  // A cross-root path is content-only until a resolver exists; once it does the
-  // normal CSS notes apply, so the branch is on capability, not on the text.
+  // REASON: A `>>>` path is content-only just while no resolver exists; otherwise the normal CSS notes apply.
   if (kind === "shadow" && !resolverAvailable()) return { kind: "shadow" };
   if (input.unreachable) return { kind: "unreachable" };
   if (input.addAnyway) return { kind: "no-match" };
@@ -644,38 +584,33 @@ export function appendNote(input: { selector: string; matchCount?: number | null
   return { kind: "none" };
 }
 
-/**
- * The textarea value after an append: always at the end, with a "\n" first
- * when the text is non-empty and does not already end in one. Never replaces.
- */
+/** REASON: The line always goes at the end, on its own line, so the user's text is never replaced. */
 export function appendText(current: string, line: string): string {
   if (!current) return line;
   return current.endsWith("\n") ? current + line : `${current}\n${line}`;
 }
 
-// ---- capture results (S7 / S7m / S7c) and errors (S6 / S8x) ------------------
-
 export interface CaptureData {
   path: string;
   url: string;
   marker: string;
-  /** `desktop` is a screen capture (no page, no rect): edited like a file. */
+  /** INFO: `desktop` is a screen capture with no page and no rect, and is edited like a file. */
   mode: "element" | "page" | "full" | "file" | "desktop";
   selector?: string;
   rect?: { x: number; y: number; width: number; height: number };
   dpr?: number;
   pixels?: { width: number; height: number };
-  /** The capture tool's own words when the picture lacks a part of the page. */
+  /** INFO: The capture tool's own words when the picture lacks a part of the page. */
   warning?: string;
-  /** The captured page URL, when the capture could read it (location.href). */
+  /** INFO: The captured page's location.href, present when the capture could read it. */
   pageUrl?: string;
-  /** The folder that renders pageUrl, when it is this app's own page. */
+  /** INFO: The folder that renders `pageUrl`, present when it is one of this app's own pages. */
   source?: string;
-  /** Set only when see re-captured an over-limit PNG as JPEG (OQ-17). */
+  /** INFO: Set only when `see` captured again as JPEG because the PNG was over the size limit. */
   jpegQuality?: number;
 }
 
-/** OQ-17 caption under an S7 / S7c result; null for a normal PNG capture. */
+/** INFO: Null for a normal PNG capture, which has no `jpegQuality`. */
 export function jpegCaption(data: Pick<CaptureData, "jpegQuality">): string | null {
   const q = data.jpegQuality;
   return typeof q === "number" ? `Saved as JPEG (quality ${q}) to fit the size limit; fine text may look softer.` : null;
@@ -686,45 +621,48 @@ type Verdict =
   | { kind: "content" }
   | { kind: "page" };
 
-/** Mirror of see's reconcile: expected = round(round(rect)·dpr), exact equality = MATCH. */
+/** REASON: Uses the same size rule as `see` (lib/capture-size), so the picker and the command never disagree. */
 export function verdictOf(data: CaptureData): Verdict {
   const { rect, dpr, pixels } = data;
   if (rect && typeof dpr === "number" && pixels) {
-    const expected = { w: Math.round(Math.round(rect.width) * dpr), h: Math.round(Math.round(rect.height) * dpr) };
+    const { expected, isMatch } = reconcileCapture(rect, dpr, pixels);
     const got = { w: pixels.width, h: pixels.height };
-    const kind = expected.w === got.w && expected.h === got.h ? "match" : "mismatch";
+    const kind = isMatch ? "match" : "mismatch";
     return { kind, rect: { w: rect.width, h: rect.height }, dpr, expected, got };
   }
   return data.mode === "page" || data.mode === "full" ? { kind: "page" } : { kind: "content" };
 }
 
-/** S8a's title, shared by the scan/capture box and the tab alert (dedupe key). */
+/** REASON: Shared by the scan/capture box and the tab alert, which compares titles to avoid showing the error twice. */
 export const BROWSER_UNREACHABLE_TITLE = "Can't reach the browser.";
 
-/** T5: the captured tab is gone; T10: it is open but behind another tab. */
+/**
+ * INFO: T5 tab gone, T10 tab behind another, S6 no match, S8a browser unreachable, S8b hidden element,
+ * S8c other failure, S8d image too large, S8d-full full-page scan too large, S8e zero-size element,
+ * S8f browser timeout.
+ */
 type ErrorState = "T5" | "T10" | "S6" | "S8a" | "S8b" | "S8c" | "S8d" | "S8d-full" | "S8e" | "S8f";
 
 /**
- * S11: the scan's page reported document.visibilityState "hidden" (a background
- * tab): a gentle note, not an error. The browser may not draw such a tab, so a
- * capture of it can stall until it times out (S10).
+ * REASON: Shown when the scanned page reports document.visibilityState "hidden". It is a note and not an error,
+ * because the browser may still draw a background tab; if it does not, the capture stalls until it times out.
  */
 export const TAB_NOT_IN_FRONT_NOTE = "This tab isn't in front in your browser. Bring it forward before capturing: a background tab may not be drawn, and the capture can time out.";
 
-/** S8f (S10): the browser is connected but a command ran out of time. */
+/** INFO: The browser is connected, but a command ran out of time. */
 const BROWSER_TIMEOUT_TITLE = "The browser didn't respond in time.";
 
 export interface ErrorView {
   state: ErrorState;
   title: string;
-  /** The verbatim error, shown under the title (never rewritten). */
+  /** INFO: The original error text, shown unchanged under the title. */
   detail: string;
-  /** Explanation between the title and the next step (S8d-full). */
+  /** INFO: Explanation shown between the title and the next step. */
   body?: string;
   hint?: string;
 }
 
-/** S8d-full copy (spec v3.4.1 §3b, OQ-15): a full-page scan over see's 10 MB limit. */
+/** INFO: Copy for a full-page scan over the 10 MB image limit of `see`. */
 const S8D_FULL = {
   title: "This page is too long to scan at once.",
   body: "The full-page image would be over the 10 MB limit. Text pages usually fit up to about 15,000 px tall; pages with many images reach the limit much sooner.",
@@ -732,9 +670,8 @@ const S8D_FULL = {
 } as const;
 
 /**
- * Capture / scan failure -> the spec state and copy, by the API's code (no
- * text parsing). `scan: "full"` marks a Scan full page (pick-capture full)
- * failure, where too-large means S8d-full rather than the generic S8d.
+ * REASON: The view is chosen by the API's error code, so changed error wording cannot break it. `scan` is "full"
+ * for a Scan full page failure, where a too-large image needs its own advice.
  */
 export function errorView(code: string | undefined, error: string, selector?: string, scan?: "page" | "full"): ErrorView {
   if (code === "too-large" && scan === "full") return { state: "S8d-full", ...S8D_FULL, detail: error };
@@ -744,7 +681,7 @@ export function errorView(code: string | undefined, error: string, selector?: st
     case "unreachable":
       return { state: "S8a", title: BROWSER_UNREACHABLE_TITLE, detail: error, hint: "Tried use-cdp-cli connect. Open Chrome (click Allow if it asks), then retry." };
     case "timeout":
-      // Not S8a: the connection is fine, so capture stays possible and Rescan is offered.
+      // REASON: A timeout is not `unreachable`: the connection is fine, so capture stays possible and Rescan is offered.
       return { state: "S8f", title: BROWSER_TIMEOUT_TITLE, detail: error, hint: "Try again (Retry or Rescan). If it keeps happening, bring the browser tab to the front first." };
     case "not-rendered":
       return { state: "S8b", title: "This element is hidden (display:none, visibility:hidden or a hidden parent), so there is nothing to capture.", detail: error };
@@ -752,7 +689,7 @@ export function errorView(code: string | undefined, error: string, selector?: st
       return { state: "S8e", title: "This element has zero width or height, so there is nothing to capture. Try ↑ Parent.", detail: error };
     case "too-large":
       return { state: "S8d", title: "Capture failed.", detail: error };
-    // The captured tab itself: nothing was read, so never "no match" or "failed".
+    // REASON: The tab was behind another one and nothing was read, so this must not say "no match" or "failed".
     case TAB_NOT_FRONT:
       return { state: "T10", title: error, detail: "", hint: TAB_BRING_BACK_HINT };
     case "tab-gone":
@@ -768,10 +705,8 @@ export function errorView(code: string | undefined, error: string, selector?: st
 export const matchesText = (n: number) => `${n} match${n === 1 ? "" : "es"}`;
 
 /**
- * The pinned content-only notice for the field, derived from the selector kind
- * plus the resolver capability (§3f.8): an `@ref` is always content-only; a
- * `>>>` path is content-only only while `resolverAvailable()` is false (the
- * real state today is true, so this is the unreachable capability fallback).
+ * INFO: Null for a selector that can be measured. An `@ref` is always content-only; a `>>>` path is content-only
+ * just while resolverAvailable() is false.
  */
 export function contentOnlyNotice(selector: string): string | null {
   const kind = classify(selector);
@@ -784,7 +719,6 @@ export function contentOnlyNotice(selector: string): string | null {
   return null;
 }
 
-/** The kind badge label (§5), derived from the selector kind. */
 export function kindBadgeLabel(selector: string): { icon: "measurable" | "content"; text: string } {
   const kind = classify(selector);
   if (kind === "ref") return { icon: "content", text: "Content only · @ref" };
@@ -792,9 +726,8 @@ export function kindBadgeLabel(selector: string): { icon: "measurable" | "conten
   return { icon: "measurable", text: "Measurable · CSS" };
 }
 
-/** The V3 live-region line (flow §5). */
+/** INFO: Screen-reader text for a new pick. `unverified` matches the visible "Not verified" caption. */
 export function pickedAnnouncement(selector: string, matchCount: number, unverified = false): string {
-  // The "Not verified (outside the visible area)" caption, for screen readers too.
   const tail = unverified ? ", not verified." : ".";
   const kind = classify(selector);
   if (kind === "ref") return `Picked ${selector}, content only${tail}`;
@@ -802,7 +735,7 @@ export function pickedAnnouncement(selector: string, matchCount: number, unverif
   return `Picked ${selector}, measurable, ${matchesText(matchCount)}${tail}`;
 }
 
-/** The pick was not verified because its point lies outside the capture's viewport (full-capture picks below the fold). */
+/** INFO: True only when the pick failed verification because `point` (document CSS px) is outside the captured viewport. */
 export function pickUnverified(
   result: { verified: boolean; adjusted: boolean },
   point: { x: number; y: number } | null,
@@ -811,20 +744,18 @@ export function pickUnverified(
   return !result.verified && !result.adjusted && !!point && !!cap && outsideViewport(cap, point);
 }
 
-// ---- Element list (spec v3.5.2 §3c, OQ-13) ------------------------------------
-
 const INTERACTIVE_ROLES = new Set(["link", "button", "textbox", "searchbox", "checkbox", "radio", "combobox", "slider", "spinbutton", "switch", "tab", "menuitem", "option"]);
 const LANDMARK_ROLES = new Set(["banner", "navigation", "main", "contentinfo", "complementary", "form", "region", "search"]);
 
-/** Landmarks and headings are drawn as group rows (pickable, one indent step after them). */
+/** INFO: Landmarks and headings are drawn as group rows, which can be picked; the rows after them are indented one step. */
 const isGroupRole = (role: string) => role === "heading" || LANDMARK_ROLES.has(role);
 
-/** Default filter: interactive roles, data-testid, stable #id, headings, landmarks. */
+/** INFO: The list's default filter. In a PickNode, column 7 is the role and column 9 the flag bits. */
 export function isInteresting(n: PickNode): boolean {
   return INTERACTIVE_ROLES.has(n[7]) || isGroupRole(n[7]) || (n[9] & (NODE_FLAG_TESTID | NODE_FLAG_STABLE_ID)) !== 0;
 }
 
-/** `heading 2` for an h2 (the API sends role "heading"; the level comes from the tag). */
+/** INFO: For example `heading 2` for an h2: the API sends only the role, so the level comes from the tag. */
 export function roleLabel(n: PickNode): string {
   const role = n[7];
   const level = /^h([1-6])$/.exec(n[6]);
@@ -833,13 +764,14 @@ export function roleLabel(n: PickNode): string {
 
 export const NO_NAME = "(no name)";
 
-/** "Within the viewport rect at capture time" (§3c): the rect intersects [scroll, viewport]. */
+/** INFO: True when any part of the element was inside the viewport at capture time. */
 export function inViewAtCapture(n: PickNode, cap: Pick<CaptureMeta, "scroll" | "viewport">): boolean {
   const [, x, y, w, h] = n;
   const { x: sx, y: sy } = cap.scroll;
   return x < sx + cap.viewport.w && x + w > sx && y < sy + cap.viewport.h && y + h > sy;
 }
 
+/** INFO: The most option rows the list shows. */
 const LIST_CAP = 2000;
 type ListSection = "view" | "rest";
 export type ListItem =
@@ -850,9 +782,9 @@ export const SECTION_LABEL: Record<ListSection, string> = { view: "In view when 
 
 export interface ListModel {
   items: ListItem[];
-  /** Option rows only, in order (what the keyboard walks). */
+  /** INFO: Option rows only, in the order the keyboard walks them. */
   options: Extract<ListItem, { kind: "option" }>[];
-  /** Matching rows before the cap. */
+  /** INFO: Matching rows before the cap. */
   total: number;
   capped: boolean;
 }
@@ -860,14 +792,12 @@ export interface ListModel {
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 /**
- * The rows the list shows (§3c): filter (interesting or all), DOM order, the
- * page capture shows in-view rows only, the full capture splits into
- * In view / Rest. The 2,000 cap counts after the filter and fills In view first.
+ * INFO: Rows stay in DOM order. A page capture lists only in-view rows; a full capture splits them into in view
+ * and rest. `limit` counts rows after filtering and is filled from the in-view rows first.
  */
 export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll: boolean, limit = LIST_CAP, query?: string): ListModel {
   const terms = queryTerms(query);
   const kept0 = showAll ? nodes : nodes.filter(isInteresting);
-  // §3j.2: filter after the interesting filter and before the viewport split.
   const kept = terms.length ? kept0.filter((n) => matchesQuery(n, terms)) : kept0;
   const view: PickNode[] = [];
   const rest: PickNode[] = [];
@@ -878,8 +808,7 @@ export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll:
   const takeRest = full ? rest.slice(0, Math.max(0, limit - takeView.length)) : [];
   const items: ListItem[] = [];
   const run = (rows: PickNode[], section: ListSection | null) => {
-    // §3j.3: a header is emitted only once one of its rows survives - group rows
-    // are rows too, so a header can survive on its own match with no children.
+    // REASON: The header waits for a first row, so a section with no rows left after filtering shows no header.
     let headerPushed = false;
     let underGroup = false;
     for (const node of rows) {
@@ -900,36 +829,33 @@ export function buildList(nodes: readonly PickNode[], cap: CaptureMeta, showAll:
 
 export const LIST_VISIBLE_NOTE = "Showing elements in the visible part of the page.";
 
-/** The cap notice (final copy, §3c). */
 export function listCapNotice(model: Pick<ListModel, "total" | "options">, showAll: boolean): string {
   return showAll
     ? `Showing the first ${fmt(model.options.length)} of ${fmt(model.total)} elements. Turn off Show all, type a selector, or pick on the page, to reach the rest.`
     : `Showing the first ${fmt(model.options.length)} of ${fmt(model.total)} matching elements. Type a selector, or pick on the page, to reach the rest.`;
 }
 
-/** Empty states (§3c): nothing interesting in view (page capture) or on the page (full). */
+/** INFO: `page` means only the visible part was captured; `full` means the whole page was. */
 export function listEmptyText(mode: "page" | "full"): string {
   return mode === "full"
     ? "No buttons, links, fields, headings or landmarks on this page."
     : "No buttons, links, fields, headings or landmarks in the visible part of the page.";
 }
 
-/** Live region, once per load: the cap notice when capped, else "N elements listed." */
+/** REASON: Announced once per load. A capped list reads out the cap notice, so the missing rows are not hidden. */
 export function listAnnouncement(model: Pick<ListModel, "total" | "options" | "capped">, showAll: boolean): string {
   if (model.capped) return listCapNotice(model, showAll);
   const n = model.options.length;
   return `${fmt(n)} element${n === 1 ? "" : "s"} listed.`;
 }
 
-/** §3j.2: the query normalised to terms - trim, collapse whitespace, lowercase, drop empties. */
 export function queryTerms(query: string | undefined): string[] {
   return (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
 
 /**
- * §3j.2: searchable text for a node - the option's accessible-name parts
- * (role label, name, section suffix, group) plus the tag. Never the selector
- * or the element id. Multi-term is AND, each term a substring anywhere.
+ * INFO: Searches the role label, name and tag, never the selector or element id. Every term must appear,
+ * each as a substring anywhere in that text.
  */
 export function matchesQuery(n: PickNode, terms: readonly string[]): boolean {
   if (!terms.length) return true;
@@ -937,13 +863,13 @@ export function matchesQuery(n: PickNode, terms: readonly string[]): boolean {
   return terms.every((t) => text.includes(t));
 }
 
-/** Option name: `<role>, <name>` [+ `, in view` | `, below the visible part` in full mode] [+ `, group`]. */
+/** INFO: Format: `<role>, <name>`, then `, in view` or `, below the visible part` in a full capture, then `, group`. */
 export function optionName(item: Extract<ListItem, { kind: "option" }>): string {
   const where = item.section === "view" ? ", in view" : item.section === "rest" ? ", below the visible part" : "";
   return `${roleLabel(item.node)}, ${item.name}${where}${item.group ? ", group" : ""}`;
 }
 
-/** APG type-ahead: the next option whose name starts with `typed`, wrapping; a repeated single key cycles. */
+/** INFO: ARIA APG type-ahead: the next option whose name starts with `typed`, wrapping. A repeated single key cycles. */
 export function typeAhead(options: readonly { name: string }[], from: number, typed: string): number {
   const q = typed.toLowerCase();
   if (!q || !options.length) return from;
@@ -959,8 +885,8 @@ export function typeAhead(options: readonly { name: string }[], from: number, ty
 }
 
 /**
- * The pick request for a list row (§3c, verify-only): an in-view row sends the
- * centre of its visible part as the point; an off-view row sends no point.
+ * REASON: An in-view row sends the centre of its visible part so the API can verify the pick there. A row out of
+ * view sends no point, because the API can only check inside the viewport.
  */
 export function listPickRequest(n: PickNode, cap: Pick<CaptureMeta, "scroll" | "viewport">): { i: number; keep: true; x?: number; y?: number } {
   if (!inViewAtCapture(n, cap)) return { i: n[0], keep: true };
@@ -976,31 +902,29 @@ export const NOT_VERIFIED_OUTSIDE = "Not verified (outside the visible area)";
 const NOT_VERIFIED_COVERED = "Not verified (another element is on top)";
 
 /**
- * OQ-9 stage 1: the picked element is a shadow host with an open root, so a
- * pick aimed inside its shadow content landed here instead. Informational
- * only: the host pick is legitimate when aimed AT the host, and the pick is
- * kept either way. Placeholder copy (WANDA may refine).
+ * REASON: A pick aimed inside an open shadow root lands on its host. The pick is kept, because the host may be what
+ * the user aimed at, so this caption only informs.
  */
 export const SHADOW_HOST_CAPTION = "This is a shadow host — elements inside its shadow root are not selectable.";
 
-/** The shadow-host caption for a pick, or null (the API only sets shadowHost for open roots). */
+/** INFO: The API sets `shadowHost` only for hosts with an open shadow root. */
 export function shadowHostCaption(result: { shadowHost?: true }): string | null {
   return result.shadowHost ? SHADOW_HOST_CAPTION : null;
 }
 
-/** The list card caption: covered when a point was sent and not verified; outside when none was sent. */
+/** INFO: `sentPoint` tells the two failures apart: with a point the element was covered, without one it was out of view. */
 export function listPickCaption(verified: boolean, sentPoint: boolean): string | null {
   if (verified) return null;
   return sentPoint ? NOT_VERIFIED_COVERED : NOT_VERIFIED_OUTSIDE;
 }
 
-// ---- Element list preview (spec v3.7.1 §3d, OQ-18) ----------------------------
-
-/** CSS px of context on every side, the smallest context box, and the upscale cap. */
+/** INFO: CSS px of context kept on every side of the element. */
 const PREVIEW_CONTEXT = 24;
+/** INFO: The smallest context box, in CSS px. */
 const PREVIEW_MIN = { w: 160, h: 100 } as const;
+/** INFO: The most pane px per CSS px, so a small element is not enlarged past 2×. */
 const PREVIEW_MAX_SCALE = 2;
-/** The crop box: the 264px dialog pane (256×160 inside) and the 120px sheet strip (112 tall inside). */
+/** INFO: Inner size in px of the crop box: 256×160 in the 264px dialog pane, 112 tall in the 120px sheet strip. */
 export const PREVIEW_BOX = { dialog: { w: 256, h: 160 }, sheet: { w: 256, h: 112 } } as const;
 
 export const PREVIEW_TEXT = {
@@ -1015,20 +939,19 @@ type PreviewCrop =
   | { kind: "outside" }
   | {
       kind: "crop";
-      /** Pane px per image px, and the image's offset: `translate(tx, ty) scale(scale)` from the top-left. */
+      /** INFO: Pane px per image px. The image is placed with `translate(tx, ty) scale(scale)` from its top-left. */
       scale: number;
       tx: number;
       ty: number;
-      /** The element's visible part in pane px (the locked-box outline). */
+      /** INFO: The element's visible part in pane px, drawn as the outline. */
       box: { left: number; top: number; width: number; height: number };
-      /** Sides where the element continues past the captured image (drawn dashed). */
+      /** INFO: Sides where the element continues past the captured image, drawn dashed. */
       clipped: { top: boolean; right: boolean; bottom: boolean; left: boolean };
     };
 
 /**
- * The context crop for one row (§3d): the element's part inside the image plus
- * 24 CSS px around it, at least 160×100 CSS px, fitted to the pane box and
- * never upscaled past 2×; centred on the element. Same maths as the pick box.
+ * INFO: `r` is document CSS px, `image` is image px and `pane` is pane px. The crop is the element's part inside
+ * the image plus its context, fitted to the pane and centred on the element.
  */
 export function previewCrop(r: { x: number; y: number; w: number; h: number }, cap: CaptureMeta, image: { w: number; h: number }, pane: { w: number; h: number }): PreviewCrop {
   if (r.w <= 0 || r.h <= 0) return { kind: "nosize" };
@@ -1056,41 +979,42 @@ export function previewCrop(r: { x: number; y: number; w: number; h: number }, c
   };
 }
 
-/** Full-capture location strip (§3d): % of the document height for the element tick and the original viewport box. */
+/** INFO: All values are percentages of the document height: the element's middle, and the viewport at capture time. */
 export function locationStrip(r: { y: number; h: number }, cap: Pick<CaptureMeta, "scroll" | "viewport" | "doc">) {
   const H = Math.max(1, cap.doc.h);
   const pct = (v: number) => Math.min(100, Math.max(0, (v / H) * 100));
   return { tick: pct(r.y + r.h / 2), viewport: { top: pct(cap.scroll.y), height: pct(cap.scroll.y + cap.viewport.h) - pct(cap.scroll.y) } };
 }
 
-// ---- Context image (spec v3.11.1 §1b, OQ-20) -----------------------------------
-
-/** Long edge of the context image, drawn at 1× CSS px. */
+/** INFO: Longest edge of the context image in px. The image is drawn at 1 px per CSS px. */
 export const CONTEXT_MAX_EDGE = 1600;
+/** INFO: Characters, counting the ellipsis of a cut label. */
 const CONTEXT_LABEL_MAX = 40;
 export const CONTEXT_ATTACH_FAILED = "Couldn't attach the screenshot; the selector was added.";
-/** Shown before Add; CONTEXT_MISSING confirms it after (screen readers only: the picker is closed by then). */
+/** INFO: Shown before Add. CONTEXT_MISSING confirms it after, for screen readers only, as the picker is closed by then. */
 export const CONTEXT_WILL_SKIP = "Your selection is not in this picture: the selector will be added without a screenshot.";
 export const CONTEXT_MISSING = "The selector was added without a screenshot: this part of the page is not in the picture.";
-/** The same two for a selector that the scan cannot place: an @ref, no browser, or a page that changed since. */
+/** INFO: The before and after texts for a selector the scan cannot place: an `@ref`, no browser, or a changed page. */
 export const CONTEXT_WILL_SKIP_UNPLACED = "This selector's place in the picture is not known: it will be added without a screenshot.";
 export const CONTEXT_MISSING_UNPLACED = "The selector was added without a screenshot: its place in the picture is not known.";
 
 type CssRect = { x: number; y: number; w: number; h: number };
 
 export interface ContextPlan {
-  /** Source rect in capture image px. */
+  /** INFO: Source rect in capture image px. */
   src: CssRect;
-  /** Output canvas size in px. */
+  /** INFO: Output canvas size in px. */
   out: { w: number; h: number };
-  /** The element's box in output px, or null when the picture does not show it. */
+  /** INFO: The element's box in output px, or null when the picture does not show it. */
   box: { left: number; top: number; width: number; height: number } | null;
   label: string | null;
-  /** The whole page, the part around the element, a part of the element, or null: not the element. */
+  /**
+   * INFO: `page` is the whole page, `around` the part around the element, `part` only a part of the element, and
+   * null means the element is not in the picture.
+   */
   shows: "page" | "around" | "part" | null;
 }
 
-/** The selector as the image label: at most 40 chars, the last one an ellipsis when cut. */
 export function contextLabel(selector: string): string {
   const s = selector.trim();
   return s.length > CONTEXT_LABEL_MAX ? `${s.slice(0, CONTEXT_LABEL_MAX - 1)}…` : s;
@@ -1099,10 +1023,9 @@ export function contextLabel(selector: string): string {
 const clampTo = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max));
 
 /**
- * The window of the capture the agent sees (§1b table), in doc CSS px. Page
- * capture: the viewport it holds. Full capture: a viewport-sized window,
- * centred on the element (aligned to its start when it is larger than the grown
- * window). Sideways it stays where the page was, if the element is wholly there.
+ * INFO: Result in document CSS px. A page capture gives its viewport. A full capture gives a viewport-sized window
+ * centred on the element, or aligned to its start when the element is larger than the window. Sideways, the
+ * window stays at the page's scroll position if that holds the whole element.
  */
 function contextWindow(cap: CaptureMeta, rect: CssRect): CssRect {
   const { viewport: vp, scroll } = cap;
@@ -1119,10 +1042,9 @@ function contextWindow(cap: CaptureMeta, rect: CssRect): CssRect {
 }
 
 /**
- * A typed selector's element, as the picture shows it: where the scan had it.
- * `row` is the page's own word for which row of this scan it is. Without that
- * (a page loaded again since), its position of just now counts, but only if the
- * scan has an element there (1px for rounding).
+ * REASON: The result is where the scan had the element, since the picture shows that moment. `row` is the page's own
+ * answer for which scan row it is. Without it, as after a reload, the current position counts only if the
+ * scan has an element there, within 1px for rounding.
  */
 export function placeInScan(rect: CssRect | undefined, nodes: readonly PickNode[], row?: ScanRow): CssRect | null {
   if (!rect) return null;
@@ -1136,10 +1058,8 @@ export function placeInScan(rect: CssRect | undefined, nodes: readonly PickNode[
 }
 
 /**
- * What to draw for one append: `target` is the element's place in the picture
- * and its selector. A capture tool may have left a part of the page out, so the
- * plan says what the picture really shows. Output is 1× CSS px, scaled down only to
- * keep the long edge within CONTEXT_MAX_EDGE.
+ * REASON: `shows` is worked out from the pixels really present, because a capture tool may have left out a part of
+ * the page. `target.rect` is the element's place in the picture, in document CSS px.
  */
 export function contextPlan(cap: CaptureMeta, image: { w: number; h: number }, target: { rect: CssRect; selector: string }): ContextPlan {
   const win = contextWindow(cap, target.rect);
@@ -1148,27 +1068,25 @@ export function contextPlan(cap: CaptureMeta, image: { w: number; h: number }, t
   const src = { x: Math.max(0, s.x), y: Math.max(0, s.y), w: Math.min(s.w, image.w - Math.max(0, s.x)), h: Math.min(s.h, image.h - Math.max(0, s.y)) };
   const out = { w: Math.max(1, Math.round((src.w / cap.dpr) * k)), h: Math.max(1, Math.round((src.h / cap.dpr) * k)) };
   const r = target.rect;
-  // The part of the page that is really drawn, in doc CSS px.
+  // INFO: Right and bottom edges of the part of the page that is really drawn, in document CSS px.
   const right = win.x + src.w / cap.dpr;
   const bottom = win.y + src.h / cap.dpr;
   const visible = r.w > 0 && r.h > 0 && r.x < right && r.x + r.w > win.x && r.y < bottom && r.y + r.h > win.y;
   if (!visible) return { src, out, box: null, label: null, shows: null };
   const box = { left: (r.x - win.x) * k, top: (r.y - win.y) * k, width: r.w * k, height: r.h * k };
-  // 1px: sizes are rounded, positions may not be.
+  // REASON: The 1px tolerance is needed because sizes are rounded and positions may not be.
   const whole = r.x >= win.x - 1 && r.y >= win.y - 1 && r.x + r.w <= right + 1 && r.y + r.h <= bottom + 1;
   const allOfPage = win.x <= 0 && win.y <= 0 && right >= cap.doc.w - 1 && bottom >= cap.doc.h - 1;
   return { src, out, box, label: contextLabel(target.selector), shows: !whole ? "part" : allOfPage ? "page" : "around" };
 }
 
-/** Which side of the mobile rail still hides content (§3g, mobile toolbar §4a). */
+/** INFO: The sides of the mobile action rail that still hide content. */
 export type RailOverflow = "none" | "start" | "end" | "both";
 
 /**
- * The edge fades on the <1024px action rail, from the measured box alone: a fade
- * that lies ("there is more" when there is not) is worse than no fade. The value
- * names the side that has content the user has not reached yet, so `end` shows at
- * `scrollLeft === 0` and `start` shows at the end of the scroll.
- * 1px tolerance for fractional layout widths (as shouldFade in SwitcherStrip).
+ * REASON: The edge fades come from measured sizes alone, because a fade that wrongly promises more content is worse
+ * than none. `end` shows at the start of the scroll and `start` at its end. The 1px tolerance is for
+ * fractional layout widths.
  */
 export function railOverflow(scrollWidth: number, clientWidth: number, scrollLeft: number): RailOverflow {
   if (!(clientWidth > 0) || scrollWidth <= clientWidth + 1) return "none";
@@ -1177,13 +1095,9 @@ export function railOverflow(scrollWidth: number, clientWidth: number, scrollLef
   return ahead && behind ? "both" : ahead ? "end" : behind ? "start" : "none";
 }
 
-// ---- browser tab selector (selector-picker-tab-selector.md §3-§4) -----------
-
 /**
- * The tab the next scan goes to: a pin only when its index is still in the freshly
- * read list, else the focused row. After a browser reconnect / tab close the
- * list can shrink while `tabPin` still holds an old index (T26), so using an
- * unvalidated pin would label e.g. "tab 2 of 1".
+ * REASON: A pin counts only while its index is still in the fresh list. The list can shrink after a tab closes or
+ * the browser reconnects, and an old pin would then label the chip "tab 2 of 1".
  */
 export function tabChipRow(rows: readonly TabRow[], selected: TabPin | null): TabRow | null {
   const pinned = selected ? rows.find((r) => r.index === selected.index) ?? null : null;
@@ -1191,50 +1105,45 @@ export function tabChipRow(rows: readonly TabRow[], selected: TabPin | null): Ta
 }
 
 /**
- * §7: the trigger's accessible name states the index and the total, even when
- * the chip is just `2 ▾`. No total for a captured tab that is not in the list
- * (closed since, or the list not read): never "tab 5 of 3".
+ * REASON: The accessible name states the index and total, since the chip may show only a number. A captured tab that
+ * is not in the list gets no total, so it never reads "tab 5 of 3".
  */
 export function tabChipLabel(rows: readonly TabRow[], row: TabRow | null): string {
   if (!row) return "Browser tab";
   return `Browser tab: tab ${row.index}${rows.includes(row) ? ` of ${rows.length}` : ""}`;
 }
 
-/** The visible chip: `Tab 2` in the dialog, the bare index on the sheet (§2a/§2b). */
+/** INFO: `desktop` is true in the dialog, which shows `Tab 2`; the mobile sheet shows the bare index. */
 export function tabChipText(row: TabRow | null, desktop: boolean): string {
   if (!row) return desktop ? "Tab" : "";
   return desktop ? `Tab ${row.index}` : String(row.index);
 }
 
-/** The row the current capture came from, by URL equality (the only tab identity the capture carries, §0). */
+/** INFO: Matched by URL, the only tab identity a capture carries. */
 export function capturedTabIndex(rows: readonly TabRow[], captureUrl: string | null | undefined, focusedUrl: string | null): number | null {
   if (!captureUrl) return null;
-  // Only the focused tab has a known URL today; compare when the capture matches it.
+  // REASON: The tab list has no URLs, so only the focused tab, whose URL is known, can be matched.
   if (focusedUrl && captureUrl === focusedUrl) return rows.find((r) => r.focused)?.index ?? null;
   return null;
 }
 
-/** §4 T4: the stale-capture banner sentence. */
 export function staleTabBanner(captureTab: number | null, captureFragment: string | null, nowTab: number | null): string {
   const from = captureTab === null ? "the previous tab" : `tab ${captureTab}${captureFragment ? ` (${captureFragment})` : ""}`;
   return `This capture is from ${from}. You're now on ${nowTab === null ? "another tab" : `tab ${nowTab}`}.`;
 }
 
-/** §4 T5/T6 copy, shared because both mean "the pin can't be trusted any more". */
-export const TAB_GONE_TEXT = "That tab is gone or changed. Pick a tab again.";
-/** What follows "Tab 5 is not in front, so this can't be checked." */
+/** INFO: Shared by every case where the pinned tab can no longer be trusted. */
+const TAB_GONE_TEXT = "That tab is gone or changed. Pick a tab again.";
+/** INFO: Follows a title such as "Tab 5 is not in front, so this can't be checked." */
 const TAB_BRING_BACK_HINT = "Rescan to bring it back.";
-/** §4 T1. */
 export const TABS_EMPTY_TEXT = "No open tabs. Open a page in your browser, then Rescan.";
-/** §4 T9. */
-export const TAB_SWITCH_FAILED_TEXT = "Couldn't switch tabs.";
-/** §4 footer, honest about select-page moving the real browser focus (§1d). */
+const TAB_SWITCH_FAILED_TEXT = "Couldn't switch tabs.";
+/** REASON: Tells the user up front, because choosing a tab moves the real browser's focus. */
 export const TAB_SWITCH_SIDE_EFFECT = "Choosing a tab brings it to the front in your browser.";
 
 /**
- * §4 T6: the route refuses a pin whose page id has no page (nested
- * `Error: No page found` under outer success). The verbatim detail is appended
- * in muted text by the caller (the house rule, P2/S8a).
+ * INFO: `no-page` means the pinned page id has no page, and its original error is kept as the detail.
+ * `tab-gone` has no detail to show.
  */
 export function tabErrorView(code: string | undefined, error: string): { title: string; detail: string } {
   if (code === "tab-gone" || code === "no-page") return { title: TAB_GONE_TEXT, detail: code === "no-page" ? error : "" };
@@ -1243,22 +1152,17 @@ export function tabErrorView(code: string | undefined, error: string): { title: 
   return { title: "Capture failed.", detail: error };
 }
 
-/** §7 select announcement. */
 export function tabSelectedAnnouncement(row: TabRow): string {
   return `Tab ${row.index} selected: ${row.titleFragment}.`;
 }
 
-/** §7 open announcement. */
 export function tabsAnnouncement(count: number): string {
   return `${count} browser tab${count === 1 ? "" : "s"}.`;
 }
 
-// ---- the Edit chip (§3h): captures go to the editor instead of a result
-
 /**
- * The sticky "Edit" checkbox that leads the Capture group: when it is on, a
- * successful capture opens the editor instead of only the result card. It is a
- * toggle of intent, not a state of the capture, so it never reflects a result.
+ * REASON: The checkbox states what the user wants, which is to open the editor after a successful capture. It never
+ * reflects the result of a capture.
  */
 export function editChip(checked: boolean): { id: "editCapture"; label: string; checkbox: true; checked: boolean } {
   return { id: "editCapture", label: "Edit", checkbox: true, checked };

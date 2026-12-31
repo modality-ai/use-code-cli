@@ -4,6 +4,7 @@ import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
 import { spawnPty, type PtyProc } from "./pty";
 import { unquoteAgentBin } from "./agent-command";
+import { shellQuote } from "./shell-quote";
 
 interface BuildSpawnCommandInput {
   name: string;
@@ -45,25 +46,22 @@ export interface SpawnSessionResult {
 
 const SAFE_COMMAND_WORD_RE = /^[A-Za-z0-9_./][A-Za-z0-9_@%+=:,./-]*$/;
 
-const quote = (value: string): string =>
-  "'" + String(value).replace(/'/g, "'\\''") + "'";
-
 /** The executable as one shell word: bare when safe, else single-quoted. */
 function shellCommandWord(bin: string): string {
   // Bash skips alias/function expansion for a quoted command word; keep safe command words bare.
-  return SAFE_COMMAND_WORD_RE.test(bin) ? bin : quote(bin);
+  return SAFE_COMMAND_WORD_RE.test(bin) ? bin : shellQuote(bin);
 }
 
 export function buildSpawnCommand(input: BuildSpawnCommandInput): string {
   const commandWord = shellCommandWord(String(input.claudeBin));
-  const sessionIdFlag = input.resume ? "" : ` --session-id ${quote(input.id)}`;
-  const resumeFlag = input.resume ? ` --resume ${quote(input.id)}` : "";
+  const sessionIdFlag = input.resume ? "" : ` --session-id ${shellQuote(String(input.id))}`;
+  const resumeFlag = input.resume ? ` --resume ${shellQuote(String(input.id))}` : "";
   // No --bg: the session must run in the foreground PTY so the job stays live
   // (visible in `ps`, attachable, and linked to its session pid).
   // The managed flags come first so args (e.g. a prompt such as `James`, or a
   // later --model) can override defaults; claude takes the last value it sees.
   const extraArgs = String(input.args ?? "").trim();
-  return `${commandWord} --name ${quote(input.name)}${sessionIdFlag}${resumeFlag}${extraArgs ? ` ${extraArgs}` : ""}`;
+  return `${commandWord} --name ${shellQuote(String(input.name))}${sessionIdFlag}${resumeFlag}${extraArgs ? ` ${extraArgs}` : ""}`;
 }
 
 export interface RunAgentHelpInput {

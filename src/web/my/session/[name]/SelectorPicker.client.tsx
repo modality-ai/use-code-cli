@@ -1,12 +1,11 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CDP_ABORTED, SEE_FLIGHT_HEADER, TAB_NOT_FRONT, type PickCapture, type PickNode, type PickResult, type RankRow, type ScanRow, type ShadowRect, type TabPin, type TabRow } from "../../../../lib/see-pick";
+import { ADVISORY_BOX_CAP, CDP_ABORTED, SEE_FLIGHT_HEADER, TAB_NOT_FRONT, type PickCapture, type PickNode, type PickResult, type RankRow, type ScanRow, type ShadowRect, type TabPin, type TabRow } from "../../../../lib/see-pick";
 import { useMediaQuery } from "./project-sessions";
 import { useDebounce } from "reshow-hooks";
 import {
   AIM_OFFSET,
   HOLD_MS,
   TAP_SLOP,
-  ADVISORY_BOX_CAP,
   advisoryBoxes,
   ancestry,
   appendNote,

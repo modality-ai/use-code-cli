@@ -5,10 +5,12 @@ import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
+import { reconcileCapture } from "../../lib/capture-size";
 import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
 import { captureDesktop, captureTarget, desktopCaptureSupported, displayOrigin, MAIN_DISPLAY, parseDisplay, parseRegion, shrinkImage, type Point, type Region } from "../../lib/desktop-capture";
 import { imageSize } from "../../lib/image-size";
 import { DAEMON_RECOVERING_NOTE, defaultCdpRunner, focusedTabUrl, isCdpTimeoutText, isDaemonRecoveringText, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
+import { shellQuote } from "../../lib/shell-quote";
 import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
 
 const SeeArgsSchema = z.object({
@@ -25,28 +27,28 @@ const SeeArgsSchema = z.object({
   quiet: z.boolean().optional().default(false).describe("Print only the [image: <path>] marker, without the verification prompt"),
   pageUrl: z.boolean().optional().default(true).describe("Look up the captured page's URL for the result (--no-page-url skips that browser call; the picker already knows it)"),
   pixels: z.boolean().optional().default(false).describe("Also print the image as text (the `pixels` command): boxes, lines, colours, so the capture can be read without seeing it"),
-  // `--no-prompt` sets this false (the CLI kit maps --no-<key> to key=false).
+  // REASON: The CLI kit maps --no-<key> to key=false, which overrides the default true.
   prompt: z.boolean().optional().default(true).describe("Print the visual-verify prompt after the marker (--no-prompt = --quiet)"),
 });
 
-// Input type: in-process callers (create/aiTool) can skip the schema defaults.
-// `json: true` is the aiTool.execute caller's JSON mode (the CLI's --json sets it globally).
+// INFO: In-process callers (create/aiTool) can skip the schema defaults.
+// INFO: `json: true` is the aiTool.execute caller's JSON mode; the CLI's --json sets it globally.
 type SeeArgs = z.input<typeof SeeArgsSchema> & { json?: boolean };
 type SeeMode = "page" | "full" | "element" | "file" | "desktop";
 
-/** Capture geometry use-cdp-cli reports for element captures (absent for pages). */
+/** INFO: Capture geometry use-cdp-cli reports for element captures (absent for pages). */
 interface CaptureGeometry {
   rect?: { x: number; y: number; width: number; height: number };
   dpr?: number;
   pixels?: { width: number; height: number };
-  /** The tool's own words when the picture lacks a part of the page or element. */
+  /** INFO: The tool's own words when the picture lacks a part of the page or element. */
   warning?: string;
 }
 
-/** Outcome of one use-cdp-cli screenshot; `path` is the tool's temp file. */
+/** INFO: Outcome of one use-cdp-cli screenshot; `path` is the tool's temp file. */
 export type ScreenshotResult = ({ success: true; path: string } & CaptureGeometry) | { success: false; error: string };
 
-/** What to capture; `jpegQuality` asks for a JPEG instead of the default PNG. */
+/** INFO: What to capture; `jpegQuality` asks for a JPEG instead of the default PNG. */
 interface ScreenshotOptions {
   full: boolean;
   selector?: string;
@@ -55,45 +57,45 @@ interface ScreenshotOptions {
 
 export interface SeeDeps {
   screenshot?: (options: ScreenshotOptions) => Promise<ScreenshotResult>;
-  /** The focused page's URL, or null when the browser cannot report one. */
+  /** INFO: The focused page's URL, or null when the browser cannot report one. */
   pageUrl?: () => Promise<string | null>;
   uploadsDir?: () => string;
   copyFile?: (from: string, to: string) => void;
-  /** File size in bytes, or null when the path is not a readable file. */
+  /** INFO: File size in bytes, or null when the path is not a readable file. */
   fileSize?: (path: string) => number | null;
   remove?: (path: string) => void;
   isJsonMode?: () => boolean;
-  /** §3f.9.4: resolve a `>>>` path before capture (honest errors, never the host). */
+  /** REASON: A `>>>` path is resolved before capture so a closed root or missing host fails honestly instead of capturing the host. */
   resolveShadow?: (selector: string) => Promise<{ success: true; data: { count: number; tag: string } } | { success: false; error: string; code: string }>;
-  /** Desktop PNG into `path` (one `display`, or a GLOBAL `region`). */
+  /** INFO: Desktop PNG into `path`, covering one `display` or a GLOBAL `region`. */
   desktopCapture?: (path: string, region?: Region, display?: number) => Promise<ScreenshotResult>;
-  /** Global origin of display N, or null when unknown (a --region on it is then refused). */
+  /** INFO: Global origin of display N, or null when unknown; --region on that display is then refused. */
   displayOrigin?: (display: number) => Promise<Point | null>;
-  /** Re-encode a desktop PNG as JPEG into `dest` (the over-limit fallback). */
+  /** INFO: Re-encodes a desktop PNG as JPEG into `dest` for the over-limit fallback. */
   desktopJpeg?: (src: string, dest: string, quality: number) => Promise<ScreenshotResult>;
-  /** process.platform; desktop capture is macOS only. */
+  /** INFO: Returns process.platform; desktop capture is macOS only. */
   platform?: () => string;
-  /** --tab N: the fresh tab list, so a tab that no longer exists is refused with the real indexes. */
+  /** INFO: For --tab N, returns the fresh tab list so a closed tab is refused with the real indexes. */
   listTabs?: () => Promise<{ success: true; value: TabRow[] } | { success: false; error: string; code: string }>;
-  /** --pixels: render an image as text; defaults to the real `pixels` command. */
+  /** INFO: For --pixels, renders an image as text; defaults to the real `pixels` command. */
   printPixels?: (path: string) => Promise<{ success: boolean; message?: string }>;
-  /** --tab N: make Chrome show tab N (moves the user's real browser focus). */
+  /** INFO: For --tab N, makes Chrome show tab N, moving the user's real browser focus. */
   selectTab?: (index: number) => Promise<{ success: true } | { success: false; error: string; code: string }>;
 }
 
 const RECOVERY = `Run \`${CDP_BIN} connect\` (or install ${CDP_BIN}) and retry.`;
 const MAX_MB = MAX_UPLOAD_BYTES / (1024 * 1024);
 /**
- * Over-limit PNGs are re-captured as JPEG, best quality first. Measured at dpr 2:
+ * REASON: Over-limit PNGs are re-captured as JPEG, best quality first. Measured at dpr 2:
  * image-heavy pages shrink ~9x at quality 80; text pages only shrink at 60 (~25%).
  */
 const JPEG_FALLBACK_QUALITIES = [80, 60];
-/** use-cdp-cli's miss wording; a bare /not found/ also matched "use-cdp-cli not found on PATH". */
+/** REASON: A bare /not found/ also matched "use-cdp-cli not found on PATH", so only the element-specific wording is matched. */
 const ELEMENT_NOT_FOUND = /element not found/i;
 /**
- * use-cdp-cli found the element but could not capture it. Reconnecting cannot
- * fix these, so no RECOVERY hint; each keeps its own code so a UI can tell a
- * zero-size element from a hidden one (selector-picker S8e / S8b / S8c).
+ * REASON: Reconnecting cannot fix a capture failure of an existing element, so no
+ * RECOVERY hint is shown; each keeps its own code so a UI can tell a
+ * zero-size element from a hidden one.
  */
 const NOT_CAPTURABLE: ReadonlyArray<[RegExp, SeeErrorCode]> = [
   [/zero width or height|zero size/i, "zero-size"],
@@ -102,7 +104,7 @@ const NOT_CAPTURABLE: ReadonlyArray<[RegExp, SeeErrorCode]> = [
 ];
 
 /**
- * Why a `see` call failed, next to the human message. The message text stays
+ * INFO: Why a `see` call failed, next to the human message. The message text is
  * the contract for the CLI; the code lets the web picker pick its state.
  */
 type SeeErrorCode =
@@ -140,7 +142,7 @@ async function runCdpScreenshot(options: ScreenshotOptions): Promise<ScreenshotR
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-/** Only well-formed geometry passes through; anything else is left out, never guessed. */
+/** REASON: Only well-formed geometry passes through, so a malformed field is omitted rather than guessed. */
 function geometryOf(result: Record<string, unknown>): CaptureGeometry {
   const out: CaptureGeometry = {};
   const rect = result.rect as Record<string, unknown> | undefined;
@@ -154,18 +156,12 @@ function geometryOf(result: Record<string, unknown>): CaptureGeometry {
   return out;
 }
 
-/** POSIX single-quoting, so an echoed selector can be pasted back into a shell. */
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-/** Step 2 of the prompt: the size invariant when the capture has one. */
+/** INFO: Step 2 of the prompt: the size invariant when the capture has one. */
 function reconcileLine(mode: SeeMode, g: CaptureGeometry, selector?: string): string {
   const { rect, dpr, pixels } = g;
   if (rect && dpr !== undefined && pixels) {
-    const w = Math.round(Math.round(rect.width) * dpr);
-    const h = Math.round(Math.round(rect.height) * dpr);
-    const verdict = w === pixels.width && h === pixels.height
+    const { expected: { w, h }, isMatch } = reconcileCapture(rect, dpr, pixels);
+    const verdict = isMatch
       ? "MATCH."
       : "MISMATCH: the capture is void, re-capture instead of reasoning on it.";
     const target = selector ? ` (selector: ${JSON.stringify(selector)})` : "";
@@ -180,7 +176,7 @@ function reconcileLine(mode: SeeMode, g: CaptureGeometry, selector?: string): st
   return "This capture has no element rect, so there is no size invariant to reconcile; judge content and layout instead.";
 }
 
-/** Step 5: re-capture commands; names the selector actually used so the agent need not guess it. */
+/** REASON: Step 5 names the selector actually used so the agent does not have to guess it. */
 function recaptureLines(selector?: string): string[] {
   const component = selector
     ? `\`use-code-cli see ${shellQuote(selector)}\` for this same component`
@@ -192,10 +188,8 @@ function recaptureLines(selector?: string): string[] {
 }
 
 /**
- * The non-visual path. Captures are PNG or JPEG and the reader may have no
- * browser, so it goes through `sips` (macOS, reads both) to an uncompressed
- * BMP any short script can parse. Names the method, never a skill file path:
- * the agent reading this may not have that skill.
+ * REASON: The reader may have no browser, so macOS `sips` converts the PNG or JPEG to an uncompressed BMP that any
+ * short script can parse. The prompt names the method and not a skill file path, because the agent may lack that skill.
  */
 const NOT_SEEN_LINES = [
   '   - NOT-SEEN: only an "[Image: ...]" marker came back -> do not stop and do not guess.',
@@ -209,7 +203,7 @@ const NOT_SEEN_LINES = [
   "     For text, macOS OCR (macos-vision-ocr) is faster than a grid.",
 ];
 
-/** The visual-verify protocol printed after the marker (product-owned copy). */
+/** INFO: The visual-verify protocol printed after the marker (product-owned copy). */
 function seePrompt(mode: SeeMode, g: CaptureGeometry, selector?: string, jpegQuality?: number): string {
   const jpegNote = jpegQuality === undefined
     ? []
@@ -240,12 +234,12 @@ function defaultFileSize(path: string): number | null {
   }
 }
 
-/** Collision-free upload name; never derived from user input beyond the extension. */
+/** REASON: The name is random so uploads never collide and never contain user input beyond the extension. */
 function uniqueName(ext: string): string {
   return `see-${Date.now()}-${randomBytes(6).toString("hex")}${ext}`;
 }
 
-/** One use-cdp-cli capture; a throwing runner becomes a failed result. */
+/** INFO: Runs one use-cdp-cli capture; a throwing runner becomes a failed result. */
 async function takeScreenshot(deps: SeeDeps | undefined, options: ScreenshotOptions): Promise<ScreenshotResult> {
   try {
     return await (deps?.screenshot ?? runCdpScreenshot)(options);
@@ -254,7 +248,7 @@ async function takeScreenshot(deps: SeeDeps | undefined, options: ScreenshotOpti
   }
 }
 
-/** What to try next when even the JPEG fallback is over the limit. */
+/** INFO: What to try next when even the JPEG fallback is over the limit. */
 function tooLargeHint(mode: SeeMode): string {
   switch (mode) {
     case "file":
@@ -276,7 +270,7 @@ function fail(message: string, code: SeeErrorCode) {
 
 const defaultRemove = (path: string) => rmSync(path, { force: true });
 
-/** One desktop step; a throwing dep becomes a failed result. */
+/** INFO: Runs one desktop step; a throwing dep becomes a failed result. */
 async function desktopStep(step: () => Promise<ScreenshotResult>): Promise<ScreenshotResult> {
   try {
     return await step();
@@ -286,8 +280,9 @@ async function desktopStep(step: () => Promise<ScreenshotResult>): Promise<Scree
 }
 
 /**
- * `pixels <image>` through aiTool.execute. Imported at call time: scripts/index
- * reaches the registry, which imports this command, so a top-level import is a cycle.
+ * REASON: `pixels <image>` goes through aiTool.execute and is imported at call time:
+ * scripts/index reaches the registry, which imports this command, so a top-level
+ * import would be a cycle.
  */
 async function renderPixels(imagePath: string): Promise<{ success: boolean; message?: string }> {
   const { aiTool } = await import("../index");
@@ -295,14 +290,14 @@ async function renderPixels(imagePath: string): Promise<{ success: boolean; mess
 }
 
 async function see(args: SeeArgs, deps?: SeeDeps) {
-  // Desktop temp files are ours to delete (use-cdp-cli owns its own); the uploads copy stays.
+  // INFO: Desktop temp files are ours to delete; use-cdp-cli owns its own and the uploads copy stays.
   const temps: string[] = [];
   try {
     return await seeOnce(args, deps, temps);
   } finally {
     const remove = deps?.remove ?? defaultRemove;
     for (const temp of temps) {
-      try { remove(temp); } catch { /* already gone */ }
+      try { remove(temp); } catch { /* REASON: A temp file that cannot be removed must not replace the capture's own result. */ }
     }
   }
 }
@@ -335,22 +330,22 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   if (args.file !== undefined && (full || rawSelector !== undefined)) {
     return fail("--file attaches an existing image; it cannot be combined with --full or a selector.", "invalid-args");
   }
-  // --tab switches the browser before capturing: it is meaningless for an attached
-  // file and for desktop capture (screencapture), so the pair is refused, not ignored.
+  // REASON: --tab switches the browser before capturing, so it is meaningless for
+  // an attached file or desktop capture; the pair is refused, not ignored.
   let tabIndex: number | undefined;
   if (args.tab !== undefined) {
     if (args.file !== undefined) return fail("--tab switches the browser; it cannot be combined with --file.", "invalid-args");
     if (desktop) return fail("--tab switches the browser; it cannot be combined with --desktop/--region/--display.", "invalid-args");
-    // Digits only: Number("") is 0 and Number("1e3") is 1000, neither of which is a tab the user named.
+    // REASON: Digits only, because Number("") is 0 and Number("1e3") is 1000, neither of which is a tab the user named.
     const text = args.tab.trim();
     if (!/^\d+$/.test(text) || Number(text) < 1) return fail(`Invalid --tab "${args.tab}": use the tab number \`${CDP_BIN} tab\` lists (1, 2, …).`, "invalid-args");
     tabIndex = Number(text);
   }
   const selector = rawSelector?.trim();
   if (rawSelector !== undefined && !selector) return fail("The selector is empty; pass a CSS selector or @ref.", "invalid-args");
-  // A leading dash would be parsed by use-cdp-cli as an option, not a selector.
+  // REASON: A leading dash would be parsed by use-cdp-cli as an option, not a selector.
   if (selector?.startsWith("-")) return fail(`Invalid selector "${selector}": it must not start with "-".`, "invalid-args");
-  // use-cdp-cli lets --full win and silently drops the selector, so the pair would
+  // REASON: use-cdp-cli lets --full win and drops the selector silently, which would
   // return a whole-page image labelled as the element.
   if (selector && full) {
     return fail("--full captures the whole page and would ignore the selector. An element capture already includes the parts outside the viewport: drop --full.", "invalid-args");
@@ -382,7 +377,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   } else {
     if (selector) mode = "element";
     else mode = full ? "full" : "page";
-    // --tab N: switch first, then capture whatever is now focused. The list is
+    // REASON: --tab N switches first, then captures whatever is focused. The list is
     // re-read so a closed tab is an honest error naming the open ones, and the
     // switch's nested error (outer success, inner "No page found") is never trusted.
     if (tabIndex !== undefined) {
@@ -395,9 +390,9 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
       const switched = await (deps?.selectTab ?? ((index: number) => selectTab(defaultCdpRunner, index)))(tabIndex);
       if (!switched.success) return fail(`Cannot switch to browser tab ${tabIndex}: ${switched.error}`, "unreachable");
     }
-    // §3f.9.4: a >>> path is pre-resolved so a closed root or a missing host is an
-    // honest error BEFORE any capture, and the host is never what gets captured
-    // (the capture below is not measurable until use-cdp-cli learns >>> itself).
+    // REASON: A >>> path is pre-resolved so a closed root or missing host fails
+    // honestly before any capture, and the host itself is never captured.
+    // INFO: The capture below is not measurable until use-cdp-cli learns >>> itself.
     if (selector && isShadowSelector(selector)) {
       const resolve = deps?.resolveShadow ?? ((s: string) => resolveShadow(defaultCdpRunner, s));
       const resolved = await resolve(selector);
@@ -410,8 +405,8 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
       if (notCapturable) {
         return fail(`Cannot capture "${selector}": ${shot.error} Make sure it is rendered with a non-zero size, pick another selector, or capture the page with --full.`, notCapturable[1]);
       }
-      // S10: a screenshot that ran out of time is not a lost connection: no
-      // "connect" advice, its own code (never reconnected or retried).
+      // REASON: A timed-out screenshot is not a lost connection, so it gets its own
+      // code and no "connect" advice, and is never reconnected or retried.
       if (isCdpTimeoutText(shot.error)) {
         const recovering = isDaemonRecoveringText(shot.error) ? ` ${DAEMON_RECOVERING_NOTE}` : "";
         return fail(`The browser didn't respond in time: ${shot.error}${recovering}`, "timeout");
@@ -435,11 +430,11 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     };
     for (const quality of JPEG_FALLBACK_QUALITIES) {
       if (bytes <= MAX_UPLOAD_BYTES) break;
-      // A desktop PNG is re-encoded from the one capture; the browser is re-captured as JPEG.
+      // INFO: A desktop PNG is re-encoded from the one capture; the browser is re-captured as JPEG.
       const retry = mode === "desktop"
         ? await desktopRetry(quality)
         : await takeScreenshot(deps, { full, selector, jpegQuality: quality });
-      // A failed retry leaves the size verdict standing.
+      // INFO: A failed retry leaves the size verdict standing.
       const retryBytes = retry.success ? fileSize(retry.path) : null;
       if (!retry.success || retryBytes === null) break;
       source = retry.path;
@@ -449,7 +444,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     }
   }
   if (bytes > MAX_UPLOAD_BYTES) {
-    // Round up so an over-limit size never reads as "10.0 MB" next to "the limit is 10 MB".
+    // REASON: Rounding up keeps an over-limit size from reading as "10.0 MB" beside "the limit is 10 MB".
     const mb = (Math.ceil((bytes * 10) / (1024 * 1024)) / 10).toFixed(1);
     const format = jpegQuality === undefined ? "" : ` even as JPEG (quality ${jpegQuality})`;
     return fail(`Image is ${mb} MB${format}; the limit is ${MAX_MB} MB.${tooLargeHint(mode)}`, "too-large");
@@ -461,22 +456,22 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   } catch (err) {
     return fail(`Cannot use the uploads directory: ${err instanceof Error ? err.message : String(err)}`, "file-error");
   }
-  // use-cdp-cli names its file after the format it wrote (.png, or .jpeg/.jpg for the fallback).
+  // INFO: use-cdp-cli names its file after the format it wrote (.png, or .jpeg/.jpg for the fallback).
   const name = uniqueName(extname(source).toLowerCase());
   const path = join(dir, name);
   try {
     copyFile(source, path);
   } catch (err) {
-    // EEXIST means the name belongs to another file: never delete that one.
+    // REASON: EEXIST means the name belongs to another file, which must never be deleted.
     if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
-      try { remove(path); } catch { /* nothing was written */ }
+      try { remove(path); } catch { /* REASON: The copy error below is the one to report, not a failed cleanup. */ }
     }
     return fail(`Cannot copy the image into uploads: ${err instanceof Error ? err.message : String(err)}`, "file-error");
   }
 
-  // Page context for page/full captures: read the focused page's URL next to the
-  // screenshot so the picker's marker line can say which page was captured. The
-  // element path is unchanged (its geometry line already carries the context).
+  // REASON: For page/full captures, the focused page's URL is read so the picker's
+  // marker line can say which page was captured. The element path is unchanged
+  // because its geometry line already carries the context.
   const pageUrl = (mode === "page" || mode === "full") && args.pageUrl !== false
     ? await (deps?.pageUrl ?? (() => focusedTabUrl(defaultCdpRunner)))().catch(() => null)
     : null;
@@ -484,7 +479,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   const marker = `[image: ${path}]`;
   const size = imageSize(path);
   const prompt = seePrompt(mode, geometry, selector, jpegQuality);
-  // `selector` is present only when one was used; page/full/file captures omit it.
+  // INFO: `selector` is present only when one was used; page/full/file captures omit it.
   const data = {
     path, url: `/my/api/upload-list/${name}`, marker, mode, bytes,
     ...(selector ? { selector } : {}),
@@ -493,14 +488,13 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
     ...size, ...geometry, prompt,
   };
   if (args.json === true || (deps?.isJsonMode ?? isJsonMode)()) return { success: true, message: marker, data };
-  // Line 1 is always the bare marker (pipe-safe); the prompt follows a blank line.
+  // REASON: Line 1 is always the bare marker so a pipe sees it first; the prompt follows a blank line.
   const quiet = args.quiet === true || args.prompt === false;
   console.log(quiet ? marker : `${marker}\n\n${prompt}`);
-  // --pixels prints the text rendering after the marker, so the marker line stays
-  // first and pipe-safe. A failure here is reported but does not fail `see`:
-  // the image itself is already saved and printed.
+  // REASON: --pixels prints after the marker so line 1 stays pipe-safe, and a render
+  // failure is only reported because the image itself is already saved and printed.
   if (args.pixels === true) {
-    // Runs the pixels command itself through aiTool, so `see --pixels` and `pixels` never drift.
+    // REASON: Running the pixels command through aiTool keeps `see --pixels` and `pixels` in sync.
     const render = deps?.printPixels ?? renderPixels;
     try {
       const rendered = await render(path);

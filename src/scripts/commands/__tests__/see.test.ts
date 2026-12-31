@@ -11,7 +11,7 @@ import { scopedEnv } from "../../../lib/testing/scoped-env";
 
 const testEnv = scopedEnv();
 
-// Never touch the real uploads dir: the override points into a temp dir.
+// REASON: The override points into a temp dir so the suite never touches the real uploads directory.
 const testHome = mkdtempSync(join(tmpdir(), "see-command-"));
 const originalUploadsDir = process.env.USE_CODE_CLI_UPLOADS_DIR;
 const testUploads = join(testHome, "uploads");
@@ -20,7 +20,7 @@ testEnv.set("USE_CODE_CLI_UPLOADS_DIR", testUploads);
 const srcDir = join(testHome, "src");
 mkdirSync(srcDir, { recursive: true });
 
-/** A real 3x2 PNG header (signature + IHDR); enough for size sniffing. */
+/** INFO: A 3x2 PNG header (signature + IHDR); enough for size sniffing, not a decodable image. */
 function pngBytes(width = 3, height = 2): Buffer {
   const b = Buffer.alloc(33);
   Buffer.from("89504e470d0a1a0a", "hex").copy(b, 0);
@@ -34,7 +34,7 @@ function pngBytes(width = 3, height = 2): Buffer {
 const tempShot = join(srcDir, "screenshot-1.png");
 writeFileSync(tempShot, pngBytes());
 
-/** A minimal JPEG: SOI, then a SOF0 frame header carrying 5x4. */
+/** INFO: A minimal JPEG: SOI, then a SOF0 frame header carrying 5x4 dimensions. */
 const tempJpeg = join(srcDir, "screenshot-2.jpeg");
 writeFileSync(tempJpeg, Buffer.from("ffd8ffc0000b08000400050301220000", "hex"));
 
@@ -63,21 +63,21 @@ function shooter(result: Awaited<ReturnType<NonNullable<SeeDeps["screenshot"]>>>
 }
 
 function run(args: Record<string, unknown>, deps: SeeDeps = {}) {
-  // pageUrl defaults to "unknown" so no test shells out to the real use-cdp-cli.
+  // REASON: pageUrl defaults to null here so no test shells out to the real use-cdp-cli.
   return seeCommand.create!({ isJsonMode: () => false, pageUrl: async () => null, ...deps })(args as any) as Promise<any>;
 }
 
-/** An element capture as use-cdp-cli reports it (real numbers from a body capture). */
+/** INFO: An element capture as use-cdp-cli reports it, with rect, dpr and pixel dimensions. */
 function elementShot(pixels: { width: number; height: number }) {
   return { success: true as const, path: tempShot, rect: { x: 0, y: 0, width: 923, height: 4465.5 }, dpr: 2, pixels };
 }
 
-/** Everything the command printed in human mode, as one string. */
+/** INFO: Everything the command printed in human mode, as one string. */
 const printed = () => logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
 
 const uploadsFiles = () => (existsSync(uploadsDir()) ? readdirSync(uploadsDir()) : []);
 
-/** What afterEach does, between the cases of one test. */
+/** INFO: Resets the log spy and uploaded files between the cases of one test. */
 function resetSee() {
   logSpy.mockClear();
   rmSync(uploadsDir(), { recursive: true, force: true });
@@ -92,10 +92,10 @@ describe("see: screenshot modes", () => {
     const path: string = r.data.path;
     expect(path.startsWith(uploadsDir() + "/")).toBe(true);
     expect(path.endsWith(".png")).toBe(true);
-    expect(uploadsDir()).toBe(testUploads); // never the real uploads directory
+    expect(uploadsDir()).toBe(testUploads); // REASON: The override keeps the real uploads directory untouched.
     expect(isUploaded(path)).toBe(true);
     expect(existsSync(path)).toBe(true);
-    expect(existsSync(tempShot)).toBe(true); // copied, not moved
+    expect(existsSync(tempShot)).toBe(true); // INFO: The source screenshot is copied, not moved.
     expect(r.data.marker).toBe(`[image: ${path}]`);
     expect(r.data.mode).toBe("page");
     expect(r.message).toBe("");
@@ -168,7 +168,7 @@ describe("see: screenshot modes", () => {
       );
       expect(r.success).toBe(true);
       expect(rendered).toEqual([r.data.path]);
-      // The marker stays the first line, so a pipe still sees it first.
+      // REASON: The marker stays the first line, so a pipe still sees it first.
       expect(logSpy.mock.calls[0]?.[0]).toContain(`[image: ${r.data.path}]`);
     });
     resetSee();
@@ -184,14 +184,14 @@ describe("see: screenshot modes", () => {
     });
     resetSee();
     await named("--pixels with no printPixels runs the pixels command through aiTool.execute", async () => {
-      // A complete 1x1 PNG: the shared tempShot is only a header, which sips cannot decode.
+      // REASON: The shared tempShot is only a PNG header, which sips cannot decode.
       const realPng = join(testHome, "real-1x1.png");
       writeFileSync(realPng, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
       const { screenshot } = shooter({ success: true, path: realPng });
       const r = await run({ pixels: true }, { screenshot });
       expect(r.success).toBe(true);
       const printed = logSpy.mock.calls.map((call: unknown[]) => String(call[0]));
-      // The marker first, then the real pixels output; no render failure.
+      // INFO: The marker is first, followed by the real pixels output with no render failure.
       expect(printed[0]).toContain(`[image: ${r.data.path}]`);
       expect(printed.length).toBeGreaterThan(1);
       expect(printed.join("\n")).not.toContain("pixels could not read the image");
@@ -294,7 +294,7 @@ describe("see: screenshot modes", () => {
       const { calls, screenshot } = shooter();
       const resolveShadow = async () => ({ success: false as const, error: '"#closed" has no accessible shadow root (it is closed or absent), so the >>> path cannot resolve.', code: "not-found" });
       const r = await run({ selector: "#closed >>> b" }, { screenshot, resolveShadow });
-      expect(calls).toEqual([]); // never captured, and never the host
+      expect(calls).toEqual([]); // REASON: A failed >>> resolution stops before any browser or host capture.
       expect(r.success).toBe(false);
       expect(r.message).toContain("no accessible shadow root");
       expect(r.code).toBe("not-found");
@@ -395,7 +395,7 @@ describe("see: screenshot modes", () => {
     });
   });
 
-  // Real use-cdp-cli wording (SPIKE 1): the element exists but cannot be captured.
+  // INFO: These are use-cdp-cli's own error strings for an existing element that cannot be captured.
   it("an element that cannot be captured reports the original error without the connect --auto hint", async () => {
     for (const [label, selector, error] of [
       ["zero-size", "#zero", 'Element "#zero" has zero width or height; nothing to capture'],
@@ -415,7 +415,7 @@ describe("see: screenshot modes", () => {
     }
   });
 
-  // The selector picker branches on `code` (spec S6 / S8e / S8b / S8c / S8d / S8a); the message stays verbatim.
+  // REASON: The selector picker branches on `code`, so each failure class must keep its own code while the message stays verbatim.
   it("every failure class carries its own code", async () => {
     const shot = (error: string) => shooter({ success: false, error }).screenshot;
     const cases: [string, Record<string, unknown>, SeeDeps][] = [
@@ -444,7 +444,7 @@ describe("see: screenshot modes", () => {
 });
 
 describe("see: --tab (paired with the SelectorPicker's tab chip)", () => {
-  // The real `tab --json` shape, parsed by see-pick's listTabs: index + fragment.
+  // INFO: The `tab --json` shape parsed by see-pick's listTabs: index + titleFragment + focused.
   const rows = [
     { index: 1, titleFragment: "New", focused: true },
     { index: 2, titleFragment: "my/session/abc", focused: false },
@@ -576,6 +576,13 @@ describe("see: visual-verify prompt", () => {
       );
     });
     resetSee();
+    await named("an element at a fractional x reconciles by its rounded edges, not its rounded width", async () => {
+      const shot = { ...elementShot({ width: 890, height: 40 }), rect: { x: 643.6875, y: 10.75, width: 445.625, height: 20.5 } };
+      const { screenshot } = shooter(shot);
+      await run({ selector: "body" }, { screenshot });
+      expect(printed()).toContain("rect 445.625x20.5 at dpr 2, so the file must be 890x40 px; it is 890x40 -> MATCH.");
+    });
+    resetSee();
     await named("element capture with a size mismatch is declared void", async () => {
       const { screenshot } = shooter(elementShot({ width: 1846, height: 8930 }));
       await run({ selector: "body" }, { screenshot });
@@ -620,7 +627,7 @@ describe("see: failures", () => {
     await named("rounds the oversize MB figure up, so it never reads as within the limit", async () => {
       const { screenshot } = shooter();
       const shown = [];
-      // 10,507,728 B is the OQ-15 measurement that used to read "10.0 MB".
+      // REASON: 10,507,728 bytes rounds to 10.1 MB, so it never reads as "10.0 MB" beside a 10 MB limit.
       for (const bytes of [MAX_UPLOAD_BYTES + 1, 10_507_728, 14_889_779, 12 * 1024 * 1024 + 1]) {
         const r = await run({ full: true }, { screenshot, fileSize: () => bytes });
         shown.push(/Image is (\S+) MB even as JPEG \(quality 60\); the limit is 10 MB\. Use --selector/.exec(r.message)?.[1]);
@@ -708,7 +715,7 @@ describe("see: selector echo and discovery", () => {
     const { screenshot } = shooter();
     const r = await run({}, { screenshot, isJsonMode: () => true });
     expect(r.data.prompt).toContain("`use-cdp-cli snapshot`");
-    // use-cdp-cli v0.1.0 rejects -i ("Unknown flag -i") although its help lists it.
+    // REASON: use-cdp-cli rejects -i with "Unknown flag -i" although its help lists it, so the prompt must not suggest it.
     expect(r.data.prompt).not.toContain("snapshot -i");
     expect(r.data.prompt).toContain("[data-testid=...], #id");
     expect(r.data.prompt).toContain("@ref captures are content-only: no rect/dpr/pixels, so no size invariant");
@@ -771,7 +778,7 @@ describe("see --file", () => {
 describe("see: --desktop / --region", () => {
   type DesktopCall = { path: string; region?: { x: number; y: number; width: number; height: number }; display?: number };
 
-  /** A fake screencapture that writes a real PNG header into the temp path it is given. */
+  /** INFO: A fake screencapture that writes a PNG header of the given dimensions into the temp path. */
   function desktop(result?: { success: false; error: string }) {
     const calls: DesktopCall[] = [];
     const desktopCapture = async (path: string, region?: DesktopCall["region"], display?: number) => {
@@ -807,7 +814,7 @@ describe("see: --desktop / --region", () => {
     expect(calls[0]!.region).toEqual({ x: 0, y: 0, width: 800, height: 600 });
     expect(printed()).toContain("real desktop capture");
     expect(printed()).toContain("This is a desktop capture");
-    // The desktop capture may be a JPEG: the same sips -> BMP path applies, no canvas.
+    // REASON: A desktop capture may be a JPEG, so the prompt uses the sips -> BMP path that reads both formats.
     expect(printed()).toContain("sips -s format bmp <image> --out /tmp/see.bmp");
     expect(printed()).not.toContain("canvas");
   });

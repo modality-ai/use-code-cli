@@ -12,7 +12,8 @@ import EnabledSwitch from "../EnabledSwitch";
 import { SchedulePreview } from "../SchedulePreview.client";
 import { parseDate, WEEKDAYS } from "../../../../lib/schedule-date";
 import type { ScheduleEntry } from "../../../../lib/stores/helper/schedule-entry";
-import { dash, formatDeletedAt } from "../schedule-model";
+import { dash, formatDeletedAt, scheduleTitle } from "../schedule-model";
+import WhatToDoText from "../WhatToDoText";
 
 export type ScheduleRecovery = {
   state: "ok" | "recovered" | "corrupt";
@@ -37,7 +38,7 @@ type EditableField = "whatToDo" | "notes" | "cron";
 
 const INVALID_CRON = "Enter a valid 5-field cron expression (minute hour day month weekday), e.g. 0 9 * * *.";
 
-/** `cronCell` replaces the read-only Cron value, e.g. with an edit control. */
+/** INFO: `cronCell` replaces the read-only Cron value, e.g. with an edit control. */
 function entryRows(entry: ScheduleEntry, cronCell?: React.ReactNode): Array<[string, React.ReactNode]> {
   const timing = entry.timing;
   const routine = timing.kind === "routine";
@@ -48,18 +49,18 @@ function entryRows(entry: ScheduleEntry, cronCell?: React.ReactNode): Array<[str
     ? days.map((day) => WEEKDAYS[day] ?? "").join(", ")
     : "-";
 
-  // A dispatch resolves and stores the live session id; the user-entered name
+  // INFO: A dispatch resolves and stores the live session id; the user-entered name
   // stays as the fallback for entries that have never dispatched.
   const sessionRef = entry.sessionId ?? entry.sessionIdOrName;
 
   return [
-    ["What to do", entry.whatToDo],
+    ["What to do", <WhatToDoText key="whatToDo" text={entry.whatToDo} />],
     ["Project", dash(entry.project)],
     ["Kind", routine ? "Routine" : "Once"],
     ["Time", time],
     ["Date", routine ? "-" : dash(entry.endsOn)],
     ["Weekdays", weekdays],
-    // The list page says "Today only" for a once entry; here it reads "Once".
+    // INFO: The list page says "Today only" for a once entry; here it reads "Once".
     ["Cadence", routine ? cadenceForDays(days, true) : "Once"],
     [
       "Cron",
@@ -94,16 +95,16 @@ function emptyLabelFor(routine: boolean, until: Date | undefined): string {
 }
 
 /**
- * `cron` defaults to the saved rule; while the Cron row is being edited the
- * draft is passed instead, so the preview follows typing. nextCronRuns returns
- * no runs for an invalid draft, and the other helpers tolerate it.
+ * REASON: While the Cron row is being edited, the draft is passed instead of the
+ * saved rule so the preview follows typing; nextCronRuns returns no runs for an
+ * invalid draft, and the other helpers tolerate it.
  */
 function previewFor(entry: ScheduleEntry, cron = entry.timing.cron): React.ReactNode {
   const timing = entry.timing;
   const routine = timing.kind === "routine";
   const days = routine ? cronWeekdays(cron) : [];
-  // A once entry's cron ("M H D Mo *") repeats every year; its endsOn is the
-  // run date, so bounding by it keeps later years out of the preview.
+  // REASON: A once entry's cron ("M H D Mo *") repeats every year, so bounding
+  // the preview by endsOn (the run date) keeps later years out.
   let until: Date | undefined;
   if (entry.endsOn) {
     const parsed = parseDate(entry.endsOn);
@@ -201,6 +202,7 @@ export default function ScheduleDetail({
   }, [initial, loadDetail]);
 
   const entry = payload?.success === true ? payload.data.entry : null;
+  const title = entry ? scheduleTitle(entry.whatToDo) : "";
   const isTrashed = entry !== null && entry.deletedAt !== null;
   const recovery = payload?.data?.recovery;
   const notesHtml = payload?.success === true ? payload.data.notesHtml ?? null : null;
@@ -236,8 +238,8 @@ export default function ScheduleDetail({
     if (!entry) return;
     if (confirmDelete) {
       const message = isTrashed
-        ? `Permanently delete "${entry.whatToDo}" from Trash? This cannot be undone.`
-        : `Move "${entry.whatToDo}" to Trash? You can restore it later.`;
+        ? `Permanently delete "${title}" from Trash? This cannot be undone.`
+        : `Move "${title}" to Trash? You can restore it later.`;
       if (!confirmDelete(message)) return;
       await performDelete();
       return;
@@ -247,7 +249,7 @@ export default function ScheduleDetail({
       message: (
         <>
           <p>
-            {isTrashed ? "Permanently delete " : "Move "}<strong>{entry.whatToDo}</strong>
+            {isTrashed ? "Permanently delete " : "Move "}<strong className="break-words">{title}</strong>
             {isTrashed ? " from Trash?" : " to Trash?"}
           </p>
           <p className="mt-2 text-text-muted">
@@ -279,7 +281,7 @@ export default function ScheduleDetail({
         return;
       }
       setNotice("Test dispatch sent.");
-      // A test dispatch may persist a newly resolved sessionId.
+      // INFO: A test dispatch may persist a newly resolved sessionId, so the detail is reloaded.
       await loadDetail();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -434,6 +436,10 @@ export default function ScheduleDetail({
     }
   };
 
+  // REASON: A prompt whose text is longer than its title gets the full card width for its detail row.
+  const wide = (label: string) =>
+    label === "What to do" && entry?.whatToDo.trim() !== title ? " col-span-2" : "";
+
   const editDisabled = savingField || busyAction !== null;
   const renderEditActions = (saveDisabled: boolean) => (
     <div className="mt-2 flex items-center gap-2">
@@ -495,7 +501,7 @@ export default function ScheduleDetail({
     );
   };
 
-  const breadcrumbTitle = entry?.whatToDo || id || "Schedule item";
+  const breadcrumbTitle = title || id || "Schedule item";
   const here = useHerePath(`/my/schedule/${encodeURIComponent(id ?? "")}`);
   useReturnPoint(here, breadcrumbTitle);
 
@@ -519,7 +525,7 @@ export default function ScheduleDetail({
       {notFound && (
         <div className="mt-6 rounded-[16px] border border-border bg-surface p-4" role="status">
           <h1 className="text-xl font-semibold font-display text-text-primary">Schedule item not found</h1>
-          {/* The way out is the breadcrumb (Schedule / Trash crumb). */}
+          {/* INFO: The way out is the breadcrumb (Schedule / Trash crumb). */}
           <p className="mt-2 text-sm text-text-muted">It may have been deleted or is no longer available.</p>
         </div>
       )}
@@ -557,10 +563,10 @@ export default function ScheduleDetail({
         <section className="mt-5 rounded-[16px] border border-border bg-surface p-4">
           <div className="flex items-start justify-between gap-2">
             <h1
-              title={entry.whatToDo}
-              className="min-w-0 flex-1 truncate text-2xl font-semibold font-display text-text-primary md:whitespace-normal md:break-words"
+              title={title}
+              className="line-clamp-2 min-w-0 flex-1 break-words text-xl font-semibold font-display text-text-primary md:text-2xl"
             >
-              {entry.whatToDo}
+              {title}
             </h1>
             {canEdit && editingField !== "whatToDo" && (
               <button
@@ -592,6 +598,7 @@ export default function ScheduleDetail({
                 onInput={(event) => setEditValue(event.currentTarget.value)}
                 disabled={savingField}
                 autoFocus
+                maxHeight={400}
                 className="mt-1 w-full rounded-[8px] border border-border bg-surface px-2 py-1.5 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
               />
               {renderEditActions(savingField || editValue.trim() === "")}
@@ -612,8 +619,8 @@ export default function ScheduleDetail({
           <dl className="mt-4 grid grid-cols-[minmax(96px,auto)_1fr] gap-x-4 gap-y-2 text-sm">
             {entryRows(entry, cronCell(entry.timing.cron)).map(([label, value]) => (
               <React.Fragment key={label}>
-                <dt className="font-medium uppercase tracking-[0.08em] text-text-muted">{label}</dt>
-                <dd className="min-w-0 break-words text-text-primary">{value}</dd>
+                <dt className={`font-medium uppercase tracking-[0.08em] text-text-muted${wide(label)}`}>{label}</dt>
+                <dd className={`min-w-0 break-words text-text-primary${wide(label)}`}>{value}</dd>
               </React.Fragment>
             ))}
             <dt className="font-medium uppercase tracking-[0.08em] text-text-muted">Notes</dt>

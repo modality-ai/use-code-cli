@@ -43,7 +43,7 @@ const mount = async (project: string | null = "foo") => {
   await act(() => {
     result = render(<ScheduleAddPage date={date} project={project ?? undefined} navigate={(href) => { navigated = href; }} />);
   });
-  // React.lazy resolves the form chunk asynchronously; wait until Suspense settles.
+  // REASON: React.lazy resolves the form chunk asynchronously, so the test waits until Suspense settles.
   await waitFor(() => {
     if (project === null) return true;
     return !result!.container.textContent?.includes("Loading form…");
@@ -57,7 +57,7 @@ const submitAndWait = async (container: HTMLElement) => {
   await waitFor(() => navigated === "/my/schedule");
 };
 
-/** Between two cases of one test. */
+/** INFO: Resets routes and state between two cases of one test. */
 const fresh = () => {
   cleanIt({ withoutJsdom: true });
   clearScheduleStorage();
@@ -109,7 +109,7 @@ describe("schedule add page", () => {
       const posted = postedBodies.at(-1) as { whatToDo?: unknown; item?: { whatToDo?: unknown } };
       expect(posted.whatToDo).toBe("Pay\nthe bills");
       expect(posted.item?.whatToDo).toBe("Pay\nthe bills");
-      expect(takeScheduleNotice()).toContain("Pay\nthe bills");
+      expect(takeScheduleNotice()).toBe('Added "Pay · the bills" for foo.');
     });
     fresh();
     await named("submits a Once item, shows a notice, and navigates back", async () => {
@@ -226,7 +226,7 @@ describe("schedule add page", () => {
     fresh();
     await named("shows a Crond job and routine preview only for the routine type", async () => {
       const { container } = await mount();
-      // Once mode keeps its own fields and shows no crond/routine preview.
+      // INFO: Once mode keeps its own fields and shows no cron or routine preview.
       expect(query(container, '[data-testid="crond-job"]')).toBeNull();
       expect(query(container, '[data-testid="routine-preview"]')).toBeNull();
 
@@ -243,7 +243,7 @@ describe("schedule add page", () => {
       expect(routine.textContent).toContain("Enabled");
       expect(routine.textContent).toContain("No end");
       expect((preview as HTMLElement).textContent).toContain("Next runs");
-      // Every day at 09:00 lights all seven day pills.
+      // INFO: Every day at 09:00 lights all seven day pills.
       const activeDays = [...routine.querySelectorAll('[data-day]')].filter(
         (pill) => pill.getAttribute("data-active") === "true",
       );
@@ -259,7 +259,7 @@ describe("schedule add page", () => {
       const activeDays = [...routine.querySelectorAll('[data-day]')]
         .filter((pill) => pill.getAttribute("data-active") === "true")
         .map((pill) => pill.getAttribute("data-day"));
-      expect(activeDays).toEqual(["1", "3", "5"]); // Mon, Wed, Fri
+      expect(activeDays).toEqual(["1", "3", "5"]); // INFO: 1 = Mon, 3 = Wed, 5 = Fri.
 
       await act(() => { (query(container, '[role="switch"]') as HTMLButtonElement).click(); });
       expect(query(container, '[data-testid="routine-preview"]')!.textContent).toContain("Disabled");
