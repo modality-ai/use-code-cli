@@ -132,6 +132,22 @@ async function withHome<T>(home: string, fn: () => Promise<T>): Promise<T> {
 
 const HOUR = 3_600_000;
 describe("session command", () => {
+  it("--un-needs-you clears an idle session's question, and refuses a real wait", async () => {
+    const h = setup();
+    const { sessionId } = h.addSession("asks", "idle", undefined, Date.now(), "/w/asks", ["m"]);
+    writeFileSync(
+      join(h.home, ".claude", "projects", "-w-asks", `${sessionId}.jsonl`),
+      JSON.stringify({ type: "assistant", uuid: "reply-1", message: { role: "assistant", content: [{ type: "text", text: "Ship it now?" }] } }) + "\n",
+    );
+    const asked = async () => JSON.parse((await h.run("session", "asks", "--json")).out).data.asksUser;
+    expect(await asked()).toBe("Ship it now?");
+    expect((await h.run("session", "asks", "--un-needs-you")).out).toContain("no longer needs you");
+    expect(await asked()).toBeNull();
+
+    h.addSession("blocked", "waiting", "permission prompt");
+    expect((await h.run("session", "blocked", "--un-needs-you")).out).toContain("answer it there");
+  });
+
   it("the waiting reason is shown and classified, for a waiting session only", async () => {
     await named("shows the waiting reason in the state row for a waiting session", async () => {
       const h = setup();

@@ -5,10 +5,9 @@ import { connectSseStream } from "../sse-stream";
 import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import IconLink from "../../../lib/ui/atoms/IconLink";
 import { ChatPlusIcon } from "../../../lib/web/icons";
-// Same waiting vocabulary as the transcript indicator: one source of truth.
-import { asksUserQuestion, classifyWaiting, waitingFull, waitingSummary } from "../../../lib/needs-you/waiting-text";
 import { cleanPrompt } from "../../../lib/prompt";
 import PathTail from "./PathTail.client";
+import { SessionStatusLine } from "./no-reply-needed";
 import { STOP_BUSY, StopFailed, StopSessionConfirm, useFocusAfterStop } from "./stop-confirm";
 import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 
@@ -187,18 +186,7 @@ export default function SessionsApp({ initial }: { initial?: Session[] }) {
                   {stopping === (s.sessionId || s.name) ? "Stopping…" : "Stop"}
                 </button>
               </div>
-              <div className="truncate font-code text-sm text-text-muted">
-                {(s.hero || "-") + " · "}
-                {s.status === "busy" && <span aria-hidden="true">{"⏳ "}</span>}
-                {s.status === "waiting" || asksUserQuestion(s)
-                  ? (() => {
-                      // `lastUpdated` is 0 until the first client refresh, so SSR
-                      // markup never carries the stale marker.
-                      const waiting = classifyWaiting({ status: s.status, waitingFor: s.waitingFor, statusUpdatedAt: s.statusUpdatedAt, updatedAt: s.updatedAt, now: lastUpdated || null, asksUser: s.asksUser });
-                      return <span data-waiting-reason="" title={waitingFull(waiting)}>{waitingSummary(waiting)}</span>;
-                    })()
-                  : s.status || "-"}
-              </div>
+              <SessionStatusLine s={s} hero={s.hero} now={lastUpdated || null} />
               <PathTail path={s.cwd || ""} className="font-code text-xs text-text-muted" />
               {failed && failed.key === (s.sessionId || s.name) ? (
                 <StopFailed text={failed.text} ready={!stopping} />

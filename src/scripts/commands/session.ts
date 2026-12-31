@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { classifyWaiting, needsYou, waitingSummary } from "../../lib/needs-you/waiting-text";
-import { readAskedQuestion } from "../../lib/needs-you/asks-user";
+import { dismissAskedQuestion, readAskedQuestion } from "../../lib/needs-you/asks-user";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, oneLine, plural } from "../../lib/output/format";
 import { resolveOneSession } from "../../lib/session-candidates";
@@ -95,6 +95,11 @@ const SessionArgsSchema = z.object({
     .min(1)
     .optional()
     .describe("Stop one of its shell commands at once, normal or background: 5 seconds to end by itself, then it is forced. The session keeps running. Takes the id from --shell-list"),
+  "un-needs-you": z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Mark the question its last reply ended on as needing no reply, so the session no longer shows as needing you. Its next question shows again. A session that waits in its terminal cannot be marked"),
   force: z
     .boolean()
     .optional()
@@ -121,6 +126,19 @@ export interface SessionDeps {
   killSession?: (pid: number, signal: NodeJS.Signals | 0) => void;
   forkSession?: (s: SessionInfo) => Promise<ForkResult>;
   findPtyLaunch?: typeof findPtyLaunch;
+}
+
+async function unNeedsYou(s: SessionInfo) {
+  if (s.online && s.status === "waiting") {
+    return { success: false, message: `Session ${label(s)} is waiting in its terminal; answer it there. Nothing was done.` };
+  }
+  const question = s.online && s.status === "idle" ? await dismissAskedQuestion(await transcriptPath(s)) : null;
+  if (!question) return { success: true, message: `Session ${label(s)} does not need you.`, data: { sessionId: s.sessionId, dismissed: null } };
+  return {
+    success: true,
+    message: `Session ${label(s)} no longer needs you: "${oneLine(question, 100)}" is marked as needing no reply.`,
+    data: { sessionId: s.sessionId, dismissed: question },
+  };
 }
 
 function ago(ms?: number): string {
@@ -329,11 +347,11 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   const killFn = deps?.killSession ?? ((pid: number, signal: NodeJS.Signals | 0) => process.kill(pid, signal));
   const onlyLatest = args["only-latest"];
 
-  // One thing at a time: nobody should end a session, or the wrong command, by a mix-up.
-  const shellFlags = [args["shell-list"] && "--shell-list", args["shell-id"] !== undefined && "--shell-id", args["shell-stop"] !== undefined && "--shell-stop"].filter(Boolean);
-  if (shellFlags.length > 0) {
+  // REASON: Each of these flags must be used alone, so that a mix-up never ends a session or the wrong command.
+  const soloFlags = [args["shell-list"] && "--shell-list", args["shell-id"] !== undefined && "--shell-id", args["shell-stop"] !== undefined && "--shell-stop", args["un-needs-you"] && "--un-needs-you"].filter(Boolean);
+  if (soloFlags.length > 0) {
     const others = (["stop", "delete", "delete-all", "only-latest", "stop-all-monitor", "force", "duplicate", "rename", "cwd"] as const).filter((k) => args[k]).map((k) => `--${k}`);
-    const used = [...shellFlags, ...others];
+    const used = [...soloFlags, ...others];
     if (used.length > 1) return { success: false, message: `Use only one of these at a time: ${used.join(", ")}. Nothing was done.` };
   }
   if (args.follow && args["shell-id"] === undefined) return { success: false, message: "--follow needs --shell-id <id>. Nothing was done." };
@@ -370,6 +388,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   if (args["shell-id"] !== undefined && args.follow) return followShell(s, args["shell-id"], getProjectRunStreamMode());
   if (args["shell-id"] !== undefined) return showShell(s, args["shell-id"]);
   if (args["shell-stop"] !== undefined) return stopOne(s, args["shell-stop"]);
+  if (args["un-needs-you"]) return unNeedsYou(s);
 
   // When the session runs inside one of our PTY jobs, report that job's
   // process id too, so a session can be traced to `use-code-cli ps`.
@@ -619,7 +638,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
 
 export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
   name: "session",
-  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --detail also lists same-name sessions in the same workspace (slow: scans every transcript); --stop kills the session; --shell-list, --shell-id and --shell-stop list, show and stop the shell commands it runs; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
+  description: "Show one session's workspace, hero, cron jobs, and how to talk to it; --detail also lists same-name sessions in the same workspace (slow: scans every transcript); --stop kills the session; --shell-list, --shell-id and --shell-stop list, show and stop the shell commands it runs; --un-needs-you marks its last question as needing no reply; --delete removes its transcript, --delete-all deletes every session matching the target, and --only-latest deletes every match except the most recently updated one in each project (or the named session itself when the target is a full sessionId). To message a peer by hero name, use talk-hero directly — no session lookup needed first.",
   inputSchema: SessionArgsSchema,
   positionalKeys: ["target"],
   execute: (args) => session(args as SessionArgs),
@@ -633,6 +652,7 @@ export const sessionCommand: CLICommand<SessionDeps, SessionArgs, any> = {
     "use-code-cli session design-tool-05 --shell-list",
     "use-code-cli session design-tool-05 --shell-id b7ounp5qf",
     "use-code-cli session design-tool-05 --shell-stop b7ounp5qf",
+    "use-code-cli session design-tool-05 --un-needs-you",
     "use-code-cli session po-mcp-qdrant --delete",
     "use-code-cli session po-mcp-qdrant --delete-all",
     "use-code-cli session po-mcp-qdrant --only-latest",

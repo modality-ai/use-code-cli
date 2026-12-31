@@ -30,9 +30,15 @@ describe("uploadsDir", () => {
     "uses USE_CODE_CLI_UPLOADS_DIR when set": () => {
       expect(uploadsDir()).toBe(join(tmpRoot, "uploads"));
     },
-    "defaults to the literal /tmp path, ignoring HOME": () => {
+    "defaults to the literal /tmp path outside tests, ignoring HOME": () => {
+      const nodeEnv = process.env.NODE_ENV;
       testEnv.set("USE_CODE_CLI_UPLOADS_DIR", "");
-      expect(uploadsDir()).toBe("/tmp/.use-code-cli/uploads");
+      testEnv.set("NODE_ENV", "production");
+      try {
+        expect(uploadsDir()).toBe("/tmp/.use-code-cli/uploads");
+      } finally {
+        testEnv.set("NODE_ENV", nodeEnv);
+      }
     },
   }, async () => { await tearDown(); await setUp(); }));
 });

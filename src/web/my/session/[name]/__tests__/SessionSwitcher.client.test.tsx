@@ -2606,6 +2606,87 @@ describe("T32: the selected card is safe, visible and announced", () => {
   });
 });
 
+describe("No reply needed", () => {
+  const LIST = [
+    sess("peter"),
+    sess("asks", { status: "idle", asksUser: "Ship it now?" }),
+    sess("prompt", { status: "waiting", waitingFor: "permission prompt" }),
+  ];
+  const calls: { url: string; body: any }[] = [];
+  let ok = true;
+  const renderOpen = async () => {
+    calls.length = 0;
+    dom.setFetch((async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "null")) });
+      return { ok, status: ok ? 200 : 409, json: async () => ({ success: ok, error: ok ? undefined : "asked again" }) } as any;
+    }) as unknown as typeof fetch);
+    render(<SessionSwitcher open onClose={() => {}} list={LIST} cur={{ sessionId: "id-peter", name: "peter" }} state="ready" now={null} cwd={CWD} />);
+    await act(undefined, 10);
+  };
+  const wrapOf = (name: string) => document.querySelector(`[data-session-card="id-${name}"]`)!.closest("[data-card-wrap]")!;
+  const buttonIn = (name: string) => wrapOf(name).querySelector<HTMLButtonElement>("[data-no-reply-needed]");
+
+  it("is on a question only, never on a real wait or a quiet session", async () => {
+    await renderOpen();
+    expect(buttonIn("asks")!.textContent).toBe("No reply needed");
+    expect(buttonIn("asks")!.closest("a")).toBeNull();
+    expect(buttonIn("prompt")).toBeNull();
+    expect(buttonIn("peter")).toBeNull();
+  });
+
+  it("clears the card at once and hands the focus to Stop", async () => {
+    ok = true;
+    await renderOpen();
+    await act(() => buttonIn("asks")!.click(), 20);
+    expect(calls).toEqual([{ url: "/my/api/session/un-needs-you", body: { name: "id-asks", question: "Ship it now?" } }]);
+    expect(buttonIn("asks")).toBeNull();
+    expect(wrapOf("asks").querySelector("[data-waiting-reason]")).toBeNull();
+    expect(wrapOf("prompt").querySelector("[data-waiting-reason]")).not.toBeNull();
+    expect(document.activeElement).toBe(wrapOf("asks").querySelector("[data-card-stop]"));
+  });
+
+  it("a failure keeps the card flagged and says so", async () => {
+    ok = false;
+    await renderOpen();
+    await act(() => buttonIn("asks")!.click(), 20);
+    ok = true;
+    expect(buttonIn("asks")!.textContent).toBe("Not saved, retry");
+    expect(wrapOf("asks").querySelector('[role="alert"]')!.textContent).toContain("asked again");
+    expect(wrapOf("asks").querySelector("[data-waiting-reason]")).not.toBeNull();
+  });
+
+  it("a failure on one question is not shown on the session's next question", async () => {
+    const switcher = (asksUser: string) => (
+      <SessionSwitcher open onClose={() => {}} list={[sess("asks", { asksUser })]} cur={{ sessionId: "id-peter", name: "peter" }} state="ready" now={null} cwd={CWD} />
+    );
+    dom.setFetch((async () => Response.json({ success: false, error: "asked again" }, { status: 409 })) as unknown as typeof fetch);
+    const { rerender } = render(switcher("Ship it now?"));
+    await act(undefined, 10);
+    await act(() => buttonIn("asks")!.click(), 20);
+    expect(buttonIn("asks")!.textContent).toBe("Not saved, retry");
+    await act(() => rerender(switcher("Delete the old table?")), 10);
+    expect(buttonIn("asks")!.textContent).toBe("No reply needed");
+    expect(wrapOf("asks").querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("in the Needs you tab, the focus moves only when the user has not moved it", async () => {
+    for (const movedOn of [false, true]) {
+      let answer!: () => void;
+      await renderOpen();
+      dom.setFetch((() => new Promise((resolve) => { answer = () => resolve(Response.json({ success: true })); })) as unknown as typeof fetch);
+      const tab = document.querySelector<HTMLButtonElement>("#session-switcher-tab-needs")!;
+      await act(() => tab.click(), 10);
+      await act(() => buttonIn("asks")!.click(), 10);
+      const other = wrapOf("prompt").querySelector<HTMLButtonElement>("[data-card-stop]")!;
+      if (movedOn) await act(() => other.focus());
+      await act(() => answer(), 20);
+      expect(document.querySelector('[data-session-card="id-asks"]')).toBeNull();
+      expect(document.activeElement).toBe(movedOn ? other : tab);
+      cleanIt({ withoutJsdom: true });
+    }
+  });
+});
+
 describe("T33: card buttons never overlap; the selected ring is never clipped", () => {
   const LIST = [
     sess("peter"),

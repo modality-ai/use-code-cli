@@ -6,15 +6,17 @@ import { resolveProject } from "../../lib/project-run";
 import type { ProjectInfo } from "../../lib/projects";
 import {
   getProjectConfig,
-  getProjectPo,
+  getProjectSddDir,
+  getProjectSettings,
   projectStore,
   setProjectConfigAsync,
   unsetProjectConfigKeysAsync,
 } from "../../lib/stores/project-store";
 import { configString } from "../../lib/stores/helper/config-string";
 
-/** Every key `use-code-cli project config` accepts, in display order. */
-const PROJECT_CONFIG_KEYS = ["po", "agentBin"] as const;
+/** INFO: Every key `use-code-cli project config` accepts, in display order. */
+const PROJECT_CONFIG_KEYS = ["po", "agentBin", "sddDir"] as const;
+type ProjectConfigKey = (typeof PROJECT_CONFIG_KEYS)[number];
 
 const ProjectConfigArgsSchema = z.object({
   action: z.string().optional().describe(ACTION_DESCRIPTION),
@@ -32,15 +34,16 @@ type ProjectConfigArgs = z.infer<typeof ProjectConfigArgsSchema>;
 const USAGE =
   "Usage: use-code-cli project config get <key> | set <key> <value> | get-all | unset <key> [--project <target>]";
 
-/** Stored values plus what is in effect: the default po and the resolved agentBin. */
+/** INFO: Stored values plus what is in effect: the default po, the resolved agentBin and the absolute sddDir. */
 function getAll({ dir, cwd }: ProjectInfo): ConfigResult {
   const stored = getProjectConfig(dir);
   const agentBin = resolveAgentBin(dir);
-  const po = getProjectPo(dir, cwd);
+  const { po, sddDir } = getProjectSettings(dir, cwd);
   const lines = [
     cwd,
-    `  po        ${po}${configString(stored.po) ? "" : " (default)"}`,
+    `  po        ${po.effective}${po.isDefault ? " (default)" : ""}`,
     `  agentBin  ${agentBin.bin || "—"} (from ${AGENT_BIN_LAYER_LABEL[agentBin.layer]})`,
+    `  sddDir    ${sddDir.effective}${sddDir.isDefault ? " (default)" : ""}`,
   ];
   return {
     success: true,
@@ -49,10 +52,16 @@ function getAll({ dir, cwd }: ProjectInfo): ConfigResult {
       dir,
       cwd,
       path: projectStore.path(),
-      config: { po: stored.po ?? null, agentBin: stored.agentBin ?? null },
-      effective: { po, agentBin: agentBin.bin, agentBinSource: agentBin.layer },
+      config: { po: stored.po ?? null, agentBin: stored.agentBin ?? null, sddDir: stored.sddDir ?? null },
+      effective: { po: po.effective, agentBin: agentBin.bin, agentBinSource: agentBin.layer, sddDir: sddDir.effective },
     },
   };
+}
+
+/** REASON: sddDir reads as its effective path so callers always get a usable directory; other keys read as stored. */
+function readKey(key: ProjectConfigKey, { dir, cwd }: ProjectInfo): string | null {
+  if (key === "sddDir") return getProjectSddDir(dir, cwd);
+  return configString(getProjectConfig(dir)[key]) ?? null;
 }
 
 async function projectConfig(args: ProjectConfigArgs): Promise<ConfigResult> {
@@ -69,7 +78,7 @@ async function projectConfig(args: ProjectConfigArgs): Promise<ConfigResult> {
   const data = { dir, cwd, path: projectStore.path(), key };
   switch (verb.action) {
     case "get": {
-      const value = configString(getProjectConfig(dir)[key]) ?? null;
+      const value = readKey(key, found.proj);
       return { success: true, message: value ?? "—", data: { ...data, value } };
     }
     case "set": {
@@ -89,7 +98,7 @@ async function projectConfig(args: ProjectConfigArgs): Promise<ConfigResult> {
 export const projectConfigCommand: CLICommand = {
   name: "project-config",
   description:
-    "Get or set one project's settings (po, agentBin) in ~/.use-code-cli/projects.json; also `project config`",
+    "Get or set one project's settings (po, agentBin, sddDir) in ~/.use-code-cli/projects.json; also `project config`",
   inputSchema: ProjectConfigArgsSchema,
   positionalKeys: ["action", "key", "value"],
   execute: (args) => projectConfig(args as ProjectConfigArgs),
@@ -98,6 +107,8 @@ export const projectConfigCommand: CLICommand = {
     "use-code-cli project config get po",
     "use-code-cli project config set agentBin /opt/bin/claude",
     "use-code-cli project config set po po-stock --project use-stock",
+    "use-code-cli project config set sddDir docs/specs",
+    "use-code-cli project config get sddDir",
     "use-code-cli project config unset agentBin --project use-stock",
   ],
 };

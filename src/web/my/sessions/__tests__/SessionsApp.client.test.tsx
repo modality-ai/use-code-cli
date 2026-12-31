@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { render, act, cleanIt } from "reshow-unit";
 import React from "react";
 import SessionsApp from "../SessionsApp.client";
+import { SessionStatusLine } from "../no-reply-needed";
 import { measureCharWidth } from "../PathTail.client";
 import { createSseTestSession } from "../../__tests__/sse-test-stream";
 import { installFakeSessionStorage, pinUrl } from "../../../../lib/testing/fake-session-storage";
@@ -69,6 +70,30 @@ const fresh = () => {
   sse.reset();
   globalThis.fetch = sse.fetchMock();
 };
+describe("SessionStatusLine", () => {
+  const line = (asksUser: string) => <SessionStatusLine s={{ sessionId: "s1", name: "asks", status: "idle", asksUser }} now={null} />;
+  const answerWith = (success: boolean) => {
+    globalThis.fetch = (async () => Response.json({ success }, { status: success ? 200 : 409 })) as unknown as typeof fetch;
+  };
+
+  it("a failed or finished save applies to its own question only", async () => {
+    const { container, rerender } = render(line("Ship it now?"));
+    const button = () => container.querySelector<HTMLButtonElement>("[data-no-reply-needed]");
+    answerWith(false);
+    await act(() => button()!.click(), 20);
+    expect(button()!.textContent).toBe("Not saved, retry");
+    await act(() => rerender(line("Delete the old table?")), 10);
+    expect(button()!.textContent).toBe("No reply needed");
+
+    answerWith(true);
+    await act(() => button()!.click(), 20);
+    expect(button()).toBeNull();
+    expect(container.textContent).toBe("- · idle");
+    await act(() => rerender(line("Restart it?")), 10);
+    expect(button()!.textContent).toBe("No reply needed");
+  });
+});
+
 describe("SessionsApp client", () => {
   it("connects to the renamed sessions events endpoint over POST", async () => {
     render(<SessionsApp initial={[]} />);

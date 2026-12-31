@@ -6,6 +6,7 @@ import { MAX_UPLOAD_BYTES } from "../../../../../config/constants";
 import type { CdpRunner } from "../../../../../lib/see-pick";
 import type { ScreenshotResult, SeeDeps } from "../../../../../scripts/commands/see";
 import { ADVISORY_BOX_CAP, BACKGROUND_TAB_NOTE, DAEMON_RECOVERING_NOTE, SEE_FLIGHT_HEADER } from "../../../../../lib/see-pick";
+import { DEFAULT_UPLOADS_DIR } from "../../../../../lib/state-paths";
 import { uploadsDir } from "../../../../../lib/uploads";
 import { POST as capture } from "../capture/route";
 import { POST as count } from "../count/route";
@@ -17,7 +18,7 @@ import { POST as tabs } from "../tabs/route";
 import { cdpGate, resetBrowserConnectionForTests, seeApi, seeAsJson, seeSignal } from "../see-runner";
 import { named } from "../../../../../lib/__tests__/named-cases";
 
-// Uploads already point into the preload's temp HOME; the screenshot source is a temp PNG too.
+// REASON: The real see code copies this 29-byte header, which is not a decodable image, into uploadsDir(), so that dir must be isolated.
 const shotFile = join(mkdtempSync(join(tmpdir(), "see-routes-")), "shot.png");
 writeFileSync(shotFile, Buffer.from("89504e470d0a1a0a0000000d4948445200000003000000020806000000", "hex"));
 
@@ -72,6 +73,8 @@ describe("POST /my/api/see/capture", () => {
     const res = await post(capture, { selector: '[data-testid="send"]' });
     const json = await res.json();
     expect([res.status, json.success, json.data.mode, json.data.selector]).toEqual([200, true, "element", '[data-testid="send"]']);
+    expect(json.data.path.startsWith(`${uploadsDir()}/`)).toBe(true);
+    expect(json.data.path.startsWith(`${DEFAULT_UPLOADS_DIR}/`)).toBe(false);
     expect(json.data.marker).toBe(`[image: ${json.data.path}]`);
     expect([json.data.rect, json.data.dpr, json.data.pixels]).toEqual([{ x: 0, y: 0, width: 1.5, height: 1 }, 2, { width: 4, height: 2 }]);
     expect(json.data.prompt).toContain("-> MATCH.");

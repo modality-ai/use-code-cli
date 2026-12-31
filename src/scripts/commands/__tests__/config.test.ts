@@ -256,6 +256,37 @@ describe("project config", () => {
     expect((await json("project", "config", "get-all")).data.effective.po).toBe("po-demo");
   });
 
+  it("sddDir reads as an absolute path, and defaults to <cwd>/.sdd", async () => {
+    const defaultDir = join(projectCwd, ".sdd");
+    await named("get returns the default when unset", async () => {
+      const get = await json("project", "config", "get", "sddDir");
+      expect(get.data.value).toBe(defaultDir);
+      expect(get.message).toBe(defaultDir);
+    });
+    await named("get-all shows the default", async () => {
+      const all = await json("project", "config", "get-all");
+      expect(all.message).toContain(`sddDir    ${defaultDir} (default)`);
+      expect(all.data.config.sddDir).toBeNull();
+      expect(all.data.effective.sddDir).toBe(defaultDir);
+    });
+    await named("set stores the raw value, and get and get-all resolve it against cwd", async () => {
+      const customDir = join(projectCwd, "docs/specs");
+      expect((await invoke("project", "config", "set", "sddDir", "docs/specs")).code).toBe(0);
+      expect(readJson("projects.json")[dir]).toEqual({ sddDir: "docs/specs" });
+      expect((await json("project", "config", "get", "sddDir")).data.value).toBe(customDir);
+      const all = await json("project", "config", "get-all");
+      expect(all.message).toContain(`sddDir    ${customDir}`);
+      expect(all.message).not.toContain(`${customDir} (default)`);
+      expect(all.data.config.sddDir).toBe("docs/specs");
+      expect(all.data.effective.sddDir).toBe(customDir);
+    });
+    await named("unset restores the default", async () => {
+      expect((await invoke("project", "config", "unset", "sddDir")).code).toBe(0);
+      expect(readJson("projects.json")[dir]).toBeUndefined();
+      expect((await json("project", "config", "get", "sddDir")).data.value).toBe(defaultDir);
+    });
+  });
+
   it("keeps `project --po` working", async () => {
     const res = await invoke("project", projectCwd, "--po", "po-legacy");
     expect(res.code).toBe(0);

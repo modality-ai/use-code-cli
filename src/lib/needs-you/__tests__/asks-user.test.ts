@@ -1,8 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, realpathSync, writeFileSync, appendFileSync, utimesSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync, appendFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { askedQuestion, clearAskedQuestionCache, finalReplyText, readAskedQuestion } from "../asks-user";
+import { askedQuestion, clearAskedQuestionCache, dismissAskedQuestion, finalReplyText, readAskedQuestion } from "../asks-user";
 import { classifyWaiting, needsYou, waitingSummary } from "../waiting-text";
 import { filterSessions, needsYouCount, hydrateCurrentPeer, statusDetail } from "../../../web/my/session/[name]/project-sessions";
 import { named } from "../../__tests__/named-cases";
@@ -359,9 +359,36 @@ describe("readAskedQuestion: tail read cached by mtime and size", () => {
     expect(await readAskedQuestion(file)).toBe("Ship it now?");
   });
 
+  it("reads again after a failed read, though the file did not change", async () => {
+    const locked = join(dir, "locked.jsonl");
+    writeFileSync(locked, assistantText("Ship it now?") + "\n");
+    chmodSync(locked, 0o000);
+    expect(await readAskedQuestion(locked)).toBeNull();
+    chmodSync(locked, 0o600);
+    expect(await readAskedQuestion(locked)).toBe("Ship it now?");
+  });
+
   it("is null for a missing path", async () => {
     expect(await readAskedQuestion(join(dir, "missing.jsonl"))).toBeNull();
     expect(await readAskedQuestion(undefined)).toBeNull();
+  });
+});
+
+describe("dismissAskedQuestion: no reply needed", () => {
+  const reply = (uuid: string) =>
+    line({ type: "assistant", uuid, message: { role: "assistant", content: [{ type: "text", text: "Ship it now?" }] } }) + "\n";
+
+  it("clears that one reply's question only: the same words in a later reply flag again", async () => {
+    const file = join(realpathSync(mkdtempSync(join(tmpdir(), "dismiss-"))), "t.jsonl");
+    writeFileSync(file, reply("dismiss-1"));
+    expect(await readAskedQuestion(file)).toBe("Ship it now?");
+    expect(await dismissAskedQuestion(file)).toBe("Ship it now?");
+    expect(await readAskedQuestion(file)).toBeNull();
+    clearAskedQuestionCache();
+    expect(await readAskedQuestion(file)).toBeNull();
+    expect(await dismissAskedQuestion(file)).toBeNull();
+    appendFileSync(file, userPrompt("go on") + "\n" + reply("dismiss-2"));
+    expect(await readAskedQuestion(file)).toBe("Ship it now?");
   });
 });
 

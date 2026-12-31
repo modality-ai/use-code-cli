@@ -122,6 +122,35 @@ describe("project", () => {
     expect(res.out).toContain("2 sessions");
   });
 
+  it("--json has the stored values beside the ones in effect, and the printed rows stay the same", async () => {
+    const h = setup();
+    const { dir } = h.addProject("/tmp", ["a"]);
+    const stateDir = join(home, ".use-code-cli");
+    const store = (entry: object) => {
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "projects.json"), JSON.stringify({ [dir]: entry }));
+    };
+    const data = async () => JSON.parse((await h.run("project", "/tmp", "--json")).out).data;
+    await named("nothing stored", async () => {
+      store({});
+      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      expect(await data()).toMatchObject({
+        po: "po-tmp", rawPo: "", agentBin: "/tmp/global-agent", rawAgentBin: "", sddDir: "", effectiveSddDir: "/tmp/.sdd",
+      });
+    });
+    await named("stored values", async () => {
+      store({ po: "po-x", agentBin: "/custom/claude", sddDir: "docs/specs" });
+      expect(await data()).toMatchObject({
+        po: "po-x", rawPo: "po-x", agentBin: "/custom/claude", rawAgentBin: "/custom/claude",
+        sddDir: "docs/specs", effectiveSddDir: "/tmp/docs/specs",
+      });
+      const { message } = JSON.parse((await h.run("project", "/tmp", "--json")).out);
+      const labels = message.split("\n").slice(1).map((line: string) => line.trim().split(/\s+/)[0]);
+      expect(labels).toEqual(["dirName", "sessions", "active", "updated", "po", "agentBin", "path"]);
+    });
+    store({});
+  });
+
   it("agentBin comes from the project, then GLOBAL_AGENT_BIN, then PATH", async () => {
     await named("prefers stored agentBin over GLOBAL_AGENT_BIN", async () => {
       const h = setup();

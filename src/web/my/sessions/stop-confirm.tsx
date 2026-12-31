@@ -1,19 +1,23 @@
+/**
+ * REASON: This is a plain module, not a .client one, because the sessions page and the session switcher both import it
+ * and .client modules must not import each other. It also keeps SessionsApp under the build's auto-split size.
+ */
 import React, { useEffect, useRef } from "react";
 import ConfirmDialog from "../schedule/ConfirmDialog";
 
-/** One stop at a time. A confirm left open while another stop started ends in this, not in silence. */
+/**
+ * REASON: Only one stop runs at a time. A confirm dialog can stay open while another stop starts, so confirming it then
+ * shows this message instead of doing nothing.
+ */
 export const STOP_BUSY = "another stop is still running";
 
-/**
- * Why a Stop failed, in its own row: at the top of a long list it would be out
- * of sight. The Stop button was disabled while the request ran, which dropped
- * the focus; once the buttons are `ready` again it goes back there, unless the
- * person has moved on. Another Stop button is not that: all were disabled, so
- * a focus still on one was only left behind.
- */
+/** REASON: The error shows in the session's own row, because at the top of a long list it would be out of sight. */
 export function StopFailed({ text, ready }: { text: string; ready: boolean }) {
   const ref = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
+    // REASON: Stop buttons are disabled during a stop, which drops the focus, so it returns to this row's button once
+    // they are `ready`. Focus on any other control means the user has moved on; focus on another Stop button was only
+    // left behind.
     const active = document.activeElement;
     const button = 'button[aria-label^="Stop session"]';
     if (!ready || (active && active !== document.body && !active.matches(button))) return;
@@ -27,11 +31,8 @@ export function StopFailed({ text, ready }: { text: string; ready: boolean }) {
 }
 
 /**
- * The sessions page once a stop is over and its row is gone, by the answer or
- * by the live list: focus goes to Stop in the next row, else the previous one,
- * else the page's last "Create session" link (the empty page's own). Only from
- * <body>, where the disabled button dropped it: anywhere else the person, or
- * StopFailed, put it there.
+ * INFO: After a stop ends and its row is gone, focus goes to Stop in the next remaining row, else the nearest one
+ * before it, else the page's last "Create session" link.
  */
 export function useFocusAfterStop(stopping: string | null, rows: { sessionId?: string; name?: string }[]) {
   const keys = rows.map((s) => String(s?.sessionId || s?.name || "").trim());
@@ -40,6 +41,8 @@ export function useFocusAfterStop(stopping: string | null, rows: { sessionId?: s
     const was = ran.current;
     ran.current = stopping ? { key: stopping, keys } : null;
     if (stopping || !was || keys.includes(was.key)) return;
+    // REASON: The disabled Stop button leaves the focus on <body>. Focus anywhere else was put there by the user or by
+    // StopFailed, so it is left alone.
     if (document.activeElement && document.activeElement !== document.body) return;
     const at = was.keys.indexOf(was.key);
     const near = [...was.keys.slice(at + 1), ...was.keys.slice(0, Math.max(at, 0)).reverse()].find((k) => keys.includes(k));
@@ -50,15 +53,8 @@ export function useFocusAfterStop(stopping: string | null, rows: { sessionId?: s
 }
 
 /**
- * S5: "Stop session" asks first, on the sessions page and in the session
- * switcher. A single click used to stop a live Claude session straight away;
- * synthetic clicks in live checks landed on it and ended real sessions (S4).
- * Focus starts on Cancel (ConfirmDialog), so a stray Enter or a second tap
- * never confirms; Cancel, Escape and the backdrop stop nothing.
- *
- * A leaf, not a .client module: both callers import it without importing each
- * other (no cross-.client imports), and it keeps SessionsApp under the
- * auto-split size threshold.
+ * REASON: One stray click on Stop would end a live Claude session, so the user must confirm first. ConfirmDialog
+ * focuses Cancel, so a stray Enter or a second tap stops nothing.
  */
 export function StopSessionConfirm({
   name,
@@ -67,7 +63,7 @@ export function StopSessionConfirm({
   onCancel,
 }: {
   name: string | null;
-  /** The session of the page it is asked on: said first. */
+  /** INFO: True when the session is the one whose page is open, which the message then says first. */
   viewing?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -76,8 +72,8 @@ export function StopSessionConfirm({
     <ConfirmDialog
       open={name !== null}
       title={`Stop session ${name ?? ""}?`}
-      // Claude Code saves nothing before the first message: `--resume` then
-      // answers "No conversation found".
+      // REASON: Claude Code saves nothing before a session's first message, and `--resume` then answers "No
+      // conversation found". The message therefore promises a resume only if the session has messages.
       message={
         viewing
           ? "This is the session you are viewing. Its Claude process ends and this page goes offline. If it has any messages, you can resume it later."

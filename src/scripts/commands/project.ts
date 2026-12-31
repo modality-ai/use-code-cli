@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
 import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
-import { getProjectPo, setProjectPoAsync } from "../../lib/stores/project-store";
+import { getProjectConfig, getProjectSettings, setProjectPoAsync } from "../../lib/stores/project-store";
+import { configString } from "../../lib/stores/helper/config-string";
 import { resolveAgentBin } from "../../lib/agent-bin";
 import { encodeProjectDir, projectsDir, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
@@ -127,6 +128,7 @@ async function project(args: ProjectArgs) {
   const live = await readSessions(false);
   const active = live.filter((s) => s.cwd === proj!.cwd).length;
   const agentBin = resolveAgentBin(proj.dir).bin;
+  const { po, sddDir } = getProjectSettings(proj.dir, proj.cwd);
 
   const lines = [
     proj.cwd,
@@ -134,7 +136,7 @@ async function project(args: ProjectArgs) {
     row("sessions", `${plural(proj.sessions, "session")} (${active} active)`),
     row("active", String(active)),
     row("updated", proj.updatedAt ? formatTime(proj.updatedAt) : undefined),
-    row("po", getProjectPo(proj.dir, proj.cwd)),
+    row("po", po.effective),
     row("agentBin", agentBin),
     row("path", path),
   ];
@@ -149,8 +151,13 @@ async function project(args: ProjectArgs) {
       active,
       updatedAt: proj.updatedAt ? new Date(proj.updatedAt).toISOString() : null,
       path,
-      po: getProjectPo(proj.dir, proj.cwd),
+      po: po.effective,
       agentBin,
+      // INFO: rawPo, rawAgentBin and sddDir are the stored values, "" when unset, for the config page's inputs.
+      rawPo: po.raw,
+      rawAgentBin: configString(getProjectConfig(proj.dir).agentBin) ?? "",
+      sddDir: sddDir.raw,
+      effectiveSddDir: sddDir.effective,
     },
   };
 }

@@ -1,6 +1,13 @@
 import { readProjects, findProject, type ProjectInfo } from "../../../../../../lib/projects";
 import { readJsonBody } from "../../../../../../lib/web/request";
-import { getProjectConfig, setProjectConfigAsync, type ProjectPoEntry } from "../../../../../../lib/stores/project-store";
+import { resolveConfigSetting } from "../../../../../../lib/stores/helper/config-setting";
+import {
+  getProjectConfig,
+  getProjectSettings,
+  setProjectConfigAsync,
+  unsetProjectConfigKeysAsync,
+  type ProjectPoEntry,
+} from "../../../../../../lib/stores/project-store";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -23,9 +30,25 @@ function nameFromRequest(request: Request): string {
   return "";
 }
 
-function resolveDir(matches: ProjectInfo[]): string | null {
-  if (matches.length !== 1) return null;
-  return matches[0]?.dir ?? null;
+function onlyMatch(matches: ProjectInfo[]): ProjectInfo | undefined {
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** INFO: The stored config as saved, plus `effective`: the po and the absolute sddDir in use. */
+function configData({ dir, cwd }: ProjectInfo) {
+  const { po, sddDir } = getProjectSettings(dir, cwd);
+  return { ...getProjectConfig(dir), effective: { po: po.effective, sddDir: sddDir.effective } };
+}
+
+/** INFO: A blank po, agentBin or sddDir removes the stored key, so the default applies; a key left out of the body is kept. */
+async function saveConfig(dir: string, config: ProjectPoEntry): Promise<void> {
+  const values = { ...config };
+  const cleared = (["po", "agentBin", "sddDir"] as const).filter(
+    (key) => values[key] !== undefined && resolveConfigSetting(values[key], "").isDefault,
+  );
+  for (const key of cleared) delete values[key];
+  if (Object.keys(values).length > 0) await setProjectConfigAsync(dir, values);
+  if (cleared.length > 0) await unsetProjectConfigKeysAsync(dir, cleared);
 }
 
 export function validateConfig(body: unknown): ValidationResult {
@@ -63,11 +86,14 @@ export function validateConfig(body: unknown): ValidationResult {
     if (typeof body.agentBin !== "string") return { ok: false, error: "agentBin must be a string" };
     cfg.agentBin = body.agentBin;
   }
+  if (body.sddDir !== undefined) {
+    if (typeof body.sddDir !== "string") return { ok: false, error: "sddDir must be a string" };
+    cfg.sddDir = body.sddDir;
+  }
   if (body.po !== undefined) {
-    if (typeof body.po !== "string" || !body.po.trim()) return { ok: false, error: "po must be a non-empty string" };
+    if (typeof body.po !== "string") return { ok: false, error: "po must be a string" };
     cfg.po = body.po;
   }
-  if (body.po === undefined) return { ok: false, error: "po is required" };
   return { ok: true, config: cfg };
 }
 
@@ -83,20 +109,20 @@ async function handle(request: Request): Promise<Response> {
 
   const projects = await readProjects();
   const matches = findProject(projects, name);
-  const dir = resolveDir(matches);
-  if (!dir) {
+  const project = onlyMatch(matches);
+  if (!project) {
     if (matches.length > 1) return Response.json({ success: false, error: "ambiguous project" }, { status: 400 });
     return Response.json({ success: false, error: "project not found" }, { status: 404 });
   }
 
   try {
-    await setProjectConfigAsync(dir, validation.config);
+    await saveConfig(project.dir, validation.config);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return Response.json({ success: false, error: message }, { status: 500 });
   }
 
-  return Response.json({ success: true, data: getProjectConfig(dir) });
+  return Response.json({ success: true, data: configData(project) });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -112,7 +138,7 @@ export async function GET(request: Request): Promise<Response> {
   if (!name) return Response.json({ success: false, error: "missing name" }, { status: 400 });
   const projects = await readProjects();
   const matches = findProject(projects, name);
-  const match = matches.length === 1 ? matches[0] : undefined;
+  const match = onlyMatch(matches);
   if (!match) {
     const ambiguous = matches.length > 1;
     return Response.json(
@@ -120,5 +146,5 @@ export async function GET(request: Request): Promise<Response> {
       { status: ambiguous ? 400 : 404 },
     );
   }
-  return Response.json({ success: true, data: getProjectConfig(match.dir) });
+  return Response.json({ success: true, data: configData(match) });
 }

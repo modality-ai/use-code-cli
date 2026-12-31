@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { claudeDir, homeDir, useCodeCliDir } from "../state-paths";
+import { claudeDir, DEFAULT_UPLOADS_DIR, homeDir, useCodeCliDir } from "../state-paths";
 import { uploadsDir } from "../uploads";
 import { scopedEnv } from "../testing/scoped-env";
 
@@ -61,6 +61,21 @@ describe("test home isolation", () => {
     testEnv.unset("USE_CODE_CLI_UPLOADS_DIR");
     expect(uploadsDir().startsWith(tmpdir())).toBe(true);
     expect(process.env.HOME).toBe("/tmp/chosen-home");
+  });
+
+  it("never resolves the live uploads dir, however the variable names it", () => {
+    for (const live of [undefined, "", DEFAULT_UPLOADS_DIR, `${DEFAULT_UPLOADS_DIR}/`, `/private${DEFAULT_UPLOADS_DIR}`]) {
+      testEnv.set("HOME", "/tmp/chosen-home");
+      testEnv.set("USE_CODE_CLI_UPLOADS_DIR", live);
+      expect(uploadsDir()).toContain("use-code-cli-test-home-");
+      expect(process.env.USE_CODE_CLI_UPLOADS_DIR).toBe(uploadsDir());
+    }
+  });
+
+  it("keeps an uploads dir a test chose", () => {
+    const dir = join(tmpdir(), "chosen-uploads");
+    testEnv.set("USE_CODE_CLI_UPLOADS_DIR", dir);
+    expect(uploadsDir()).toBe(dir);
   });
 
   it("drops a CLAUDE_CONFIG_DIR outside the temp dirs", () => {

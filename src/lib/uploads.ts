@@ -1,15 +1,8 @@
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
-import { isolateTestHome } from "./state-paths";
+import { DEFAULT_UPLOADS_DIR, isolateTestHome } from "./state-paths";
 
-/**
- * Literal /tmp, not os.tmpdir() (on macOS that is /var/folders/…/T): uploads
- * are throwaway and the user chose this path. Callers compare against this
- * string form, never a realpath (/tmp is a symlink to /private/tmp).
- */
-const DEFAULT_UPLOADS_DIR = "/tmp/.use-code-cli/uploads";
-
-/** The image types the uploads page lists and `see --file` accepts. */
+/** INFO: The image types that the uploads page lists and `see --file` accepts. */
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 export function uploadsDir(): string {
@@ -18,18 +11,16 @@ export function uploadsDir(): string {
 }
 
 /**
- * Creates the uploads dir (0700) and returns it, refusing to use it when it or
- * its parent is a symlink or owned by another user. Why: /tmp is world-writable,
- * so another local user could pre-create the path and plant symlinks that the
- * upload-list route would then serve through the tunnel.
+ * REASON: /tmp is world-writable, so another local user could create the path first and plant symlinks that the
+ * upload-list route would serve through the tunnel. A symlink or a dir owned by another user is therefore refused.
  */
 export function ensureUploadsDir(dir: string = uploadsDir()): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // The parent is only ours to vouch for on the default path; an override's
-  // parent (e.g. a temp root or HOME) may legitimately belong to someone else.
+  // REASON: Only the default path's parent is checked, because the parent of a custom dir, such as a temp root, may
+  // rightly belong to another user.
   if (dir === DEFAULT_UPLOADS_DIR) assertPrivateDir(dirname(dir));
   assertPrivateDir(dir);
-  // mkdir's mode is ignored for a dir that already existed (e.g. created 0755).
+  // REASON: mkdirSync ignores `mode` for a dir that already exists, for example one created as 0755.
   chmodSync(dir, 0o700);
   return dir;
 }
