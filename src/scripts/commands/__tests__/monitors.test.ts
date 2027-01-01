@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inTurn } from "../../../lib/__tests__/named-cases";
+import { quickSleep } from "../../../lib/__tests__/quick-time";
 import { OLD_SID, SID, shellSession } from "../../../lib/__tests__/shell-session";
 import { fetchMonitorProjections } from "../../../lib/schedule-projections";
 import { childPids, processFacts } from "../../../lib/process-info";
@@ -12,12 +13,14 @@ import { sessionCommand, type SessionArgs } from "../session";
 /** Everything runs in shellSession's temp HOME; "alpha" is this test's own process. */
 let s: ReturnType<typeof shellSession>;
 let log: ReturnType<typeof spyOn>;
-beforeEach(() => { id = SID; s = shellSession(); s.registry(); log = spyOn(console, "log").mockImplementation(() => {}); });
-afterEach(() => { log.mockRestore(); s.end(); });
+let realSleep: () => void;
+beforeEach(() => { realSleep = quickSleep(); id = SID; s = shellSession(); s.registry(); log = spyOn(console, "log").mockImplementation(() => {}); });
+afterEach(() => { log.mockRestore(); s.end(); realSleep(); });
 /** Each case in a session of its own. */
 const cases = (all: Record<string, () => unknown>) => inTurn(all, () => { s.end(); s = shellSession(); s.registry(); });
 
 const WATCH = "sleep 202";
+const OTHER = "sleep 203";
 const TOO_MUCH = "[Monitor stopped — too much output (1 events suppressed over 30s). Restart with a more selective source.]";
 const AGO = 15 * 60_000;
 /** Called and answered as Claude Code writes it, 16 minutes ago; its session is older. */
@@ -27,7 +30,7 @@ const watch = (id: string, { command = WATCH, at = Date.now() - AGO - 60_000 } =
   s.answered(id, `Monitor started (task ${id}task, timeout 5000ms).`, { taskId: `${id}task`, timeoutMs: 5000 }, { at });
 };
 const event = (id: string, line: string, at = Date.now() - AGO) => s.note(`<task-id>${id}task</task-id>\n<summary>Monitor event: "x"</summary>\n<event>${line}</event>`, at);
-const shell = () => s.run(WATCH, { sink: "pipe" });
+const shell = (command = WATCH) => s.run(command, { sink: "pipe" });
 /** With its command, that would outlive it. */
 const end = async ({ proc }: { proc: Bun.Subprocess }) => {
   for (const pid of [...childPids(proc.pid), proc.pid]) process.kill(pid, 9);
@@ -38,43 +41,44 @@ const end = async ({ proc }: { proc: Bun.Subprocess }) => {
 let id = SID;
 const terminal = async () => ((await monitorsCommand.execute({ target: id } as never)) as any).data.map((m: any) => m.id);
 const session = async (flags: Partial<SessionArgs> = {}) => (await sessionCommand.execute({ target: id, ...flags } as SessionArgs)) as any;
-/** The ids in all three lists, that must agree. */
+/** The ids in all three lists, that must agree. The page's has its own order, by minute and title. */
 const lists = async () => {
   const ids = await terminal();
-  expect((await session()).data.monitors.map((m: any) => m.id)).toEqual(ids);
-  const page = await fetchMonitorProjections({ execute: ({ command }) => (command === "sessions" ? { data: [{ sessionId: id }] } : session()) });
-  expect(page.monitors.map((m) => m.id.split(":").at(-1))).toEqual(ids);
+  const detail = await session();
+  expect(detail.data.monitors.map((m: any) => m.id)).toEqual(ids);
+  const page = await fetchMonitorProjections({ execute: ({ command }) => (command === "sessions" ? { data: [{ sessionId: id }] } : detail) });
+  expect(page.monitors.map((m) => m.id.split(":").at(-1)).sort()).toEqual([...ids].sort());
   return ids;
 };
 
 describe("the lists of running Monitors", () => {
-  const ends: Record<string, () => unknown> = {
-    "too much output": () => event("m", TOO_MUCH),
-    "expired": () => event("m", "[Monitor expired after 5s with 5 events delivered. Re-arm it.]"),
-    "timed out": () => event("m", "Monitor timed out with no events delivered."),
-    "a task-notification": () => s.note('<task-id>mtask</task-id>\n<status>completed</status>\n<summary>Monitor "x" stream ended</summary>', Date.now() - AGO),
-    "TaskStop": () => {
-      s.called("t", "", { name: "TaskStop", input: { task_id: "mtask" } });
-      s.answered("t", '{"message":"Successfully stopped task: mtask (x)"}', { message: "Successfully stopped task: mtask (x)", task_id: "mtask" });
+  /** How each one ends, by its id: all in one session, so a wrong one is named in the diff. */
+  const ends: Record<string, (id: string) => unknown> = {
+    tooMuchOutput: (id) => event(id, TOO_MUCH),
+    expired: (id) => event(id, "[Monitor expired after 5s with 5 events delivered. Re-arm it.]"),
+    timedOut: (id) => event(id, "Monitor timed out with no events delivered."),
+    taskNotification: (id) => s.note(`<task-id>${id}task</task-id>\n<status>completed</status>\n<summary>Monitor "x" stream ended</summary>`, Date.now() - AGO),
+    taskStop: (id) => {
+      const message = `Successfully stopped task: ${id}task (x)`;
+      s.called("t1", "", { name: "TaskStop", input: { task_id: `${id}task` } });
+      s.answered("t1", JSON.stringify({ message }), { message, task_id: `${id}task` });
     },
-    "TaskStop, told only as text": () => {
-      s.called("t", "", { name: "TaskStop" });
-      s.answered("t", '{"message":"Successfully stopped task: mtask (x)"}', undefined);
+    taskStopToldOnlyAsText: (id) => {
+      s.called("t2", "", { name: "TaskStop" });
+      s.answered("t2", JSON.stringify({ message: `Successfully stopped task: ${id}task (x)` }), undefined);
     },
-    "TaskStop finds it gone already": () => {
-      s.called("t", "", { name: "TaskStop" });
-      s.answered("t", "<tool_use_error>No task found with ID: mtask</tool_use_error>", "Error: No task found with ID: mtask", { error: true });
+    taskStopFindsItGone: (id) => {
+      s.called("t3", "", { name: "TaskStop" });
+      s.answered("t3", `<tool_use_error>No task found with ID: ${id}task</tool_use_error>`, `Error: No task found with ID: ${id}task`, { error: true });
     },
   };
-  for (const [name, happens] of Object.entries(ends)) {
-    it(`one that ended leaves them: ${name}`, async () => {
-      watch("m");
-      watch("other", { command: "./other" });
-      expect(await lists()).toEqual(["mtask", "othertask"]);
-      happens();
-      expect(await lists()).toEqual(["othertask"]);
-    });
-  }
+  it("one that ended leaves them, however it ended", async () => {
+    const ids = Object.keys(ends);
+    for (const id of [...ids, "other"]) watch(id, { command: `./${id}` });
+    expect(await lists()).toEqual([...ids, "other"].map((id) => `${id}task`));
+    for (const id of ids) ends[id]!(id);
+    expect(await lists()).toEqual(["othertask"]);
+  });
 
   it("one that ended leaves them: the user's own Stop, before Claude Code says anything", async () => {
     watch("m");
@@ -103,56 +107,42 @@ describe("the lists of running Monitors", () => {
 
   it("one that runs stays, whatever was printed", () =>
     cases({
-      "the words of an end from the command itself": async () => {
+      "the words of an end from the command itself, and what our own Stop could not end": async () => {
         watch("m");
-        const run = await shell();
+        watch("unstopped", { command: OTHER });
+        const [run, left] = [await shell(), await shell(OTHER)];
         event("m", TOO_MUCH);
-        expect(await lists()).toEqual(["mtask"]);
-        await end(run);
-        expect(await lists()).toEqual([]);
-      },
-      "what our own Stop could not end": async () => {
-        watch("m");
-        const { proc } = await shell();
         const dir = join(useCodeCliDir(), "shell-stops");
         mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "m"), JSON.stringify({ left: [[proc.pid, processFacts(proc.pid)!.start]] }));
-        s.note("<task-id>mtask</task-id>\n<status>failed</status>", Date.now() - AGO);
-        expect(await lists()).toEqual(["mtask"]);
-        await end({ proc });
+        writeFileSync(join(dir, "unstopped"), JSON.stringify({ left: [[left.proc.pid, processFacts(left.proc.pid)!.start]] }));
+        s.note("<task-id>unstoppedtask</task-id>\n<status>failed</status>", Date.now() - AGO);
+        expect(await lists()).toEqual(["mtask", "unstoppedtask"]);
+        await end(run);
+        await end(left);
         expect(await lists()).toEqual([]);
       },
-      "a status in an event": async () => {
+      "a status in an event, and the words of a TaskStop in another command's output": async () => {
+        watch("event", { command: "./event" });
         watch("m");
-        event("m", "<status>completed</status>");
-        expect(await lists()).toEqual(["mtask"]);
-      },
-      "the words of a TaskStop in another command's output": async () => {
-        watch("m");
+        event("event", "<status>completed</status>");
         for (const [id, text] of [["a", "Successfully stopped task: mtask (x)"], ["b", "No task found with ID: mtask"]] as const) {
           s.called(id, "cat notes");
           s.answered(id, text, { stdout: text, stderr: "", interrupted: false });
         }
-        expect(await lists()).toEqual(["mtask"]);
+        expect(await lists()).toEqual(["eventtask", "mtask"]);
       },
-      "the same command lost with an earlier process of the session": async () => {
+      "the same command lost with an earlier process of the session; and two of one command, both said to be over, one process gone: nobody knows which": async () => {
         watch("lost", { at: Date.now() - 2 * AGO });
         watch("m");
-        const run = await shell();
-        event("m", TOO_MUCH);
-        expect(await lists()).toContain("mtask");
+        watch("a", { command: OTHER });
+        watch("b", { command: OTHER });
+        const [run, either] = [await shell(), await shell(OTHER)];
+        for (const id of ["m", "a", "b"]) event(id, TOO_MUCH);
+        expect(await lists()).toEqual(expect.arrayContaining(["mtask", "atask", "btask"]));
         await end(run);
-        expect(await lists()).not.toContain("mtask");
-      },
-      "two of one command, both said to be over, one process gone: nobody knows which": async () => {
-        watch("a");
-        watch("b", { at: Date.now() - AGO - 60_000 });
-        const run = await shell();
-        event("a", TOO_MUCH);
-        event("b", TOO_MUCH);
-        expect(await lists()).toEqual(["atask", "btask"]);
-        await end(run);
-        expect(await lists()).toEqual([]);
+        await end(either);
+        const left = await lists();
+        for (const id of ["mtask", "atask", "btask"]) expect(left).not.toContain(id);
       },
     }));
 });

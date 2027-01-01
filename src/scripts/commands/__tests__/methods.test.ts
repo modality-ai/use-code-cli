@@ -2,6 +2,9 @@ import { beforeEach, afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { cliConfig } from "../../../config/cliConfig";
+import { cli } from "../../../lib/cli-core";
+import { methodsDir } from "../../../lib/methods-dir";
 import { scopedEnv } from "../../../lib/testing/scoped-env";
 import { methodsCommand } from "../methods";
 
@@ -40,11 +43,14 @@ describe("methods", () => {
     expect(again.message).toContain("nothing changed");
   });
 
-  it("a bare `skill` prints the package's skill after --init", async () => {
+  // REASON: Printing the skill loads @modality-counter/core (about 80 ms) and is the kit's own work, so only what
+  // this package gives the kit is checked.
+  it("a bare `skill` finds the package's skill in the methods folder after --init", async () => {
     await run({ init: true });
-    // REASON: The CLI config reads HOME when it loads, so only a new process sees the temp home.
-    const cli = Bun.spawnSync([process.execPath, join(SRC_DIR, "runner/cli.ts"), "skill"], { env: { ...process.env, HOME: home } });
-    expect(cli.stdout.toString()).toContain("use-code-cli EXECUTED!");
+    expect([...cli.defaultCommandNames]).toContain("skill");
+    expect(cliConfig.methodsDir).toEndWith("/.use-code-cli/methods");
+    expect(cliConfig.defaultSkillPath).toBe(join(SRC_DIR, "SKILL.mdx"));
+    expect(realpathSync(join(methodsDir(), "use-code-cli/skills/use-code-cli/SKILL.mdx"))).toBe(realpathSync(cliConfig.defaultSkillPath!));
   });
 
   it("--init repairs a dangling link", async () => {

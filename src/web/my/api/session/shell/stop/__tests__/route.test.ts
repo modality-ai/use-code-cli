@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import { processFacts } from "../../../../../../../lib/process-info";
+import { quickSleep } from "../../../../../../../lib/__tests__/quick-time";
 import { SID, shellSession } from "../../../../../../../lib/__tests__/shell-session";
 import { readFileSync } from "node:fs";
 import { stopLogPath } from "../../../../../../../lib/session-stop-log";
@@ -7,8 +8,9 @@ import { UNCERTAIN, UNCERTAIN_NORMAL } from "../../../../../../../lib/shell-stop
 import { POST } from "../route";
 
 let s: ReturnType<typeof shellSession>;
-beforeEach(() => { s = shellSession(); s.registry(); });
-afterEach(() => s.end());
+let realSleep: () => void;
+beforeEach(() => { realSleep = quickSleep(); s = shellSession(); s.registry(); });
+afterEach(() => { s.end(); realSleep(); });
 
 const COMMAND = "sleep 75";
 const background = (id: string, taskId: string) => { s.started(id, COMMAND); s.answered(id, "", { stdout: "", stderr: "", interrupted: false, backgroundTaskId: taskId }); };
