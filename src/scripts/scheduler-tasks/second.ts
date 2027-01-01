@@ -8,10 +8,11 @@
 // (via parseSchedule) but never handed to Bun.cron.
 
 import { randomUUID } from "node:crypto";
-import { readdirSync, openSync, closeSync, writeFileSync, mkdirSync, unlinkSync, readFileSync, renameSync } from "node:fs";
+import { openSync, closeSync, writeFileSync, mkdirSync, unlinkSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { useCodeCliDir } from "../../lib/state-paths";
 import { schedulerScriptsDir } from "../../runner/scheduler";
+import { loadModule, moduleFilesIn } from "../../lib/server/module-loader";
 import { createTickLogger } from "../../lib/tick-logger";
 
 const logTickError = createTickLogger("second", (line) => console.error(line));
@@ -70,9 +71,7 @@ export async function scan(dir?: string): Promise<SecondModule[]> {
   const base = dir ?? secondDir();
   let files: string[] = [];
   try {
-    files = readdirSync(base)
-      .filter((f) => f.endsWith(".ts") || f.endsWith(".js"))
-      .map((f) => join(base, f));
+    files = moduleFilesIn(base);
   } catch {
     // ignore missing dirs
   }
@@ -80,7 +79,7 @@ export async function scan(dir?: string): Promise<SecondModule[]> {
   const loaded: SecondModule[] = [];
   for (const file of files) {
     try {
-      const mod = (await import(file)) as Record<string, unknown>;
+      const mod = (await loadModule(file)) as Record<string, unknown>;
       const run =
         typeof mod.run === "function"
           ? (mod.run as SecondModule["run"])
@@ -232,6 +231,9 @@ export function stopSecondScheduler(): void {
   leader = false;
   ownerToken = null;
 }
+
+/** INFO: The scheduler calls this when another server does the scheduled work. */
+export const standDown = stopSecondScheduler;
 
 function unregisterExitHandlers(): void {
   if (!exitHandlersRegistered) return;

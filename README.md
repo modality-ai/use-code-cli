@@ -247,6 +247,8 @@ use-code-cli config set agentBin /opt/bin/claude     # the machine-wide default
 use-code-cli config unset agentBin
 use-code-cli config set sddDir ~/workspace/sdd       # parent folder for every project's SDD folder
 use-code-cli config set adminMail alice@example.com  # contact email for web push notifications
+use-code-cli config set namedTunnelHost app.example.com  # hostname of the named tunnel
+use-code-cli config set port 4000                    # port of the web server
 
 use-code-cli project config get-all                  # current folder: po, agentBin and sddDir, with sources
 use-code-cli project config get po
@@ -257,11 +259,15 @@ use-code-cli project config set sddDir docs/specs    # relative to the project f
 use-code-cli project config get sddDir               # always the full path in use
 ```
 
-Keys: `config` takes `agentBin`, `sddDir` and `adminMail`; `project config` takes `po`, `agentBin` and `sddDir`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
+Keys: `config` takes `agentBin`, `sddDir`, `adminMail`, `namedTunnelHost` and `port`; `project config` takes `po`, `agentBin` and `sddDir`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
 
 The agent binary is chosen in this order: project config → `config.json` → `which claude`. `session-create --agent-bin <path>` overrides all of them for one session.
 
 Web push notifications need `adminMail`: push services receive it as the contact address. Without it, nothing is sent and `push-web` reports how to set it.
+
+The web server uses `namedTunnelHost` as the hostname of its named Cloudflare tunnel, in a repo install and in the single executable. It reads the value when it starts, so restart it after a change. Without it, the tunnel is a quick one with a random address.
+
+The web server chooses its port in this order: `start --port` → the `PORT` variable → `config.json` → 3000. It reads the value when it starts. The Mac app moves its server to a changed port the next time the app opens; if that port is taken, it offers a free one.
 
 The SDD (Spec-Driven Development) folder is chosen in this order:
 
@@ -275,7 +281,29 @@ The SDD (Spec-Driven Development) folder is chosen in this order:
 
 ## Dev server
 
-Run `bun start` then open http://127.0.0.1:3000/sessions for a JSON list of sessions.
+Run `bun start` then open http://127.0.0.1:3000/sessions (or your own `port`) for a JSON list of sessions.
+
+## Single executable
+
+`bun run build && bun run build:exe` makes `release/use-code-cli`: the CLI and the web server in one file that runs on a Mac without Bun or this repo. `build:exe` reads the finished build and stops when `dist/` is older than `src/`. It ignores `.env` files, so save the tunnel hostname with `config set namedTunnelHost`. Because it is another install, `methods --init` and every server start point the skill link at whichever install ran last. `bun tools/build-exe.ts --aot` makes `release/use-code-cli-aot`, which starts faster but uses an experimental compiler.
+
+## Mac app
+
+`bun run build && bun run build:app` makes `release/use-code-cli.app`: a window and a menu bar icon around the single executable. It needs the Xcode Command Line Tools to build. Move the app to an Applications folder before you open it, because System Settings does not list apps in temporary folders.
+
+- **Server:** the app shows a use-code-cli server that already runs for your home folder, on any port. Otherwise it starts one as a macOS background service. Closing the window or quitting leaves the server running. **Stop Server…** in the menu bar ends the one that the app started. Your jobs keep running.
+- **Tunnel:** it is a separate program, so it can stay open after Stop Server, and the next start keeps its address. **Stop Tunnel…** ends it. While the server is stopped, the app also ends the tunnel when another program uses the same port, because that program would be open to the internet. This check needs the app to be open.
+- **Two servers:** a server that you start with `use-code-cli start` while another one runs leaves the tunnel and the scheduled work to the first one. It says so in the terminal and on the tunnel page.
+- **Claude Code:** if the app does not find `claude`, or your `agentBin` setting, it asks you to install it or to choose its file, which it saves as `agentBin`. A bash alias or function also works as `agentBin`.
+- **Disk image:** `bun run build:dmg` builds everything and makes `release/use-code-cli.dmg`. It is for your own Mac: macOS blocks the app on other Macs until it has an Apple developer signature.
+- **Test builds:** `bun run build:app --id <bundle id> --name <name>` makes a separate app. It starts nothing on your real home folder, and shows the command that opens it with a test folder.
+- **Start at Login** is off by default.
+- **Sign-in:** the app window needs no passkey. Browsers and the tunnel still do.
+- **Screen Recording:** the app asks once. Turn it on in System Settings > Privacy & Security > Screen & System Audio Recording.
+- **Notifications:** **Show Notifications on This Mac** in the menu bar, or **Turn On** on the app's Notifications page, shows what `push-web` sends, and a click opens the session that sent it. It works while the app is open. After you quit it, phones and browsers with push still get them. A browser on this Mac with push turned on shows them a second time.
+- **Command line:** **Install Command Line Tool…** links `use-code-cli` to the executable inside the app. It asks before it replaces an older link.
+- **Files:** its port is in `~/.use-code-cli/app.json`, and its log is `~/.use-code-cli/app/server.log`.
+- **Remove:** turn off Start at Login, choose Stop Server…, then Stop Server and Tunnel, then delete the app.
 
 ## PTY screen and input
 

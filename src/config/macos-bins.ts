@@ -29,3 +29,36 @@ export const DEFAULTS_BIN = "/usr/bin/defaults";
 
 /** Converts the exported plist to JSON. */
 export const PLUTIL_BIN = "/usr/bin/plutil";
+
+/** INFO: Lists listening ports, to find a running server. */
+export const LSOF_BIN = "/usr/sbin/lsof";
+
+/** INFO: Reads the command lines of processes. */
+export const PS_BIN = "/bin/ps";
+
+/** INFO: Registers and removes the Mac app's background server. */
+export const LAUNCHCTL_BIN = "/bin/launchctl";
+
+/** INFO: Signs the Mac app and its programs. */
+export const CODESIGN_BIN = "/usr/bin/codesign";
+
+/** INFO: Turns a folder of PNG files into an .icns icon. */
+export const ICONUTIL_BIN = "/usr/bin/iconutil";
+
+/** INFO: Makes the disk image (.dmg) of the Mac app. */
+export const HDIUTIL_BIN = "/usr/bin/hdiutil";
+
+/** INFO: Copies an app with its signature and file attributes. */
+export const DITTO_BIN = "/usr/bin/ditto";
+
+/** INFO: Marks the disk image's volume as one with its own icon. */
+export const XATTR_BIN = "/usr/bin/xattr";
+
+/** INFO: Measures the size of the built Mac app. */
+export const DU_BIN = "/usr/bin/du";
+
+/** INFO: The bash that looks up the agent when PATH has none. */
+export const BASH_BIN = "/bin/bash";
+
+/** INFO: The login shell of a user without a SHELL variable. */
+export const ZSH_BIN = "/bin/zsh";

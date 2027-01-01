@@ -1,5 +1,4 @@
 import { appendFileSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
 import {
   backgroundLogPath,
@@ -13,6 +12,7 @@ import {
 import { describeProjects, findProject, normalizeProjectPath, readProjects, type ProjectInfo } from "./projects";
 import { encodeProjectDir } from "./sessions";
 import { resolvePath } from "./state-paths";
+import { selfCommand } from "./self-command";
 
 export const ProjectRunArgsSchema = z.object({
   target: z
@@ -73,11 +73,6 @@ export interface ProjectRunDeps {
   countLiveJobsImpl?: typeof countLiveJobs;
 }
 
-function ptyHostEntry(): string {
-  const base = join(import.meta.dir, "../scripts/pty-host");
-  return existsSync(`${base}.ts`) ? `${base}.ts` : `${base}.js`;
-}
-
 async function waitForDetachedHost(resultPath: string): Promise<{ jobId: string; pid: number } | null> {
   // Fallback only: the normal path is the stderr "ready" line read by the
   // caller. This covers a host that died before writing it.
@@ -103,16 +98,14 @@ async function spawnDetachedHost(input: DetachedHostInput): Promise<{ jobId: str
   // A result left by an earlier run would be read as this run's startup signal.
   try { unlinkSync(input.resultPath); } catch { /* no stale result */ }
   const proc = Bun.spawn(
-    [
-      process.execPath,
-      ptyHostEntry(),
+    selfCommand("pty-host", [
       input.logPath,
       input.cwd,
       input.command,
       input.resultPath,
       input.kind ?? "",
       ...(input.watchScreen ? ["--watch-screen"] : []),
-    ],
+    ]),
     {
       cwd: input.cwd,
       env: cleanEnv(),

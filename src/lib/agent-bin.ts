@@ -1,3 +1,5 @@
+import { unquoteAgentBin } from "./agent-command";
+import { resolvePath } from "./state-paths";
 import { getProjectConfig } from "./stores/project-store";
 import { configString } from "./stores/helper/config-string";
 import { readUserConfig } from "./stores/user-config-store";
@@ -37,3 +39,12 @@ export const AGENT_BIN_LAYER_LABEL: Record<AgentBinLayer, string> = {
   path: "PATH",
   none: "not found",
 };
+
+/**
+ * REASON: The bin may arrive quoted when its path has spaces, and shellCommandWord adds its own quotes.
+ * A bin without a slash is a command name, so it stays bare for the shell to find on PATH.
+ */
+export function agentExecutable(bin: string, cwd: string): string {
+  const executable = unquoteAgentBin(bin);
+  return executable.includes("/") ? resolvePath(cwd, executable) : executable;
+}

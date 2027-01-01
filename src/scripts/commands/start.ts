@@ -1,13 +1,15 @@
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { spawn } from "node:child_process";
-import { httpsEnv, resolveServerEntry } from "../../lib/server/launch";
+import { httpsEnv } from "../../lib/server/launch";
+import { serverPort } from "../../lib/server/server-port";
+import { selfCommand } from "../../lib/self-command";
 
 const StartArgsSchema = z.object({
   port: z
     .coerce.number()
     .optional()
-    .describe("Port to listen on (default: 3000, or PORT env)"),
+    .describe("Port to listen on (default: PORT env, then `use-code-cli config get port`, then 3000)"),
   host: z
     .string()
     .optional()
@@ -28,11 +30,11 @@ const StartArgsSchema = z.object({
 type StartArgs = z.infer<typeof StartArgsSchema>;
 
 async function startCommandExecute(args: StartArgs) {
-  const port = args.port ?? Number(process.env.PORT ?? 3000);
+  const port = args.port ?? serverPort();
   const host = args.host ?? process.env.HOST ?? "127.0.0.1";
-  const serverPath = resolveServerEntry(import.meta.url);
+  const [command, ...commandArgs] = selfCommand("server");
 
-  const child = spawn(process.execPath, [serverPath], {
+  const child = spawn(command!, commandArgs, {
     stdio: "inherit",
     env: { ...process.env, PORT: String(port), HOST: host, ...httpsEnv(args) },
   });

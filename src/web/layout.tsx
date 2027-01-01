@@ -1,6 +1,7 @@
 import React from "react";
 import { renderToReadableStream } from "react-dom/server";
 import { readFileSync } from "node:fs";
+import { clientDistFile } from "../lib/app-root";
 
 export interface RootLayoutProps {
   children?: React.ReactNode;
@@ -11,8 +12,7 @@ export interface RootLayoutProps {
 
 function resolveCssHref(): string {
   try {
-    const manifestPath = new URL("../../public/dist/manifest.json", import.meta.url).pathname;
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+    const manifest = JSON.parse(readFileSync(clientDistFile("manifest.json"), "utf-8"));
     return manifest.style ?? manifest.tailwind ?? "/dist/style.css";
   } catch {
     return "/dist/style.css";

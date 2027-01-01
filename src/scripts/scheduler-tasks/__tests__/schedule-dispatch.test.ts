@@ -278,6 +278,35 @@ function fakeAiTool(handler: (props: Record<string, unknown>) => unknown | Promi
 }
 
 describe("schedule-dispatch executor", () => {
+  it("sends an occurrence once while another tick or another server is still sending it", async () => {
+    const entry = routineEntry("slow");
+    const { mutateStore } = harness([entry]);
+    let finish = () => {};
+    const created = new Promise<void>((resolve) => { finish = resolve; });
+    const { aiTool, calls } = fakeAiTool(async (props) => {
+      if (props.command !== "session-create") return { success: true, data: { msgId: "msg-1" } };
+      await created;
+      return { success: true, data: { online: true, sessionId: "session-1" } };
+    });
+    const send = () => dispatchEntry({ entry, occurrence: OCCURRENCE }, { aiTool, mutateStore, now: NOW });
+
+    const first = send();
+    await Bun.sleep(0);
+    expect(await send()).toMatchObject({ status: "skipped", reason: "being-sent" });
+    const locked = async () => { throw new Error("lock timeout"); };
+    expect(await dispatchEntry({ entry, occurrence: OCCURRENCE }, { aiTool, mutateStore: locked, now: NOW })).toMatchObject({ status: "failed" });
+    expect(await send()).toMatchObject({ status: "skipped", reason: "being-sent" });
+    finish();
+    expect(await first).toMatchObject({ status: "dispatched" });
+    expect(calls.filter((call) => call.command === "talk")).toHaveLength(1);
+
+    const pending = { state: "pending" as const, at: NOW.toISOString(), sessionId: "alpha", attempts: 1 };
+    entry.dispatches[OCCURRENCE] = { ...pending, claimedBy: process.ppid };
+    expect(await send()).toMatchObject({ status: "skipped", reason: "being-sent" });
+    entry.dispatches[OCCURRENCE] = { ...pending, claimedBy: 2 ** 22 + 17 };
+    expect(await send()).toMatchObject({ status: "dispatched" });
+  });
+
   it("dispatches a live session and stores the message id", async () => {
     const entry = routineEntry("success");
     const { mutateStore } = harness([entry]);

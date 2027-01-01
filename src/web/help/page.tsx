@@ -9,7 +9,7 @@ export default function HelpPage() {
         <code>bun src/runner/server.ts</code>).
       </p>
       <p>
-        Port defaults to 3000; override with <code>PORT</code> env var.
+        Port defaults to 3000. Change it with <code>use-code-cli config set port 4000</code>, or for one start with the <code>PORT</code> variable.
       </p>
       <nav aria-label="Main" className="mt-4 flex flex-wrap gap-4 text-sm">
         <a

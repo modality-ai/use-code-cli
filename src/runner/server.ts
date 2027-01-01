@@ -7,6 +7,7 @@ import { APP_NAME, REDIRECTS } from "../config/constants";
 import { isCsrfSafe, requireAuth } from "../lib/web/auth";
 import { htmlResponse, jsonResponse } from "../lib/web/gzip";
 import { disableTunnel, initTunnel } from "../lib/tunnel";
+import { loadNamedTunnelHost } from "../lib/tunnel-named";
 import { ensureDevCert } from "../lib/dev-cert";
 import { startScheduler } from "./scheduler";
 import { registerServerAutoLazy } from "../lib/server/server-auto-lazy";
@@ -23,7 +24,10 @@ import {
   staleBuildError,
 } from "../lib/server/server-tree-page";
 import { SERVER_TREE_MANIFEST, searchParamsOf } from "../lib/web/server-tree";
-import { discoverFiles, PAGE_FILE } from "../lib/web/web-routes";
+import { PAGE_FILE } from "../lib/web/web-routes";
+import { clientDistFile, codeRoot } from "../lib/app-root";
+import { discoverRoutes, loadModule } from "../lib/server/module-loader";
+import { DEFAULT_PORT, serverPort } from "../lib/server/server-port";
 
 /** INFO: Returns the web-relative dir that keys client-manifest.json, for both src/ and dist/ paths. */
 export function relDirFromFilePath(filePath: string): string {
@@ -68,13 +72,13 @@ export function pageTitle(route: string, params: Record<string, string> = {}): s
   return route.slice(1).replace(/:([A-Za-z0-9_]+)/g, (_, key: string) => params[key] ?? `:${key}`);
 }
 
-const webDir = new URL("../web", import.meta.url).pathname;
+const webDir = join(codeRoot(), "web");
 
 // INFO: client-manifest.json maps a route dir to its entry script URLs, and client-preloads.json maps it to its
 // modulepreload chunks. Both are read again when the manifest's mtime changes, so a rebuild needs no restart.
-const manifestPath = join(import.meta.dir, "..", "..", "public", "dist", "client-manifest.json");
-const preloadsPath = join(import.meta.dir, "..", "..", "public", "dist", "client-preloads.json");
-const defaultServerTreeManifestPath = join(import.meta.dir, "..", "..", "public", "dist", SERVER_TREE_MANIFEST);
+const manifestPath = clientDistFile("client-manifest.json");
+const preloadsPath = clientDistFile("client-preloads.json");
+const defaultServerTreeManifestPath = clientDistFile(SERVER_TREE_MANIFEST);
 let cachedManifest: Record<string, string[]> = {};
 let cachedPreloads: Record<string, string[]> = {};
 let cachedMtime = -1;
@@ -107,12 +111,12 @@ async function clientAssetsFor(relDir: string): Promise<{ scripts: string[]; pre
   };
 }
 
-const pageRoutes = discoverFiles(webDir, "", PAGE_FILE);
-const apiRoutes = discoverFiles(webDir, "", /^route\.(tsx|ts|jsx|js)$/);
-// REASON: Keyed by filesystem dir, not by discoverFiles' route, because routes turn [name] into :name while
+const pageRoutes = discoverRoutes(webDir, PAGE_FILE);
+const apiRoutes = discoverRoutes(webDir, /^route\.(tsx|ts|jsx|js)$/);
+// REASON: Keyed by filesystem dir, not by discoverRoutes' route, because routes turn [name] into :name while
 // layoutFilesFor receives dirs from relDirFromFilePath, which keeps [name].
 const layoutRoutes = new Map(
-  [...discoverFiles(webDir, "", /^layout\.(tsx|ts|jsx|js)$/)].map(([, file]) => [relDirFromFilePath(file), file]),
+  [...discoverRoutes(webDir, /^layout\.(tsx|ts|jsx|js)$/)].map(([, file]) => [relDirFromFilePath(file), file]),
 );
 
 /**
@@ -175,7 +179,7 @@ export function buildServeOptions(
 ): ServeOptions {
   const base: ServeOptions = {
     fetch: options.fetch,
-    port: options.port ?? Number(env.PORT ?? 3000),
+    port: options.port ?? Number(env.PORT ?? DEFAULT_PORT),
     hostname: options.host ?? env.HOST ?? "127.0.0.1",
     idleTimeout: IDLE_TIMEOUT_S,
   };
@@ -245,7 +249,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   for (const [route, filePath] of apiRoutes) {
     app.all(route, async (c) => {
-      const mod: any = await import(filePath);
+      const mod: any = await loadModule(filePath);
       const handler = mod[c.req.method];
       if (typeof handler !== "function") {
         return c.json({ success: false, error: "method not allowed" }, 405);
@@ -257,7 +261,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   for (const [route, filePath] of pageRoutes) {
     app.get(route, async (c) => {
-      const mod: any = await import(filePath);
+      const mod: any = await loadModule(filePath);
       const Page = mod.default;
       const params = c.req.param() as Record<string, string>;
       const relDir = relDirFromFilePath(filePath);
@@ -305,7 +309,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         // (tools/build-client.ts).
         const layouts: React.ComponentType<any>[] = [];
         for (const layoutFile of layoutFilesFor(relDir, layoutRoutes)) {
-          const Layout: any = (await import(layoutFile)).default;
+          const Layout: any = (await loadModule(layoutFile)).default;
           if (Layout && Layout !== RootLayout) layouts.push(Layout);
         }
         pageEl = React.createElement(AppShell, {
@@ -319,7 +323,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       } else {
         pageEl = React.createElement(PageView, data || {});
         for (const layoutFile of layoutFilesFor(relDir, layoutRoutes).reverse()) {
-          const Layout: any = (await import(layoutFile)).default;
+          const Layout: any = (await loadModule(layoutFile)).default;
           // REASON: The root layout is the <html> document shell, which renderDocument applies.
           if (Layout === RootLayout) continue;
           pageEl = React.createElement(Layout, null, pageEl);
@@ -370,6 +374,7 @@ export async function start(options: StartOptions = {}): Promise<ReturnType<type
   // REASON: SSR must see the same lazy/Suspense tree as the built client bundle, or hydration fails (React #418).
   // The call does nothing when the server runs from dist/, which is already transformed.
   registerServerAutoLazy();
+  loadNamedTunnelHost();
   const app = createApp();
   // REASON: @modality-counter/core takes about 100 ms to load, so a top-level import would slow every test that
   // imports createApp.
@@ -377,7 +382,7 @@ export async function start(options: StartOptions = {}): Promise<ReturnType<type
   // REASON: initMcp reads the methods folder, so the folder must be rebuilt first.
   await rebuildMethodsDir();
   initMcp(app);
-  const serveOptions = await resolveTls(buildServeOptions({ ...options, fetch: app.fetch }, process.env));
+  const serveOptions = await resolveTls(buildServeOptions({ ...options, port: options.port ?? serverPort(), fetch: app.fetch }, process.env));
 
   const { companion, ...primaryOptions } = serveOptions;
   const server = Bun.serve(primaryOptions);
@@ -403,7 +408,8 @@ export async function start(options: StartOptions = {}): Promise<ReturnType<type
       console.log("Stopped the tunnel a previous http run left on this port (see tunnel.log)");
     }
   } else {
-    void initTunnel(tunnelServer);
+    // REASON: An unhandled rejection ends the process, and a tunnel problem must not stop the web server.
+    initTunnel(tunnelServer).catch((error) => console.warn(`[tunnel] not started: ${(error as Error).message}`));
   }
   return server;
 }

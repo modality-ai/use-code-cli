@@ -13,6 +13,8 @@ import { dirname, join } from "node:path";
 export interface TunnelIntent {
   /** The server process that wrote this record. */
   pid: number;
+  /** INFO: The port of that server; absent in records of older versions. */
+  port?: number;
   /** Token of the tunnel.ts evaluation that supervises now; older evaluations are stale. */
   supervisor: string;
   /** cloudflared this process spawned or adopted, or null. */
@@ -29,6 +31,7 @@ export function readTunnelIntent(stateDir: string): TunnelIntent | null {
     if (typeof raw.pid !== "number" || typeof raw.supervisor !== "string") return null;
     return {
       pid: raw.pid,
+      ...(typeof raw.port === "number" ? { port: raw.port } : {}),
       supervisor: raw.supervisor,
       connectorPid: typeof raw.connectorPid === "number" ? raw.connectorPid : null,
       stopped: raw.stopped === true,

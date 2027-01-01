@@ -2,7 +2,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { cacheFor, gzipVariantFor, publicRoot, shouldReturn304, shouldSkipStatic } from "../static";
+import { cacheFor, fileVersion, gzipVariantFor, publicRoot, shouldReturn304, shouldSkipStatic } from "../static";
 import { acceptsGzip } from "../../lib/web/gzip";
 import { createApp } from "../server";
 import { inTurn } from "../../lib/__tests__/named-cases";
@@ -52,6 +52,13 @@ describe("shouldReturn304", () => {
       expect(shouldReturn304(false, '"1-2"', '"1-3"')).toBe(false);
     },
   }));
+});
+
+describe("fileVersion", () => {
+  it("uses the modification time, and the build id for embedded files, whose time is always 0", () => {
+    expect(fileVersion({ size: 10, mtimeMs: 1234.5 })).toBe("10-1234");
+    expect(fileVersion({ size: 10, mtimeMs: 0 }, "build-a")).not.toBe(fileVersion({ size: 10, mtimeMs: 0 }, "build-b"));
+  });
 });
 
 describe("shouldSkipStatic", () => {

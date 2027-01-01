@@ -143,6 +143,25 @@ function isRetryableDispatch(dispatch: ScheduleDispatch, now: Date): boolean {
   return Number.isFinite(at) && now.getTime() - at <= RETRY_WINDOW_MS;
 }
 
+/** INFO: The occurrences this process is sending now, as "<entry id> <occurrence>". */
+const sending = new Set<string>();
+
+/**
+ * INFO: True while another server, or an earlier tick of this one, still sends the occurrence.
+ * REASON: Creating a session can take longer than a minute, and a pending marker alone looks like a send that was
+ * interrupted. Without this check the message goes out twice.
+ */
+function isBeingSent(dispatch: ScheduleDispatch, key: string): boolean {
+  if (dispatch.state !== "pending" || dispatch.claimedBy === undefined) return false;
+  if (dispatch.claimedBy === process.pid) return sending.has(key);
+  try {
+    process.kill(dispatch.claimedBy, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Attempt number to resume at: a pending marker already names the next attempt. */
 function resumeAttempt(dispatch: ScheduleDispatch): number {
   const next = dispatch.state === "pending" ? dispatch.attempts : dispatch.attempts + 1;
@@ -398,6 +417,7 @@ async function finishFailedAttempt(
         at: ctx.at,
         sessionId,
         attempts: attempt + 1,
+        claimedBy: process.pid,
       });
       if (markerError) {
         logLine(ctx.log, `failed ${ctx.entryId} attempts=${attempt + 1} ${markerError}`);
@@ -438,6 +458,7 @@ export async function dispatchEntry(
   const log = deps.log ?? console.log;
   const now = deps.now ?? new Date();
   const at = now.toISOString();
+  const sendKey = `${entryId} ${occurrence}`;
 
   let snapshot: DispatchSnapshot | undefined;
   let skipReason: string | undefined;
@@ -465,6 +486,11 @@ export async function dispatchEntry(
         skipReason = "already-dispatched";
         return;
       }
+      if (existing && isBeingSent(existing, sendKey)) {
+        skipReason = "being-sent";
+        return;
+      }
+      sending.add(sendKey);
       const startAttempt = existing ? resumeAttempt(existing) : 1;
 
       const provisionalSessionId = entry.sessionIdOrName || entry.project;
@@ -480,10 +506,13 @@ export async function dispatchEntry(
         at,
         sessionId: provisionalSessionId,
         attempts: startAttempt,
+        claimedBy: process.pid,
       };
       pruneDispatches(entry, now, occurrence);
     });
   } catch (error) {
+    // REASON: Without a snapshot this tick claimed nothing, and the key may belong to an earlier tick that still sends.
+    if (snapshot) sending.delete(sendKey);
     const lastError = messageOf(error);
     logLine(log, `failed ${entryId} attempts=1 ${lastError}`);
     return reply("failed", { lastError });
@@ -512,7 +541,7 @@ export async function dispatchEntry(
     at,
     persistMarker: (marker) => persistMarker(deps, entryId, occurrence, marker, now),
     onSessionResolved: (sessionId) => persistResolvedSession(deps, entryId, sessionId),
-  });
+  }).finally(() => sending.delete(sendKey));
 }
 
 async function dispatchManual(

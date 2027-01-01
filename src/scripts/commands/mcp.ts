@@ -3,6 +3,7 @@ import type { CLICommand } from "modality-cli-kit";
 import { readUserMcpServers, type UserMcpServer } from "../../lib/claude-config";
 import { bearerToken, checkMcpPassword, resetMcpPassword } from "../../lib/mcp-password";
 import { runCommand } from "../../lib/run-command";
+import { serverPort } from "../../lib/server/server-port";
 import { whichClaude } from "../../lib/whichBin";
 
 const MCP_SERVER_NAME = "counter";
@@ -24,7 +25,7 @@ const McpArgsSchema = z.object({
 type McpArgs = z.infer<typeof McpArgsSchema>;
 
 function endpointUrl(): string {
-  return `http://localhost:${process.env.PORT || 3000}/mcp`;
+  return `http://localhost:${serverPort()}/mcp`;
 }
 
 /** User-scope entries for this endpoint: named `counter`, or any name pointing at `url`. */

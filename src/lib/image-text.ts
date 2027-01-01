@@ -90,7 +90,7 @@ export const OCR_SWIFTC_MISSING =
 
 export type OcrResult = { ok: true; lines: TextLine[] } | { ok: false; error: string };
 
-const OCR_HELPER = {
+export const OCR_HELPER = {
   name: "see-ocr",
   sources: { "main.swift": SEE_OCR_SWIFT },
   swiftcMissing: OCR_SWIFTC_MISSING,

@@ -1,44 +1,32 @@
 import { describe, expect, it } from "bun:test";
-import { resolveServerEntry, resolveServerPath } from "../../../lib/server/launch";
-import { named } from "../../../lib/__tests__/named-cases";
+import { existsSync } from "node:fs";
+import { selfCommand, selfProgramOf, type SelfProgram } from "../../../lib/self-command";
+import { registry } from "../../registry";
 
-describe("resolveServerPath", () => {
-  it("prefers the compiled .js and falls back to .ts", async () => {
-    await named("prefers the compiled .js when it exists (dist layout)", async () => {
-      const exists = (p: string) => p.endsWith("server.js");
-      expect(resolveServerPath("/base", exists)).toBe("/base/runner/server.js");
-    });
-    await named("falls back to .ts when no .js exists (dev layout)", async () => {
-      const exists = () => false;
-      expect(resolveServerPath("/base", exists)).toBe("/base/runner/server.ts");
-    });
-    await named("uses existsSync by default", async () => {
-      const p = resolveServerPath("/nonexistent-base");
-      expect(p).toMatch(/server\.(js|ts)$/);
-    });
+const PROGRAMS: SelfProgram[] = ["server", "pty-host", "send-hold-host"];
+
+describe("selfCommand", () => {
+  it("runs the .ts script in a repo, and the .js script in a dist/ install", () => {
+    const repo = { compiled: false, root: "/repo/src", exists: (path: string) => path.endsWith(".ts") };
+    expect(selfCommand("server", [], repo)).toEqual([process.execPath, "/repo/src/runner/server.ts"]);
+    const dist = { compiled: false, root: "/repo/dist", exists: () => false };
+    expect(selfCommand("pty-host", ["a log", ""], dist)).toEqual([process.execPath, "/repo/dist/scripts/pty-host.js", "a log", ""]);
   });
-});
 
-describe("resolveServerEntry", () => {
-  const sourceUrl = "file:///repo/src/scripts/commands/start.ts";
-  const bundledUrl = "file:///repo/dist/runner/cli.js";
-  const compiledUrl = "file:///repo/dist/scripts/commands/start.js";
+  it("finds every script of this checkout by default", () => {
+    for (const program of PROGRAMS) expect(existsSync(selfCommand(program)[1]!)).toBe(true);
+  });
 
-  it("finds the server from the source, bundled and compiled layouts", async () => {
-    await named("resolves to src/runner from the source layout", async () => {
-      const exists = (p: string) => p === "/repo/src/runner/server.ts";
-      expect(resolveServerEntry(sourceUrl, exists)).toBe("/repo/src/runner/server.ts");
-    });
-    await named("resolves to dist/runner from the bundled CLI layout", async () => {
-      const exists = (p: string) => p === "/repo/dist/runner/server.js";
-      expect(resolveServerEntry(bundledUrl, exists)).toBe("/repo/dist/runner/server.js");
-    });
-    await named("resolves to dist/runner from the compiled command layout", async () => {
-      const exists = (p: string) => p === "/repo/dist/runner/server.ts";
-      expect(resolveServerEntry(compiledUrl, exists)).toBe("/repo/dist/runner/server.ts");
-    });
-    await named("falls back to the source-tree base when no server file exists", async () => {
-      expect(resolveServerEntry(sourceUrl, () => false)).toBe("/repo/src/runner/server.ts");
-    });
+  it("starts the executable itself with a hidden subcommand when compiled", () => {
+    expect(selfCommand("send-hold-host", ["42"], { compiled: true })).toEqual([process.execPath, "__send-hold-host", "42"]);
+  });
+
+  it("hidden subcommands map back to their program and are not commands", () => {
+    for (const program of PROGRAMS) {
+      const [, hidden] = selfCommand(program, [], { compiled: true });
+      expect(selfProgramOf(hidden)).toBe(program);
+      expect(registry.all.some((command) => command.name === hidden || command.name === program)).toBe(false);
+    }
+    expect([undefined, "start", "server", "__other"].map(selfProgramOf)).toEqual([undefined, undefined, undefined, undefined]);
   });
 });

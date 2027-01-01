@@ -1,5 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bunMockModule } from "modality-bun-kit";
 import { named } from "../../../lib/__tests__/named-cases";
 import { scopedEnv } from "../../../lib/testing/scoped-env";
@@ -32,13 +35,18 @@ const resetSpawn = await bunMockModule(
 
 const { startCommand } = await import("../start");
 
+// REASON: The default port comes from ~/.use-code-cli/config.json, so the tests use an empty home folder.
+const home = mkdtempSync(join(tmpdir(), "ucc-start-"));
+
 beforeEach(() => {
+  testEnv.set("HOME", home);
   calls.length = 0;
   child = new EventEmitter();
 });
 
 afterAll(() => {
   resetSpawn();
+  rmSync(home, { recursive: true, force: true });
 });
 
 function run(args: Record<string, unknown>) {

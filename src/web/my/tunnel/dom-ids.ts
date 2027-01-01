@@ -13,6 +13,9 @@ export const NAMED_TUNNEL_NAME = "named-tunnel-name";
 export const NAMED_TUNNEL_STATUS = "named-tunnel-status";
 export const NAMED_TUNNEL_CONNECT = "named-tunnel-connect";
 export const NAMED_TUNNEL_UNLINK = "named-tunnel-unlink";
+export const NAMED_TUNNEL_SETUP = "named-tunnel-setup";
 export const NAMED_TUNNEL_HINT = "named-tunnel-hint";
 export const NAMED_TUNNEL_ERROR = "named-tunnel-error";
 export const NAMED_TUNNEL_CERT_HINT = "named-tunnel-cert-hint";
+
+export const TUNNEL_NOTICE = "tunnel-notice";

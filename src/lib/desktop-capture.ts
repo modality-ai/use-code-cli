@@ -7,6 +7,7 @@
  * does not read "-", so every step goes through a real temp file.
  */
 import { OSASCRIPT_BIN, SCREENCAPTURE_BIN, SIPS_BIN, SYSTEM_PROFILER_BIN } from "../config/macos-bins";
+import { missingScreenPermission } from "./screen-permission";
 import { wakeStep, WAKE_HINT, WAKE_STEPS } from "./wake";
 
 /** Gate sample size: small enough to parse in ~1 ms, big enough to see a dialog appear. */
@@ -98,7 +99,7 @@ async function runStep(run: ProcessRunner, cmd: string[], path: string, what: st
  * `region`, written to `path`. `region` is in GLOBAL desktop points: callers
  * holding a display-relative one go through `captureTarget` first.
  */
-export async function captureDesktop(path: string, region?: Region, run: ProcessRunner = defaultRunner, display?: number): Promise<StepResult> {
+export async function captureDesktop(path: string, region?: Region, run: ProcessRunner = defaultRunner, display?: number, missingPermission = run === defaultRunner ? missingScreenPermission : async () => null): Promise<StepResult> {
   const cmd = [SCREENCAPTURE_BIN, "-x", "-t", "png"];
   if (display !== undefined) cmd.push("-D", String(display));
   if (region) cmd.push("-R", `${region.x},${region.y},${region.width},${region.height}`);
@@ -109,6 +110,9 @@ export async function captureDesktop(path: string, region?: Region, run: Process
     (r) => !r.success && isDisplayAsleepError(r.error),
   );
   if (result.success) return result;
+  // REASON: screencapture gives the same words for a missing permission and for a sleeping display.
+  const notAllowed = await missingPermission();
+  if (notAllowed) return { success: false, error: notAllowed };
   const hint = isDisplayAsleepError(result.error) ? ` ${WAKE_HINT}` : "";
   return { success: false, error: `${result.error}. ${SCREEN_RECORDING_HINT}${hint}` };
 }

@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import { domainToASCII } from "node:url";
 import { homeDir, useCodeCliDir } from "./state-paths";
+import { userNamedTunnelHost } from "./stores/user-config-store";
 import { redactSecrets } from "./tunnel-redact";
 
 export type TunnelHostnameValidation =
@@ -61,18 +62,29 @@ export type TunnelMode =
   | { mode: "named"; hostname: string }
   | { mode: "named-error"; hostname: null; reason: string };
 
+let namedHost: string | undefined;
+
+/** INFO: Sets the hostname of the named tunnel for this process; without one, the tunnel is a quick one. */
+export function setNamedTunnelHost(host?: string): void {
+  namedHost = host;
+}
+
 /**
- * Resolve the tunnel mode from TUNNEL_HOST_NAME (or an explicit value).
- *
- * Unset, empty, and whitespace-only mean quick mode — the existing behavior.
- * A valid FQDN means named mode with the normalized hostname. Anything else is
- * named-error and must never spawn: silently falling back to quick would hand
- * the user an unexpected public random URL when their configured host is bad.
+ * INFO: Reads namedTunnelHost from config.json for this process; the server calls it once when it starts.
+ * REASON: A running tunnel is recognised by the current mode, so a config change must wait for a restart. Otherwise the
+ * server could lose track of a tunnel that it started in the other mode.
  */
-export function resolveTunnelMode(
-  env: string | undefined = process.env.TUNNEL_HOST_NAME,
-): TunnelMode {
-  const value = env ?? "";
+export function loadNamedTunnelHost(): void {
+  setNamedTunnelHost(userNamedTunnelHost());
+}
+
+/**
+ * INFO: Resolves the tunnel mode from the configured namedTunnelHost (or an explicit value). A blank one means quick mode.
+ * REASON: An invalid hostname is named-error and never spawns, because a quick tunnel in its place would open an
+ * unexpected public address.
+ */
+export function resolveTunnelMode(host: string | undefined = namedHost): TunnelMode {
+  const value = host ?? "";
   if (value.trim() === "") return { mode: "quick", hostname: null };
   const validated = validateTunnelHostname(value);
   if (validated.ok) return { mode: "named", hostname: validated.hostname };

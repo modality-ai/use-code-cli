@@ -100,7 +100,7 @@ function ChatInputImpl({ sessionId, chatOpen, chatRef, sending, uploadedImage, o
               <span className="text-xs text-text-muted">Image attached</span>
             </div>
           )}
-          <div className="flex items-end gap-1">
+          <div className="flex items-end gap-1 max-[320px]:flex-wrap">
             <button
               type="button"
               className="shrink-0 h-11 w-11 flex items-center justify-center rounded-full text-text-muted cursor-pointer disabled:opacity-50 hover:bg-border/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
@@ -127,7 +127,7 @@ function ChatInputImpl({ sessionId, chatOpen, chatRef, sending, uploadedImage, o
             <textarea
               id="chat-input"
               ref={chatRef}
-              className="peer flex-1 min-w-0 resize-none overflow-y-auto bg-transparent text-text-primary placeholder:text-text-muted placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap focus:outline-none px-2 py-2.5 leading-6"
+              className="peer flex-1 max-[320px]:order-first max-[320px]:basis-full min-w-0 resize-none overflow-y-auto bg-transparent text-text-primary placeholder:text-text-muted placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap focus:outline-none px-2 py-2.5 leading-6"
               style={{ maxHeight: MAX_INPUT_HEIGHT }}
               placeholder="Send a message…"
               aria-label="Send a message to this session"
@@ -161,7 +161,7 @@ function ChatInputImpl({ sessionId, chatOpen, chatRef, sending, uploadedImage, o
             <button
               id="chat-send"
               type="button"
-              className="shrink-0 h-11 w-11 flex items-center justify-center rounded-full bg-accent-collaboration text-accent-ink text-lg cursor-pointer disabled:opacity-50 peer-placeholder-shown:opacity-50 hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              className="shrink-0 max-[320px]:ml-auto h-11 w-11 flex items-center justify-center rounded-full bg-accent-collaboration text-accent-ink text-lg cursor-pointer disabled:opacity-50 peer-placeholder-shown:opacity-50 hover:enabled:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-collaboration focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
               onClick={onSend}
               disabled={sending}
               aria-label="Send message to the session"

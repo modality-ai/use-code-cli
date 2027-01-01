@@ -2,10 +2,10 @@ import { serveStatic } from "@hono/bun";
 import type { MiddlewareHandler } from "hono";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { appRoot, buildId, isCompiled } from "../lib/app-root";
 import { acceptsGzip } from "../lib/web/gzip";
 
-const root = join(import.meta.dir, "..", "..");
-export const publicRoot = join(root, "public");
+export const publicRoot = join(appRoot(), "public");
 
 export const cacheFor = (path: string, isDev = process.env.NODE_ENV !== "production"): string => {
   if (path.startsWith("/assets/")) return "public, max-age=31536000, immutable";
@@ -34,6 +34,15 @@ export function gzipVariantFor(path: string): string | undefined {
   return existsSync(gz) ? gz : undefined;
 }
 
+/**
+ * INFO: The part of the etag that changes when a file changes.
+ * REASON: Every embedded file has mtime 0, so the executable uses its build id; the size alone would miss a changed
+ * file of the same size after an update.
+ */
+export function fileVersion(stat: { size: number; mtimeMs: number }, build = isCompiled() ? buildId() : undefined): string {
+  return `${stat.size}-${build ?? Math.floor(stat.mtimeMs)}`;
+}
+
 const files: MiddlewareHandler = serveStatic({
   root: publicRoot,
   // Hono's precompressed mode prefers Brotli; gzip is selected explicitly below.
@@ -43,7 +52,7 @@ const files: MiddlewareHandler = serveStatic({
     const encoding = c.res.headers.get("content-encoding");
     const isDev = process.env.NODE_ENV !== "production";
     c.header("cache-control", cacheFor(c.req.path, isDev));
-    c.header("etag", `"${stat.size}-${Math.floor(stat.mtimeMs)}${encoding ? `-${encoding}` : ""}"`);
+    c.header("etag", `"${fileVersion(stat)}${encoding ? `-${encoding}` : ""}"`);
     c.header("vary", "accept-encoding");
   },
 });

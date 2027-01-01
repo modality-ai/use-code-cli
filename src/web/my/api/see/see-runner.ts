@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { seeCommand, type SeeDeps } from "../../../../scripts/commands/see";
 import { aiTool } from "../../../../scripts/index";
 import { CDP_ABORTED_STDERR, connectAuto, type CdpCliOutput } from "../../../../lib/cdp-cli";
@@ -11,11 +10,12 @@ import { listDisplays } from "../../../../lib/desktop-capture";
 import { listDisplaySpaces } from "../../../../lib/desktop-spaces";
 import { captureWindow, listWindows, spaceWindows, type SpaceWindowsResult } from "../../../../lib/desktop-windows";
 import { abortableRunner, CDP_ABORTED, defaultCdpRunner, SEE_FLIGHT_HEADER, type CdpRunner, type SeeRunner, type TabPin } from "../../../../lib/see-pick";
+import { codeRoot } from "../../../../lib/app-root";
 import { isUploaded } from "../../../../lib/uploads";
 import { pageRouteTable, selfOriginsFor, sourceFolderFor } from "../../../../lib/web/route-source";
 
-/** This app's web dir (src/web, or dist/web when built): where the server's page routes live. */
-const WEB_DIR = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+/** INFO: This app's web dir (src/web, or dist/web when built): where the server's page routes live. */
+const WEB_DIR = join(codeRoot(), "web");
 
 /**
  * The source folder that renders a captured page, for the picker's

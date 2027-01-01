@@ -13,6 +13,7 @@ import {
   resolveCredentialsDir,
   resolveTunnelCollision,
   tunnelConfigPath,
+  setNamedTunnelHost,
 } from "../tunnel-named";
 import { inTurn } from "./named-cases";
 import { scopedEnv } from "../testing/scoped-env";
@@ -28,12 +29,12 @@ const setUp = () => {
   originalHome = process.env.HOME;
   tmpHome = mkdtempSync(join(tmpdir(), "use-code-cli-provision-"));
   testEnv.set("HOME", tmpHome);
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
 };
 beforeEach(setUp);
 
 const tearDown = () => {
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
   if (originalHome === undefined) testEnv.unset("HOME");
   else testEnv.set("HOME", originalHome);
   rmSync(tmpHome, { recursive: true, force: true });

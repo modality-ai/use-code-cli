@@ -1,11 +1,4 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-
-/** Detached drainer entry point, resolved next to this module (ts in the repo, js when built). */
-function sendHoldHostEntry(): string {
-  const base = join(import.meta.dir, "../scripts/send-hold-host");
-  return existsSync(`${base}.ts`) ? `${base}.ts` : `${base}.js`;
-}
+import { selfCommand } from "./self-command";
 
 /**
  * Start the drainer for a target's hold queue in the background.
@@ -16,7 +9,7 @@ function sendHoldHostEntry(): string {
  */
 export function startHoldDrainer(targetPid: number): number | undefined {
   try {
-    const proc = Bun.spawn([process.execPath, sendHoldHostEntry(), String(targetPid)], {
+    const proc = Bun.spawn(selfCommand("send-hold-host", [String(targetPid)]), {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",

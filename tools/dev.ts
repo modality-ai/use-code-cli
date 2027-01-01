@@ -8,7 +8,7 @@ const root = join(import.meta.dir, "..");
 // a page added or switched between server component and client entry.
 const client = spawn(process.execPath, ["tools/watch-client.ts"], { cwd: root, stdio: "inherit" });
 const css = spawn(process.execPath, ["tools/watch-css.ts"], { cwd: root, stdio: "inherit" });
-const server = spawn(process.execPath, ["--hot", "src/runner/server.ts"], { cwd: root, stdio: "inherit", env: { ...process.env, PORT: process.env.PORT || "3000" } });
+const server = spawn(process.execPath, ["--hot", "src/runner/server.ts"], { cwd: root, stdio: "inherit" });
 
 function cleanup() {
   client.kill();

@@ -6,10 +6,9 @@ const DebugArgsSchema = z.object({});
 
 export const debugCommand: CLICommand = {
   name: "debug",
-  description: "Print environment variables and ~/.use-code-cli/config.json values",
+  description: "Print the ~/.use-code-cli/config.json values",
   inputSchema: DebugArgsSchema,
   execute: async () => {
-    console.log(`TUNNEL_HOST_NAME=>${process.env.TUNNEL_HOST_NAME}`);
     const config = readUserConfig();
     console.log(`config.json=>${userConfigStore.path()}`);
     for (const key of USER_CONFIG_KEYS) console.log(`config.${key}=>${config[key]}`);

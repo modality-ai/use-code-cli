@@ -9,6 +9,7 @@ build
 webpack.pid
 dist
 public/dist
+release
 
 # Runtime artifacts
 .env

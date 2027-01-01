@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import React from "react";
+import { hasModuleList, loadModule, moduleExists } from "./module-loader";
 import {
   clientRefId,
   decodePayload,
@@ -88,7 +89,7 @@ export function resolveWebModule(webDir: string, file: string): string {
   const rel = file.replace(/^src\/(?:web|lib)\//, "").replace(/\.tsx?$/, "");
   for (const ext of [".tsx", ".ts", ".js"]) {
     const candidate = join(base, rel + ext);
-    if (existsSync(candidate)) return candidate;
+    if (moduleExists(candidate)) return candidate;
   }
   throw new Error(`server tree: client module ${file} not found under ${webDir}`);
 }
@@ -107,7 +108,7 @@ type LoadedModules = Map<string, object>;
 async function stillLoaded(loaded: LoadedModules): Promise<boolean> {
   for (const [path, namespace] of loaded) {
     try {
-      if ((await import(path)) !== namespace) return false;
+      if ((await loadModule(path)) !== namespace) return false;
     } catch {
       return false;
     }
@@ -133,7 +134,7 @@ export async function loadClientRegistry(
     let mod: Record<string, unknown>;
     try {
       const path = resolveFile(file);
-      mod = await import(path);
+      mod = await loadModule(path);
       options.loaded?.set(path, mod);
     } catch (error) {
       if (!options.skipUnloadable) throw error;
@@ -168,6 +169,7 @@ export function serverTreeView(registry: ClientRegistry): React.ComponentType<{ 
 /**
  * REASON: A lookup imports only modules the server has already evaluated (require.cache). A component can reach the
  * tree only from a module that ran, so nothing is missed, and a module that would throw on the server is never imported.
+ * The executable has one bundle and no require.cache entries, so there the first lookup imports every listed module.
  */
 export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: string) => string): ClientIndex {
   const ids = new Map<unknown, string>();
@@ -208,7 +210,7 @@ export function lazyClientIndex(modules: ClientModule[], resolveFile: (file: str
   return async (type) => {
     const ready: ClientModule[] = [];
     for (const [file, module] of unchecked) {
-      if (!pathsOf(file).some((path) => path in require.cache)) continue;
+      if (!hasModuleList() && !pathsOf(file).some((path) => path in require.cache)) continue;
       unchecked.delete(file);
       ready.push(module);
     }

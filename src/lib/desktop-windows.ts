@@ -17,6 +17,7 @@
  * capture anything real.
  */
 import { rmSync } from "node:fs";
+import { missingScreenPermission } from "./screen-permission";
 import { GATE_SAMPLE, isDisplayAsleepError, lumaGrid, runCaptured, shrinkImage, withDisplayAwake, type CapturedRun, type LumaGrid, type StepResult } from "./desktop-capture";
 import { SCREENCAPTURE_BIN } from "../config/macos-bins";
 import type { DisplaySpaces } from "./desktop-spaces";
@@ -132,7 +133,7 @@ export const HELPER_HASH = helperHash([SEE_WINDOWS_MAIN_SWIFT, SPACE_MAP_SWIFT])
 export const SWIFTC_MISSING =
   "Window capture needs the Swift compiler. Install the Xcode Command Line Tools (xcode-select --install), then try again.";
 
-const WINDOW_HELPER = {
+export const WINDOW_HELPER = {
   name: "see-windows",
   sources: { "main.swift": SEE_WINDOWS_MAIN_SWIFT, "space-map.swift": SPACE_MAP_SWIFT },
   swiftcMissing: SWIFTC_MISSING,
@@ -185,7 +186,10 @@ export async function captureWindow(id: number, path: string, deps: WindowCaptur
     () => deps.run(cmd),
     (r) => r.exitCode !== 0 && isDisplayAsleepError(r.stderr),
   );
-  if (shot.exitCode !== 0) return { success: false, error: shot.stderr.trim() || `screencapture exit ${shot.exitCode}` };
+  if (shot.exitCode !== 0) {
+    const notAllowed = deps === defaultWindowCaptureDeps ? await missingScreenPermission() : null;
+    return { success: false, error: notAllowed ?? (shot.stderr.trim() || `screencapture exit ${shot.exitCode}`) };
+  }
   const bmp = `${path}.gate.bmp`;
   const small = await shrinkImage(path, bmp, { format: "bmp", size: GATE_SAMPLE }, deps.run);
   if (!small.success) return { success: false, error: small.error };

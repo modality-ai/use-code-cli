@@ -1,11 +1,9 @@
-import { NO_AGENT_MESSAGE, resolveAgentBin } from "./agent-bin";
+import { agentExecutable, NO_AGENT_MESSAGE, resolveAgentBin } from "./agent-bin";
 import { whichBinary, type Which } from "./whichBin";
 import { runProjectCommand, type ProjectRunArgs } from "./project-run";
 import { encodeProjectDir } from "./sessions";
 import { spawnPty, type PtyProc } from "./pty";
-import { unquoteAgentBin } from "./agent-command";
 import { shellQuote } from "./shell-quote";
-import { resolvePath } from "./state-paths";
 
 interface BuildSpawnCommandInput {
   name: string;
@@ -46,15 +44,6 @@ export interface SpawnSessionResult {
 }
 
 const SAFE_COMMAND_WORD_RE = /^[A-Za-z0-9_./][A-Za-z0-9_@%+=:,./-]*$/;
-
-/**
- * REASON: The bin may arrive quoted when its path has spaces, and shellCommandWord adds its own quotes.
- * A bin without a slash is a command name, so it stays bare for the shell to find on PATH.
- */
-function agentExecutable(bin: string, cwd: string): string {
-  const executable = unquoteAgentBin(bin);
-  return executable.includes("/") ? resolvePath(cwd, executable) : executable;
-}
 
 function shellCommandWord(bin: string): string {
   // REASON: Bash skips alias expansion for a quoted command word, so a safe word stays bare.

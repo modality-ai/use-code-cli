@@ -5,10 +5,8 @@ import Breadcrumb from "../../../lib/ui/molecules/Breadcrumb";
 import { useHerePath, useReturnPoint } from "../../../lib/web/return-point";
 import {
   COPY_BTN,
-  NAMED_TUNNEL_CERT_HINT,
   NAMED_TUNNEL_CONNECT,
   NAMED_TUNNEL_ERROR,
-  NAMED_TUNNEL_HINT,
   NAMED_TUNNEL_HOSTNAME,
   NAMED_TUNNEL_NAME,
   NAMED_TUNNEL_SECTION,
@@ -16,12 +14,14 @@ import {
   NAMED_TUNNEL_UNLINK,
   TUNNEL_BTN,
   TUNNEL_MODE_BADGE,
+  TUNNEL_NOTICE,
   TUNNEL_OUTPUT,
   TUNNEL_STATUS,
   TUNNEL_URL,
   TUNNEL_WARNING,
   UNLINK_BTN,
 } from "./dom-ids";
+import NamedTunnelSetup from "./NamedTunnelSetup";
 
 export interface TunnelPageProps {
   url?: string | null;
@@ -51,9 +51,12 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   const [namedHostname, setNamedHostname] = useState<string | null>(null);
   const [namedTunnelName, setNamedTunnelName] = useState<string | null>(null);
   const [hasCert, setHasCert] = useState<boolean>(false);
+  const [isHostSaved, setIsHostSaved] = useState<boolean>(false);
+  const [hasCloudflared, setHasCloudflared] = useState<boolean>(false);
   const [namedError, setNamedError] = useState<NamedError>(null);
   const [namedBusy, setNamedBusy] = useState<boolean>(false);
   const [tunnelAlive, setTunnelAlive] = useState<boolean>(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const redirectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   function updateActionButtons(u: boolean) {
@@ -79,9 +82,11 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
     if (nextMode === "quick" || nextMode === "named" || nextMode === "named-error" || nextMode === "none") {
       setMode(nextMode);
     }
+    setNotice(readText(d?.notice));
     setNamedHostname(readText(d?.hostname));
     setNamedTunnelName(readText(d?.tunnelName));
     setHasCert(readBool(d?.hasCert));
+    setIsHostSaved(readBool(d?.isHostSaved));
     setTunnelAlive(readBool(d?.tunnelAlive));
     if (typeof d?.lastAliveAt === "string") setLastAliveAt(d.lastAliveAt);
     else setLastAliveAt(null);
@@ -176,7 +181,9 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
     setNamedBusy(true);
     setNamedError(null);
     try {
-      await fetch("/my/api/tunnel", { method: "DELETE" });
+      const response = await fetch("/my/api/tunnel", { method: "DELETE" });
+      const answer = await response.json();
+      if (!answer.success) throw new Error(answer.error ?? "The server did not stop the tunnel");
       setUrlSection(null);
       setTunnelAlive(false);
       const out = document.getElementById(TUNNEL_OUTPUT);
@@ -251,6 +258,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
             redirectTimer.current = undefined;
           }
           if (statusEl) statusEl.textContent = d.success ? "cloudflared: " + (d.version || "ready") : "cloudflared not found — install first";
+          setHasCloudflared(d.success === true);
           applyStatusData(d);
         })
         .catch(() => showUnreachable("network error"));
@@ -267,9 +275,9 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   const namedConfigured = mode === "named";
   // Named mode never falls back to a Quick Tunnel, so the quick action must not
   // be offered while it is configured (or misconfigured).
-  const quickAllowed = mode === "quick" || mode === "unknown";
+  const quickAllowed = !notice && (mode === "quick" || mode === "unknown");
   const modeBadge = !hasUrl ? "None" : mode === "named" ? "Named" : "Quick";
-  const showNamedConnect = namedConfigured && !hasUrl && !tunnelAlive;
+  const showNamedConnect = !notice && namedConfigured && !hasUrl && !tunnelAlive;
   const showNamedUnlink = namedConfigured && hasUrl;
 
   return (
@@ -278,35 +286,43 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
       <Breadcrumb className="mb-4" items={TUNNEL_CRUMBS} returnFor={here} />
       <p>Cloudflare Tunnel client (formerly Argo Tunnel). Integrates the use-code-cli web server with Cloudflare so it can be reached from anywhere.</p>
       <p>Source: <a href="https://formulae.brew.sh/formula/cloudflared" className="text-accent-collaboration hover:underline">https://formulae.brew.sh/formula/cloudflared</a></p>
-      <h2>1. Install</h2>
-      <p>Install cloudflared with Homebrew:</p>
+      <h2>Install cloudflared</h2>
+      <p>Both kinds of tunnel need it. Install it with Homebrew:</p>
       <pre className="bg-surface border border-border rounded-sm p-3 text-accent-collaboration font-bold">brew install cloudflared</pre>
       <p>Status: <span id={TUNNEL_STATUS}>checking…</span></p>
       <p className="text-xs text-text-muted">
         Transport: <code>TUNNEL_TRANSPORT_PROTOCOL</code> = <code>http2</code> (default), <code>auto</code>, or <code>quic</code>. HTTP/2 works when UDP/7844 is blocked; set <code>auto</code> to let cloudflared choose. This is the cloudflared↔Cloudflare edge transport, not end-to-end QUIC to the origin.
       </p>
+      {notice && <p id={TUNNEL_NOTICE} role="status" className="text-sm text-orange">{notice}</p>}
       {quickAllowed && (
         <>
-          <h2>2. Create tunnel &amp; link to this project web url</h2>
-          <p>One click creates the tunnel and links it to this project web url.</p>
+          <h2>Quick Tunnel</h2>
+          <p>One click gives this server a random public address. It needs no Cloudflare account, and the address changes with each new tunnel.</p>
           {!hasUrl && <p id={TUNNEL_WARNING} className="text-xs text-text-muted mb-1">Creating a new tunnel changes the URL — Quick Tunnel cannot keep the current hostname.</p>}
           <button id={TUNNEL_BTN} onClick={createAndLink} disabled={hasUrl} className="px-3 py-2 rounded-sm bg-accent-collaboration text-accent-ink font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Create &amp; Link tunnel</button>
         </>
       )}
 
+      <h2>Tunnel URL</h2>
+      <p className="text-xs text-text-muted mb-1">Mode: <span id={TUNNEL_MODE_BADGE}>{modeBadge}</span></p>
+      <p className="text-xs text-text-muted mb-1">Last alive: <span id="tunnel-last-alive">{lastAliveAt || "—"}</span></p>
+      <div className="flex items-center gap-2">
+        <div id={TUNNEL_URL} className="flex-1 border border-border rounded-sm p-3 bg-surface font-code text-sm break-all">{url || "—"}</div>
+        <button id={COPY_BTN} onClick={copy} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Copy</button>
+        <button id={UNLINK_BTN} onClick={unlinkTunnel} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
+      </div>
+      <div className="border border-border rounded-sm p-3 bg-surface mt-4">
+        <div className="font-semibold mb-1">Output</div>
+        <pre id={TUNNEL_OUTPUT} className="font-code text-xs whitespace-pre-wrap max-h-96 overflow-auto text-text-muted"></pre>
+      </div>
+
       <section id={NAMED_TUNNEL_SECTION} className="mt-6 border border-border rounded-sm p-4 bg-surface">
         <h2 className="mt-0">Named Tunnel</h2>
-        <p className="text-sm text-text-muted mb-3">Read-only configuration from <code>.env</code>. The hostname is not editable here.</p>
         {namedConfigured ? (
           <>
-            <div className="text-sm mb-1">Hostname <span id={NAMED_TUNNEL_HOSTNAME} className="font-code">{namedHostname ?? "—"}</span> <span className="text-text-muted">(from TUNNEL_HOST_NAME)</span></div>
+            <div className="text-sm mb-1">Hostname <span id={NAMED_TUNNEL_HOSTNAME} className="font-code">{namedHostname ?? "—"}</span> <span className="text-text-muted">(from config)</span></div>
             <div className="text-sm mb-3">Tunnel <span id={NAMED_TUNNEL_NAME} className="font-code">{namedTunnelName ?? "—"}</span> <span className="text-text-muted">(auto)</span></div>
             <p id={NAMED_TUNNEL_STATUS} className="text-xs text-text-muted mb-2">{hasUrl ? "Connected" : tunnelAlive ? "Connecting…" : "Idle"}</p>
-            {!hasCert && !hasUrl && (
-              <p id={NAMED_TUNNEL_CERT_HINT} className="text-xs text-text-muted mb-2">
-                One-time setup: run <code>cloudflared tunnel login</code> (in a session you can type <code>! cloudflared tunnel login</code>). This UI does not run it for you.
-              </p>
-            )}
             {namedError && (
               <p id={NAMED_TUNNEL_ERROR} role="alert" className="text-xs text-orange mb-2">
                 {namedError.status === 409
@@ -328,29 +344,14 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
             </div>
           </>
         ) : mode === "named-error" ? (
-          <>
-            <p id={NAMED_TUNNEL_HINT} className="text-sm text-text-muted mb-2">Named tunnel configuration needs attention. Fix <code>TUNNEL_HOST_NAME</code> in <code>.env</code>, then refresh.</p>
-            <p id={NAMED_TUNNEL_ERROR} role="alert" className="text-xs text-orange mb-2">Configuration problem: {namedError?.message ?? "Invalid TUNNEL_HOST_NAME"}</p>
-          </>
-        ) : (
-          <p id={NAMED_TUNNEL_HINT} className="text-sm text-text-muted">
-            Set <code>TUNNEL_HOST_NAME</code> in <code>.env</code> to enable a named tunnel. Example: <code>TUNNEL_HOST_NAME=app.example.com</code>
-          </p>
+          <p id={NAMED_TUNNEL_ERROR} role="alert" className="text-xs text-orange mb-2">Configuration problem: {namedError?.message ?? "Invalid tunnel hostname"}</p>
+        ) : null}
+        {!(namedConfigured && hasUrl) && (
+          <div className={namedConfigured ? "mt-4 border-t border-border pt-4" : ""}>
+            <NamedTunnelSetup hasCloudflared={hasCloudflared} hasCert={hasCert} isHostSaved={isHostSaved} />
+          </div>
         )}
       </section>
-
-      <h2>Tunnel URL</h2>
-      <p className="text-xs text-text-muted mb-1">Mode: <span id={TUNNEL_MODE_BADGE}>{modeBadge}</span></p>
-      <p className="text-xs text-text-muted mb-1">Last alive: <span id="tunnel-last-alive">{lastAliveAt || "—"}</span></p>
-      <div className="flex items-center gap-2">
-        <div id={TUNNEL_URL} className="flex-1 border border-border rounded-sm p-3 bg-surface font-code text-sm break-all">{url || "—"}</div>
-        <button id={COPY_BTN} onClick={copy} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Copy</button>
-        <button id={UNLINK_BTN} onClick={unlinkTunnel} disabled={!hasUrl} className="px-3 py-2 rounded-sm border border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">Unlink</button>
-      </div>
-      <div className="border border-border rounded-sm p-3 bg-surface mt-4">
-        <div className="font-semibold mb-1">Output</div>
-        <pre id={TUNNEL_OUTPUT} className="font-code text-xs whitespace-pre-wrap max-h-96 overflow-auto text-text-muted"></pre>
-      </div>
     </div>
   );
 }

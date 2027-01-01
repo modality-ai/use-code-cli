@@ -9,6 +9,7 @@
  * carries only `seq`, `ts` and the last frame's geometry.
  */
 import { MAIN_DISPLAY, SCREEN_RECORDING_HINT, regionUnavailableOnDisplay, type DisplayInfo, type Region } from "../../../../lib/desktop-capture";
+import { SCREEN_NOT_ALLOWED } from "../../../../lib/screen-permission";
 import type { FrameGeometry } from "../../../../lib/desktop-geometry";
 import type { DisplaySpaces, SpaceInfo, SpacePermissions } from "../../../../lib/desktop-spaces";
 import type { ErrorView } from "./SelectorPickerModel";
@@ -181,6 +182,9 @@ export function desktopErrorView(s: DesktopState): ErrorView | null {
   if (s.status === "unsupported") return { state: "S8c", title: DESKTOP_UNSUPPORTED, detail: "", hint: DESKTOP_UNSUPPORTED_HINT };
   if (s.status !== "error") return null;
   const message = s.error ?? "The desktop stream ended.";
+  if (message.startsWith(SCREEN_NOT_ALLOWED)) {
+    return { state: "S8c", title: SCREEN_NOT_ALLOWED, detail: message.slice(SCREEN_NOT_ALLOWED.length).trim() };
+  }
   return {
     state: "S8c",
     title: "Desktop capture failed.",

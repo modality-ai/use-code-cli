@@ -23,6 +23,7 @@ const { createCliRunner } = await import("modality-cli-kit");
 const { cliConfig } = await import("../../../config/cliConfig");
 const { normalizeCliArgv } = await import("../../../lib/cli-argv");
 const { resolveAgentBin } = await import("../../../lib/agent-bin");
+const { serverPort } = await import("../../../lib/server/server-port");
 const { encodeProjectDir } = await import("../../../lib/sessions");
 
 // REASON: With envFile on, the runner would load the repo .env into the test process on every run.
@@ -210,6 +211,47 @@ describe("config", () => {
       expect(all.message).toContain(fix);
       expect(all.data.config).toEqual({ adminMail: "alice" });
     });
+  });
+
+  it("namedTunnelHost takes a hostname only", async () => {
+    for (const value of ["https://app.example.com", "localhost", "x.trycloudflare.com"]) {
+      const bad = await invoke("config", "set", "namedTunnelHost", value);
+      expect(bad.code).not.toBe(0);
+      expect(`${bad.out}\n${bad.err}`).toContain("namedTunnelHost needs a hostname");
+    }
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+    expect((await json("config", "set", "namedTunnelHost", "app.example.com")).message).toEndWith("Restart the server to use it.");
+    expect(readJson("config.json")).toEqual({ namedTunnelHost: "app.example.com" });
+    expect((await json("config")).message).toContain("  namedTunnelHost app.example.com");
+    expect((await json("config", "get", "namedTunnelHost")).message).toBe("app.example.com");
+
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ namedTunnelHost: "bad host" }));
+    expect((await json("config")).message).toContain('Warning: namedTunnelHost "bad host" is not valid');
+  });
+
+  it("port takes a number from 1024 to 65535, and a hand-edited number works", async () => {
+    testEnv.unset("PORT");
+    for (const value of ["80", "65536", "4000x", "40.5"]) {
+      const bad = await invoke("config", "set", "port", value);
+      expect(bad.code).not.toBe(0);
+      expect(`${bad.out}\n${bad.err}`).toContain("port needs a number from 1024 to 65535");
+    }
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+    expect(serverPort()).toBe(3000);
+    expect((await json("config", "set", "port", "4000")).message).toContain("Restart the server to use it.");
+    expect((await json("config")).message).toContain("  port      4000");
+    expect(serverPort()).toBe(4000);
+
+    testEnv.set("PORT", "5000");
+    expect(serverPort()).toBe(5000);
+    expect((await json("config", "get", "port")).message).toContain('PORT is set to "5000" here');
+    testEnv.unset("PORT");
+
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ port: 4100 }));
+    expect((await json("config", "get", "port")).message).toBe("4100");
+    writeFileSync(join(stateDir, "config.json"), JSON.stringify({ port: "abc" }));
+    expect((await json("config", "get", "port")).message).toContain('Warning: port "abc"');
+    expect(serverPort()).toBe(3000);
   });
 
   it("unknown keys, unknown actions and missing values are rejected without writing", async () => {

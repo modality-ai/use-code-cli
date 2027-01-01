@@ -373,6 +373,52 @@ describe("NotificationsApp.client", () => {
     });
   });
 
+  it("in the Mac app: asks for the permission, notices when it is given, and never uses browser push", async () => {
+    const asked: string[] = [];
+    let mac = { on: true, permission: "not-asked" };
+    let onClick = { ...mac };
+    (window as any).webkit = { messageHandlers: { notifications: { postMessage: async (action: string) => {
+      asked.push(action);
+      if (action === "on") mac = { ...onClick };
+      if (action === "off") mac = { ...mac, on: false };
+      return mac;
+    } } } };
+    globalThis.fetch = (async () => Response.json(inboxPayload([]))) as any;
+    const realSetInterval = globalThis.setInterval;
+    let check: (() => void) | undefined;
+    globalThis.setInterval = ((fn: () => void, ms: number) => {
+      if (ms !== 2000) return realSetInterval(fn, ms);
+      check = fn;
+      return realSetInterval(() => {}, 60_000);
+    }) as any;
+    try {
+      let container: any;
+      await act(async () => { container = render(<NotificationsApp />).container; });
+      const button = (name: string) => [...container.querySelectorAll("button")].find((b: any) => b.textContent.trim() === name) as HTMLButtonElement;
+      const text = () => container.textContent as string;
+      expect(text()).toContain("Permission: needed. Click Turn On");
+
+      onClick = { on: true, permission: "denied" };
+      await act(async () => { button("Turn On").click(); });
+      expect(text()).toContain("Permission: not allowed by macOS.");
+      await act(async () => { button("Open System Settings").click(); });
+      expect(text()).toContain("Off.");
+
+      mac = { on: true, permission: "allowed" };
+      await act(async () => { check!(); });
+      expect(text()).toContain("Permission: allowed by macOS.");
+      expect(text()).toContain("On. They appear while");
+
+      await act(async () => { button("Turn Off").click(); });
+      expect(text()).toContain("Off.");
+      expect(asked).toEqual(["status", "on", "on", "status", "off"]);
+      expect(registerCalls).toBe(0);
+    } finally {
+      globalThis.setInterval = realSetInterval;
+      delete (window as any).webkit;
+    }
+  });
+
   it("keeps inbox visible when push is unsupported", async () => {
     Object.defineProperty(navigator, "serviceWorker", { configurable: true, writable: true, value: undefined });
     delete (window as any).PushManager;

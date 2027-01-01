@@ -3,8 +3,10 @@
 // Bun.cron is 5-field (minute granularity); sub-minute cadences use the
 // intervalMs fallback.
 
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { codeRoot } from "../lib/app-root";
+import { otherPrimaryServer } from "../lib/primary-server";
+import { loadModule, moduleFilesIn } from "../lib/server/module-loader";
 
 export interface ScheduledTask {
   name: string;
@@ -12,6 +14,8 @@ export interface ScheduledTask {
   schedule?: string;
   timeZone?: string;
   intervalMs?: number;
+  /** INFO: Stops what the task keeps running, when another server does the scheduled work. */
+  standDown?: () => void;
 }
 
 /** Compute the next fire time for a 5-field cron schedule. */
@@ -25,25 +29,30 @@ export function nextRun(schedule: string, timeZone?: string, from: Date = new Da
   }
 }
 
-// Both bundled and unbundled entrypoints resolve this module under <package>/runner,
-// so task roots stay correct regardless of the caller's cwd.
+/** INFO: A task folder of the running code, whatever the caller's working folder is. */
 export function schedulerScriptsDir(name: "scheduler-tasks" | "scheduler-second"): string {
-  return join(import.meta.dir, "..", "scripts", name);
+  return join(codeRoot(), "scripts", name);
 }
 
 const timers = new Map<ScheduledTask, any>();
+
+/** REASON: Two servers of one home folder would otherwise both send the scheduled messages. */
+export async function runTaskIfPrimary(task: ScheduledTask): Promise<void> {
+  if (await otherPrimaryServer()) task.standDown?.();
+  else await runTask(task);
+}
 
 function arm(task: ScheduledTask): void {
   if (task.schedule) {
     const opts = task.timeZone ? { tz: task.timeZone } : {};
     const job = Bun.cron(task.schedule, () => {
-      void runTask(task);
+      void runTaskIfPrimary(task);
     }, opts as any);
     job.unref?.();
     timers.set(task, job);
   } else if (typeof task.intervalMs === "number" && task.intervalMs > 0) {
     const timer = setInterval(() => {
-      void runTask(task);
+      void runTaskIfPrimary(task);
     }, task.intervalMs);
     timer.unref?.();
     timers.set(task, timer);
@@ -52,9 +61,7 @@ function arm(task: ScheduledTask): void {
 
 export function discoverTaskModules(dir: string = schedulerScriptsDir("scheduler-tasks")): string[] {
   try {
-    return readdirSync(dir)
-      .filter((f) => f.endsWith(".ts") || f.endsWith(".js"))
-      .map((f) => join(dir, f));
+    return moduleFilesIn(dir);
   } catch {
     return [];
   }
@@ -65,7 +72,7 @@ export async function loadTasks(dir?: string): Promise<ScheduledTask[]> {
   const loaded: ScheduledTask[] = [];
   for (const file of files) {
     try {
-      const mod: any = await import(file);
+      const mod: any = await loadModule(file);
       const run = typeof mod?.run === "function" ? mod.run : typeof mod?.default === "function" ? mod.default : null;
       if (run) {
         loaded.push({
@@ -74,6 +81,7 @@ export async function loadTasks(dir?: string): Promise<ScheduledTask[]> {
           schedule: typeof mod?.schedule === "string" ? mod.schedule : undefined,
           timeZone: typeof mod?.timeZone === "string" ? mod.timeZone : undefined,
           intervalMs: typeof mod?.intervalMs === "number" ? mod.intervalMs : undefined,
+          standDown: typeof mod?.standDown === "function" ? mod.standDown : undefined,
         });
       }
     } catch {
@@ -102,10 +110,7 @@ export async function startScheduler(intervalMs: number = 60_000, dir?: string):
   console.log(`[scheduler] started ${tasks.length} task(s): ${tasks.map((t) => t.name.split("/").pop()).join(", ")}`);
   // Surface second-granularity modules that second.ts will scan at runtime.
   try {
-    const { readdirSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const secondDir = schedulerScriptsDir("scheduler-second");
-    const secondFiles = readdirSync(secondDir).filter((f) => f.endsWith(".ts") || f.endsWith(".js"));
+    const secondFiles = moduleFilesIn(schedulerScriptsDir("scheduler-second")).map((file) => basename(file));
     if (secondFiles.length) {
       console.log(`[scheduler] second-level modules: ${secondFiles.join(", ")}`);
     }

@@ -2,6 +2,8 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
+import { isCompiled } from "../../lib/app-root";
+import { installedSkillDir, removeOldSkills } from "../../lib/installed-skill";
 import { methodsDir, skillSourceDir } from "../../lib/methods-dir";
 
 const MethodsArgsSchema = z.object({
@@ -15,10 +17,10 @@ const MethodsArgsSchema = z.object({
 type MethodsArgs = z.infer<typeof MethodsArgsSchema>;
 
 function initMethods() {
-  const source = skillSourceDir();
-  if (!existsSync(join(source, "SKILL.mdx"))) {
-    return { success: false, message: `No SKILL.mdx in ${source}; nothing was created.` };
+  if (!existsSync(join(skillSourceDir(), "SKILL.mdx"))) {
+    return { success: false, message: `No SKILL.mdx in ${skillSourceDir()}; nothing was created.` };
   }
+  const source = installedSkillDir();
 
   const dir = methodsDir();
   // INFO: The methods folder layout is <method>/skills/<skill>.
@@ -31,12 +33,14 @@ function initMethods() {
     return { success: false, message: `${link} exists and is not a link; move it away and run again.` };
   }
   if (existing && readlinkSync(link) === source) {
+    if (isCompiled()) removeOldSkills(dirname(source), source);
     return { success: true, message: `${dir} is already set up; nothing changed.`, data };
   }
 
   if (existing) unlinkSync(link);
   mkdirSync(dirname(link), { recursive: true });
   symlinkSync(source, link, "dir");
+  if (isCompiled()) removeOldSkills(dirname(source), source);
   return { success: true, message: `${existing ? "Updated" : "Created"} ${link} -> ${source}`, data };
 }
 

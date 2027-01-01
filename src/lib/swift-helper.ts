@@ -7,14 +7,17 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runCaptured, type CapturedRun } from "./desktop-capture";
 import { SWIFTC_BIN } from "../config/macos-bins";
+import { isCompiled } from "./app-root";
 import { useCodeCliDir } from "./state-paths";
 
 export interface SwiftHelperDeps {
   /** ~/.use-code-cli (tests: a temp dir). */
   stateDir: () => string;
+  /** INFO: The folder with the helpers built into the Mac app, when this process runs from it. */
+  bundledDir?: () => string | undefined;
   exists: (path: string) => boolean;
   mkdir: (path: string) => void;
   write: (path: string, text: string) => void;
@@ -24,6 +27,7 @@ export interface SwiftHelperDeps {
 
 export const defaultSwiftHelperDeps: SwiftHelperDeps = {
   stateDir: useCodeCliDir,
+  bundledDir: () => (isCompiled() ? join(dirname(process.execPath), "..", "Helpers") : undefined),
   exists: existsSync,
   mkdir: (path) => mkdirSync(path, { recursive: true, mode: 0o700 }),
   write: (path, text) => writeFileSync(path, text),
@@ -56,6 +60,10 @@ const building = new Map<string, Promise<HelperBuild>>();
 /** The compiled helper's path, compiling it once (per source hash) when missing. */
 export function ensureSwiftHelper(spec: SwiftHelperSpec, deps: SwiftHelperDeps): Promise<HelperBuild> {
   const hash = helperHash(Object.values(spec.sources));
+  // REASON: The name holds the source hash, so a helper from another version of the source is never used.
+  const bundledDir = deps.bundledDir?.();
+  const bundled = bundledDir && join(bundledDir, `${spec.name}-${hash}`);
+  if (bundled && deps.exists(bundled)) return Promise.resolve({ ok: true, path: bundled });
   const binDir = join(deps.stateDir(), "bin");
   const bin = join(binDir, `${spec.name}-${hash}`);
   if (deps.exists(bin)) return Promise.resolve({ ok: true, path: bin });

@@ -74,10 +74,10 @@ function fromB64url(s: string): Buffer {
   return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
 }
 
-export async function issueSession(sub = "owner"): Promise<string> {
+export async function issueSession(sub = "owner", ttlSeconds = SESSION_TTL_SECONDS): Promise<string> {
   const secret = await getSecret();
   const now = Math.floor(Date.now() / 1000);
-  const payload: SessionPayload = { sub, iat: now, exp: now + SESSION_TTL_SECONDS };
+  const payload: SessionPayload = { sub, iat: now, exp: now + ttlSeconds };
   const header = { alg: "HS256", typ: "JWT" };
   const h = b64url(Buffer.from(JSON.stringify(header)));
   const p = b64url(Buffer.from(JSON.stringify(payload)));

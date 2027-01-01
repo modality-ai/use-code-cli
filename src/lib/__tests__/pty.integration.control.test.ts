@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { Terminal } from "@xterm/headless";
 import { SH_BIN } from "../../config/macos-bins";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -10,6 +11,7 @@ import {
   readJobScreen,
   registerJob,
   sendJobInput,
+  setTerminalConstructorForTests,
   spawnPty,
 } from "../pty";
 import { scopedEnv } from "../testing/scoped-env";
@@ -122,4 +124,26 @@ describe("control socket IPC integration (real Unix socket + PTY) - protocol", (
     expect(reply).toBe("");
   });
 
+});
+
+describe("the first screen read of a job", () => {
+  it("gets its reply although the terminal needs longer than the client keeps its side open", async () => {
+    // INFO: The client ends its side right after the request. A cold host loads the terminal package at that moment.
+    class SlowTerminal extends Terminal {
+      override write(data: string | Uint8Array, callback?: () => void): void {
+        super.write(data, () => setTimeout(() => callback?.(), 60));
+      }
+    }
+    setTerminalConstructorForTests(SlowTerminal);
+    const proc = spawnPty("unused", tmpdir(), undefined, { fast: true, argv: [SH_BIN, "-c", "printf first-read; sleep 5"] });
+    try {
+      const jobId = await registerJob(proc);
+      await Bun.sleep(100);
+      expect(await readJobScreen(getJob(jobId)!.control!.path)).toContain("first-read");
+    } finally {
+      setTerminalConstructorForTests(undefined);
+      proc.kill("SIGKILL");
+      await proc.exited;
+    }
+  });
 });

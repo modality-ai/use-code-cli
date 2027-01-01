@@ -272,7 +272,7 @@ describe("the shell overlay", () => {
 
     await choose("Stop command");
     expect(stops).toEqual([["POST", { name: "peter", process: "42@then", id: "b", confirmed: true }]]);
-    expect([$("#shell-overlay [role=alert]").textContent, stop()!.textContent]).toEqual(["2 of its processes still run.", "Stop"]);
+    expect([$("#shell-overlay [role=alert]").textContent, stop()!.textContent]).toEqual(["2 of its processes still run.", "Stop running"]);
 
     answer = { success: true };
     let done = () => {};
@@ -302,7 +302,7 @@ describe("the shell overlay", () => {
       await act(() => stop().click(), 10);
       await act(() => button("Stop command")!.click(), 10);
       expect(stop().textContent).toBe("Stopping…");
-      await until(() => expect(stop().textContent).toBe("Stop"), 2_000);
+      await until(() => expect(stop().textContent).toBe("Stop running"), 2_000);
     } finally {
       globalThis.setTimeout = timer;
     }
@@ -312,7 +312,7 @@ describe("the shell overlay", () => {
     await act(() => stop().click(), 10);
     expect(button("Stop command")).toBeUndefined();
     await push([{ ...run, left: 1 }]);
-    expect([stop().textContent, alert()!.textContent, alert()!.className.split(" ").includes("mt-1.5")]).toEqual(["Stop", "1 of its processes still runs.", true]);
+    expect([stop().textContent, alert()!.textContent, alert()!.className.split(" ").includes("mt-1.5")]).toEqual(["Stop running", "1 of its processes still runs.", true]);
     await push([run]);
     expect(alert()).toBeNull();
 

@@ -11,12 +11,16 @@ interface UserConfig {
   sddDir?: string;
   /** INFO: Contact email that push services receive with each web push, without "mailto:". */
   adminMail?: string;
+  /** INFO: Hostname of the named Cloudflare tunnel. */
+  namedTunnelHost?: string;
+  /** INFO: Port of the web server, as digits; --port and the PORT variable override it. */
+  port?: string;
 }
 
 type UserConfigKey = keyof UserConfig;
 
 /** INFO: Every key `use-code-cli config` accepts, in display order. */
-export const USER_CONFIG_KEYS: readonly UserConfigKey[] = ["agentBin", "sddDir", "adminMail"];
+export const USER_CONFIG_KEYS: readonly UserConfigKey[] = ["agentBin", "sddDir", "adminMail", "namedTunnelHost", "port"];
 
 /** REASON: The store holds the whole file, unknown keys included, so a write keeps them. */
 export const userConfigStore: Store<Record<string, unknown>> = createJsonStore({
@@ -34,6 +38,8 @@ export function readUserConfig(): UserConfig {
   for (const key of USER_CONFIG_KEYS) {
     const value = raw[key];
     if (typeof value === "string") config[key] = value;
+    // REASON: A person who edits the file by hand writes the port as a number.
+    else if (key === "port" && typeof value === "number") config[key] = String(value);
   }
   return config;
 }
@@ -52,6 +58,22 @@ export function isEmail(value: string): boolean {
 export function userAdminMail(): string | undefined {
   const stored = configString(readUserConfig().adminMail);
   return stored && isEmail(stored) ? stored : undefined;
+}
+
+/** INFO: The stored value, unchecked: resolveTunnelMode reports an invalid one and does not fall back to a random URL. */
+export function userNamedTunnelHost(): string | undefined {
+  return configString(readUserConfig().namedTunnelHost);
+}
+
+/** INFO: The port as a number, or undefined. Ports below 1024 need administrator rights, so they are not accepted. */
+export function parsePort(value: string): number | undefined {
+  const port = /^\d{4,5}$/.test(value) ? Number(value) : 0;
+  return port >= 1024 && port <= 65535 ? port : undefined;
+}
+
+/** INFO: An invalid hand-edited port reads as unset. */
+export function userPort(): number | undefined {
+  return parsePort(configString(readUserConfig().port) ?? "");
 }
 
 export async function setUserConfigAsync(key: UserConfigKey, value: string): Promise<void> {

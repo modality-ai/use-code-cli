@@ -21,6 +21,8 @@ export interface ScheduleDispatch {
   msgId?: string;
   attempts: number;
   lastError?: string;
+  /** INFO: The process that is sending this occurrence, while it is pending. */
+  claimedBy?: number;
 }
 
 type ScheduleTiming =

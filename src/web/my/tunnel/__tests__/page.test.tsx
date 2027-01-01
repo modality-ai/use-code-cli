@@ -55,6 +55,21 @@ describe("TunnelPage", () => {
     });
   });
 
+  it("beside another server: says who has the tunnel and offers no action", async () => {
+    const origFetch = globalThis.fetch;
+    const notice = "Another use-code-cli server on port 3000 is already running.";
+    globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ success: true, url: null, mode: "quick", notice }) })) as any;
+    try {
+      let container: any;
+      await act(async () => { container = render(TunnelPage()).container; });
+      expect(container.querySelector("#tunnel-notice")?.textContent).toBe(notice);
+      expect(container.querySelector("#tunnel-btn")).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      await act(async () => { cleanIt({ withoutJsdom: true }); });
+    }
+  });
+
   it("with a tunnel: its URL, when it was last alive, and no second Create", async () => {
     await named("shows provided url", async () => {
       const origFetch = globalThis.fetch;
@@ -238,8 +253,9 @@ describe("TunnelPage", () => {
           container = r.container;
         }, 50);
         expect(container.querySelector("#named-tunnel-section")).toBeTruthy();
+        expect(container.querySelector("#named-tunnel-section").nextElementSibling).toBeNull();
         expect(container.querySelector("#named-tunnel-connect")).toBeNull();
-        expect(container.querySelector("#named-tunnel-hint")?.textContent).toMatch(/TUNNEL_HOST_NAME=app\.example\.com/);
+        expect(container.querySelector("#named-tunnel-hint")?.textContent).toMatch(/config set namedTunnelHost app\.example\.com/);
       } finally {
         globalThis.fetch = origFetch;
         await act(async () => { cleanIt({ withoutJsdom: true }); });
@@ -256,6 +272,7 @@ describe("TunnelPage", () => {
           tunnelName: "ucc-app-example-com",
           tunnelId: null,
           hasCert: false,
+          isHostSaved: true,
           configPath: "/tmp/tunnel-3000.yml",
           url: null,
         }),
@@ -269,6 +286,9 @@ describe("TunnelPage", () => {
         expect(container.querySelector("#named-tunnel-hostname")?.textContent).toBe("app.example.com");
         expect(container.querySelector("#named-tunnel-name")?.textContent).toBe("ucc-app-example-com");
         expect(container.querySelector("#named-tunnel-cert-hint")?.textContent).toMatch(/cloudflared tunnel login/);
+        // INFO: cloudflared is installed and the hostname is saved, so signing in is still to do.
+        const marks = [...container.querySelectorAll("#named-tunnel-setup > ol > li")].map((li: any) => li.textContent.match(/✓ Done|Next/)?.[0] ?? "");
+        expect(marks).toEqual(["✓ Done", "Next", "", "✓ Done", ""]);
         expect(container.querySelector("#named-tunnel-connect")).toBeTruthy();
         expect(container.querySelector("#named-tunnel-unlink")).toBeNull();
         expect(container.querySelector("#tunnel-mode-badge")?.textContent).toBe("None");
@@ -365,7 +385,7 @@ describe("TunnelPage", () => {
         }, 50);
         expect(container.querySelector("#named-tunnel-connect")).toBeNull();
         expect(container.querySelector("#named-tunnel-error")?.textContent).toMatch(/Configuration problem/);
-        expect(container.querySelector("#named-tunnel-hint")?.textContent).toMatch(/TUNNEL_HOST_NAME/);
+        expect(container.querySelector("#named-tunnel-hint")?.textContent).toMatch(/config set namedTunnelHost/);
       } finally {
         globalThis.fetch = origFetch;
         await act(async () => { cleanIt({ withoutJsdom: true }); });
@@ -427,6 +447,34 @@ describe("TunnelPage", () => {
       expect(JSON.parse(post!.init.body)).toEqual({ mode: "named" });
       expect(container.querySelector("#tunnel-mode-badge")?.textContent).toBe("Named");
       expect(container.querySelector("#tunnel-url")?.textContent).toBe("https://app.example.com");
+    } finally {
+      globalThis.fetch = origFetch;
+      await act(async () => { cleanIt({ withoutJsdom: true }); });
+    }
+  });
+
+  it("a refused Unlink shows the reason and keeps the address", async () => {
+    const origFetch = globalThis.fetch;
+    const url = "https://app.example.com";
+    globalThis.fetch = (async (_url: string, init?: any) => ({
+      status: init?.method === "DELETE" ? 409 : 200,
+      json: async () => init?.method === "DELETE"
+        ? { success: false, error: "Another server has the tunnel" }
+        : { success: true, mode: "named", hostname: "app.example.com", url },
+    })) as any;
+    try {
+      let container: any;
+      await act(() => {
+        container = render(TunnelPage()).container;
+      }, 50);
+      await act(async () => {
+        container.querySelector("#named-tunnel-unlink").click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const output = container.querySelector("#tunnel-output")?.textContent;
+      expect(output).toContain("Another server has the tunnel");
+      expect(output).not.toContain("Unlinked.");
+      expect(container.querySelector("#tunnel-url")?.textContent).toBe(url);
     } finally {
       globalThis.fetch = origFetch;
       await act(async () => { cleanIt({ withoutJsdom: true }); });

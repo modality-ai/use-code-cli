@@ -79,7 +79,7 @@ export default function StopButton({
         ref={ref}
         type="button"
         data-shell-stop=""
-        aria-label={`Stop ${label}`}
+        aria-label={`Stop running ${label}`}
         aria-disabled={busy}
         className={smallButton + " ml-auto aria-disabled:cursor-default aria-disabled:opacity-60"}
         onClick={() => {
@@ -89,7 +89,7 @@ export default function StopButton({
           setAsking(true);
         }}
       >
-        {busy ? "Stopping…" : "Stop"}
+        {busy ? "Stopping…" : "Stop running"}
       </button>
       {problem && (
         <span role="alert" className="mt-1.5 basis-full text-sm text-orange">

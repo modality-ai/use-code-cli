@@ -16,7 +16,7 @@ import {
   stopTunnel,
   writePersistedState,
 } from "../tunnel";
-import { resolveNamedSpec } from "../tunnel-named";
+import { resolveNamedSpec, setNamedTunnelHost } from "../tunnel-named";
 import { ownIntent, readTunnelIntent, tunnelIntentFile, writeTunnelIntent } from "../tunnel-intent";
 import { inTurn } from "./named-cases";
 import { scopedEnv } from "../testing/scoped-env";
@@ -85,7 +85,7 @@ const setUp = () => {
   tmpHome = mkdtempSync(join(tmpdir(), "use-code-cli-named-launch-"));
   testEnv.set("HOME", tmpHome);
   testEnv.unset("CLOUDFLARED_BIN");
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
   registerLocalServer({ hostname: "127.0.0.1", port: PORT });
 };
 beforeEach(setUp);
@@ -97,7 +97,7 @@ const tearDown = async () => {
     kill: () => true,
   });
   registerLocalServer(null);
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
   if (originalHome === undefined) testEnv.unset("HOME");
   else testEnv.set("HOME", originalHome);
   rmSync(tmpHome, { recursive: true, force: true });
@@ -180,7 +180,7 @@ describe("resolveNamedSpec", () => {
 
 describe("named launch readiness", () => {
   it("promotes the expected URL only after the registration line and persists tunnelId", async () => {
-    testEnv.set("TUNNEL_HOST_NAME", HOST);
+    setNamedTunnelHost(HOST);
     createCert(tmpHome);
 
     const commands: string[][] = [];
@@ -234,7 +234,7 @@ describe("named launch readiness", () => {
   }, 10000);
 
   it("kills and relaunches a named process that never registers", async () => {
-    testEnv.set("TUNNEL_HOST_NAME", HOST);
+    setNamedTunnelHost(HOST);
     createCert(tmpHome);
     setLaunchTimeoutForTests(0);
 
@@ -281,7 +281,7 @@ describe("named launch readiness", () => {
 describe("named restart force-reconnect", () => {
   it("a restart reuses its own tunnel, and creates again for another hostname", () => inTurn({
     "skips list/create, reuses persisted id, and regenerates config for the current port": async () => {
-      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      setNamedTunnelHost(HOST);
       createCert(tmpHome);
       createCredentials(tmpHome, "tid-existing");
       writePersistedState({
@@ -331,7 +331,7 @@ describe("named restart force-reconnect", () => {
       await stopTunnel(deps);
     },
     "re-runs list/create when the persisted tunnel belongs to a different hostname": async () => {
-      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      setNamedTunnelHost(HOST);
       createCert(tmpHome);
       createCredentials(tmpHome, "tid-old");
       writePersistedState({
@@ -377,7 +377,7 @@ describe("named restart force-reconnect", () => {
   }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("continues when route-dns fails while reusing an existing tunnel", async () => {
-    testEnv.set("TUNNEL_HOST_NAME", HOST);
+    setNamedTunnelHost(HOST);
     createCert(tmpHome);
     createCredentials(tmpHome, "tid-existing");
     writePersistedState({
@@ -424,7 +424,7 @@ describe("named restart force-reconnect", () => {
 
   it("no spawn without credentials, or with an invalid transport", () => inTurn({
     "fails pre-flight into named-error with no spawn when credentials are missing": async () => {
-      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      setNamedTunnelHost(HOST);
       // No ~/.cloudflared/cert.pem and no persisted credentials.
       const spawnCalls: any[] = [];
       const runnerCalls: string[][] = [];
@@ -454,7 +454,7 @@ describe("named restart force-reconnect", () => {
       await stopTunnel(deps);
     },
     "refuses to spawn in named mode when TUNNEL_TRANSPORT_PROTOCOL is invalid": async () => {
-      testEnv.set("TUNNEL_HOST_NAME", HOST);
+      setNamedTunnelHost(HOST);
       testEnv.set("TUNNEL_TRANSPORT_PROTOCOL", "bogus");
       const spawnCalls: string[][] = [];
       const runnerCalls: string[][] = [];
@@ -486,7 +486,7 @@ describe("named restart force-reconnect", () => {
   }, async () => { await tearDown(); await setUp(); }), 20000);
 
   it("rejects a foreign cloudflared for adoption instead of reusing its URL", async () => {
-    testEnv.set("TUNNEL_HOST_NAME", HOST);
+    setNamedTunnelHost(HOST);
     createCert(tmpHome);
     writePersistedState({
       url: EXPECTED_URL,
@@ -572,7 +572,7 @@ describe("orphan sweep and stop", () => {
   });
 
   it("stop clears runtime state but leaves the config and cloudflared assets", async () => {
-    testEnv.set("TUNNEL_HOST_NAME", HOST);
+    setNamedTunnelHost(HOST);
     createCert(tmpHome);
     createCredentials(tmpHome, "tid-existing");
     const stateDir = join(tmpHome, ".use-code-cli");

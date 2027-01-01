@@ -10,6 +10,7 @@ import {
   type InboxItem,
   type InboxListResponse,
 } from "../inbox-model";
+import { MAC_PERMISSION, macNotifications, type MacNotifications } from "./mac-app";
 
 interface InboxCounts {
   unreadCount: number;
@@ -18,6 +19,9 @@ interface InboxCounts {
 }
 
 const EMPTY_COUNTS: InboxCounts = { unreadCount: 0, totalActive: 0, totalTrash: 0 };
+
+/** INFO: How often the page looks whether the user allowed notifications in System Settings. */
+const MAC_PERMISSION_CHECK_MS = 2000;
 
 const urlBase64ToUint8Array = (base64String: string) => {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -42,6 +46,13 @@ export default function NotificationsApp() {
   const [status, setStatus] = useState<string>("");
   const [subscribed, setSubscribed] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [isMacApp, setIsMacApp] = useState(false);
+  const [macPermission, setMacPermission] = useState<MacNotifications["permission"] | null>(null);
+
+  const showMac = (mac: MacNotifications) => {
+    setSubscribed(mac.on && mac.permission === "allowed");
+    setMacPermission(mac.permission);
+  };
 
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [inboxCounts, setInboxCounts] = useState<InboxCounts>(EMPTY_COUNTS);
@@ -81,7 +92,17 @@ export default function NotificationsApp() {
       }
     };
 
-    if ("serviceWorker" in navigator && navigator.serviceWorker) {
+    const askMac = macNotifications();
+    if (askMac) {
+      setIsMacApp(true);
+      askMac("status").then((mac) => {
+        if (!cancelled) showMac(mac);
+      }).catch((e) => {
+        if (!cancelled) setStatus(String(e));
+      }).finally(() => {
+        if (!cancelled) setChecking(false);
+      });
+    } else if ("serviceWorker" in navigator && navigator.serviceWorker) {
       navigator.serviceWorker.register("/sw.js").then(() => {
         if (!cancelled) void checkStatus();
       }).catch((e) => {
@@ -95,6 +116,15 @@ export default function NotificationsApp() {
     }
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (!macPermission || macPermission === "allowed") return;
+    const timer = setInterval(() => {
+      // INFO: The next check follows, so one that fails needs no message.
+      macNotifications()?.("status").then(showMac).catch(() => {});
+    }, MAC_PERMISSION_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [macPermission]);
 
   const fetchInbox = async (cursor?: string | null): Promise<InboxListResponse> => {
     const url = cursor
@@ -173,8 +203,14 @@ export default function NotificationsApp() {
     return () => { cancelled = true; };
   }, []);
 
+  const switchMac = async (action: "on" | "off") => {
+    showMac(await macNotifications()!(action));
+    setStatus("");
+  };
+
   const subscribe = async () => {
     try {
+      if (isMacApp) return await switchMac("on");
       if (typeof Notification === "undefined") {
         setStatus("Notifications not supported on this browser (on iOS, add to Home Screen first)");
         return;
@@ -208,6 +244,7 @@ export default function NotificationsApp() {
 
   const unsubscribe = async () => {
     try {
+      if (isMacApp) return await switchMac("off");
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
       if (sub) {
@@ -272,28 +309,37 @@ export default function NotificationsApp() {
       />
 
       <section aria-labelledby="push-subscription-heading" className="mt-4">
-        <h2 id="push-subscription-heading" className="text-lg font-semibold">Push Subscription</h2>
+        <h2 id="push-subscription-heading" className="text-lg font-semibold">{isMacApp ? "Notifications on This Mac" : "Push Subscription"}</h2>
         <p className="mt-2 text-text-muted">
           {checking
             ? "Checking subscription status…"
+            : isMacApp
+            ? subscribed
+              ? "On. They appear while the use-code-cli app is open."
+              : "Off."
             : subscribed
             ? "This device is subscribed."
             : "This device is not subscribed."}
         </p>
+        {macPermission && (
+          <p role="status" className={`mt-2 ${macPermission === "allowed" ? "text-text-muted" : "text-orange"}`}>
+            {MAC_PERMISSION[macPermission]}
+          </p>
+        )}
         <div className="flex gap-2 mt-4">
           <button
             onClick={subscribe}
             disabled={subscribed}
             className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
           >
-            Subscribe
+            {!isMacApp ? "Subscribe" : macPermission === "denied" ? "Open System Settings" : "Turn On"}
           </button>
           <button
             onClick={unsubscribe}
             disabled={!subscribed}
             className="px-3 py-1 rounded-sm border border-border bg-surface text-text-primary cursor-pointer disabled:opacity-50"
           >
-            Unsubscribe
+            {isMacApp ? "Turn Off" : "Unsubscribe"}
           </button>
         </div>
         {status && <p className="mt-2 text-text-muted">{status}</p>}

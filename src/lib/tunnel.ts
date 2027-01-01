@@ -15,7 +15,8 @@ import { open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { useCodeCliDir } from "./state-paths";
 import scheduler from "../scripts/scheduler-second/auto-connect";
-import { ownIntent, writeTunnelIntent, type TunnelIntent } from "./tunnel-intent";
+import { ownIntent, readTunnelIntent, writeTunnelIntent, type TunnelIntent } from "./tunnel-intent";
+import { claimPrimaryServer, otherPrimaryServer, primaryServerNotice } from "./primary-server";
 import { startScheduler as startCronScheduler } from "../runner/scheduler";
 import { TUNNEL_ALIVE_GRACE_MS } from "../config/constants";
 import {
@@ -31,6 +32,7 @@ import {
   resolveTunnelMode,
   resolveTunnelTransportProtocol,
   type NamedTunnelSpec,
+  tunnelConfigPath,
 } from "./tunnel-named";
 import { redactTunnelText } from "./tunnel-redact";
 import { whichBinary } from "./whichBin";
@@ -154,6 +156,16 @@ function enforceTunnelLogSizeCap(logFile: string = tunnelLogFile()): boolean {
  * adopted orphan it never spawned (see stopTunnel). */
 function cloudflaredPidFile(): string {
   return join(tunnelStateDir(), "cloudflared.pid");
+}
+
+/** INFO: The pid in cloudflared.pid, or null without a usable one. The process may have ended. */
+function filedConnectorPid(read: NonNullable<TunnelDeps["readFileSync"]> = readFileSync): number | null {
+  try {
+    const pid = Number.parseInt(read(cloudflaredPidFile(), "utf8").trim(), 10);
+    return pid > 1 ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 interface TunnelOwner {
@@ -303,11 +315,14 @@ export function registerLocalServer(server: { hostname?: string; port?: number }
   tunnelDisabledReason = null;
 }
 
-// Set by disableTunnel when cloudflared cannot reach the origin (TLS server).
+/** INFO: Set by disableTunnel when cloudflared cannot reach this server, because it serves TLS. */
 let tunnelDisabledReason: string | null = null;
 
-export function getTunnelDisabledReason(): string | null {
-  return tunnelDisabledReason;
+/** INFO: Why this server has no tunnel: it serves TLS, or another running server has it. Null when it may have one. */
+export async function tunnelUnavailableReason(): Promise<string | null> {
+  if (tunnelDisabledReason) return tunnelDisabledReason;
+  const other = await otherPrimaryServer();
+  return other && primaryServerNotice(other);
 }
 
 /**
@@ -642,11 +657,10 @@ export function shouldReplacePersistedUrl(existing: PersistedTunnelState | null,
   return !isRecentlyAlive(existing.lastAliveAt);
 }
 
-// A persisted URL may only be probed when it is a known-safe shape. In quick
-// mode that is *exactly* a trycloudflare URL; in named mode it is *exactly*
-// https:// plus the validated TUNNEL_HOST_NAME. Anything else in the state file
-// is corrupt or tampered and must not be probed (that would make the server
-// fetch an arbitrary host). No path, port, query, userinfo, or trailing slash.
+/**
+ * INFO: True for exactly a trycloudflare URL in quick mode, or https:// plus namedTunnelHost in named mode.
+ * REASON: Any other URL in the state file is corrupt or tampered, and a probe would make the server fetch any host.
+ */
 export function isPersistableTunnelUrl(url: string): boolean {
   const resolved = resolveTunnelMode();
   if (resolved.mode === "named") return url === `https://${resolved.hostname}`;
@@ -767,6 +781,7 @@ function recordIntent(patch: Partial<Pick<TunnelIntent, "connectorPid" | "stoppe
   const prev = ownIntent(dir);
   writeTunnelIntent(dir, {
     pid: process.pid,
+    ...(typeof localServer?.port === "number" ? { port: localServer.port } : {}),
     supervisor: supervisorToken,
     connectorPid: prev?.connectorPid ?? null,
     stopped: prev?.stopped ?? false,
@@ -824,12 +839,7 @@ async function processRow(pid: number, deps?: TunnelDeps): Promise<{ ppid: numbe
  * old connector's parent is gone, so restart adoption stays with the sweep.
  */
 async function adoptReloadedConnector(prior: TunnelIntent | null, deps?: TunnelDeps): Promise<boolean> {
-  let pid = prior?.connectorPid ?? null;
-  if (pid === null) {
-    try {
-      pid = Number.parseInt(readFileSync(cloudflaredPidFile(), "utf8").trim(), 10);
-    } catch {}
-  }
+  const pid = prior?.connectorPid ?? filedConnectorPid();
   if (pid === null || !Number.isInteger(pid) || pid <= 1 || !isPidAlive(pid)) return false;
   const row = await processRow(pid, deps);
   const cmd = row?.cmd ?? "";
@@ -980,12 +990,7 @@ export async function killStaleCloudflared(
     // stops the mutual-kill loop between coexisting dev/test instances.
     if (!deps?.forceNew && candidates.length > 0) {
       const state = readPersistedState();
-      let recordedPid: number | null = null;
-      try {
-        recordedPid = Number.parseInt(
-          (deps?.readFileSync ?? readFileSync)(cloudflaredPidFile(), "utf8").trim(), 10,
-        );
-      } catch {}
+      const recordedPid = filedConnectorPid(deps?.readFileSync);
       if (
         state?.url && !state.stale && isPersistableTunnelUrl(state.url) &&
         recordedPid !== null && candidates.includes(recordedPid) &&
@@ -1140,9 +1145,8 @@ function prepareNamedTunnel(spec: NamedTunnelSpec, deps?: TunnelDeps): NamedPrep
   let tunnelId: string | null = null;
   let tunnelReused = false;
 
-  // Only reuse the persisted tunnel for the hostname it was created for: a
-  // changed TUNNEL_HOST_NAME must re-run list/create so the derived name and
-  // DNS route match, instead of silently running the old tunnel.
+  // REASON: The tunnel name and the DNS route come from the hostname, so a changed namedTunnelHost needs list/create
+  // again. Otherwise the old tunnel would run.
   const persistedMatchesHost = persisted?.url === spec.expectedUrl;
   if (
     persistedMatchesHost &&
@@ -1255,8 +1259,7 @@ export async function launchTunnel(deps?: TunnelDeps): Promise<TunnelStartResult
   }
   const mode = resolveTunnelMode();
   if (mode.mode === "named-error") {
-    // A malformed TUNNEL_HOST_NAME must never spawn, and never fall back to a
-    // surprise quick URL.
+    // REASON: A quick tunnel in place of an invalid namedTunnelHost would open an unexpected public address.
     lastTunnelError = `named-error: ${mode.reason}`;
     tunnelEvent(`launch aborted: named-error — ${mode.reason}`);
     return null;
@@ -1555,14 +1558,9 @@ async function restoreTunnel(deps?: TunnelDeps): Promise<PersistedTunnelState | 
   if (resolveTunnelMode().mode === "named") {
     // Named adoption requires the recorded cloudflared to carry OUR config
     // path; a matching URL alone could belong to a foreign process.
-    let recordedPid: number | null = null;
-    try {
-      recordedPid = Number.parseInt(
-        (deps?.readFileSync ?? readFileSync)(cloudflaredPidFile(), "utf8").trim(), 10,
-      );
-    } catch {}
+    const recordedPid = filedConnectorPid(deps?.readFileSync);
     let recordedCmd = "";
-    if (recordedPid !== null && Number.isInteger(recordedPid) && recordedPid > 1) {
+    if (recordedPid !== null) {
       try {
         recordedCmd = await runLookup(
           "ps", ["-o", "command=", "-p", String(recordedPid)], deps,
@@ -1675,6 +1673,54 @@ export async function stopTunnel(deps?: TunnelDeps) {
   return true;
 }
 
+/** INFO: True for a cloudflared that a use-code-cli server on this port started. */
+function isConnectorFor(cmd: string, port: number): boolean {
+  const isQuick = isCloudflaredSpawnSignature(cmd) && new RegExp(`--url http://\\S+:${port}(\\s|$)`).test(cmd);
+  return isQuick || (isNamedCloudflaredSpawnSignature(cmd) && cmd.includes(tunnelConfigPath(port)));
+}
+
+/** INFO: The pid of the recorded cloudflared for this port when it runs, with or without a server, else null. */
+export async function findConnector(port: number, deps?: TunnelDeps): Promise<number | null> {
+  for (const pid of [readTunnelIntent(tunnelStateDir())?.connectorPid, filedConnectorPid()]) {
+    if (pid && isPidAlive(pid) && isConnectorFor(await processCommand(pid, deps), port)) return pid;
+  }
+  return null;
+}
+
+/** INFO: The user's Stop Tunnel while no server runs. Like Unlink on the page, it also forgets the address. */
+export async function stopTunnelWithoutServer(port: number, deps?: TunnelDeps): Promise<void> {
+  const other = await otherPrimaryServer();
+  if (other) throw new Error("A server is still running and has the tunnel. Try again.");
+  const pid = await findConnector(port, deps);
+  if (pid === null) return;
+  tunnelEvent(`the user stopped the tunnel while no server runs — stopping cloudflared pid ${pid}`);
+  (deps?.kill ?? process.kill)(pid, "SIGTERM");
+  // REASON: cloudflared needs a moment to end, and the app must not show it as running until then.
+  const intent = readTunnelIntent(tunnelStateDir());
+  if (intent) writeTunnelIntent(tunnelStateDir(), { ...intent, connectorPid: null });
+  try { unlinkSync(cloudflaredPidFile()); } catch {}
+  await withStateLock(() => removePersistedFile("explicit stop"));
+}
+
+/**
+ * INFO: Ends the cloudflared of a stopped server whose port is no longer ours: the next server uses another port, or
+ * another program took this one. Otherwise it keeps running, and the next server takes it over with its address.
+ * REASON: Only a cloudflared that our own record names, whose server is gone and whose command line has the stopped
+ * port, is ended. tunnel.json stays, so the next start opens the tunnel again.
+ */
+export async function stopConnectorOfStoppedServer(port: number, deps?: TunnelDeps): Promise<boolean> {
+  const intent = readTunnelIntent(tunnelStateDir());
+  const owner = readPersistedState()?.owner;
+  let pid = intent && !isPidAlive(intent.pid) ? intent.connectorPid : null;
+  if (pid === null && owner && !isPidAlive(owner.pid)) pid = filedConnectorPid();
+  if (pid === null || !isPidAlive(pid)) return false;
+  const cmd = await processCommand(pid, deps);
+  if (!isConnectorFor(cmd, port)) return false;
+  tunnelEvent(`no server uses port ${port} any more — stopping its cloudflared pid ${pid}`);
+  try { (deps?.kill ?? process.kill)(pid, "SIGTERM"); } catch { return false; }
+  return true;
+}
+
 // Server-side bootstrap entry: ensure module loaded and recover any persisted
 // tunnel URL so status is accurate without requiring a web request.
 export async function initTunnel(
@@ -1689,6 +1735,13 @@ export async function initTunnel(
   // fresh, cold module: the durable intent says what the previous evaluation
   // was doing. A different (restarted) process keeps today's semantics.
   const prior = ownIntent(tunnelStateDir());
+  const other = await claimPrimaryServer(localServer?.port);
+  if (other) {
+    const notice = primaryServerNotice(other);
+    tunnelEvent(`initTunnel: ${notice}`);
+    console.log(notice);
+    return;
+  }
   const reloaded = !prior || prior.supervisor !== supervisorToken;
   if (prior && reloaded && prior.stopped) {
     manualStop = true;

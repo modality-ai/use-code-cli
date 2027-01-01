@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,9 +12,11 @@ import {
 } from "../tunnel";
 import {
   deriveTunnelName,
+  loadNamedTunnelHost,
   resolveTunnelMode,
   resolveTunnelTransportProtocol,
   validateTunnelHostname,
+  setNamedTunnelHost,
 } from "../tunnel-named";
 import { redactSecrets } from "../tunnel-redact";
 import { inTurn } from "./named-cases";
@@ -23,12 +25,12 @@ import { scopedEnv } from "../testing/scoped-env";
 const testEnv = scopedEnv();
 
 const setUp = () => {
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
 };
 beforeEach(setUp);
 
 const tearDown = () => {
-  testEnv.unset("TUNNEL_HOST_NAME");
+  setNamedTunnelHost();
 };
 afterEach(tearDown);
 
@@ -168,11 +170,11 @@ describe("resolveTunnelMode", () => {
         expect(resolveTunnelMode(value)).toEqual({ mode: "named-error", hostname: null, reason });
       }
     },
-    "reads process.env.TUNNEL_HOST_NAME by default and is deterministic": () => {
-      testEnv.unset("TUNNEL_HOST_NAME");
+    "uses the configured hostname by default and is deterministic": () => {
+      setNamedTunnelHost();
       expect(resolveTunnelMode()).toEqual({ mode: "quick", hostname: null });
 
-      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      setNamedTunnelHost("app.example.com");
       const first = resolveTunnelMode();
       expect(first).toEqual({ mode: "named", hostname: "app.example.com" });
       expect(resolveTunnelMode()).toEqual(first);
@@ -228,11 +230,11 @@ describe("isPersistableTunnelUrl", () => {
       expect(isPersistableTunnelUrl("https://a.trycloudflare.com:443")).toBe(false);
     },
     "accepts exactly https:// plus the validated configured hostname": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "App.Example.COM");
+      setNamedTunnelHost("App.Example.COM");
       expect(isPersistableTunnelUrl("https://app.example.com")).toBe(true);
     },
     "rejects named URLs with a path, port, query, trailing slash, http, or userinfo": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      setNamedTunnelHost("app.example.com");
       for (const url of [
         "https://app.example.com/",
         "https://app.example.com/health",
@@ -245,21 +247,21 @@ describe("isPersistableTunnelUrl", () => {
       }
     },
     "rejects a tampered hostname": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      setNamedTunnelHost("app.example.com");
       expect(isPersistableTunnelUrl("https://evil.example.com")).toBe(false);
       expect(isPersistableTunnelUrl("https://app.example.com.evil.example")).toBe(false);
     },
     "rejects quick URLs while named mode is configured": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "app.example.com");
+      setNamedTunnelHost("app.example.com");
       expect(isPersistableTunnelUrl("https://a.trycloudflare.com")).toBe(false);
     },
     "fails closed when the configured hostname is invalid": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "*.example.com");
+      setNamedTunnelHost("*.example.com");
       expect(isPersistableTunnelUrl("https://app.example.com")).toBe(false);
       expect(isPersistableTunnelUrl("https://a.trycloudflare.com")).toBe(false);
     },
     "treats whitespace-only config as quick mode": () => {
-      testEnv.set("TUNNEL_HOST_NAME", "   ");
+      setNamedTunnelHost("   ");
       expect(isPersistableTunnelUrl("https://a.trycloudflare.com")).toBe(true);
     },
   }, async () => { await tearDown(); await setUp(); }));
@@ -341,5 +343,44 @@ describe("namedAutoConnectBlocker", () => {
       // Dead owner (normal restart): take over.
       namedAutoConnectBlocker(state({ pid: 2 ** 22 + 12345, instanceId: "other", port: "3000" }), { instanceId: "me" }),
     ]).toEqual([null, null, null, null, null]);
+  });
+});
+
+describe("namedTunnelHost from config.json", () => {
+  const home = mkdtempSync(join(tmpdir(), "ucc-tunnel-host-"));
+  const configure = (config: object) => {
+    mkdirSync(join(home, ".use-code-cli"), { recursive: true });
+    writeFileSync(join(home, ".use-code-cli", "config.json"), JSON.stringify(config));
+  };
+  beforeEach(() => testEnv.set("HOME", home));
+  afterEach(() => {
+    configure({});
+    loadNamedTunnelHost();
+  });
+  afterAll(() => {
+    testEnv.restore();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("is used from the next load; the old tunnelHost key and the TUNNEL_HOST_NAME variable are ignored", () => {
+    configure({ namedTunnelHost: "app.example.com" });
+    expect(resolveTunnelMode().mode).toBe("quick");
+    loadNamedTunnelHost();
+    expect(resolveTunnelMode()).toEqual({ mode: "named", hostname: "app.example.com" });
+    expect(isPersistableTunnelUrl("https://app.example.com")).toBe(true);
+
+    configure({ namedTunnelHost: "later.example.com" });
+    expect(resolveTunnelMode()).toEqual({ mode: "named", hostname: "app.example.com" });
+
+    testEnv.set("TUNNEL_HOST_NAME", "env.example.com");
+    configure({ tunnelHost: "old.example.com" });
+    loadNamedTunnelHost();
+    expect(resolveTunnelMode().mode).toBe("quick");
+  });
+
+  it("an invalid hand-edited value is an error, not a random address", () => {
+    configure({ namedTunnelHost: "bad host" });
+    loadNamedTunnelHost();
+    expect(resolveTunnelMode().mode).toBe("named-error");
   });
 });

@@ -3,7 +3,6 @@ import type {
   ITerminalOptions,
   Terminal,
 } from "@xterm/headless";
-import { createRequire } from "node:module";
 import {
   appendFileSync,
   chmodSync,
@@ -395,7 +394,8 @@ function loadTerminalConstructor(): TerminalConstructor {
   if (terminalConstructorOverride) return terminalConstructorOverride;
   if (!terminalConstructor) {
     terminalLoadCount++;
-    const require = createRequire(import.meta.url);
+    // REASON: A plain require keeps the package unloaded until the first screen, and the executable's compiler can see
+    // it. It cannot see a require from createRequire, so the package would be missing there.
     const mod = require("@xterm/headless") as { Terminal: TerminalConstructor };
     terminalConstructor = mod.Terminal;
   }
@@ -1389,12 +1389,15 @@ async function startControlSocket(
     try {
       unlinkSync(path);
     } catch {}
-    const server = createServer((socket) => {
+    // REASON: The client ends its side after the request. Without allowHalfOpen the server's side closes too, and the
+    // first screen reply is lost, because that reply waits for the terminal package to load.
+    const server = createServer({ allowHalfOpen: true }, (socket) => {
       socket.setEncoding("utf8");
       const parts: string[] = [];
       let inputLength = 0;
       let sawNewline = false;
       let handled = false;
+      let replyPending = false;
 
       const handle = (input: string) => {
         if (handled) return;
@@ -1413,6 +1416,7 @@ async function startControlSocket(
           if (request.type === "screen") {
             // Await xterm readiness so the first read does not return an empty frame.
             // Use the shorter server budget so the reply beats the client timeout.
+            replyPending = true;
             void getScreenAsync(jobId, SCREEN_READY_TIMEOUT_MS).then(
               (screen) => {
                 if (!socket.destroyed && socket.writable) {
@@ -1527,8 +1531,9 @@ async function startControlSocket(
         if (sawNewline) flush();
       });
       socket.on("end", () => {
-        if (handled || inputLength === 0) return;
-        flush();
+        if (!handled && inputLength > 0) flush();
+        // REASON: With allowHalfOpen nothing else closes this side, so a client that leaves would stay subscribed.
+        if (!replyPending) socket.end();
       });
     });
     await new Promise<void>((resolve, reject) => {

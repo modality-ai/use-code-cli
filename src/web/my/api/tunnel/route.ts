@@ -3,7 +3,7 @@ import {
   clearStaleTunnelUrl,
   getTunnelStatus,
   getLocalProjectUrl,
-  getTunnelDisabledReason,
+  tunnelUnavailableReason,
   recoverPersistedUrl,
   startTunnel,
   stopTunnel,
@@ -17,7 +17,9 @@ import {
   resolveCredentialsDir,
   resolveTunnelMode,
   tunnelConfigPath,
+  validateTunnelHostname,
 } from "../../../../lib/tunnel-named";
+import { userNamedTunnelHost } from "../../../../lib/stores/user-config-store";
 
 /** Mask tokens/credentials in every string of a JSON response. */
 function redactPayload(value: unknown): unknown {
@@ -59,8 +61,10 @@ function namedStatusFields() {
     hostname: namedMode?.hostname ?? null,
     tunnelName: namedMode ? deriveTunnelName(namedMode.hostname) : null,
     tunnelId: persistedMatchesHost ? (persisted?.tunnelId ?? null) : null,
-    // Boolean only — cert.pem content is never read or returned.
+    // INFO: Only whether cert.pem is there; its content is never returned.
     hasCert: resolveCredentialsDir().certReadable,
+    // INFO: True from `config set` on, while `mode` changes only when the server restarts.
+    isHostSaved: validateTunnelHostname(userNamedTunnelHost() ?? "").ok,
     configPath: namedMode && port !== null ? tunnelConfigPath(port) : null,
     tunnelAlive: getTunnelStatus().isTunnelAlive,
   };
@@ -109,7 +113,8 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   clearStaleTunnelUrl();
-  await recoverPersistedUrl();
+  const notice = await tunnelUnavailableReason();
+  if (!notice) await recoverPersistedUrl();
   const status = getTunnelStatus();
   const cloud = await checkCloudflared();
   return json({
@@ -120,13 +125,14 @@ export async function GET(request: Request): Promise<Response> {
     lastAliveAt: status.lastAliveAt,
     tunnelError: status.tunnelError,
     error: cloud.error,
+    notice,
     ...namedStatusFields(),
   });
 }
 
 export async function POST(request: Request, deps?: TunnelDeps): Promise<Response> {
-  const disabledReason = getTunnelDisabledReason();
-  if (disabledReason) return json({ success: false, error: disabledReason }, { status: 409 });
+  const unavailable = await tunnelUnavailableReason();
+  if (unavailable) return json({ success: false, error: unavailable }, { status: 409 });
   try {
     // Reuse is the default. Explicit forceNew is available via query or JSON,
     // so existing no-body clients keep working unchanged.
@@ -141,8 +147,7 @@ export async function POST(request: Request, deps?: TunnelDeps): Promise<Respons
       }
     } catch {}
 
-    // Hostname NEVER comes from the body: TUNNEL_HOST_NAME is the single
-    // source of truth for named-mode intent.
+    // REASON: The hostname never comes from the body; only the configured namedTunnelHost sets it.
     const wantsNamed = body?.mode === "named";
     if (wantsNamed) {
       const mode = resolveTunnelMode();
@@ -151,7 +156,7 @@ export async function POST(request: Request, deps?: TunnelDeps): Promise<Respons
       }
       if (mode.mode === "quick") {
         return json(
-          { success: false, error: "TUNNEL_HOST_NAME is not configured for named mode" },
+          { success: false, error: "No tunnel hostname is configured. Run: use-code-cli config set namedTunnelHost <hostname>, then restart the server." },
           { status: 400 },
         );
       }
@@ -196,6 +201,8 @@ export async function POST(request: Request, deps?: TunnelDeps): Promise<Respons
 }
 
 export async function DELETE(request: Request, deps?: TunnelDeps): Promise<Response> {
+  const unavailable = await tunnelUnavailableReason();
+  if (unavailable) return json({ success: false, error: unavailable }, { status: 409 });
   await stopTunnel(deps);
   return json({ success: true });
 }
