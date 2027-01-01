@@ -122,15 +122,15 @@ describe("projects", () => {
   it("lists projects newest first, with real paths, session counts and active sessions", async () => {
     await named("lists each project with its session count", async () => {
       const h = setup();
-      h.addProject("/w/use-design", ["a", "b"]);
-      h.addProject("/w/use-stock", ["c"]);
+      h.addProject("/w/my-app", ["a", "b"]);
+      h.addProject("/w/my-project", ["c"]);
 
       const res = await h.run("projects");
 
       expect(res.code).toBe(0);
-      expect(res.out).toContain("/w/use-design");
+      expect(res.out).toContain("/w/my-app");
       expect(res.out).toContain("2 sessions");
-      expect(res.out).toContain("/w/use-stock");
+      expect(res.out).toContain("/w/my-project");
       expect(res.out).toContain("1 session");
     });
     await named("decodes the workspace path from the transcript, not the lossy directory name", async () => {

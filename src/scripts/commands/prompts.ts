@@ -340,8 +340,8 @@ export const promptsCommand: CLICommand<PromptsDeps, PromptsArgs, any> = {
     "use-code-cli prompts --show 389",
     'use-code-cli prompts <session> --add "new prompt"',
     'use-code-cli prompts --search "deploy"',
-    'use-code-cli prompts use-design-da "deploy"',
+    'use-code-cli prompts my-app-da "deploy"',
     "use-code-cli prompts 6385fd14-5baa-402e-a032-d11792946b19 deploy",
-    'use-code-cli prompts use-design-da --search "deploy" --json',
+    'use-code-cli prompts my-app-da --search "deploy" --json',
   ],
 };

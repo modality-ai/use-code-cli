@@ -251,13 +251,13 @@ describe("session command", () => {
 
   it("lists sessionIds, not pids, when a name prefix is ambiguous", async () => {
     const h = setup();
-    const a = h.addSession("use-design-05", "idle");
-    const b = h.addSession("use-design-06", "idle");
+    const a = h.addSession("my-app-05", "idle");
+    const b = h.addSession("my-app-06", "idle");
 
-    const res = await h.run("session", "use-design");
+    const res = await h.run("session", "my-app");
 
     expect(res.code).toBe(1);
-    expect(res.out + res.err).toContain('"use-design" is ambiguous');
+    expect(res.out + res.err).toContain('"my-app" is ambiguous');
     expect(res.out + res.err).toContain("use a full name or sessionId");
     expect(res.out + res.err).toContain(`id=${a.sessionId}`);
     expect(res.out + res.err).toContain(`id=${b.sessionId}`);

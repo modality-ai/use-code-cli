@@ -127,7 +127,7 @@ describe("config", () => {
 
       const all = (await json("config", "get-all")).data;
       expect(all.config).toEqual({ agentBin: "/file/claude" });
-      expect(all.effective).toEqual({ agentBin: "/file/claude", source: "user-config" });
+      expect(all.effective).toEqual({ agentBin: "/file/claude", source: "user-config", sddDir: null });
     });
     resetState();
     await named("bare config is get-all", async () => {
@@ -142,6 +142,73 @@ describe("config", () => {
       expect((await json("config", "get", "agentBin")).data.value).toBeNull();
       const data = (await json("config", "get-all")).data;
       expect(["path", "none"]).toContain(data.effective.source);
+    });
+  });
+
+  it("sddDir is stored as entered, and get and get-all show the full path", async () => {
+    expect((await json("config", "get-all")).message).toContain("  sddDir    —");
+    expect((await invoke("config", "set", "sddDir", "~/workspace/sdd/")).code).toBe(0);
+    expect(readJson("config.json")).toEqual({ sddDir: "~/workspace/sdd/" });
+    expect((await json("config", "get", "sddDir")).data.value).toBe(join(home, "workspace/sdd"));
+    const all = await json("config", "get-all");
+    expect(all.message).toContain(`  sddDir    ${join(home, "workspace/sdd")}\n`);
+    expect(all.data.config).toEqual({ sddDir: "~/workspace/sdd/" });
+    expect(all.data.effective.sddDir).toBe(join(home, "workspace/sdd"));
+    expect((await invoke("config", "unset", "sddDir")).code).toBe(0);
+    expect(readJson("config.json")).toEqual({});
+    expect((await json("config", "get", "sddDir")).data.value).toBeNull();
+  });
+
+  it("sddDir takes only a full path or one starting with ~/", async () => {
+    for (const value of ["specs", "./specs", "~bob/specs"]) {
+      const res = await invoke("config", "set", "sddDir", value);
+      expect(res.code).not.toBe(0);
+      expect(`${res.out}\n${res.err}`).toContain("sddDir needs a full path");
+      expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+    }
+    for (const value of ["/specs", "~", "~/specs"]) {
+      expect((await invoke("config", "set", "sddDir", value)).code).toBe(0);
+      expect(readJson("config.json")).toEqual({ sddDir: value });
+    }
+  });
+
+  it("adminMail takes an email address only", async () => {
+    const bad = await invoke("config", "set", "adminMail", "alice");
+    expect(bad.code).not.toBe(0);
+    expect(`${bad.out}\n${bad.err}`).toContain("adminMail needs an email address");
+    expect(existsSync(join(stateDir, "config.json"))).toBe(false);
+    expect((await invoke("config", "set", "adminMail", "alice@example.com")).code).toBe(0);
+    expect(readJson("config.json")).toEqual({ adminMail: "alice@example.com" });
+    expect((await json("config")).message).toContain("  adminMail alice@example.com");
+  });
+
+  it("adminMail reads as push sending sees it, and an invalid hand-edited one comes with the fix", async () => {
+    const fix = "Run: use-code-cli config set adminMail <email>";
+    const read = async () => ({ get: await json("config", "get", "adminMail"), all: await json("config", "get-all") });
+    await named("missing: unset, no warning", async () => {
+      const { get, all } = await read();
+      expect(get.message).toBe("—");
+      expect(get.data.value).toBeNull();
+      expect(all.message).toContain("  adminMail —\n");
+      expect(all.message).not.toContain("Warning");
+    });
+    await named("valid: shown, no warning", async () => {
+      await invoke("config", "set", "adminMail", "alice@example.com");
+      const { get, all } = await read();
+      expect(get.message).toBe("alice@example.com");
+      expect(get.data.value).toBe("alice@example.com");
+      expect(all.message).toContain("  adminMail alice@example.com\n");
+      expect(all.message).not.toContain("Warning");
+    });
+    await named("invalid: unset with the fix, and --json keeps the raw value", async () => {
+      writeFileSync(join(stateDir, "config.json"), JSON.stringify({ adminMail: "alice" }));
+      const { get, all } = await read();
+      expect(get.message).toStartWith("—\nWarning: ");
+      expect(get.message).toContain(fix);
+      expect(get.data.value).toBeNull();
+      expect(all.message).toContain("  adminMail —\n");
+      expect(all.message).toContain(fix);
+      expect(all.data.config).toEqual({ adminMail: "alice" });
     });
   });
 
@@ -257,6 +324,24 @@ describe("project config", () => {
       expect(readJson("projects.json")[dir]).toBeUndefined();
       expect((await json("project", "config", "get", "sddDir")).data.value).toBe(defaultDir);
     });
+  });
+
+  it("an unset project sddDir uses the machine-wide one plus the folder name", async () => {
+    const derived = join(home, "workspace/sdd/demo");
+    const get = async () => (await json("project", "config", "get", "sddDir")).data.value;
+    await invoke("config", "set", "sddDir", "~/workspace/sdd/");
+    expect(await get()).toBe(derived);
+    const all = await json("project", "config", "get-all");
+    expect(all.message).toContain(`sddDir    ${derived} (from use-code-cli config)`);
+    expect(all.data.effective.sddDirSource).toBe("user-config");
+    expect(all.data.config.sddDir).toBeNull();
+    expect(all.data.effective.sddDir).toBe(derived);
+
+    await invoke("project", "config", "set", "sddDir", "docs/specs");
+    expect(await get()).toBe(join(projectCwd, "docs/specs"));
+    await invoke("project", "config", "unset", "sddDir");
+    expect(await get()).toBe(derived);
+    expect(readJson("config.json")).toEqual({ sddDir: "~/workspace/sdd/" });
   });
 
   it("keeps `project --po` working", async () => {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "bun:test";
@@ -6,19 +6,21 @@ import { getVapidKeys } from "../vapid-store";
 import { inTurn } from "../../__tests__/named-cases";
 import { scopedEnv } from "../../testing/scoped-env";
 
-const testEnv = scopedEnv("HOME", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT");
-
-// The preload's HOME and any VAPID_* come back after this file (S6: HOME leaked into later files).
-
+const testEnv = scopedEnv("HOME", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY");
 
 const tmpHome = mkdtempSync(join(tmpdir(), "vp-"));
+const stateDir = join(tmpHome, ".use-code-cli");
+
+function writeState(name: string, value: unknown) {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, name), JSON.stringify(value));
+}
 
 const setUp = () => {
   testEnv.set("HOME", tmpHome);
   testEnv.unset("VAPID_PUBLIC_KEY");
   testEnv.unset("VAPID_PRIVATE_KEY");
-  testEnv.unset("VAPID_SUBJECT");
-  try { rmSync(join(tmpHome, ".use-code-cli", "vapid.json"), { force: true }); } catch {}
+  rmSync(stateDir, { recursive: true, force: true });
 };
 beforeEach(setUp);
 
@@ -30,7 +32,6 @@ describe("getVapidKeys", () => {
       const k = getVapidKeys();
       expect(k.publicKey).toBe("pub");
       expect(k.privateKey).toBe("priv");
-      expect(k.subject).toBe("mailto:hill.tw@gmail.com");
     },
     "generates and persists when no env/file": () => {
       const k = getVapidKeys();
@@ -39,10 +40,9 @@ describe("getVapidKeys", () => {
       const k2 = getVapidKeys();
       expect(k2.publicKey).toBe(k.publicKey);
     },
-    "reads from persisted file": () => {
-      const first = getVapidKeys();
-      const second = getVapidKeys();
-      expect(second.publicKey).toBe(first.publicKey);
+    "reads only the key pair from the file": () => {
+      writeState("vapid.json", { publicKey: "pub", privateKey: "priv", subject: "mailto:old@example.com" });
+      expect(getVapidKeys()).toEqual({ publicKey: "pub", privateKey: "priv" });
     },
   }, setUp));
 });

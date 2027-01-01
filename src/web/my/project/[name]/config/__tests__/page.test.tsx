@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as scripts from "../../../../../../scripts/index";
 import ProjectConfigPage, { loadData } from "../page";
+import type { SddDirSource } from "../../../../../../lib/stores/helper/sdd-dir-source";
 import { named } from "../../../../../../lib/__tests__/named-cases";
 
 let restoreSpy: (() => void) | undefined;
@@ -18,8 +19,8 @@ function mockExecute(result: unknown) {
   return spy;
 }
 
-const sampleConfig = { dir: "d", cwd: "/c", sessions: 2, active: 1, updatedAt: null, path: "/p", po: "po-c", rawPo: "", agentBin: "/path/claude", rawAgentBin: "", sddDir: "", effectiveSddDir: "/c/.sdd" };
-const customConfig = { ...sampleConfig, po: "po-x", rawPo: "po-x", agentBin: "/bin/x", rawAgentBin: "/bin/x", sddDir: "docs/specs", effectiveSddDir: "/c/docs/specs" };
+const sampleConfig = { dir: "d", cwd: "/c", sessions: 2, active: 1, updatedAt: null, path: "/p", po: "po-c", rawPo: "", agentBin: "/path/claude", rawAgentBin: "", sddDir: "", effectiveSddDir: "/c/.sdd", sddDirSource: "default" as SddDirSource };
+const customConfig = { ...sampleConfig, po: "po-x", rawPo: "po-x", agentBin: "/bin/x", rawAgentBin: "/bin/x", sddDir: "docs/specs", effectiveSddDir: "/c/docs/specs", sddDirSource: "project" as SddDirSource };
 const successResult = { success: true, data: sampleConfig };
 const notFoundResult = { success: false, message: "No project matches" };
 
@@ -70,6 +71,12 @@ describe("ProjectConfigPage rendering", () => {
       expect(sddDir).toContain('value=""');
       expect(sddDir).toContain('placeholder="/c/.sdd"');
       expect(html).toContain('Current path: &quot;/c/.sdd&quot; (default). Leave');
+    });
+    await named("nothing stored, machine-wide sddDir: its subfolder is the default", async () => {
+      const html = renderPage({ ...sampleConfig, effectiveSddDir: "/h/workspace/sdd/c", sddDirSource: "user-config" });
+      expect(inputTag(html, "project-sdd-dir")).toContain('value=""');
+      expect(inputTag(html, "project-sdd-dir")).toContain('placeholder="/h/workspace/sdd/c"');
+      expect(html).toContain('Current path: &quot;/h/workspace/sdd/c&quot; (from use-code-cli config). Leave');
     });
     await named("stored values: raw in the inputs, absolute path in the hint", async () => {
       const html = renderPage(customConfig);

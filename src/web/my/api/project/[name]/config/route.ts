@@ -34,10 +34,10 @@ function onlyMatch(matches: ProjectInfo[]): ProjectInfo | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** INFO: The stored config as saved, plus `effective`: the po and the absolute sddDir in use. */
+/** INFO: The stored config as saved, plus `effective`: the po and the absolute sddDir in use, and where that sddDir comes from. */
 function configData({ dir, cwd }: ProjectInfo) {
   const { po, sddDir } = getProjectSettings(dir, cwd);
-  return { ...getProjectConfig(dir), effective: { po: po.effective, sddDir: sddDir.effective } };
+  return { ...getProjectConfig(dir), effective: { po: po.effective, sddDir: sddDir.effective, sddDirSource: sddDir.source } };
 }
 
 /** INFO: A blank po, agentBin or sddDir removes the stored key, so the default applies; a key left out of the body is kept. */

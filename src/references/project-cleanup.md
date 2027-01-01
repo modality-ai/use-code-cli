@@ -91,13 +91,13 @@ Invocation: `use-code-cli project <target> --autoclean [--keep N] [--dry-run] [-
 
 ```bash
 # 1. Preview
-use-code-cli project use-stock --autoclean --dry-run
+use-code-cli project my-project --autoclean --dry-run
 
 # 2. Confirm and delete
-use-code-cli project use-stock --autoclean --yes
+use-code-cli project my-project --autoclean --yes
 
 # 3. Keep more (e.g. 100) of a busy project
-use-code-cli project use-stock --autoclean --keep 100 --yes
+use-code-cli project my-project --autoclean --keep 100 --yes
 ```
 
 ## When to run which

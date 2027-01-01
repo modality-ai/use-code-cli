@@ -21,14 +21,14 @@ describe("schedule add route", () => {
     const seen: string[] = [];
     const data = await loadData({
       request: new Request(
-        "http://localhost/my/schedule/add?project=-Volumes-GoldenSnake-git-use-stock",
+        "http://localhost/my/schedule/add?project=-Users-me-workspace-my-project",
       ),
       resolveProject: async (value) => {
         seen.push(value);
-        return "/Volumes/GoldenSnake/git/use-stock";
+        return "/Users/me/workspace/my-project";
       },
     });
-    expect(seen).toEqual(["-Volumes-GoldenSnake-git-use-stock"]);
-    expect(data.project).toBe("/Volumes/GoldenSnake/git/use-stock");
+    expect(seen).toEqual(["-Users-me-workspace-my-project"]);
+    expect(data.project).toBe("/Users/me/workspace/my-project");
   });
 });

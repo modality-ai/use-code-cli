@@ -306,8 +306,8 @@ export const talkCommand: CLICommand<TalkDeps, TalkArgs, any> = {
   create: (deps) => (args) => talk(args as TalkArgs, deps),
   examples: [
     'use-code-cli talk "run the tests and report"',
-    'use-code-cli talk use-stock-3a --one-way --- exactly this text, --one-way and all',
-    'use-code-cli talk use-stock-3a --- < message.txt',
-    'use-code-cli talk use-stock-3a "done" --in-reply-to 1f0c… --one-way',
+    'use-code-cli talk my-project-3a --one-way --- exactly this text, --one-way and all',
+    'use-code-cli talk my-project-3a --- < message.txt',
+    'use-code-cli talk my-project-3a "done" --in-reply-to 1f0c… --one-way',
   ],
 };

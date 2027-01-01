@@ -9,7 +9,7 @@ import ProjectConfig from "../project/[name]/config/ProjectConfig.client";
 import { named } from "../../../lib/__tests__/named-cases";
 
 /** Phase 20 B4c: the project pages' trails, way back and human labels. */
-const LONG = "-Volumes-GoldenSnake-git-use-code-cli";
+const LONG = "-Volumes-ExampleDisk-git-use-code-cli";
 const CONFIG_INITIAL = { success: true, data: { cwd: "/w/foo", dir: "-w-foo" } } as any;
 
 let fake: ReturnType<typeof installFakeSessionStorage>;
@@ -86,7 +86,7 @@ describe("project pages: trails and labels (Phase 20 B4c)", () => {
       const { utils, label } = await labelOnLeave(path, <ProjectExec name={LONG} />);
       expect(crumbs(utils.container)).toEqual(["/", "/my/projects", `[H1:${LONG}]`]);
       const h1 = utils.container.querySelector("h1")!;
-      expect(h1.querySelector('[aria-hidden="true"]')?.textContent).toBe("-Volumes-G…-code-cli");
+      expect(h1.querySelector('[aria-hidden="true"]')?.textContent).toBe("-Volumes-E…-code-cli");
       expect(h1.querySelector(".sr-only")?.textContent).toBe(LONG);
       expect(label).toBe(LONG);
       // The actions slot is kept, beside the nav.

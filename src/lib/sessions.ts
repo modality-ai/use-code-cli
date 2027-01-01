@@ -24,17 +24,7 @@ export function namesFile(): string {
   return join(sessionsDir(), "names.json");
 }
 
-// Back-compat module-load values; prefer the functions above for HOME-aware resolution.
-export let SESSIONS_DIR = sessionsDir();
-export let PROJECTS_DIR = projectsDir();
-export let NAMES_FILE = namesFile();
-export function refreshSessionPaths(): void {
-  SESSIONS_DIR = sessionsDir();
-  PROJECTS_DIR = projectsDir();
-  NAMES_FILE = namesFile();
-}
-
-/** One live Claude Code session, as written to ~/.claude/sessions/<pid>.json. */
+/** INFO: One live Claude Code session, as written to ~/.claude/sessions/<pid>.json. */
 export interface SessionFile {
   pid: number;
   sessionId: string;
@@ -49,28 +39,27 @@ export interface SessionFile {
   waitingFor?: string;
   updatedAt?: number;
   messagingSocketPath?: string;
-  /** Process start stamp; tells a reused pid apart. */
+  /** INFO: Process start stamp; it tells a reused pid apart. */
   procStart?: string;
-  /** What the session's messaging socket advertises it serves. */
+  /** INFO: Features the session's messaging socket advertises. */
   peerFeatures?: string[];
-  /** Messaging-protocol version the session speaks. */
+  /** INFO: Messaging-protocol version the session speaks. */
   peerProtocol?: number;
-  /** When `status`/`waitingFor` last changed (epoch ms). */
+  /** INFO: Epoch milliseconds when `status` or `waitingFor` last changed. */
   statusUpdatedAt?: number;
 }
 
 export interface SessionInfo extends SessionFile {
   online: boolean;
-  /** True when the live process is frozen (SIGSTOP); reported as idle. */
+  /** INFO: True when the live process is frozen by SIGSTOP; such a session is reported as idle. */
   stopped?: boolean;
   /**
-   * Folder the session ended in, when a transcript shows it `cd`'d away from
-   * where it launched. Offline sessions only; `--filter-project` matches both.
+   * INFO: Folder the session ended in, when its transcript shows it moved with cd. Offline sessions only; `--filter-project` matches both folders.
    */
   latestCwd?: string;
 }
 
-/** What `--filter-name` / `--filter-status` / `--filter-hero` / `--filter-project` narrow a session list to. */
+/** INFO: Values of the `--filter-*` flags, each a comma-separated list. */
 export interface SessionFilter {
   filterName?: string;
   filterStatus?: string;
@@ -78,15 +67,10 @@ export interface SessionFilter {
   filterProject?: string;
 }
 
-/** ~/.claude/sessions/names.json — the names the user set, keyed by sessionId. */
-/** A user-set session name, keyed by the session it belongs to. */
+/** INFO: ~/.claude/sessions/names.json: the names the user set, keyed by sessionId. */
 export type SessionNameRegistry = Record<string, string>;
 
-/**
- * The names the user set on sessions, from ~/.claude/sessions/names.json —
- * Claude Code deletes its pid file (which carries the derived name) on exit,
- * so the registry is the only durable store of a custom name.
- */
+/** REASON: Claude Code deletes its pid file, which carries the derived name, on exit, so this registry is the only durable store of a custom name. */
 export async function readSessionNames(): Promise<SessionNameRegistry> {
   try {
     const parsed = JSON.parse(await readFile(namesFile(), "utf8")) as Record<string, unknown>;
@@ -96,15 +80,12 @@ export async function readSessionNames(): Promise<SessionNameRegistry> {
     }
     return names;
   } catch {
-    // Missing or unreadable registry — fall back to the derived names.
+    // REASON: With no readable registry, sessions keep their derived names.
     return {};
   }
 }
 
-/**
- * Pin a session's name: one entry in the registry, keyed by sessionId, so it
- * survives Claude Code's pid-file lifecycle and wins over the derived name.
- */
+/** REASON: The entry is keyed by sessionId, so the name survives Claude Code's pid-file lifecycle and wins over the derived name. */
 export async function setSessionName(sessionId: string, name: string): Promise<void> {
   const names = await readSessionNames();
   names[sessionId] = name;
@@ -113,10 +94,7 @@ export async function setSessionName(sessionId: string, name: string): Promise<v
 }
 
 /**
- * Append a custom title to a session's transcript so Claude Code's
- * `--resume <name>` resolves the session by its user-set name. Claude Code
- * itself writes these lines when a session is named with `-n`; mirroring
- * them keeps CLI renames visible to Claude Code.
+ * REASON: `claude --resume <name>` finds a session by the titles in its transcript, so a rename adds the same lines that Claude Code writes for `-n`.
  */
 export async function appendSessionTitle(s: SessionInfo, name: string): Promise<void> {
   const path = await transcriptPath(s);
@@ -128,17 +106,13 @@ export async function appendSessionTitle(s: SessionInfo, name: string): Promise<
   try {
     await appendFile(path, lines, "utf8");
   } catch {
-    // Best-effort: the registry is the primary store; a transcript write
-    // failure shouldn't fail the rename (e.g. read-only or missing file).
+    // REASON: The registry is the primary store, so a failed transcript write must not fail the rename.
   }
 }
 
 /**
- * Append a prompt the user (or this CLI) wants recorded, as a human-typed
- * entry marked promptHistoryOnly, so it shows up in `prompts` listings
- * without re-rendering in the chat window. Returns the 1-based line number
- * the new entry landed on, or undefined if the transcript could not be
- * written.
+ * INFO: `promptHistoryOnly` makes the entry show in `prompts` listings but not in the chat window. Returns the entry's 1-based line number, or
+ * undefined if the transcript could not be written.
  */
 export async function appendPrompt(
   s: { cwd: string; sessionId: string },
@@ -154,17 +128,15 @@ export async function appendPrompt(
     timestamp: new Date().toISOString(),
     cwd: s.cwd,
     promptHistoryOnly: true,
-    // The web chat's send id, which the message also carries as its msg_id:
-    // the reader shows that peer message as the person's own. Only the web
-    // talk route passes it.
+    // INFO: The web chat's send id, passed only by the web talk route. The message also carries it as its msg_id, so the reader shows that peer
+    // message as the person's own.
     ...(note?.webSendId && { webSendId: note.webSendId }),
   });
 }
 
 /**
- * Mark that the hold queue is about to type a chat page message: a typed one
- * carries no id, so the reader gives this one to the next message the person
- * typed. It holds no text and is no prompt: Claude Code records that itself.
+ * REASON: A typed message carries no id, so the hold queue writes this mark just before typing a chat page message, and the reader gives its id to
+ * the next typed message. The mark holds no text because Claude Code records the prompt itself.
  */
 export async function appendTypedMark(s: { cwd: string; sessionId: string }, webSendId: string, text: string): Promise<number | undefined> {
   return appendRecord(s, {
@@ -176,7 +148,7 @@ export async function appendTypedMark(s: { cwd: string; sessionId: string }, web
   });
 }
 
-/** Add one line to a session's transcript, creating it; its 1-based number, or undefined. */
+/** INFO: Creates the transcript if needed. Returns the new line's 1-based number, or undefined when the write fails. */
 async function appendRecord(s: { cwd: string; sessionId: string }, entry: object): Promise<number | undefined> {
   let path = await transcriptPath(s);
   if (!path) {
@@ -206,11 +178,8 @@ async function appendRecord(s: { cwd: string; sessionId: string }, entry: object
 }
 
 /**
- * Record a prompt in Claude Code's own prompt history store
- * (~/.claude/history.jsonl) so it appears in the CLI's up-arrow history for
- * the target session. This does NOT touch the session transcript, so it cannot
- * create a duplicate entry in the chat window. Returns whether the write
- * succeeded.
+ * REASON: ~/.claude/history.jsonl feeds the CLI's up-arrow history. Writing there leaves the transcript alone, so the chat window gets no duplicate
+ * entry.
  */
 export async function appendPromptHistory(s: { cwd: string; sessionId: string }, text: string): Promise<boolean> {
   const entry = {
@@ -230,15 +199,14 @@ export async function appendPromptHistory(s: { cwd: string; sessionId: string },
 }
 
 /**
- * The project directory where Claude Code can find this session's transcript
- * by running `claude --resume <name>` from it. Derived from the transcript's
- * own location (not s.cwd, which may differ after the session cd'd elsewhere).
+ * REASON: `claude --resume <name>` finds a transcript only from its project folder. That folder comes from the transcript's location because s.cwd
+ * may differ after the session moved with cd.
  */
 export async function transcriptProjectCwd(s: SessionInfo): Promise<string | undefined> {
   const path = await transcriptPath(s);
   if (!path) return s.cwd;
   const projectDir = basename(dirname(path));
-  // Scan the transcript for a cwd whose encoding matches the project dir.
+  // INFO: The project dir name is an encoded path, so the matching cwd is looked up in the transcript's first 64 KiB.
   let text: string;
   try {
     const fh = await open(path, "r");
@@ -266,9 +234,8 @@ export async function transcriptProjectCwd(s: SessionInfo): Promise<string | und
   return s.cwd;
 }
 /**
- * Move a session's transcript into the project directory for `newCwd` so
- * Claude Code discovers it when run from that directory. Returns the new
- * transcript path, or undefined if there was no transcript to move.
+ * REASON: Claude Code looks for a transcript only in the project directory of the folder it runs from. Returns the new path, or undefined when there
+ * is no transcript.
  */
 export async function moveTranscript(s: SessionInfo, newCwd: string): Promise<string | undefined> {
   const src = await transcriptPath(s);
@@ -303,7 +270,6 @@ export function applySessionNames<T extends { sessionId: string; name?: string; 
   return sessions;
 }
 
-/** Split a comma-separated flag value into trimmed, lowercase terms. */
 export function splitFilterTerms(value: string | undefined): string[] {
   return (value ?? "")
     .split(",")
@@ -312,9 +278,8 @@ export function splitFilterTerms(value: string | undefined): string[] {
 }
 
 /**
- * True when a session passes the name/status/hero/folder filters; an absent or
- * empty filter passes. Each filter takes a comma-separated list and matches any
- * of its terms. Hero lives in the transcript, so callers supply it once read.
+ * INFO: An absent or empty filter passes; a comma-separated one matches any of its terms. The hero is in the transcript, so callers pass it in once
+ * read.
  */
 export function matchesSessionFilter(
   s: {
@@ -328,8 +293,8 @@ export function matchesSessionFilter(
 ): boolean {
   const nameTerms = splitFilterTerms(filter.filterName);
   if (nameTerms.length > 0) {
-    // Claude Code deletes the pid file that carried an offline session's name,
-    // so fall back to its workspace folder — the label the name was derived from.
+    // REASON: Claude Code deletes the pid file that held an offline session's name, so the workspace folder, from which that name was derived, stands
+    // in.
     const name = (s.name ?? basename(s.cwd ?? "")).toLowerCase();
     if (!nameTerms.some((term) => name.includes(term))) return false;
   }
@@ -347,8 +312,7 @@ export function matchesSessionFilter(
 
   const folderTerms = splitFilterProjectTerms(filter.filterProject);
   if (folderTerms.length > 0) {
-    // A session that moved during its life counts under both the launch and
-    // the final folder. Delegate to the shared helper.
+    // REASON: A session that moved counts under both its launch folder and its final folder.
     if (!matchesProjectFolder([s.cwd, s.latestCwd], folderTerms)) {
       return false;
     }
@@ -356,7 +320,7 @@ export function matchesSessionFilter(
   return true;
 }
 
-/** The active filters spelled out for an empty result, e.g. ` matching --filter-status=busy`. */
+/** INFO: Text for an empty result, e.g. ` matching --filter-status=busy`. */
 export function describeSessionFilter(filter: SessionFilter): string {
   const parts: string[] = [];
   if (filter.filterName !== undefined) parts.push(`--filter-name=${filter.filterName}`);
@@ -366,26 +330,21 @@ export function describeSessionFilter(filter: SessionFilter): string {
   return parts.length > 0 ? ` matching ${parts.join(" ")}` : "";
 }
 
-/** The parts of a session's transcript worth surfacing in `session <target>`. */
+/** INFO: The transcript facts that `session <target>` shows. */
 export interface TranscriptMeta {
-  /** Last Counter hero deployed in the session, e.g. "WANDA". */
+  /** INFO: Last Counter hero deployed in the session, e.g. "WANDA". */
   hero?: string;
-  /** Git branch the session's workspace was on. */
+  /** INFO: Git branch of the session's workspace. */
   branch?: string;
-  /** Last prompt the session received: typed by the user, or sent by another session. */
+  /** INFO: Last prompt the session received, typed by the user or sent by another session. */
   lastPrompt?: string;
 }
 
-/** The name a session goes by in output: its registered name, else its sessionId. */
 export function sessionLabel(s: { name?: string; sessionId: string }): string {
   return s.name ?? s.sessionId;
 }
 
-/**
- * Fork a session's transcript into a new session id, copying the transcript
- * verbatim and pinning the original's name to the new session. Returns the new
- * sessionId and the path of the forked transcript (if any).
- */
+/** INFO: The returned transcriptPath is undefined when the original has no transcript, although an empty one is created for the new session. */
 export async function duplicateSession(
   s: SessionInfo,
 ): Promise<{ newSessionId: string; transcriptPath?: string; pinnedName?: string }> {
@@ -406,8 +365,7 @@ export async function duplicateSession(
     await writeFile(dest, "", "utf8");
   }
 
-  // Pin the original's effective name to the new session id so the fork keeps
-  // the session's identity (and any pinned name carries over).
+  // REASON: The new session id has no name of its own, so the original's effective name is pinned to it.
   await setSessionName(newSessionId, sessionLabel(s));
 
   return {
@@ -417,10 +375,7 @@ export async function duplicateSession(
   };
 }
 
-/**
- * Delete a session: remove its transcript file and its pinned name from the
- * registry. Returns whether a transcript was actually removed.
- */
+/** INFO: Also removes the pinned name. transcriptRemoved is false when there was no transcript or it could not be deleted. */
 export async function deleteSession(s: SessionInfo): Promise<{ transcriptRemoved: boolean }> {
   const path = await transcriptPath(s);
   let transcriptRemoved = false;
@@ -441,19 +396,14 @@ export async function deleteSession(s: SessionInfo): Promise<{ transcriptRemoved
       await writeFile(namesFile(), prettyJsonFile(names), "utf8");
     }
   } catch {
-    // Best-effort: registry cleanup shouldn't fail the delete.
+    // REASON: A registry failure must not fail the delete.
   }
   return { transcriptRemoved };
 }
 
-/**
- * Sessions a target names. Exact name / sessionId / pid wins; otherwise a name
- * prefix, so `session use-design` finds `use-design-05`.
- */
+/** INFO: An exact name, sessionId or pid wins; otherwise the target is a name prefix, so `session my-app` finds `my-app-05`. */
 export function findSessions(sessions: SessionInfo[], target: string): SessionInfo[] {
-  // A numeric target is always treated as a pid: match only that pid, never
-  // fall back to a shared name/sessionId that would resolve to a different
-  // process and stop the wrong one.
+  // REASON: A numeric target matches only that pid, because falling back to a name or sessionId could stop the wrong process.
   if (/^\d+$/.test(target)) {
     const exact = sessions.filter((s) => s.pid !== 0 && String(s.pid) === target);
     return exact;
@@ -466,11 +416,8 @@ export function findSessions(sessions: SessionInfo[], target: string): SessionIn
 }
 
 /**
- * Forgiving variant for web page URLs: same exact/prefix matching, but when
- * nothing matched it falls back to a case-insensitive substring match on the
- * name. A session's URL slug goes stale when it is auto-titled later (e.g.
- * /my/session/use-code-cli-d3 → "Interrupt button on use-code-cli-d3"); callers
- * disambiguate multiple hits with pickBestSession.
+ * REASON: A session's page URL goes stale when the session is auto-titled later, e.g. use-code-cli-d3 becomes "Interrupt button on use-code-cli-d3".
+ * So with no exact or prefix match, any name containing the target counts; callers choose among several with pickBestSession.
  */
 export function findSessionsFuzzy(sessions: SessionInfo[], target: string): SessionInfo[] {
   const matches = findSessions(sessions, target);
@@ -484,7 +431,7 @@ export function isAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM means the process exists but we lack permission to signal it.
+    // INFO: EPERM means the process exists but this user may not signal it.
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
@@ -493,22 +440,19 @@ export function isStopped(pid: number): boolean {
   return isProcessStopped(pid);
 }
 
-/** How much of a transcript's head and tail to read when only a cwd is needed. */
+/** INFO: Bytes read from each end of a transcript when only a cwd is needed. */
 const CWD_SCAN_BYTES = 65536;
 
 const CWD_PATTERN = /"cwd":"((?:[^"\\]|\\.)*)"/g;
 
-/** The workspace path recorded last in `text`, unescaped. */
 function lastCwdIn(text: string): string | undefined {
   const cwd = lastMatch(CWD_PATTERN, text);
   return cwd === undefined ? undefined : unescapeJsonString(cwd);
 }
 
 /**
- * The workspace paths a transcript records: the last cwd in its first 64 KiB,
- * and the last cwd in its last 64 KiB. A session that `cd`s elsewhere keeps
- * writing the new path, so the tail is what `--filter-project` needs to still
- * find the folder a session moved to.
+ * REASON: A session that moves with cd keeps writing the new path, so the last cwd in the final 64 KiB tells `--filter-project` where it ended.
+ * `start` is the last cwd in the first 64 KiB.
  */
 export async function readTranscriptCwds(
   path: string,
@@ -524,25 +468,21 @@ export async function readTranscriptCwds(
   }
 }
 
-/**
- * The workspace path recorded near the top of a transcript. Returns undefined
- * when the file is unreadable or records no cwd.
- */
+/** INFO: Undefined when the file is unreadable or its first 64 KiB holds no cwd. */
 export async function readTranscriptCwd(path: string): Promise<string | undefined> {
   return (await readTranscriptCwds(path)).start;
 }
 
 /**
- * Names one process, unlike its pid alone, which another process may get later.
- * /clear keeps the process and gives it a new session id, so this is what tells
- * "the same session, cleared" from "a stranger under that pid".
+ * REASON: Another process may reuse a pid. /clear keeps the process but gives it a new session id, so this value tells a cleared session from a
+ * stranger under the same pid.
  */
 export function processId(s: { pid: number; procStart?: string; startedAt?: number }): string | undefined {
   const start = s.procStart ?? s.startedAt;
   return s.pid > 0 && start !== undefined ? `${s.pid}@${start}` : undefined;
 }
 
-/** The session a live process runs now; undefined when that very process is gone. Reads one small file. */
+/** INFO: The session the process runs now, which a /clear may have changed; undefined when that very process is gone. */
 export async function sessionOfProcess(id: unknown): Promise<SessionFile | undefined> {
   const pid = typeof id === "string" ? /^(\d+)@/.exec(id)?.[1] : undefined;
   if (!pid) return undefined;
@@ -554,13 +494,13 @@ export async function sessionOfProcess(id: unknown): Promise<SessionFile | undef
   }
 }
 
-/** Whether the process a processId names has ended. An unreadable session file is not proof of that; its pid is. */
+/** REASON: An unreadable session file does not prove that a process ended, so only its pid is checked. */
 export function processGone(id: string | undefined): boolean {
   const pid = /^(\d+)@/.exec(id ?? "")?.[1];
   return !!pid && !isAlive(Number(pid));
 }
 
-/** Every session file, live or stale — `online` tells them apart. */
+/** INFO: Includes stale session files; `online` tells them apart. */
 export async function readSessionsLive(): Promise<SessionInfo[]> {
   let files: string[];
   try {
@@ -579,31 +519,22 @@ export async function readSessionsLive(): Promise<SessionInfo[]> {
       const stopped = online && isStopped(data.pid);
       sessions.push({ ...data, online, stopped, status: liveSessionStatus(stopped, data.status), waitingFor: liveSessionWaitingFor(stopped, data.waitingFor) });
     } catch {
-      // Skip unreadable or malformed session files.
+      // REASON: One unreadable or malformed session file must not hide the others.
     }
   }
   return sessions;
 }
 
 /**
- * Claude Code removes ~/.claude/sessions/<pid>.json when a session exits, but
- * keeps the transcript at ~/.claude/projects/<project>/<sessionId>.jsonl.
- * Offline sessions are recovered from those transcripts.
- */
-
-/**
- * Every naming record's `type` ("custom-title", "agent-name", "ai-title") ends
- * with one of these. They start with "-", which is rare in JSON, whereas a
- * needle starting with the ubiquitous `"` makes the byte search ~2.5x slower.
+ * REASON: Every naming record's `type` ("custom-title", "agent-name", "ai-title") ends with one of these. A needle starting with "-" is rare in JSON;
+ * one starting with `"` makes the byte search about 2.5x slower.
  */
 const NAME_RECORD_MARKERS = ['-title"', '-name"'].map((m) => Buffer.from(m));
 const NEWLINE = 0x0a;
 
 /**
- * Lines (in file order) that could be naming records: those containing a
- * marker. Transcripts run to many MB of messages and a byte search is far
- * cheaper than JSON-parsing every line; candidates are still parsed and
- * checked by `type`, so a looser marker only costs a few extra parses.
+ * REASON: Transcripts run to many MB, and a byte search is far cheaper than parsing every line. The caller still checks each candidate's `type`, so a
+ * loose marker costs only a few extra parses. Lines come back in file order.
  */
 function nameRecordCandidateLines(buf: Buffer): string[] {
   const starts = new Set<number>();
@@ -621,11 +552,8 @@ function nameRecordCandidateLines(buf: Buffer): string[] {
 }
 
 /**
- * The name a transcript records for its session, if any, so an offline session
- * whose pid file is gone can still recover it. Claude Code writes a
- * `custom-title` / `agent-name` line when a session is named with `-n` or
- * renamed, and an `ai-title` line for its auto-generated display name. A
- * user-set name wins even if an ai-title was written later.
+ * INFO: Claude Code writes `custom-title` or `agent-name` when the user names a session, and `ai-title` for its generated name. The user's name wins
+ * even when an ai-title was written later.
  */
 export function parseTranscriptSessionName(contents: string | Buffer): string | undefined {
   const buf = typeof contents === "string" ? Buffer.from(contents) : contents;
@@ -649,7 +577,7 @@ export function parseTranscriptSessionName(contents: string | Buffer): string | 
         lastAi = entry.aiTitle;
       }
     } catch {
-      // Skip malformed lines.
+      // REASON: A malformed line must not hide the names on other lines.
     }
   }
   return lastCustom ?? lastAi;
@@ -663,15 +591,14 @@ async function readTranscriptSessionName(path: string): Promise<string | undefin
   }
 }
 
-/** An offline session's name: the one the user pinned, else the one its transcript records. */
+/** INFO: The name the user pinned wins over the one in the transcript. */
 export async function offlineSessionName(sessionId: string, path: string): Promise<string | undefined> {
   return (await readSessionNames())[sessionId] ?? (await readTranscriptSessionName(path));
 }
 
 /**
- * One offline session as its transcript describes it. Shared by the full scan
- * and the by-sessionId lookup so both report the same cwd and name. Throws
- * when the transcript cannot be stat'ed.
+ * REASON: The full scan and the by-sessionId lookup share this function so that both report the same cwd and name. It throws when the transcript
+ * cannot be stat'ed.
  */
 async function offlineSessionFromTranscript(
   path: string,
@@ -694,6 +621,10 @@ async function offlineSessionFromTranscript(
   };
 }
 
+/**
+ * REASON: Claude Code removes ~/.claude/sessions/<pid>.json when a session exits but keeps its transcript at
+ * ~/.claude/projects/<project>/<sessionId>.jsonl, so offline sessions are recovered from transcripts.
+ */
 async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
   const out: SessionInfo[] = [];
   let projects: string[];
@@ -717,7 +648,7 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
       try {
         out.push(await offlineSessionFromTranscript(path, sessionId, project));
       } catch {
-        // Skip unreadable transcripts.
+        // REASON: One unreadable transcript must not hide the other sessions.
       }
     }
   }
@@ -725,12 +656,8 @@ async function readOfflineSessions(known: Set<string>): Promise<SessionInfo[]> {
 }
 
 /**
- * Short-TTL cache for the offline-transcript scan: it walks every project dir
- * and reads each transcript's head, which costs ~1.4s with 1400+ sessions.
- * Entries are keyed per state dir and dropped as soon as the projects dir's
- * mtime changes (a project dir added/removed; transcripts inside a project
- * dir do not touch it, so the TTL bounds their staleness). Errors are never
- * cached.
+ * REASON: The scan reads every transcript and takes about 1.4s with 1400 sessions. A changed projects dir drops the cache at once; a new transcript
+ * inside a project dir does not change that mtime, so the TTL bounds how stale the cache gets.
  */
 const OFFLINE_SCAN_TTL_MS = 1500;
 const offlineScanCache = new Map<string, { at: number; mtimeMs: number; sessions: SessionInfo[] }>();
@@ -743,7 +670,6 @@ async function projectsMtimeMs(): Promise<number> {
   }
 }
 
-/** Drop every cached offline scan (tests / explicit invalidation). */
 export function clearOfflineSessionsCache(): void {
   offlineScanCache.clear();
 }
@@ -753,24 +679,21 @@ async function cachedOfflineSessions(known: Set<string>): Promise<SessionInfo[]>
   const mtimeMs = await projectsMtimeMs();
   const cached = offlineScanCache.get(key);
   const fresh = cached && Date.now() - cached.at < OFFLINE_SCAN_TTL_MS && cached.mtimeMs === mtimeMs;
-  // Scan with an empty `known` set: a session that is live now may be offline
-  // on the next call within the TTL, and must not vanish then.
+  // REASON: The scan covers live sessions too, because one may go offline within the TTL and must not vanish then.
   const sessions = fresh ? cached.sessions : await readOfflineSessions(new Set());
   if (!fresh) offlineScanCache.set(key, { at: Date.now(), mtimeMs, sessions });
-  // Copies: readSessions renames entries in place (applySessionNames).
+  // REASON: readSessions renames entries in place, so the cached ones are copied.
   return sessions.filter((s) => !known.has(s.sessionId)).map((s) => ({ ...s }));
 }
 
-/** All known sessions, newest activity first. */
+/** INFO: Newest activity first. */
 export async function readSessions(includeOffline: boolean): Promise<SessionInfo[]> {
   const sessions = await readSessionsLive();
   if (includeOffline) {
     const known = new Set(sessions.map((s) => s.sessionId));
     sessions.push(...(await cachedOfflineSessions(known)));
   }
-  // Online sessions: a derived pid-file name (e.g. "use-code-cli-53") is only a
-  // fallback; Claude Code's own display title (custom-title / ai-title) is more
-  // useful, so override it. User-set names (nameSource "user") are preserved.
+  // REASON: A derived pid-file name, e.g. "use-code-cli-53", says less than the transcript's title, so the title replaces it. User-set names stay.
   for (const s of sessions) {
     if (!s.online) continue;
     if (s.name !== undefined && s.nameSource !== "derived") continue;
@@ -786,7 +709,7 @@ export async function readSessions(includeOffline: boolean): Promise<SessionInfo
   return sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-/** Claude Code's directory name for a workspace path: every non-alphanumeric → "-". */
+/** INFO: Claude Code's directory name for a workspace path, e.g. "/w/my.app" becomes "-w-my-app". */
 export function encodeProjectDir(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-");
 }
@@ -800,10 +723,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/**
- * Locate a session's transcript. The direct path is tried first; the directory
- * scan is the fallback so a changed encoding never hides the transcript.
- */
+/** REASON: The scan of every project dir is a fallback, so that a changed directory encoding never hides the transcript. */
 export async function transcriptPath(s: { cwd: string; sessionId: string }): Promise<string | undefined> {
   const direct = join(projectsDir(), encodeProjectDir(s.cwd), `${s.sessionId}.jsonl`);
   if (await exists(direct)) return direct;
@@ -822,9 +742,8 @@ export async function transcriptPath(s: { cwd: string; sessionId: string }): Pro
 }
 
 /**
- * The offline session with this sessionId, described exactly as the full scan
- * would (cwd, name) but from its own transcript only. Returns null when no
- * transcript exists or it cannot be read.
+ * INFO: Reads only this session's transcript, yet reports the same cwd and name as the full scan. Null when no transcript exists or it cannot be
+ * read.
  */
 export async function resolveOfflineSession(sessionId: string): Promise<SessionInfo | null> {
   const tp = await findOfflineTranscriptPath(sessionId);
@@ -835,16 +754,12 @@ export async function resolveOfflineSession(sessionId: string): Promise<SessionI
   } catch {
     return null;
   }
-  // Same naming as the full scan: a pinned registry name beats the transcript's.
+  // REASON: A pinned registry name beats the transcript's, as in the full scan.
   applySessionNames([session], await readSessionNames());
   return { ...session, stopped: false, waitingFor: undefined };
 }
 
-/**
- * Locate an offline session's transcript by sessionId alone, without scanning
- * every transcript's contents. Scans project directories for `<id>.jsonl`.
- * Returns the path if found, else undefined. O(number of project dirs).
- */
+/** INFO: Looks for <sessionId>.jsonl in each project directory and reads no transcript. */
 export async function findOfflineTranscriptPath(sessionId: string): Promise<string | undefined> {
   if (!sessionId) return undefined;
   let projects: string[];
@@ -872,17 +787,13 @@ async function readChunk(path: string, start: number, length: number): Promise<s
 }
 
 /**
- * How much of the transcript to scan for git branch / last prompt. Both are
- * written throughout a session, so the head and the tail together cover them
- * without reading a multi-megabyte transcript in full.
+ * REASON: The git branch and last prompt are written throughout a session, so 1 MiB from each end covers them without reading a huge transcript in
+ * full.
  */
 const SCAN_BYTES = 1024 * 1024;
 
-/**
- * Longest span a Deploy match can cover. Consecutive hero chunks overlap by this
- * much so a call straddling a chunk boundary is still seen whole.
- */
-const HERO_OVERLAP_BYTES = 512;
+/** REASON: A Deploy call or a model id is shorter than this many bytes, so chunks that overlap by it show one straddling a chunk boundary whole. */
+const CHUNK_OVERLAP_BYTES = 512;
 
 const DEPLOY_PATTERN =
   /"name"\s*:\s*"mcp__Counter___Counter__Deploy"\s*,\s*"input"\s*:\s*\{\s*"callSign"\s*:\s*"([A-Za-z0-9_-]+)"/g;
@@ -891,40 +802,36 @@ function lastMatch(re: RegExp, text: string): string | undefined {
   return lastMatchAt(re, text)?.value;
 }
 
-/** The last match of `re` in `text`: where it starts, plus its first capture. */
+/** INFO: `at` is where the last match starts; `value` is its first capture. */
 function lastMatchAt(re: RegExp, text: string): { at: number; value: string } | undefined {
   let found: { at: number; value: string } | undefined;
   for (const m of text.matchAll(re)) found = { at: m.index, value: m[1] ?? "" };
   return found;
 }
 
-/** What the user typed, as Claude Code records it. */
+/** INFO: The record of the prompt the user typed last. */
 const LAST_PROMPT_PATTERN =
   /"type"\s*:\s*"last-prompt"\s*,\s*"lastPrompt"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
 
 /**
- * A message another Claude session delivered into this one. It arrives as a
- * plain user message, so it counts as a prompt too. The capture starts after
- * the boilerplate prefix, which is never shown.
+ * REASON: A message from another Claude session arrives as a plain user message, so it counts as a prompt. The capture starts after the fixed prefix,
+ * which is never shown.
  */
 const PEER_PROMPT_PATTERN =
   /"type"\s*:\s*"user"[^\n]*?"content"\s*:\s*"Another Claude session sent a message:\\n((?:[^"\\]|\\.)*)"/g;
 
-/** Claude Code's wrapper around a delivered peer message; its markup is not text. */
+/** INFO: The markup Claude Code wraps around a message from another session. */
 const PEER_ENVELOPE_PATTERN = /<\/?cross-session-message[^>]*>/g;
 
-/** Claude Code's trailing note that a peer message was not typed by the user. */
+/** INFO: The note Claude Code appends to a message from another session. */
 const PEER_WRAPPER_PATTERN = /This came from another Claude session — not typed by your user\./g;
 
-/** The entry a prompt the human typed or sent was recorded as. */
+/** INFO: The transcript entry of a prompt that the human typed or sent. */
 const HUMAN_PROMPT_PATTERN = /"type"\s*:\s*"user"[^\n]*?"turnOrigin"\s*:\s*"human"/g;
 
 /**
- * The newest prompt in `text`: the typed one, or a message another session sent
- * in. Claude Code rewrites the `last-prompt` record every turn while keeping the
- * old value, so the record's own position cannot tell whether a peer message
- * came after the last typed prompt — the typed prompt's entry can. Transcripts
- * old enough to lack that marker fall back to the record's position.
+ * REASON: Claude Code rewrites the `last-prompt` record every turn with the old value, so its position cannot show whether a peer message came later;
+ * the typed prompt's own entry can. Old transcripts without that entry's marker fall back to the record's position.
  */
 function lastPromptIn(text: string): string | undefined {
   const typed = lastMatchAt(LAST_PROMPT_PATTERN, text);
@@ -939,15 +846,14 @@ function lastPromptIn(text: string): string | undefined {
 }
 
 /**
- * The hero can be redeployed at any point in a session, so the latest Deploy
- * may sit far from both ends. Scan backwards from the end of the file and stop
- * at the first chunk that holds one: that is the newest.
+ * REASON: A hero can be redeployed at any point, so the latest Deploy may be far from both ends. The scan runs backwards and stops at the first chunk
+ * that holds one.
  */
 async function findHero(path: string, size: number): Promise<string | undefined> {
   let end = size;
   while (end > 0) {
     const start = Math.max(0, end - SCAN_BYTES);
-    const chunk = await readChunk(path, start, end - start + HERO_OVERLAP_BYTES);
+    const chunk = await readChunk(path, start, end - start + CHUNK_OVERLAP_BYTES);
     const hero = lastMatch(DEPLOY_PATTERN, chunk);
     if (hero) return hero;
     end = start;
@@ -963,10 +869,6 @@ function unescapeJsonString(s: string): string {
   }
 }
 
-/**
- * Read the small facts a transcript holds about its session: the deployed
- * hero, the workspace's git branch, and the last prompt.
- */
 export async function readTranscriptMeta(s: { cwd: string; sessionId: string }): Promise<TranscriptMeta> {
   const path = await transcriptPath(s);
   if (!path) return {};
@@ -995,20 +897,14 @@ export async function readTranscriptMeta(s: { cwd: string; sessionId: string }):
 }
 
 /**
- * The model id on the newest assistant entry of a session's transcript.
- *
- * The control protocol reports `current_model` only in the initialize
- * handshake (CLI 2.1.332 `getInitializeState()`), and the session file records
- * no model, so the transcript is the only local record of what the session's
- * last turn actually ran on.
+ * REASON: The transcript is the only local record of the model a session's last turn ran on. The control protocol reports `current_model` only in the
+ * initialize handshake (CLI 2.1.332), and the session file has no model.
  */
 const ASSISTANT_MODEL_PATTERN = /"model"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
-/** Placeholder the CLI writes on its own locally-generated assistant entries; never a real model. */
+/** INFO: Placeholder model on assistant entries that the CLI generates itself. */
 const SYNTHETIC_MODEL = "<synthetic>";
-/** The newest real model, or undefined when this chunk holds none. */
 function lastRealModel(chunk: string): string | undefined {
-  // A local command's reply carries "<synthetic>" as its model, and it lands
-  // after the real turn, so skip placeholders and take the newest real one.
+  // REASON: A local command's reply has the placeholder model and lands after the real turn, so placeholders are skipped.
   return [...chunk.matchAll(ASSISTANT_MODEL_PATTERN)]
     .map((m) => unescapeJsonString(m[1] ?? "").trim())
     .filter((model) => model !== "" && model !== SYNTHETIC_MODEL)
@@ -1024,13 +920,11 @@ export async function readTranscriptModel(s: { cwd: string; sessionId: string })
   } catch {
     return undefined;
   }
-  // Only the tail matters: the newest turn names the model in force now. Walk
-  // backwards a chunk at a time, as findHero does, so a match cut by the chunk
-  // boundary is retried in the next chunk rather than returned half-read.
+  // REASON: The newest turn names the current model, so the scan runs backwards from the end and stops at the first chunk that holds one.
   let end = size;
   while (end > 0) {
     const start = Math.max(0, end - SCAN_BYTES);
-    const chunk = await readChunk(path, start, end - start);
+    const chunk = await readChunk(path, start, end - start + CHUNK_OVERLAP_BYTES);
     const model = lastRealModel(chunk);
     if (model) return model;
     end = start;
@@ -1038,19 +932,18 @@ export async function readTranscriptModel(s: { cwd: string; sessionId: string })
   return undefined;
 }
 
-/** A prompt a session received, as its transcript records it. */
 export interface SessionPrompt {
-  /** Who sent it: the human at the keyboard, or another Claude session. */
+  /** INFO: "typed" is the human at the keyboard; "peer" is another Claude session. */
   kind: "typed" | "peer";
-  /** 1-based transcript line number. */
+  /** INFO: 1-based transcript line number. */
   line: number;
-  /** When the prompt arrived, in epoch milliseconds. */
+  /** INFO: Epoch milliseconds when the prompt arrived. */
   timestamp?: number;
-  /** Prompt text, with the cross-session envelope removed. */
+  /** INFO: Prompt text without the cross-session envelope. */
   text: string;
 }
 
-/** The prefix Claude Code puts on a message another session delivered. */
+/** INFO: The prefix Claude Code puts on a message from another session. */
 const PEER_PREFIX = "Another Claude session sent a message:\n";
 
 interface TranscriptUserEntry {
@@ -1064,7 +957,7 @@ interface TranscriptUserEntry {
   message?: { content?: unknown };
 }
 
-/** The text blocks of a message's content; images and tool noise are dropped. */
+/** INFO: Only text blocks count; images and tool blocks are dropped. */
 function contentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -1079,9 +972,8 @@ function contentText(content: unknown): string {
 }
 
 /**
- * The prompt one transcript line records, or undefined for everything else.
- * Tool results and system-injected entries also have `type: "user"`, so the
- * human/peer origin marker is what separates a real prompt from them.
+ * REASON: Tool results and system-injected entries also have `type: "user"`, so only a human or peer origin marks a real prompt. Undefined for any
+ * other line.
  */
 export function promptFromLine(raw: string, line: number): SessionPrompt | undefined {
   let entry: TranscriptUserEntry;
@@ -1094,10 +986,8 @@ export function promptFromLine(raw: string, line: number): SessionPrompt | undef
     return undefined;
   }
 
-  // Claude Code records a message another session delivered as a plain user
-  // entry whose content is wrapped in the cross-session envelope, without an
-  // origin/turnOrigin marker. Recognise those as peer prompts so they show up
-  // in prompt history instead of being silently dropped.
+  // REASON: Claude Code records a message from another session as a plain user entry with no origin or turnOrigin, so its envelope text marks it as a
+  // peer prompt.
   let kind = entry.origin?.kind ?? entry.turnOrigin;
   if (kind !== "human" && kind !== "peer") {
     const text = contentText(entry.message?.content);
@@ -1109,8 +999,8 @@ export function promptFromLine(raw: string, line: number): SessionPrompt | undef
 
   const text = contentText(entry.message?.content);
   if (!text) return undefined;
-  // turnOrigin says whose turn it is, not who wrote the line: the output of a
-  // command the person ran carries "human" too. The chat's own rule decides.
+  // REASON: turnOrigin says whose turn it is, not who wrote the line: the output of a command the person ran is "human" too. So the sender rule that
+  // the chat uses decides.
   const facts = { origin: entry.origin, isMeta: entry.isMeta, text };
   if (kind === "human" && !isHumanSender(classifySender(facts))) return undefined;
   const cleaned = (
@@ -1129,20 +1019,20 @@ export function promptFromLine(raw: string, line: number): SessionPrompt | undef
   };
 }
 
-/** One cron job a session scheduled, recovered from its transcript. */
+/** INFO: One cron job a session scheduled, recovered from its transcript. */
 export interface SessionCron {
-  /** Job id Claude Code assigned, as CronCreate's result reported it. */
+  /** INFO: Job id from CronCreate's result. */
   id: string;
-  /** Cron expression the job was created with, e.g. "2-59/5 * * * *". */
+  /** INFO: Cron expression, e.g. "2-59/5 * * * *". */
   cron: string;
-  /** Human schedule from the result, e.g. "Every 5 minutes". */
+  /** INFO: Readable schedule from the result, e.g. "Every 5 minutes". */
   schedule?: string;
   recurring: boolean;
-  /** The prompt the job runs each tick. */
+  /** INFO: The prompt the job runs each time it fires. */
   prompt: string;
-  /** When the job was created, in epoch milliseconds. */
+  /** INFO: Epoch milliseconds when the job was created. */
   createdAt?: number;
-  /** 1-based transcript line of the CronCreate call. */
+  /** INFO: 1-based transcript line of the CronCreate call. */
   line: number;
 }
 
@@ -1155,18 +1045,16 @@ interface CronToolBlock {
   input?: { cron?: unknown; prompt?: unknown; recurring?: unknown };
 }
 
-/** The scheduled job a CronCreate result describes, with its human schedule. */
+/** INFO: A CronCreate result, e.g. "Scheduled recurring job ab12 (Every 5 minutes)". Captures the job id and the schedule. */
 const SCHEDULED_PATTERN =
   /Scheduled\s+(?:recurring\s+|one-shot\s+|one-time\s+|single\s+)?job\s+([A-Za-z0-9_-]+)(?:\s*\(([^)]*)\))?/;
 
-/** The job a CronDelete result confirms it cancelled. */
+/** INFO: A CronDelete result, e.g. "Cancelled job ab12". */
 const CANCELLED_PATTERN = /Cancelled\s+job\s+([A-Za-z0-9_-]+)/;
 
 /**
- * The content blocks each transcript line records, with the line's parse time
- * and 1-based position. Lines that fail to parse or carry no content blocks
- * are skipped, but still counted, so `line` keeps indexing the real transcript.
- * `cleared`: a /clear started this transcript.
+ * INFO: `line` is the 1-based position in the transcript, skipped lines included. `at` is in epoch milliseconds, or NaN without a timestamp.
+ * `cleared` means that a /clear started this transcript.
  */
 async function* readTranscriptBlocks<TBlock>(
   s: SessionInfo,
@@ -1199,13 +1087,11 @@ async function* readTranscriptBlocks<TBlock>(
 }
 
 /**
- * Cron jobs a session's transcript still has scheduled: every CronCreate whose
- * result assigned an id, minus every job a CronDelete confirmed it cancelled.
- * Claude Code keeps cron jobs in memory only, so the transcript is the only
- * durable record — after the session exits, the list is what it last held.
+ * REASON: Claude Code keeps cron jobs in memory only, so the transcript is the only durable record. A job counts when a CronCreate result gave it an
+ * id and no CronDelete result cancelled it.
  */
 export async function readCronJobs(s: SessionInfo): Promise<SessionCron[]> {
-  /** CronCreate calls waiting for the result that carries the job id. */
+  /** INFO: CronCreate calls, keyed by tool_use id, waiting for the result that carries the job id. */
   const pending = new Map<
     string,
     { cron: string; prompt: string; recurring: boolean; createdAt?: number; line: number }
@@ -1268,32 +1154,28 @@ interface MonitorToolBlock {
   input?: { description?: unknown; timeout_ms?: unknown };
 }
 
-/** The task a Monitor result assigns when it starts watching. */
+/** INFO: A Monitor result, e.g. "Monitor started (task ab12". Captures the task id. */
 const STARTED_PATTERN = /Monitor started \(task ([A-Za-z0-9_-]+)/;
 
-/** One background monitor a session started, recovered from its transcript. */
+/** INFO: One background monitor a session started, recovered from its transcript. */
 export interface SessionMonitor {
-  /** Task id Claude Code assigned, as the Monitor result reported it. */
+  /** INFO: Task id from the Monitor result. */
   id: string;
-  /** Human-readable description of the watch. */
   description?: string;
-  /** Milliseconds the watch stays alive unless its source ends first. */
+  /** INFO: Milliseconds the watch stays alive unless its source ends first. */
   timeoutMs?: number;
-  /** When the watch was started, in epoch milliseconds. */
+  /** INFO: Epoch milliseconds when the watch was started. */
   createdAt?: number;
-  /** 1-based transcript line of the Monitor call; none for one from before a /clear. */
+  /** INFO: 1-based transcript line of the Monitor call; unset for a monitor started before a /clear. */
   line?: number;
 }
 
 /**
- * Background monitors a session's transcript still has running: every Monitor
- * whose result assigned a task id, minus those that ended. ShellTracker decides
- * that, as for the session's shells; it reads the transcript once more, but only
- * where a monitor was started, or a /clear may have left one running before it.
- * Like cron jobs, monitors live only in the session's memory.
+ * REASON: Monitors live only in the session's memory, so they are recovered from the transcript. ShellTracker decides which ones ended, as it does
+ * for shells. It reads the transcript again, so it runs only after a monitor started or a /clear.
  */
 export async function readMonitors(s: SessionInfo): Promise<SessionMonitor[]> {
-  /** Monitor calls waiting for the result that carries the task id. */
+  /** INFO: Monitor calls, keyed by tool_use id, waiting for the result that carries the task id. */
   const pending = new Map<
     string,
     { description?: string; timeoutMs?: number; createdAt?: number; line: number }
@@ -1350,7 +1232,7 @@ export async function readMonitors(s: SessionInfo): Promise<SessionMonitor[]> {
   return [...(afterClear ? tracker.carriedMonitors(s) : []), ...[...active.values()].filter((m) => !tracker.taskEnded(m.id, s))];
 }
 
-/** Every prompt a session's transcript records, oldest first. */
+/** INFO: Oldest first. */
 export async function readPrompts(s: SessionInfo): Promise<SessionPrompt[]> {
   const path = await transcriptPath(s);
   if (!path) return [];
@@ -1370,19 +1252,18 @@ export async function readPrompts(s: SessionInfo): Promise<SessionPrompt[]> {
   return prompts;
 }
 
-/** Where a search term occurred in a transcript. */
 export interface TranscriptMatch {
-  /** Total occurrences across the whole transcript. */
+  /** INFO: Occurrences across the whole transcript. */
   matches: number;
-  /** 1-based line number of the first occurrence. */
+  /** INFO: 1-based line number of the first occurrence. */
   line: number;
-  /** Readable context around the first occurrence, on one line. */
+  /** INFO: One line of readable context around the first occurrence. */
   snippet: string;
 }
 
 const NO_MATCH: TranscriptMatch = { matches: 0, line: 0, snippet: "" };
 
-/** Non-overlapping occurrences of `needle` in `haystack`; both already lowercase. */
+/** INFO: Both strings must already be lowercase. Occurrences do not overlap. */
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
   for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
@@ -1391,10 +1272,7 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
-/**
- * The human-readable text of a transcript line. A hit can sit in any JSON field
- * (tool input, prompt, reply), so unreadable lines fall back to their raw form.
- */
+/** REASON: A hit can sit in any JSON field, such as tool input, so a line with no readable text comes back raw. */
 function readableLine(raw: string): string {
   try {
     const entry = JSON.parse(raw) as { message?: { content?: unknown }; lastPrompt?: unknown };
@@ -1412,12 +1290,12 @@ function readableLine(raw: string): string {
     }
     if (typeof entry.lastPrompt === "string") return entry.lastPrompt;
   } catch {
-    // Not JSON — the raw line is all there is.
+    // REASON: A line that is not JSON comes back raw.
   }
   return raw;
 }
 
-/** A one-line window of `text` around `index`, padded with ellipses. */
+/** INFO: One line of up to `width` characters, with an ellipsis on each side that was cut. */
 function snippetAround(text: string, index: number, width = 100): string {
   const start = Math.max(0, index - Math.floor(width / 2));
   const end = Math.min(text.length, start + width);
@@ -1425,10 +1303,7 @@ function snippetAround(text: string, index: number, width = 100): string {
   return `${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`;
 }
 
-/**
- * Search one session's whole transcript for `term` (case-insensitive), streaming
- * the file so a multi-megabyte transcript never lands in memory at once.
- */
+/** REASON: The file is streamed so that a multi-megabyte transcript is never held in memory at once. The search ignores case. */
 export async function searchTranscript(s: SessionInfo, term: string): Promise<TranscriptMatch> {
   const path = await transcriptPath(s);
   if (!path) return NO_MATCH;
@@ -1460,12 +1335,7 @@ export async function searchTranscript(s: SessionInfo, term: string): Promise<Tr
   return first ? { matches, line: first.line, snippet: first.snippet } : NO_MATCH;
 }
 
-/**
- * Compress a transcript in place by trimming bulky string payloads (tool
- * results, tool inputs, and other oversized fields) while keeping every line
- * valid JSON so Claude Code can still resume the session. Returns byte counts.
- */
-/** Trim bulky string payloads (and recursively arrays/objects) to at most `max` chars. */
+/** INFO: Cuts strings longer than `max` characters, at any depth, and notes how many characters were cut. */
 export function trimValue(value: unknown, max: number = 800): unknown {
   if (typeof value === "string") {
     if (value.length <= max) return value;
@@ -1482,6 +1352,10 @@ export function trimValue(value: unknown, max: number = 800): unknown {
   return value;
 }
 
+/**
+ * REASON: Every line stays valid JSON so that Claude Code can still resume the session. A given `summary` replaces the whole transcript with one
+ * assistant entry.
+ */
 export async function compressTranscript(
   path: string,
   summary?: string,

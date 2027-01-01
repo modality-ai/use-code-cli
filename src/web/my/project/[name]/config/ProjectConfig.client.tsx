@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ProjectConfigResult } from "../../../../../lib/web/react-data";
 import Breadcrumb from "../../../../../lib/ui/molecules/Breadcrumb";
 import { resolveConfigSetting } from "../../../../../lib/stores/helper/config-setting";
+import { SDD_DIR_SOURCE_SUFFIX } from "../../../../../lib/stores/helper/sdd-dir-source";
 import { useHerePath, useReturnPoint } from "../../../../../lib/web/return-point";
 
 function formatUpdated(value: ProjectConfigResult["updatedAt"]): string {
@@ -13,8 +14,8 @@ function formatUpdated(value: ProjectConfigResult["updatedAt"]): string {
   return date.toLocaleString();
 }
 
-function currentHint(label: string, effective: string, isDefault: boolean): string {
-  const current = effective ? `"${effective}"${isDefault ? " (default)" : ""}` : "—";
+function currentHint(label: string, effective: string, suffix: string): string {
+  const current = effective ? `"${effective}"${suffix}` : "—";
   return `${label}: ${current}. Leave empty to use the default.`;
 }
 
@@ -46,7 +47,11 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
   const [savedAgentBin, setSavedAgentBin] = useState(startAgentBin);
   const [sddDirValue, setSddDirValue] = useState(startSddDir);
   const [savedSddDir, setSavedSddDir] = useState(startSddDir);
-  const [effective, setEffective] = useState({ po: baseConfig.po ?? "", sddDir: baseConfig.effectiveSddDir ?? "" });
+  const [effective, setEffective] = useState({
+    po: baseConfig.po ?? "",
+    sddDir: baseConfig.effectiveSddDir ?? "",
+    sddDirSource: baseConfig.sddDirSource ?? "default",
+  });
   const poIsDefault = resolveConfigSetting(saved, effective.po).isDefault;
   const sddDirIsDefault = resolveConfigSetting(savedSddDir, effective.sddDir).isDefault;
   const [saving, setSaving] = useState(false);
@@ -152,7 +157,7 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
             />
           </div>
           <p id="project-po-hint" className="text-text-muted text-sm mt-1 break-all">
-            {currentHint("Current PO", effective.po, poIsDefault)}
+            {currentHint("Current PO", effective.po, poIsDefault ? " (default)" : "")}
           </p>
           {status && <p className="text-text-muted text-sm mt-1">{status}</p>}
           {error && <p className="text-orange text-sm mt-1">{error}</p>}
@@ -180,7 +185,7 @@ export default function ProjectConfig({ name = "", initial }: ProjectConfigProps
             className="border border-border rounded px-2 py-1 bg-surface text-text-primary w-full"
           />
           <p id="project-sdd-dir-hint" className="text-text-muted text-sm mt-1 break-all">
-            {currentHint("Current path", effective.sddDir, sddDirIsDefault)}
+            {currentHint("Current path", effective.sddDir, SDD_DIR_SOURCE_SUFFIX[effective.sddDirSource])}
           </p>
         </div>
         <div className="mt-4">

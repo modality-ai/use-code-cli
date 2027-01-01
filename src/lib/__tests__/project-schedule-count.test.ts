@@ -68,10 +68,10 @@ describe("withScheduleCounts", () => {
     await named("matches entries stored with the encoded dir name during the transition", async () => {
       // Real stored shape: project is the encoded Claude dir, not the cwd.
       const stored = [
-        { cwd: "/Volumes/GoldenSnake/git/use-stock", dir: "-Volumes-GoldenSnake-git-use-stock", sessions: 1, updatedAt: 1 },
-        { cwd: "/Volumes/GoldenSnake/git/use-code-cli", dir: "-Volumes-GoldenSnake-git-use-code-cli", sessions: 1, updatedAt: 2 },
+        { cwd: "/Users/me/workspace/my-project", dir: "-Users-me-workspace-my-project", sessions: 1, updatedAt: 1 },
+        { cwd: "/Volumes/ExampleDisk/git/use-code-cli", dir: "-Volumes-ExampleDisk-git-use-code-cli", sessions: 1, updatedAt: 2 },
       ];
-      const counts = countSchedulesByProject([{ project: "-Volumes-GoldenSnake-git-use-stock" }]);
+      const counts = countSchedulesByProject([{ project: "-Users-me-workspace-my-project" }]);
       const rows = withScheduleCounts(stored, counts);
       expect(rows[0]?.scheduleCount).toBe(1);
       expect(rows[1]?.scheduleCount).toBe(0);

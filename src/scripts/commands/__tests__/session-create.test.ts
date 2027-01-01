@@ -10,7 +10,7 @@ describe("defaultSessionName", () => {
   const now = new Date("2026-12-19T21:52:00Z");
 
   it("is <project basename>-<MMDD-HHmm>, then -2, -3… while the name is taken", () => {
-    expect(defaultSessionName("/Volumes/GoldenSnake/git/use-code-cli", now)).toBe("use-code-cli-1219-2152");
+    expect(defaultSessionName("/Volumes/ExampleDisk/git/use-code-cli", now)).toBe("use-code-cli-1219-2152");
     expect(defaultSessionName("/repo/with-trailing/", now)).toBe("with-trailing-1219-2152");
     expect(defaultSessionName("/repo/app", now, ["app-1219-2152"])).toBe("app-1219-2152-2");
     expect(defaultSessionName("/repo/app", now, ["app-1219-2152", "app-1219-2152-2"])).toBe("app-1219-2152-3");

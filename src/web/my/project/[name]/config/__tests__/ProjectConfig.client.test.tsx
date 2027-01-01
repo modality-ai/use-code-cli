@@ -2,6 +2,7 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, render, cleanIt } from "reshow-unit";
 import ProjectConfig from "../ProjectConfig.client";
+import type { SddDirSource } from "../../../../../../lib/stores/helper/sdd-dir-source";
 
 const BASE = { dir: "-w-foo", cwd: "/w/foo", sessions: 1, active: 0, updatedAt: null, path: "/p" };
 const DEFAULTS = {
@@ -12,6 +13,7 @@ const DEFAULTS = {
   rawAgentBin: "",
   sddDir: "",
   effectiveSddDir: "/w/foo/.sdd",
+  sddDirSource: "default" as SddDirSource,
 };
 const CUSTOM = {
   ...DEFAULTS,
@@ -21,13 +23,14 @@ const CUSTOM = {
   rawAgentBin: "/bin/x",
   sddDir: "specs",
   effectiveSddDir: "/w/foo/specs",
+  sddDirSource: "project" as SddDirSource,
 };
 
 let posted: Record<string, unknown>[] = [];
 let originalFetch: typeof fetch;
 
 /** INFO: Answers like POST /my/api/project/[name]/config: a blank po or sddDir is dropped and its default applies. */
-function installFetch() {
+function installFetch(defaultSddDir = "/w/foo/.sdd", defaultSource: SddDirSource = "default") {
   globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
     const { po, agentBin, sddDir } = JSON.parse(init.body);
     posted.push({ po, agentBin, sddDir });
@@ -35,7 +38,7 @@ function installFetch() {
       ...(po && { po }),
       agentBin,
       ...(sddDir && { sddDir }),
-      effective: { po: po || "po-foo", sddDir: `/w/foo/${sddDir || ".sdd"}` },
+      effective: { po: po || "po-foo", sddDir: sddDir ? `/w/foo/${sddDir}` : defaultSddDir, sddDirSource: sddDir ? "project" : defaultSource },
     };
     return Response.json({ success: true, data });
   }) as unknown as typeof fetch;
@@ -100,6 +103,15 @@ describe("ProjectConfig save", () => {
     await page.save();
     expect(posted[0]?.sddDir).toBe("");
     expect(page.hint()).toContain('Current path: "/w/foo/.sdd" (default).');
+  });
+
+  it("clearing the SDD dir shows the machine-wide default when the server derives one", async () => {
+    installFetch("/h/workspace/sdd/foo", "user-config");
+    const page = await mount(CUSTOM);
+    await page.type("project-sdd-dir", "");
+    await page.save();
+    expect(page.hint()).toContain('Current path: "/h/workspace/sdd/foo" (from use-code-cli config).');
+    expect(page.field("project-sdd-dir").placeholder).toBe("/h/workspace/sdd/foo");
   });
 
   it("saving the PO does not store the detected agent bin or the default SDD dir", async () => {

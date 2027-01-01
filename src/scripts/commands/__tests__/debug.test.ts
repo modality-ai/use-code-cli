@@ -58,12 +58,13 @@ describe("debugCommand", () => {
 
   it("prints the config.json path and each config key", async () => {
     mkdirSync(join(home, ".use-code-cli"), { recursive: true });
-    writeFileSync(join(home, ".use-code-cli", "config.json"), JSON.stringify({ agentBin: "/file/claude" }));
+    writeFileSync(join(home, ".use-code-cli", "config.json"), JSON.stringify({ agentBin: "/file/claude", sddDir: "~/sdd" }));
     logSpy = spyOn(console, "log").mockImplementation(() => {});
 
     await debugCommand.execute({});
 
     expect(logSpy).toHaveBeenCalledWith(`config.json=>${join(home, ".use-code-cli", "config.json")}`);
     expect(logSpy).toHaveBeenCalledWith("config.agentBin=>/file/claude");
+    expect(logSpy).toHaveBeenCalledWith("config.sddDir=>~/sdd");
   });
 });

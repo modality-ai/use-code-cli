@@ -394,9 +394,9 @@ export const sessionsCommand: CLICommand<SessionsDeps, SessionsArgs, any> = {
     "use-code-cli sessions --filter-status busy",
     "use-code-cli sessions --filter-hero JAMES",
     "use-code-cli sessions --filter-hero JAMES,WANDA",
-    "use-code-cli sessions --filter-name use-design,use-stock",
+    "use-code-cli sessions --filter-name my-app,my-project",
     "use-code-cli sessions --filter-project use-code-cli",
-    "use-code-cli sessions --filter-project design,stock",
+    "use-code-cli sessions --filter-project my-app,my-project",
     'use-code-cli sessions --search "use-code-cli talk"',
   ],
 };

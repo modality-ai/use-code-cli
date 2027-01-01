@@ -159,6 +159,7 @@ async function project(args: ProjectArgs) {
       rawAgentBin: configString(getProjectConfig(proj.dir).agentBin) ?? "",
       sddDir: sddDir.raw,
       effectiveSddDir: sddDir.effective,
+      sddDirSource: sddDir.source,
     },
   };
 }
@@ -172,8 +173,8 @@ export const projectCommand: CLICommand = {
   routes: { config: "project-config" },
   execute: project,
   examples: [
-    "use-code-cli project use-stock",
-    "use-code-cli project /w/use-stock",
-    "use-code-cli project use-stock --json",
+    "use-code-cli project my-project",
+    "use-code-cli project /w/my-project",
+    "use-code-cli project my-project --json",
   ],
 };

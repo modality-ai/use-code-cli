@@ -280,7 +280,7 @@ export const monitorsCommand: CLICommand = {
   examples: [
     "use-code-cli monitors",
     "use-code-cli monitors --all",
-    "use-code-cli monitors use-stock-ee",
+    "use-code-cli monitors my-project-ee",
     "use-code-cli monitors bjlfsk57o",
     "use-code-cli monitor bjlfsk57o --stop",
   ],

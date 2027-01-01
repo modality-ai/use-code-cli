@@ -223,9 +223,9 @@ export const projectDeleteCommand: CLICommand<
   execute: (args) => projectDelete(args as ProjectDeleteArgs),
   create: (deps) => (args) => projectDelete(args as ProjectDeleteArgs, deps),
   examples: [
-    "use-code-cli project-delete use-stock --yes",
-    "use-code-cli project-delete /w/use-stock --dry-run",
-    "use-code-cli project-delete use-stock --yes --force",
-    "use-code-cli project-delete use-stock --yes --keep-config",
+    "use-code-cli project-delete my-project --yes",
+    "use-code-cli project-delete /w/my-project --dry-run",
+    "use-code-cli project-delete my-project --yes --force",
+    "use-code-cli project-delete my-project --yes --keep-config",
   ],
 };

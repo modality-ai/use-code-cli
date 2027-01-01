@@ -2,7 +2,7 @@
  * Shorten a filesystem path from the START, keeping the tail (deepest
  * segments) visible with a leading ellipsis.
  *
- *   shortenPath("/Volumes/GoldenSnake/git/use-code-cli", 20)
+ *   shortenPath("/Volumes/ExampleDisk/git/use-code-cli", 20)
  *   // → "…/git/use-code-cli"
  *
  * The elision is segment-aware: it never cuts a folder name in half. When the

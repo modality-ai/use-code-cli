@@ -41,17 +41,17 @@ describe("prompts", () => {
 
   it("--search and the target pick the prompts, case-insensitively, offline sessions included", async () => {
     const transcripts = {
-      "use-design-05": [typed("Deploy the design")],
-      "use-stock-01": [typed("deploy the stock")],
+      "my-app-05": [typed("Deploy the design")],
+      "my-project-01": [typed("deploy the release")],
     };
-    const sessions = [session("use-design-05"), session("use-stock-01", { online: false, status: "offline" })];
+    const sessions = [session("my-app-05"), session("my-project-01", { online: false, status: "offline" })];
     const cases: Record<string, { args: Partial<PromptsArgs>; found: string[] }> = {
       "--search ignores case": { args: { search: "THE DESIGN" }, found: ["Deploy the design"] },
-      "--search reads offline sessions": { args: { search: "stock" }, found: ["deploy the stock"] },
-      "--filter-name limits the sessions": { args: { "filter-name": "DESIGN" }, found: ["Deploy the design"] },
-      "a target with a search": { args: { target: "use-design-05", search: "deploy" }, found: ["Deploy the design"] },
-      "a target alone lists its prompts": { args: { target: "use-stock-01" }, found: ["deploy the stock"] },
-      "a sessionId target": { args: { target: "id-use-design-05" }, found: ["Deploy the design"] },
+      "--search reads offline sessions": { args: { search: "release" }, found: ["deploy the release"] },
+      "--filter-name limits the sessions": { args: { "filter-name": "APP" }, found: ["Deploy the design"] },
+      "a target with a search": { args: { target: "my-app-05", search: "deploy" }, found: ["Deploy the design"] },
+      "a target alone lists its prompts": { args: { target: "my-project-01" }, found: ["deploy the release"] },
+      "a sessionId target": { args: { target: "id-my-app-05" }, found: ["Deploy the design"] },
     };
     for (const [label, { args, found }] of Object.entries(cases)) {
       await named(label, async () => {
@@ -184,17 +184,17 @@ describe("prompts", () => {
   });
 
   it("refuses an unknown or ambiguous target", async () => {
-    const transcripts = { "use-design-05": [typed("a")], "use-design-06": [typed("b")] };
+    const transcripts = { "my-app-05": [typed("a")], "my-app-06": [typed("b")] };
 
     const unknown = await run({ target: "nope", search: "deploy" }, transcripts);
     expect(unknown.success).toBe(false);
     expect(unknown.message).toContain('No session matches "nope"');
     expect(unknown.message).toContain("--search");
 
-    const ambiguous = await run({ target: "use-design", search: "deploy" }, transcripts);
+    const ambiguous = await run({ target: "my-app", search: "deploy" }, transcripts);
     expect(ambiguous.success).toBe(false);
     // Candidates are addressed by their stable sessionId, never a pid.
-    for (const part of ["ambiguous", "use-design-05", "use-design-06", "id=id-use-design-05", "id=id-use-design-06", "use a full name or sessionId"]) {
+    for (const part of ["ambiguous", "my-app-05", "my-app-06", "id=id-my-app-05", "id=id-my-app-06", "use a full name or sessionId"]) {
       expect(ambiguous.message).toContain(part);
     }
     expect(ambiguous.message).not.toContain("pid=");

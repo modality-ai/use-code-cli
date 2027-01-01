@@ -6,6 +6,7 @@ import { GET, POST, PUT, validateConfig } from "../route";
 import { eachCase } from "../../../../../../../lib/__tests__/named-cases";
 import { encodeProjectDir } from "../../../../../../../lib/sessions";
 import { getProjectConfig } from "../../../../../../../lib/stores/project-store";
+import { setUserConfigAsync } from "../../../../../../../lib/stores/user-config-store";
 import { scopedEnv } from "../../../../../../../lib/testing/scoped-env";
 
 const errOf = (r: ReturnType<typeof validateConfig>) => (r.ok ? undefined : r.error);
@@ -79,14 +80,14 @@ describe("po and sddDir through the config route", () => {
   const read = async () => (await GET(new Request(url))).json();
 
   it("GET returns the effective defaults when unset", async () => {
-    expect(await read()).toEqual({ success: true, data: { effective: { po: "po-demo", sddDir: "/w/demo/.sdd" } } });
+    expect(await read()).toEqual({ success: true, data: { effective: { po: "po-demo", sddDir: "/w/demo/.sdd", sddDirSource: "default" } } });
   });
 
   for (const method of ["POST", "PUT"] as const) {
     it(`${method} saves the raw value, and returns it with the effective path`, async () => {
       const expected = {
         success: true,
-        data: { po: "po-x", sddDir: "docs/specs", effective: { po: "po-x", sddDir: "/w/demo/docs/specs" } },
+        data: { po: "po-x", sddDir: "docs/specs", effective: { po: "po-x", sddDir: "/w/demo/docs/specs", sddDirSource: "project" } },
       };
       const res = await send(method, { po: "po-x", sddDir: "docs/specs" });
       expect(res.status).toBe(200);
@@ -101,14 +102,24 @@ describe("po and sddDir through the config route", () => {
     await send("POST", { po: "po-y" });
     expect((await read()).data.effective.sddDir).toBe("/w/demo/docs/specs");
     const cleared = await (await send("POST", { po: "po-y", sddDir: "" })).json();
-    expect(cleared.data).toEqual({ po: "po-y", effective: { po: "po-y", sddDir: "/w/demo/.sdd" } });
+    expect(cleared.data).toEqual({ po: "po-y", effective: { po: "po-y", sddDir: "/w/demo/.sdd", sddDirSource: "default" } });
+  });
+
+  it("with a machine-wide sddDir, the effective default is its subfolder named after the project", async () => {
+    await setUserConfigAsync("sddDir", "~/workspace/sdd/");
+    const derived = join(home, "workspace/sdd/demo");
+    expect((await read()).data).toEqual({ effective: { po: "po-demo", sddDir: derived, sddDirSource: "user-config" } });
+    const own = await (await send("POST", { sddDir: "specs" })).json();
+    expect(own.data.effective.sddDir).toBe("/w/demo/specs");
+    const cleared = await (await send("POST", { sddDir: "" })).json();
+    expect(cleared.data).toEqual({ effective: { po: "po-demo", sddDir: derived, sddDirSource: "user-config" } });
   });
 
   it("saving sddDir with an empty or missing po stores no po", async () => {
     for (const body of [{ po: "", sddDir: "specs" }, { sddDir: "specs" }]) {
       const res = await send("POST", body);
       expect(res.status).toBe(200);
-      expect((await res.json()).data.effective).toEqual({ po: "po-demo", sddDir: "/w/demo/specs" });
+      expect((await res.json()).data.effective).toEqual({ po: "po-demo", sddDir: "/w/demo/specs", sddDirSource: "project" });
       expect(getProjectConfig(dir)).toEqual({ sddDir: "specs" });
     }
   });

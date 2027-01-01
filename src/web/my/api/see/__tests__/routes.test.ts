@@ -439,7 +439,7 @@ describe("task 3b: captures of this app's own pages carry their source folder", 
 
   it("the folder of the route on screen; none for another site, an unknown route or no URL", async () => {
     await named("pick-capture of a dynamic project route resolves to the [name] folder", async () => {
-      const cap = await pickWith("http://localhost/my/project/%2FVolumes%2FGoldenSnake%2Fgit%2Fuse-code-cli");
+      const cap = await pickWith("http://localhost/my/project/%2FVolumes%2FExampleDisk%2Fgit%2Fuse-code-cli");
       expect(cap.source).toEndWith("/src/web/my/project/[name]/");
     });
     reset();

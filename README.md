@@ -241,21 +241,35 @@ use-code-cli memory [search] [--files] [--limit <n>]
 `config` gets or sets machine-wide settings in `~/.use-code-cli/config.json`. `project config` does the same for one project's entry in `~/.use-code-cli/projects.json`. Both take the same verbs: `get <key>`, `set <key> <value>`, `get-all` (the default), and `unset <key>`. Add `--json` for structured output.
 
 ```bash
-use-code-cli config get-all                          # stored values, plus the effective agentBin and its source
+use-code-cli config get-all                          # stored values, plus the effective agentBin and its source; sddDir as a full path
 use-code-cli config get agentBin
 use-code-cli config set agentBin /opt/bin/claude     # the machine-wide default
 use-code-cli config unset agentBin
+use-code-cli config set sddDir ~/workspace/sdd       # parent folder for every project's SDD folder
+use-code-cli config set adminMail alice@example.com  # contact email for web push notifications
 
-use-code-cli project config get-all                  # current folder: po and agentBin, with sources
+use-code-cli project config get-all                  # current folder: po, agentBin and sddDir, with sources
 use-code-cli project config get po
 use-code-cli project config set agentBin /opt/bin/claude
-use-code-cli project config set po po-stock --project use-stock
-use-code-cli project config unset agentBin --project use-stock
+use-code-cli project config set po po-my-project --project my-project
+use-code-cli project config unset agentBin --project my-project
+use-code-cli project config set sddDir docs/specs    # relative to the project folder
+use-code-cli project config get sddDir               # always the full path in use
 ```
 
-Keys: `config` takes `agentBin`; `project config` takes `po` and `agentBin`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
+Keys: `config` takes `agentBin`, `sddDir` and `adminMail`; `project config` takes `po`, `agentBin` and `sddDir`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
 
 The agent binary is chosen in this order: project config → `config.json` → `which claude`. `session-create --agent-bin <path>` overrides all of them for one session.
+
+Web push notifications need `adminMail`: push services receive it as the contact address. Without it, nothing is sent and `push-web` reports how to set it.
+
+The SDD (Spec-Driven Development) folder is chosen in this order:
+
+1. The project's own `sddDir`. A relative path starts at the project folder.
+2. The machine-wide `sddDir` plus the project's name: with `~/workspace/sdd`, the project `/Users/me/workspace/my-project` uses `~/workspace/sdd/my-project`. The name is that of the nearest folder, from the project folder up, that has a `package.json` or is a git repo, so `my-project/src` also uses `~/workspace/sdd/my-project` and each package in a monorepo gets its own folder. With neither, or inside the SDD folder itself, the project folder's own name is used. Projects with the same name share one SDD folder. `config set` accepts only a full path or one starting with `~/`.
+3. `.sdd` inside the project folder.
+
+`~` is expanded in both settings, and `get sddDir` prints a full path for both. `project config get-all` and the project config page say where the path comes from. `project config unset sddDir` removes only the project's own value. No folder is created for you.
 
 ---
 

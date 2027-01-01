@@ -795,6 +795,20 @@ describe("readTranscriptModel", () => {
         await rm(projectDir, { recursive: true, force: true });
       }
     },
+    "finds the newest model when a chunk boundary cuts its name in half": async () => {
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      const cwd = "/repo/model-cut";
+      const projectDir = join(projectsDir(), encodeProjectDir(cwd));
+      await mkdir(projectDir, { recursive: true });
+      const older = JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5" } });
+      const beforeCut = `${older}\n{"type":"assistant","message":{"model":"claude-hai`;
+      const afterCut = 'ku-5-5","note":"';
+      const end = '"}}\n';
+      // INFO: The text after the cut is exactly one 1 MiB scan chunk.
+      const filler = "x".repeat(1024 * 1024 - afterCut.length - end.length);
+      await writeFile(join(projectDir, "cut.jsonl"), beforeCut + afterCut + filler + end, "utf8");
+      expect(await readTranscriptModel({ cwd, sessionId: "cut" })).toBe("claude-haiku-5-5");
+    },
     "is undefined for a missing transcript or one with no model": async () => {
       const { mkdir, writeFile, rm } = await import("node:fs/promises");
       expect(await readTranscriptModel({ cwd: "/repo/no-such-project", sessionId: "nope" })).toBeUndefined();

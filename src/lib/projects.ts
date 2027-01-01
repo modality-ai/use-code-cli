@@ -48,7 +48,7 @@ function countForProject(project: ProjectInfo, counts: Map<string, number>): num
 /**
  * Attach schedule counts to projects. The canonical key is the real workspace
  * path (cwd); entries stored earlier with the encoded Claude directory name
- * (`dir`, e.g. "-Volumes-GoldenSnake-git-use-stock") are matched as a fallback
+ * (`dir`, e.g. "-Users-me-workspace-my-project") are matched as a fallback
  * so they still count during the transition. The encoded form is only ever
  * compared, never displayed.
  */

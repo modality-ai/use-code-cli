@@ -12,6 +12,7 @@ import {
   setProjectConfigAsync,
   unsetProjectConfigKeysAsync,
 } from "../../lib/stores/project-store";
+import { SDD_DIR_SOURCE_SUFFIX } from "../../lib/stores/helper/sdd-dir-source";
 import { configString } from "../../lib/stores/helper/config-string";
 
 /** INFO: Every key `use-code-cli project config` accepts, in display order. */
@@ -43,7 +44,7 @@ function getAll({ dir, cwd }: ProjectInfo): ConfigResult {
     cwd,
     `  po        ${po.effective}${po.isDefault ? " (default)" : ""}`,
     `  agentBin  ${agentBin.bin || "—"} (from ${AGENT_BIN_LAYER_LABEL[agentBin.layer]})`,
-    `  sddDir    ${sddDir.effective}${sddDir.isDefault ? " (default)" : ""}`,
+    `  sddDir    ${sddDir.effective}${SDD_DIR_SOURCE_SUFFIX[sddDir.source]}`,
   ];
   return {
     success: true,
@@ -53,7 +54,13 @@ function getAll({ dir, cwd }: ProjectInfo): ConfigResult {
       cwd,
       path: projectStore.path(),
       config: { po: stored.po ?? null, agentBin: stored.agentBin ?? null, sddDir: stored.sddDir ?? null },
-      effective: { po: po.effective, agentBin: agentBin.bin, agentBinSource: agentBin.layer, sddDir: sddDir.effective },
+      effective: {
+        po: po.effective,
+        agentBin: agentBin.bin,
+        agentBinSource: agentBin.layer,
+        sddDir: sddDir.effective,
+        sddDirSource: sddDir.source,
+      },
     },
   };
 }
@@ -106,9 +113,9 @@ export const projectConfigCommand: CLICommand = {
     "use-code-cli project config get-all",
     "use-code-cli project config get po",
     "use-code-cli project config set agentBin /opt/bin/claude",
-    "use-code-cli project config set po po-stock --project use-stock",
+    "use-code-cli project config set po po-my-project --project my-project",
     "use-code-cli project config set sddDir docs/specs",
     "use-code-cli project config get sddDir",
-    "use-code-cli project config unset agentBin --project use-stock",
+    "use-code-cli project config unset agentBin --project my-project",
   ],
 };

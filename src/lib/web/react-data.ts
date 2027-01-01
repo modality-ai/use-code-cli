@@ -1,3 +1,4 @@
+import type { SddDirSource } from "../stores/helper/sdd-dir-source";
 import type { ProjectPoEntry } from "../stores/project-store";
 
 /** INFO: Project detail payload, either the config itself or an aiTool result envelope. */
@@ -10,5 +11,6 @@ export interface ProjectConfigResult extends ProjectPoEntry {
   rawAgentBin?: string;
   /** INFO: Absolute path in use; `sddDir` is the stored value. */
   effectiveSddDir?: string;
+  sddDirSource?: SddDirSource;
   data?: ProjectConfigResult | null;
 }

@@ -246,7 +246,7 @@ describe("SessionsApp grid layout", () => {
 });
 
 describe("SessionsApp cwd path", () => {
-  const cwd = "/Volumes/GoldenSnake/git/use-code-cli";
+  const cwd = "/Volumes/ExampleDisk/git/use-code-cli";
 
   it("the cwd is elided from the start, whole in the title, and a dash when unset", async () => {
     await named("keeps the full cwd in title and in the DOM", async () => {

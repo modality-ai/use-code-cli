@@ -34,7 +34,7 @@ describe("matchRoute", () => {
 describe("sourceFolderFor (real route table)", () => {
   it("a page's URL maps to its source folder, on any loopback name or the tunnel", () => inTurn({
     "a project page resolves to the dynamic [name] folder, absolute with a trailing slash": () => {
-      const f = folder("http://localhost:3000/my/project/%2FVolumes%2FGoldenSnake%2Fgit%2Fuse-code-cli");
+      const f = folder("http://localhost:3000/my/project/%2FVolumes%2FExampleDisk%2Fgit%2Fuse-code-cli");
       expect(f).toBe(`${WEB_DIR}/my/project/[name]/`);
       expect(f!.startsWith("/")).toBe(true);
     },
@@ -48,7 +48,7 @@ describe("sourceFolderFor (real route table)", () => {
     },
     "the app's tunnel URL maps exactly like localhost": () => {
       const self: SelfOrigins = { origins: ["http://localhost:3000", "https://abc-def.trycloudflare.com"], loopbackPorts: ["3000"] };
-      const path = "/my/project/%2FVolumes%2FGoldenSnake%2Fgit%2Fuse-code-cli";
+      const path = "/my/project/%2FVolumes%2FExampleDisk%2Fgit%2Fuse-code-cli";
       expect(folder(`https://abc-def.trycloudflare.com${path}`, self)).toBe(folder(`http://localhost:3000${path}`, self));
       expect(folder(`https://other.trycloudflare.com${path}`, self)).toBeNull();
     },

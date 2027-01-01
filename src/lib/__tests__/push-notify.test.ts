@@ -11,21 +11,18 @@ import { scopedEnv } from "../testing/scoped-env";
 
 const testEnv = scopedEnv();
 
-// Keep VAPID key generation off the real state dir; web-push itself is mocked
-// below so no notification can reach a network endpoint from this suite.
+// REASON: HOME is a temp dir so that the real ~/.use-code-cli is never read or written.
 const originalEnv = {
   HOME: process.env.HOME,
   USE_CODE_CLI_UPLOADS_DIR: process.env.USE_CODE_CLI_UPLOADS_DIR,
   VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
   VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
-  VAPID_SUBJECT: process.env.VAPID_SUBJECT,
 };
 const tmpHome = mkdtempSync(join(tmpdir(), "push-notify-"));
 testEnv.set("HOME", tmpHome);
 testEnv.set("USE_CODE_CLI_UPLOADS_DIR", join(tmpHome, "uploads"));
 testEnv.set("VAPID_PUBLIC_KEY", "test-public");
 testEnv.set("VAPID_PRIVATE_KEY", "test-private");
-testEnv.set("VAPID_SUBJECT", "mailto:test@example.com");
 
 interface SendCall {
   sub: { endpoint: string };
@@ -35,10 +32,10 @@ interface SendCall {
 
 const sendCalls: SendCall[] = [];
 let sendImpl: (sub: any) => Promise<void> = async () => {};
-let vapidCalls = 0;
+const contacts: string[] = [];
 
 const resetWebPush = await bunMockModule("web-push", () => ({
-  setVapidDetails: () => { vapidCalls += 1; },
+  setVapidDetails: (contact: string) => { contacts.push(contact); },
   sendNotification: async (sub: any, payload: string) => {
     sendCalls.push({
       sub,
@@ -69,18 +66,22 @@ function sub(endpoint: string): PushSubscriptionRecord {
   };
 }
 
-function seedSubscriptions(records: PushSubscriptionRecord[]): void {
+function seedState(name: string, value: unknown): void {
   const dir = join(tmpHome, ".use-code-cli");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "push-subscriptions.json"), JSON.stringify(records));
+  writeFileSync(join(dir, name), JSON.stringify(value));
 }
+
+const seedSubscriptions = (records: PushSubscriptionRecord[]) => seedState("push-subscriptions.json", records);
+const seedConfig = (config: { adminMail?: string }) => seedState("config.json", config);
 
 beforeEach(() => {
   testEnv.set("HOME", tmpHome);
   sendCalls.length = 0;
-  vapidCalls = 0;
+  contacts.length = 0;
   sendImpl = async () => {};
   seedSubscriptions([]);
+  seedConfig({ adminMail: "test@example.com" });
   rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json"), { force: true });
   rmSync(join(tmpHome, ".use-code-cli", "push-inbox.json.bak"), { force: true });
 });
@@ -97,13 +98,24 @@ describe("push-notify inbox wiring", () => {
     });
     expect(sendCalls).toHaveLength(2);
     expect(sendCalls.every((call) => call.inboxCountAtSend === 1)).toBe(true);
-    expect(vapidCalls).toBe(2);
+    expect(contacts).toEqual(["mailto:test@example.com", "mailto:test@example.com"]);
   });
 
   it("creates a record with zero subscribers and skips dispatch", async () => {
     await notifyAll("missed", "nobody subscribed");
     expect((await readStore()).entries).toHaveLength(1);
     expect(sendCalls).toHaveLength(0);
+  });
+
+  it("with no usable adminMail, records the item and then says how to set one", async () => {
+    seedSubscriptions([sub("https://e/one")]);
+    for (const config of [{}, { adminMail: "not an email" }]) {
+      seedConfig(config);
+      await expect(notifyAll("no contact")).rejects.toThrow("config set adminMail");
+      await expect(notifyOne(sub("https://e/one"), "no contact")).rejects.toThrow("config set adminMail");
+    }
+    expect(sendCalls).toHaveLength(0);
+    expect((await readStore()).entries).toHaveLength(4);
   });
 
   it("creates a record before notifyOne even when send fails", async () => {
@@ -126,11 +138,9 @@ describe("push-notify inbox wiring", () => {
       rmSync(storePath, { recursive: true, force: true });
     }
 
-    // The store failure is reported, not swallowed silently…
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("push-notify: inbox record failed:");
     expect(errors[0]).toContain("EISDIR");
-    // …and it never costs the subscriber the notification itself.
     expect(sendCalls).toHaveLength(1);
     expect(sendCalls[0]!.payload.title).toBe("still sends");
   });

@@ -133,14 +133,14 @@ describe("project", () => {
       store({});
       writeUserConfig({ agentBin: "/tmp/global-agent" });
       expect(await data()).toMatchObject({
-        po: "po-tmp", rawPo: "", agentBin: "/tmp/global-agent", rawAgentBin: "", sddDir: "", effectiveSddDir: "/tmp/.sdd",
+        po: "po-tmp", rawPo: "", agentBin: "/tmp/global-agent", rawAgentBin: "", sddDir: "", effectiveSddDir: "/tmp/.sdd", sddDirSource: "default",
       });
     });
     await named("stored values", async () => {
       store({ po: "po-x", agentBin: "/custom/claude", sddDir: "docs/specs" });
       expect(await data()).toMatchObject({
         po: "po-x", rawPo: "po-x", agentBin: "/custom/claude", rawAgentBin: "/custom/claude",
-        sddDir: "docs/specs", effectiveSddDir: "/tmp/docs/specs",
+        sddDir: "docs/specs", effectiveSddDir: "/tmp/docs/specs", sddDirSource: "project",
       });
       const { message } = JSON.parse((await h.run("project", "/tmp", "--json")).out);
       const labels = message.split("\n").slice(1).map((line: string) => line.trim().split(/\s+/)[0]);

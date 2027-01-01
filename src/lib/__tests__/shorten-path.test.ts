@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { shortenPath } from "../shorten-path";
 import { inTurn } from "./named-cases";
 
-const CWD = "/Volumes/GoldenSnake/git/use-code-cli";
+const CWD = "/Volumes/ExampleDisk/git/use-code-cli";
 
 describe("shortenPath", () => {
   it("short, empty or odd input comes back unharmed", () => inTurn({
@@ -11,7 +11,7 @@ describe("shortenPath", () => {
       expect(shortenPath("relative/dir", 50)).toBe("relative/dir");
     },
     "handles trailing slashes and empty segments": () => {
-      expect(shortenPath("/Volumes/GoldenSnake/git/use-code-cli/", 18)).toBe("…/git/use-code-cli");
+      expect(shortenPath("/Volumes/ExampleDisk/git/use-code-cli/", 18)).toBe("…/git/use-code-cli");
     },
     "returns empty-ish input unchanged": () => {
       expect(shortenPath("", 10)).toBe("");
@@ -29,10 +29,10 @@ describe("shortenPath", () => {
       expect(short.startsWith("…/")).toBe(true);
       expect(short.endsWith("/use-code-cli")).toBe(true);
       expect(short.length).toBeLessThanOrEqual(20);
-      expect(short).toBe("…/GoldenSnake/git/use-code-cli".slice(0, 1) + short.slice(1));
+      expect(short).toBe("…/ExampleDisk/git/use-code-cli".slice(0, 1) + short.slice(1));
     },
     "drops whole segments as width shrinks": () => {
-      expect(shortenPath(CWD, 30)).toBe("…/GoldenSnake/git/use-code-cli");
+      expect(shortenPath(CWD, 30)).toBe("…/ExampleDisk/git/use-code-cli");
       expect(shortenPath(CWD, 18)).toBe("…/git/use-code-cli");
       expect(shortenPath(CWD, 14)).toBe("…/use-code-cli");
     },

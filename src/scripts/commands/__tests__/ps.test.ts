@@ -310,10 +310,10 @@ describe("ps", () => {
             pid: 4242,
             status: "running",
             startedAt: now - 754_000,
-            cwd: "/Volumes/GoldenSnake/git/use-code-cli",
+            cwd: "/Volumes/ExampleDisk/git/use-code-cli",
             command: "bash -lic 'claude'",
-            log: "/Users/hill/.use-code-cli/pty-logs/pty-1-4242.log",
-            controlPath: "/Users/hill/.use-code-cli/pty-control/pty-1-4242.sock",
+            log: "/Users/alice/.use-code-cli/pty-logs/pty-1-4242.log",
+            controlPath: "/Users/alice/.use-code-cli/pty-control/pty-1-4242.sock",
             owner: "cli",
             live: true,
             reachable: true,
@@ -326,10 +326,10 @@ describe("ps", () => {
         expect(result.message).toContain("STATUS   running");
         expect(result.message).toContain("ELAPSED  00:12:34");
         expect(result.message).toContain("EXIT     -");
-        expect(result.message).toContain("CWD      /Volumes/GoldenSnake/git/use-code-cli");
+        expect(result.message).toContain("CWD      /Volumes/ExampleDisk/git/use-code-cli");
         expect(result.message).toContain("COMMAND  bash -lic 'claude'");
-        expect(result.message).toContain("LOG      /Users/hill/.use-code-cli/pty-logs/pty-1-4242.log");
-        expect(result.message).toContain("CONTROL  /Users/hill/.use-code-cli/pty-control/pty-1-4242.sock");
+        expect(result.message).toContain("LOG      /Users/alice/.use-code-cli/pty-logs/pty-1-4242.log");
+        expect(result.message).toContain("CONTROL  /Users/alice/.use-code-cli/pty-control/pty-1-4242.sock");
         expect(result.message).toContain("OWNER    cli");
         expect(Array.isArray(result.data)).toBe(false);
         expect((result.data as any).jobId).toBe("pty-1-4242");
