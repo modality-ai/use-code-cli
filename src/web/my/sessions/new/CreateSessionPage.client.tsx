@@ -14,11 +14,9 @@ export interface CreateSessionPageProps {
   agentBin?: string;
   agentBinSource?: AgentBinLayer;
   namePlaceholder?: string;
-  /** This project's PO session name; the PO button fills it in when set. */
+  /** INFO: PO session name of this project; the PO button is off when it is empty. */
   poName?: string;
-  /** Injectable for tests; defaults to window.location.assign. */
   navigate?: (href: string) => void;
-  /** Injectable for tests; defaults to fetch. */
   fetchImpl?: typeof fetch;
 }
 
@@ -32,7 +30,6 @@ const basename = (value: string) => String(value || "").replace(/\/+$/, "").spli
 
 const sourceCaption: Record<Exclude<AgentBinLayer, "none">, string> = {
   project: "from project config",
-  env: "from GLOBAL_AGENT_BIN",
   "user-config": "from use-code-cli config",
   path: "found on PATH",
 };
@@ -51,16 +48,13 @@ interface ReopenResponse {
   error?: string;
 }
 
-/** How often to look for the new agent job while Create waits. */
+/** INFO: Milliseconds between two looks for the new agent job while Create waits. */
 const JOB_WATCH_MS = 500;
 
-/** The snapshot must not hold up Create: past this the preview is skipped. */
+/** REASON: Milliseconds. A slow job snapshot must not hold up Create, so past this limit the preview is skipped. */
 const JOB_SNAPSHOT_TIMEOUT_MS = 1000;
 
-/**
- * The project's agent-session PTY job ids, or null when they cannot be read
- * (the preview is then skipped, never the create).
- */
+/** INFO: Returns null when the job ids cannot be read; the preview is then skipped, never the create. */
 async function readSessionJobIds(doFetch: typeof fetch, project: string): Promise<string[] | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), JOB_SNAPSHOT_TIMEOUT_MS);
@@ -77,7 +71,7 @@ async function readSessionJobIds(doFetch: typeof fetch, project: string): Promis
   }
 }
 
-/** The first job id not in the snapshot: the job Create started. */
+/** INFO: `known` is the snapshot taken before Create, so the first id outside it is the job that Create started. */
 function findNewJobId(ids: string[] | null, known: string[]): string | undefined {
   return ids?.find((id) => !known.includes(id));
 }
@@ -109,13 +103,13 @@ export default function CreateSessionPage({
   const [extraArgs, setExtraArgs] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set when the session started but did not come online in time.
+  // INFO: Set when the session started but did not come online in time.
   const [offline, setOffline] = useState<{ sessionId: string } | null>(null);
-  const [help, setHelp] = useState<{ code: number; output: string } | null>(null);
+  const [help, setHelp] = useState<{ bin: string; output: string } | null>(null);
   const [helpError, setHelpError] = useState<string | null>(null);
   const [helpLoading, setHelpLoading] = useState(false);
-  // The agent job Create started, found while Create waits; its live screen
-  // shows whether the agent is stuck (a trust prompt, a crash) before it is online.
+  // REASON: The live screen of the job that Create started shows whether the agent is stuck
+  // (a trust prompt, a crash) before it is online.
   const [previewJobId, setPreviewJobId] = useState<string | null>(null);
   const [stdin, setStdin] = useState("");
   const watchGenRef = useRef(0);
@@ -123,8 +117,7 @@ export default function CreateSessionPage({
 
   useEffect(() => () => { watchGenRef.current += 1; }, []);
 
-  // Polls for the session job missing from the snapshot; stops at the first
-  // hit or when Create returns (watchGenRef bumps).
+  // INFO: Create bumps watchGenRef when it returns, which ends this polling loop.
   const watchForNewJob = async (target: string, known: string[], gen: number) => {
     while (watchGenRef.current === gen) {
       const fresh = findNewJobId(await readSessionJobIds(doFetch, target), known);
@@ -150,20 +143,21 @@ export default function CreateSessionPage({
   const canCreate = agentBin.trim().length > 0 && !binWarning && !creating && !offline;
 
   const loadHelp = async () => {
+    const bin = agentBin.trim();
     setHelpLoading(true);
     setHelpError(null);
     try {
       const response = await doFetch("/my/api/agent/help", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ bin: agentBin.trim() }),
+        body: JSON.stringify({ bin }),
       });
       const payload = (await response.json().catch(() => null)) as HelpResponse | null;
       if (!response.ok || payload?.success === false) {
         setHelpError(payload?.error || `Could not read the agent help. (${response.status})`);
         setHelp(null);
       } else {
-        setHelp({ code: payload?.code ?? 0, output: payload?.output ?? "" });
+        setHelp({ bin, output: payload?.output ?? "" });
       }
     } catch (cause) {
       setHelpError(cause instanceof Error ? cause.message : String(cause));
@@ -188,11 +182,11 @@ export default function CreateSessionPage({
     const trimmedArgs = extraArgs.trim();
     const body = {
       project,
-      // Only send the bin when it differs from the prefill, so the project
+      // REASON: The bin is sent only when it differs from the prefill, so the project
       // default stays in charge when the field was not touched.
       ...(agentBin.trim() !== initialAgentBin.trim() ? { agentBin: agentBin.trim() } : {}),
       ...(trimmedArgs ? { args: trimmedArgs } : {}),
-      // A session id goes as the name too: the server looks it up as either.
+      // INFO: The name field may hold a session id; the server looks it up as either.
       ...(trimmedName ? { name: trimmedName } : {}),
     };
     try {
@@ -218,13 +212,14 @@ export default function CreateSessionPage({
       setError(cause instanceof Error ? cause.message : String(cause));
       setCreating(false);
     } finally {
-      // One last look after Create returns: a failed or slow start is exactly
-      // when the agent's screen matters.
+      // REASON: One last look runs after Create returns because the agent's screen matters most
+      // after a failed or slow start. Its answer is dropped when another Create began in the meantime.
       const looking = watchGenRef.current === gen;
-      if (looking) watchGenRef.current += 1;
+      const lastLookGen = gen + 1;
+      if (looking) watchGenRef.current = lastLookGen;
       if (known && looking && !leaving) {
         const fresh = findNewJobId(await readSessionJobIds(doFetch, project), known);
-        if (fresh) setPreviewJobId((current) => current ?? fresh);
+        if (fresh && watchGenRef.current === lastLookGen) setPreviewJobId((current) => current ?? fresh);
       }
     }
   };
@@ -251,7 +246,7 @@ export default function CreateSessionPage({
 
   return (
     <main className="w-full">
-      {/* Full width: the Back chip needs room beside the trail; only the form keeps the narrow column. */}
+      {/* REASON: The breadcrumb is full width because the Back chip needs room beside the trail; only the form is narrow. */}
       <Breadcrumb items={NEW_SESSION_CRUMBS} returnFor={here} />
       <div className="max-w-form" data-testid="create-form-column">
         <a
@@ -411,7 +406,7 @@ export default function CreateSessionPage({
       )}
 
       <section className="mt-8 border-t border-border pt-4" aria-label="Agent help">
-        <h2 className="text-sm font-semibold text-text-primary">{basename(agentBin || "agent")} --help</h2>
+        <h2 className="text-sm font-semibold text-text-primary">{basename(help?.bin || agentBin || "agent")} --help</h2>
         <p className="mt-1 text-xs text-text-muted">
           What the agent accepts on its command line, for filling in Args.
         </p>

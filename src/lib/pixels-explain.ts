@@ -17,9 +17,9 @@
  * Every step goes through `aiTool.execute` (session-create, session, pty-input)
  * rather than importing the commands or their libs directly.
  */
-import { resolve } from "node:path";
 import { readFile, stat } from "node:fs/promises";
 import { bracketedPaste, PASTE_SETTLE_MS } from "./bracketed-paste";
+import { resolvePath } from "./state-paths";
 
 /** The session that answers `pixels --explain`; reused across calls. */
 const EXPLAIN_SESSION_NAME = "explain-image";
@@ -168,7 +168,7 @@ export async function explainImage(
   imagePath: string,
   deps: ExplainDeps = {},
 ): Promise<ExplainResult> {
-  const path = resolve(imagePath);
+  const path = resolvePath(imagePath);
   const isFile = await stat(path).then((s) => s.isFile(), () => false);
   if (!isFile) {
     return { ok: false, path, session: EXPLAIN_SESSION_NAME, error: `Image not found: ${path}` };

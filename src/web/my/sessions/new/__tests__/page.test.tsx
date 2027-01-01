@@ -12,16 +12,16 @@ import { scopedEnv } from "../../../../../lib/testing/scoped-env";
 const testEnv = scopedEnv();
 
 const originalHome = process.env.HOME;
-const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
 const testHome = join(tmpdir(), `use-code-cli-sessions-new-${process.pid}`);
 const project = "/repo/use-code-cli";
 const dirName = encodeProjectDir(project);
 
-function setupHome(projectsJson?: unknown) {
+function setupHome(projectsJson?: unknown, userConfig: { agentBin?: string } = {}) {
   mkdirSync(join(testHome, ".use-code-cli"), { recursive: true });
   if (projectsJson !== undefined) {
     writeFileSync(join(testHome, ".use-code-cli", "projects.json"), JSON.stringify(projectsJson));
   }
+  writeFileSync(join(testHome, ".use-code-cli", "config.json"), JSON.stringify(userConfig));
   testEnv.set("HOME", testHome);
 }
 
@@ -29,8 +29,6 @@ afterEach(() => {
   rmSync(testHome, { recursive: true, force: true });
   if (originalHome === undefined) testEnv.unset("HOME");
   else testEnv.set("HOME", originalHome);
-  if (originalGlobalAgentBin === undefined) testEnv.unset("GLOBAL_AGENT_BIN");
-  else testEnv.set("GLOBAL_AGENT_BIN", originalGlobalAgentBin);
 });
 
 const req = (url: string) => new Request(`http://localhost${url}`);
@@ -59,26 +57,23 @@ describe("/my/sessions/new loadData", () => {
     expect(data.project).toBe(project);
   });
 
-  it("prefills the agent bin of the project, else GLOBAL_AGENT_BIN, else PATH, and names the source", async () => {
+  it("prefills the agent bin of the project, else config.json, else PATH, and names the source", async () => {
     await named("prefills the project-config agent bin and names the source", async () => {
-      setupHome({ [dirName]: { agentBin: "/from/config/claude" } });
-      testEnv.set("GLOBAL_AGENT_BIN", "/from/global/claude");
+      setupHome({ [dirName]: { agentBin: "/from/config/claude" } }, { agentBin: "/from/global/claude" });
       const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
       expect(data.agentBin).toBe("/from/config/claude");
       expect(data.agentBinSource).toBe("project");
       expect(data.namePlaceholder).toMatch(/^use-code-cli-\d{4}-\d{4}$/);
     });
-    await named("reports the GLOBAL_AGENT_BIN source when the project has none", async () => {
-      setupHome({});
-      testEnv.set("GLOBAL_AGENT_BIN", "/from/global/claude");
+    await named("reports the config.json source when the project has none", async () => {
+      setupHome({}, { agentBin: "/from/global/claude" });
       const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
       expect(data.agentBin).toBe("/from/global/claude");
-      expect(data.agentBinSource).toBe("env");
+      expect(data.agentBinSource).toBe("user-config");
     });
     await named("reports PATH, and none when no agent exists", async () => {
       setupHome({});
-      testEnv.unset("GLOBAL_AGENT_BIN");
-      // Bun.which finds the claude on the test machine's PATH (or not).
+      // REASON: Bun.which searches the PATH of the test machine, which may or may not have claude, so both results pass.
       const data = await loadData({ request: req(`/my/sessions/new?project=${encodeURIComponent(project)}`), resolveProject: async () => project });
       if (data.agentBin) expect(data.agentBinSource).toBe("path");
       else expect(data.agentBinSource).toBe("none");

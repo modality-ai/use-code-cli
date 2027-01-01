@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { claudeDir, DEFAULT_UPLOADS_DIR, homeDir, useCodeCliDir } from "../state-paths";
+import { claudeDir, DEFAULT_UPLOADS_DIR, homeDir, resolvePath, useCodeCliDir } from "../state-paths";
 import { uploadsDir } from "../uploads";
 import { scopedEnv } from "../testing/scoped-env";
 
@@ -24,6 +24,24 @@ afterEach(() => {
   restore("NODE_ENV");
   restore("USE_CODE_CLI_UPLOADS_DIR");
   restore("CLAUDE_CONFIG_DIR");
+});
+
+describe("resolvePath", () => {
+  it("expands a leading ~ in any segment and resolves the rest as node does", () => {
+    testEnv.set("HOME", "/tmp/chosen-home");
+    expect(resolvePath("~")).toBe("/tmp/chosen-home");
+    expect(resolvePath("~/a/../b/")).toBe("/tmp/chosen-home/b");
+    expect(resolvePath("/repo", "~/specs")).toBe("/tmp/chosen-home/specs");
+    expect(resolvePath("/repo", "docs/specs")).toBe("/repo/docs/specs");
+    expect(resolvePath("/repo", "~bob/specs")).toBe("/repo/~bob/specs");
+    expect(resolvePath("a~/b")).toBe(join(process.cwd(), "a~/b"));
+  });
+
+  it("applies to the uploads dir variable", () => {
+    testEnv.set("HOME", "/tmp/chosen-home");
+    testEnv.set("USE_CODE_CLI_UPLOADS_DIR", "~/shots");
+    expect(uploadsDir()).toBe("/tmp/chosen-home/shots");
+  });
 });
 
 describe("test home isolation", () => {

@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 import { readdir, stat } from "node:fs/promises";
 import { projectsDir, readTranscriptCwd } from "./sessions";
+import { resolvePath } from "./state-paths";
 
 /** One project directory under ~/.claude/projects. */
 export interface ProjectInfo {
@@ -104,31 +105,40 @@ export async function readProjects(): Promise<ProjectInfo[]> {
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** Exact path / dir / basename wins; otherwise a unique workspace-path suffix. */
+/**
+ * REASON: Several records can name one workspace after a rename or re-encode, and they must not look ambiguous.
+ * Their session counts add up, and the newest activity is kept.
+ */
+function mergeByCwd(projects: ProjectInfo[]): ProjectInfo[] {
+  const byCwd = new Map<string, ProjectInfo>();
+  for (const p of projects) {
+    const prev = byCwd.get(p.cwd);
+    if (!prev) byCwd.set(p.cwd, { ...p });
+    else byCwd.set(p.cwd, {
+      ...prev,
+      sessions: prev.sessions + p.sessions,
+      updatedAt: Math.max(prev.updatedAt, p.updatedAt),
+      // REASON: Every record counts the shared cwd key, so a sum would double it;
+      // max is exact unless a legacy entry is keyed by the second dir.
+      scheduleCount: Math.max(prev.scheduleCount ?? 0, p.scheduleCount ?? 0),
+    });
+  }
+  return [...byCwd.values()];
+}
+
+/**
+ * INFO: The first rule that matches wins: exact path, dir or basename; then workspace-path suffix; then the path
+ * that the target resolves to, such as `~/work/app` or `../app`.
+ */
 export function findProject(projects: ProjectInfo[], target: string): ProjectInfo[] {
   const exact = projects.filter(
     (p) => p.cwd === target || p.dir === target || basename(p.cwd) === target,
   );
-  if (exact.length > 0) {
-    // Collapse duplicate records that resolve to the same workspace so a
-    // rename / re-encode does not look like an ambiguity. Merge session
-    // counts and keep the newest activity.
-    const byCwd = new Map<string, ProjectInfo>();
-    for (const p of exact) {
-      const prev = byCwd.get(p.cwd);
-      if (!prev) byCwd.set(p.cwd, { ...p });
-      else byCwd.set(p.cwd, {
-        ...prev,
-        sessions: prev.sessions + p.sessions,
-        updatedAt: Math.max(prev.updatedAt, p.updatedAt),
-        // Every record counts the shared cwd key, so summing would double it;
-        // max is exact unless a legacy entry is keyed by the second dir.
-        scheduleCount: Math.max(prev.scheduleCount ?? 0, p.scheduleCount ?? 0),
-      });
-    }
-    return [...byCwd.values()];
-  }
-  return projects.filter((p) => p.cwd.endsWith(`/${target}`));
+  if (exact.length > 0) return mergeByCwd(exact);
+  const bySuffix = projects.filter((p) => p.cwd.endsWith(`/${target}`));
+  if (bySuffix.length > 0) return bySuffix;
+  const path = resolvePath(target);
+  return mergeByCwd(projects.filter((p) => p.cwd === path));
 }
 
 /** Candidate projects rendered for an "ambiguous target" error. */

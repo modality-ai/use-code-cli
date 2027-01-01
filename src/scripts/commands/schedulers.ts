@@ -10,6 +10,7 @@ import type {
   DispatchResult,
 } from "../scheduler-tasks/schedule-dispatch";
 import { scan } from "../scheduler-tasks/second";
+import { resolvePath } from "../../lib/state-paths";
 
 const SchedulersArgsSchema = z.object({
   dir: z.string().optional().describe("Target folder containing task modules"),
@@ -59,7 +60,7 @@ function readUserSchedule() {
 }
 
 async function schedulers(args: SchedulersArgs, deps: SchedulersDeps = {}) {
-  const tasks = await (deps.loadTasks ?? loadTasks)(args.dir);
+  const tasks = await (deps.loadTasks ?? loadTasks)(args.dir ? resolvePath(args.dir) : undefined);
   const secondModules = await (deps.scan ?? scan)();
   const userSchedule = readUserSchedule();
 
@@ -67,7 +68,7 @@ async function schedulers(args: SchedulersArgs, deps: SchedulersDeps = {}) {
   const runTarget = args.target ?? (typeof runArg === "string" && runArg.length > 0 ? runArg : undefined);
   const runAll = args.run === "";
 
-  const matchFile = (n: string) => !runTarget || n.endsWith(runTarget) || n === runTarget;
+  const matchFile = (n: string) => !runTarget || n.endsWith(runTarget) || n === resolvePath(runTarget);
   const runTasksList = tasks.filter((t) => matchFile(t.name));
   const runSecondList = secondModules.filter((m) => matchFile(m.name));
   const scheduleTarget = runTarget

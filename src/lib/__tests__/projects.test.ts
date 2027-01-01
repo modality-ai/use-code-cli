@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { describeProjects, findProject } from "../projects";
+import { homeDir } from "../state-paths";
 import { named } from "./named-cases";
 
 const projects = [
@@ -32,6 +33,13 @@ describe("findProject", () => {
     await named("returns empty for empty target", async () => {
       expect(findProject(projects, "")).toEqual([]);
     });
+  });
+
+  it("matches the path that a ~ or relative target resolves to", () => {
+    const home = { cwd: `${homeDir()}/work/app`, dir: "home-app", sessions: 3, updatedAt: 40 };
+    const here = { cwd: `${process.cwd()}/nested`, dir: "here", sessions: 1, updatedAt: 50 };
+    expect(findProject([...projects, home, here], "~/work/app")).toEqual([home]);
+    expect(findProject([...projects, home, here], "./nested")).toEqual([here]);
   });
 
   it("records of one workspace collapse: sessions add up, the schedule count does not", async () => {

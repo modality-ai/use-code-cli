@@ -1,14 +1,15 @@
 import { existsSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { formatTime, plural } from "../../lib/output/format";
-import { findProject, readProjects, type ProjectInfo } from "../../lib/projects";
+import { findProject, normalizeProjectPath, readProjects, type ProjectInfo } from "../../lib/projects";
 import { getProjectConfig, getProjectSettings, setProjectPoAsync } from "../../lib/stores/project-store";
 import { configString } from "../../lib/stores/helper/config-string";
 import { resolveAgentBin } from "../../lib/agent-bin";
 import { encodeProjectDir, projectsDir, readSessions } from "../../lib/sessions";
 import { autoclean } from "../../lib/autoclean";
+import { resolvePath } from "../../lib/state-paths";
 
 const ProjectArgsSchema = z.object({
   target: z
@@ -76,7 +77,7 @@ async function project(args: ProjectArgs) {
   }
 
   const projects = await readProjects();
-  const target = (args.target ?? process.cwd()).replace(/\/+$/, "");
+  const target = normalizeProjectPath(args.target ?? process.cwd());
   const matches = findProject(projects, target);
 
   if (matches.length > 1) {
@@ -90,7 +91,7 @@ async function project(args: ProjectArgs) {
 
   let proj: ProjectInfo | undefined = matches[0];
   if (!proj) {
-    const candidate = resolve(target);
+    const candidate = resolvePath(target);
     if (existsSync(candidate)) {
       try {
         if (statSync(candidate).isDirectory()) {

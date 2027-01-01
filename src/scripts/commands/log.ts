@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
 import { listJobs } from "../../lib/pty";
+import { resolvePath } from "../../lib/state-paths";
 
 const LogArgsSchema = z.object({
   target: z.string().min(1).describe("Job id or log file path"),
@@ -16,8 +17,9 @@ async function log(args: LogArgs) {
   let logPath: string | undefined;
   let jobId: string | undefined;
 
-  if (existsSync(target)) {
-    logPath = target;
+  const file = resolvePath(target);
+  if (existsSync(file)) {
+    logPath = file;
   } else {
     const jobs = await listJobs();
     const job = jobs.find((j) => j.jobId === target);

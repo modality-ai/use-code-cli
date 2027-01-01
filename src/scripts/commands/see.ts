@@ -3,7 +3,7 @@ import { isJsonMode, type CLICommand } from "modality-cli-kit";
 import { randomBytes } from "node:crypto";
 import { constants, copyFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, join } from "node:path";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
 import { reconcileCapture } from "../../lib/capture-size";
 import { CDP_BIN, runCdpCli } from "../../lib/cdp-cli";
@@ -12,6 +12,7 @@ import { imageSize } from "../../lib/image-size";
 import { DAEMON_RECOVERING_NOTE, defaultCdpRunner, focusedTabUrl, isCdpTimeoutText, isDaemonRecoveringText, isShadowSelector, listTabs, resolveShadow, selectTab, type TabRow } from "../../lib/see-pick";
 import { shellQuote } from "../../lib/shell-quote";
 import { ensureUploadsDir, IMAGE_EXTS, uploadsDir } from "../../lib/uploads";
+import { resolvePath } from "../../lib/state-paths";
 
 const SeeArgsSchema = z.object({
   target: z.string().optional().describe("CSS selector (or @ref) of one element to capture; same as --selector"),
@@ -356,7 +357,7 @@ async function seeOnce(args: SeeArgs, deps: SeeDeps | undefined, temps: string[]
   let geometry: CaptureGeometry = {};
   if (args.file !== undefined) {
     mode = "file";
-    source = resolve(args.file);
+    source = resolvePath(args.file);
     if (!IMAGE_EXTS.has(extname(source).toLowerCase())) {
       return fail(`--file must be an image (${[...IMAGE_EXTS].join(", ")}).`, "invalid-args");
     }

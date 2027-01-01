@@ -20,7 +20,6 @@ type ConfigArgs = z.infer<typeof ConfigArgsSchema>;
 
 const USAGE = "Usage: use-code-cli config get <key> | set <key> <value> | get-all | unset <key>";
 
-/** The stored values plus the machine-wide agentBin actually in effect. */
 function getAll(): ConfigResult {
   const path = userConfigStore.path();
   const config = readUserConfig();
@@ -66,11 +65,10 @@ async function configCommandImpl(args: ConfigArgs): Promise<ConfigResult> {
   }
 }
 
-
 export const configCommand: CLICommand = {
   name: "config",
   description:
-    "Get or set machine-wide settings in ~/.use-code-cli/config.json (agentBin: used after project config and GLOBAL_AGENT_BIN)",
+    "Get or set machine-wide settings in ~/.use-code-cli/config.json (agentBin: used when the project config has none)",
   inputSchema: ConfigArgsSchema,
   positionalKeys: ["action", "key", "value"],
   execute: (args) => configCommandImpl(args as ConfigArgs),

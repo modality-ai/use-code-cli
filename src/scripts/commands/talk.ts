@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join } from "node:path";
 import { type CLICommand } from "modality-cli-kit";
 import { z } from "zod";
 import { MAX_UPLOAD_BYTES } from "../../config/constants";
@@ -11,7 +11,7 @@ import { ambiguousSessionMessage, chooseSessionMessage } from "../../lib/session
 import { readStdinMessageOrUndefined } from "../../lib/talk-argv";
 import { sessionLabel as label } from "../../lib/sessions";
 import { ensureUploadsDir, isUploaded, uploadsDir } from "../../lib/uploads";
-import { homeDir } from "../../lib/state-paths";
+import { resolvePath } from "../../lib/state-paths";
 
 const TalkArgsSchema = z.object({
   target: z
@@ -117,8 +117,7 @@ function* markerSegments(text: string): Generator<{ marker?: string; text: strin
  * real path too: a `shot.png` symlink to a key file must not pass.
  */
 function existingImage(token: string): string | undefined {
-  const expanded = token === "~" || token.startsWith("~/") ? join(homeDir(), token.slice(1)) : token;
-  const abs = resolve(expanded);
+  const abs = resolvePath(token);
   try {
     const st = statSync(abs);
     if (!st.isFile() || st.size > MAX_UPLOAD_BYTES) return undefined;

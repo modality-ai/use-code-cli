@@ -12,7 +12,6 @@ import { scopedEnv } from "../testing/scoped-env";
 const testEnv = scopedEnv();
 
 const originalHome = process.env.HOME;
-const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
 const testHome = join(tmpdir(), `use-code-cli-spawn-agent-bin-${process.pid}`);
 const projectTarget = "/tmp/proj";
 const dirName = encodeProjectDir(projectTarget);
@@ -24,12 +23,14 @@ function setupProjectConfig(agentBin?: string) {
   testEnv.set("HOME", testHome);
 }
 
+function setupUserConfig(agentBin: string) {
+  writeFileSync(join(testHome, ".use-code-cli", "config.json"), JSON.stringify({ agentBin }));
+}
+
 const tearDown = () => {
   rmSync(testHome, { recursive: true, force: true });
   if (originalHome === undefined) testEnv.unset("HOME");
   else testEnv.set("HOME", originalHome);
-  if (originalGlobalAgentBin === undefined) testEnv.unset("GLOBAL_AGENT_BIN");
-  else testEnv.set("GLOBAL_AGENT_BIN", originalGlobalAgentBin);
 };
 afterEach(tearDown);
 
@@ -62,7 +63,7 @@ describe("buildSpawnCommand", () => {
       expect(buildSpawnCommand({ name: "demo", id: "id-1", claudeBin: "claude", args: "James" })).toBe(
         "claude --name 'demo' --session-id 'id-1' James",
       );
-      // A prompt with spaces stays one shell word because the caller quotes it.
+      // INFO: The caller quotes a prompt that has spaces, so it stays one shell word.
       expect(
         buildSpawnCommand({ name: "demo", id: "id-1", claudeBin: "claude", args: "'James Bond' --model opus" }),
       ).toBe("claude --name 'demo' --session-id 'id-1' 'James Bond' --model opus");
@@ -89,7 +90,6 @@ describe("buildSpawnCommand", () => {
 describe("spawnSession", () => {
   it("missing claude returns failure", async () => {
     setupProjectConfig();
-    testEnv.unset("GLOBAL_AGENT_BIN");
 
     const res = await spawnSession({
       projectTarget,
@@ -102,10 +102,10 @@ describe("spawnSession", () => {
     expect(res.message).toContain("claude");
   });
 
-  it("which agent binary: explicit, then the project's, then global, then claude", () => inTurn({
-    "uses the stored project agentBin even when GLOBAL_AGENT_BIN is set": async () => {
+  it("which agent binary: explicit, then the project's, then the machine-wide one, then claude", () => inTurn({
+    "uses the stored project agentBin even when a machine-wide one is set": async () => {
       setupProjectConfig("/custom/claude");
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      setupUserConfig("/tmp/global-agent");
       let seen: ProjectRunArgs;
 
       const res = await spawnSession({
@@ -138,9 +138,9 @@ describe("spawnSession", () => {
 
       expect(seen!.cmd).toBe("'/w/my tools/claude' --name 'demo' --session-id 'id-1'");
     },
-    "uses GLOBAL_AGENT_BIN when the stored agentBin is blank": async () => {
+    "uses the machine-wide agentBin when the stored project agentBin is blank": async () => {
       setupProjectConfig("   ");
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      setupUserConfig("/tmp/global-agent");
       let seen: ProjectRunArgs;
 
       await spawnSession({
@@ -157,7 +157,7 @@ describe("spawnSession", () => {
     },
     "uses an explicit agentBin override over the project config": async () => {
       setupProjectConfig("/custom/claude");
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      setupUserConfig("/tmp/global-agent");
       let seen: ProjectRunArgs;
 
       const res = await spawnSession({
@@ -176,7 +176,7 @@ describe("spawnSession", () => {
     },
     "uses the resolver when agentBin is absent or blank": async () => {
       setupProjectConfig("/custom/claude");
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      setupUserConfig("/tmp/global-agent");
       const cmds: string[] = [];
 
       for (const agentBin of [undefined, "   "] as Array<string | undefined>) {
@@ -197,9 +197,8 @@ describe("spawnSession", () => {
         "/custom/claude --name 'demo' --session-id 'id-1'",
       ]);
     },
-    "falls back to which when neither stored nor global agentBin is usable": async () => {
+    "falls back to which when neither a project nor a machine-wide agentBin is usable": async () => {
       setupProjectConfig("   ");
-      testEnv.unset("GLOBAL_AGENT_BIN");
       let seen: ProjectRunArgs;
 
       await spawnSession({
@@ -217,9 +216,30 @@ describe("spawnSession", () => {
     },
   }, tearDown));
 
+  it("expands a leading ~ in a stored or explicit agentBin", async () => {
+    setupProjectConfig("~/bin/claude");
+    const cmds: string[] = [];
+    for (const agentBin of [undefined, "'~/my tools/claude'"]) {
+      await spawnSession({
+        projectTarget,
+        name: "demo",
+        id: "id-1",
+        agentBin,
+        projectRun: async (args) => {
+          cmds.push(args.cmd!);
+          return { success: true, data: {} };
+        },
+      });
+    }
+
+    expect(cmds).toEqual([
+      `${testHome}/bin/claude --name 'demo' --session-id 'id-1'`,
+      `'${testHome}/my tools/claude' --name 'demo' --session-id 'id-1'`,
+    ]);
+  });
+
   it("maps project-run detach result", async () => {
     setupProjectConfig("claude");
-    testEnv.unset("GLOBAL_AGENT_BIN");
 
     const res = await spawnSession({
       projectTarget,
@@ -242,7 +262,6 @@ describe("spawnSession", () => {
   it("the launched command carries the resume id and safe quoting", () => inTurn({
     "passes resume through to the launched command": async () => {
       setupProjectConfig("claude");
-      testEnv.unset("GLOBAL_AGENT_BIN");
       let seen: ProjectRunArgs;
 
       const res = await spawnSession({
@@ -261,7 +280,6 @@ describe("spawnSession", () => {
     },
     "safe quoting in launched command": async () => {
       setupProjectConfig("claude");
-      testEnv.unset("GLOBAL_AGENT_BIN");
       let seen: ProjectRunArgs;
 
       await spawnSession({
@@ -284,7 +302,6 @@ describe("spawnSession", () => {
   it("the job is tagged as a session, or as a resumed one", () => inTurn({
     "tags the detached job as a session so it is exempt from the live cap": async () => {
       setupProjectConfig("claude");
-      testEnv.unset("GLOBAL_AGENT_BIN");
       let seen: ProjectRunArgs;
 
       await spawnSession({
@@ -301,7 +318,6 @@ describe("spawnSession", () => {
     },
     "tags a resumed session as session-resume": async () => {
       setupProjectConfig("claude");
-      testEnv.unset("GLOBAL_AGENT_BIN");
       let seen: ProjectRunArgs;
 
       await spawnSession({
@@ -321,7 +337,7 @@ describe("spawnSession", () => {
 });
 
 describe("runAgentHelp", () => {
-  // A fake PTY proc: exitCode/exited are plain fields, pid is unused on the happy path.
+  // INFO: The pid 4242 is made up; only the timeout path would use it.
   const fakeProc = (exited: Promise<void>, exitCode: number | null = 0) =>
     ({ pid: 4242, exited, exitCode, terminal: {} }) as unknown as PtyProc;
 
@@ -357,14 +373,19 @@ describe("runAgentHelp", () => {
     "runs a quoted path with spaces as one shell word": async () => {
       expect(await commandFor("'/w/my tools/claude'")).toBe("'/w/my tools/claude' --help");
     },
+    "expands ~/ but not another user's home": async () => {
+      setupProjectConfig();
+      expect(await commandFor("~/bin/claude")).toBe(`${testHome}/bin/claude --help`);
+      expect(await commandFor("~bob/bin/claude")).toBe(`'${process.cwd()}/~bob/bin/claude' --help`);
+    },
     "quotes a bin with shell syntax so it is never run as code": async () => {
       expect(await commandFor("claude;touch${IFS}x")).toBe("'claude;touch${IFS}x' --help");
     },
   }, tearDown));
 
   it("returns partial output and timedOut when the help hangs", async () => {
-    // The fake proc exits only when killed, as a real one would: no real
-    // process group is signalled and the kill grace is never waited out.
+    // REASON: The fake proc exits only when killImpl runs, so the test signals no real process group
+    // and never waits out the one-second kill grace.
     let exit!: () => void;
     const exited = new Promise<void>((resolve) => { exit = resolve; });
     const killed: PtyProc[] = [];

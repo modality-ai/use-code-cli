@@ -45,6 +45,16 @@ export function homeDir(): string {
   return process.env.HOME || homedir();
 }
 
+/** INFO: Only `~` and `~/…` are expanded; another user's home, such as `~bob/bin`, is returned as given. */
+function expandHome(path: string): string {
+  return path === "~" || path.startsWith("~/") ? join(homeDir(), path.slice(1)) : path;
+}
+
+/** REASON: Every path a user can enter goes through this function and not node's resolve(), which keeps `~` as a folder name. */
+export function resolvePath(...segments: string[]): string {
+  return resolve(...segments.map(expandHome));
+}
+
 /** INFO: ~/.use-code-cli, the state dir shared by the CLI and the web server. It follows $HOME. */
 export function useCodeCliDir(): string {
   return join(homeDir(), ".use-code-cli");

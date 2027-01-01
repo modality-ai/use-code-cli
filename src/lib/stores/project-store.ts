@@ -1,5 +1,5 @@
 /** INFO: Per-project settings (po, agentBin, sddDir), keyed by encoded project dir: ~/.use-code-cli/projects.json. */
-import { resolve } from "node:path";
+import { resolvePath } from "../state-paths";
 import { resolveConfigSetting, type ConfigSetting } from "./helper/config-setting";
 import { asJsonObject, createJsonStore } from "./helper/json-store";
 import { defaultProjectPo } from "./helper/project-po";
@@ -40,7 +40,7 @@ export function getProjectSettings(dirName: string, cwd: string): { po: ConfigSe
   const sddDir = resolveConfigSetting(stored.sddDir, DEFAULT_SDD_DIR);
   return {
     po: resolveConfigSetting(stored.po, defaultProjectPo(dirName, cwd)),
-    sddDir: { ...sddDir, effective: resolve(cwd, sddDir.effective) },
+    sddDir: { ...sddDir, effective: resolvePath(cwd, sddDir.effective) },
   };
 }
 

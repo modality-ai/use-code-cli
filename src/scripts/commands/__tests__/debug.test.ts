@@ -8,13 +8,11 @@ import { scopedEnv } from "../../../lib/testing/scoped-env";
 
 const testEnv = scopedEnv();
 
-const ENV_KEY = "GLOBAL_AGENT_BIN";
 const TUNNEL_KEY = "TUNNEL_HOST_NAME";
-const originalValue = process.env[ENV_KEY];
 const originalTunnelValue = process.env[TUNNEL_KEY];
 let logSpy: ReturnType<typeof spyOn> | undefined;
 
-// debug reads ~/.use-code-cli/config.json; point HOME at a temp dir so the real one is never read.
+// REASON: The debug command reads ~/.use-code-cli/config.json, so HOME is a temp dir to keep the real file out of the test.
 const home = mkdtempSync(join(tmpdir(), "use-code-cli-debug-"));
 const originalHome = process.env.HOME;
 
@@ -31,34 +29,12 @@ afterAll(() => {
 afterEach(() => {
   logSpy?.mockRestore();
   logSpy = undefined;
-  if (originalValue === undefined) testEnv.unset(ENV_KEY);
-  else testEnv.set(ENV_KEY, originalValue);
   if (originalTunnelValue === undefined) testEnv.unset(TUNNEL_KEY);
   else testEnv.set(TUNNEL_KEY, originalTunnelValue);
 });
 
 describe("debugCommand", () => {
-  it("prints each environment key with its raw value, or undefined", async () => {
-    await named("prints the GLOBAL_AGENT_BIN key and raw value", async () => {
-      const sentinel = "/tmp/fake-claude";
-      testEnv.set(ENV_KEY, sentinel);
-      logSpy = spyOn(console, "log").mockImplementation(() => {});
-
-      const result = await debugCommand.execute({});
-
-      expect(logSpy).toHaveBeenCalledWith(`GLOBAL_AGENT_BIN=>${sentinel}`);
-      expect(result).toEqual({ success: true, message: undefined });
-    });
-    logSpy?.mockRestore();
-    await named("prints GLOBAL_AGENT_BIN=>undefined when unset", async () => {
-      testEnv.unset(ENV_KEY);
-      logSpy = spyOn(console, "log").mockImplementation(() => {});
-
-      await debugCommand.execute({});
-
-      expect(logSpy).toHaveBeenCalledWith("GLOBAL_AGENT_BIN=>undefined");
-    });
-    logSpy?.mockRestore();
+  it("prints TUNNEL_HOST_NAME with its raw value, or undefined", async () => {
     await named("prints the TUNNEL_HOST_NAME key and raw value", async () => {
       const sentinel = "tunnel.example.test";
       testEnv.set(TUNNEL_KEY, sentinel);

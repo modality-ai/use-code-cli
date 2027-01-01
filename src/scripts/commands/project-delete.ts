@@ -1,5 +1,5 @@
 import { existsSync as nodeExistsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { rm as nodeRm, stat as nodeStat } from "node:fs/promises";
 import { z } from "zod";
 import type { CLICommand } from "modality-cli-kit";
@@ -11,6 +11,7 @@ import {
 import {
   describeProjects,
   findProject,
+  normalizeProjectPath,
   readProjects,
   type ProjectInfo,
 } from "../../lib/projects";
@@ -20,6 +21,7 @@ import {
   readSessions,
   type SessionInfo,
 } from "../../lib/sessions";
+import { resolvePath } from "../../lib/state-paths";
 
 const ProjectDeleteArgsSchema = z.object({
   target: z
@@ -108,7 +110,7 @@ async function projectDelete(
   const projectsDirPath = deps?.projectsDir ?? projectsDir();
 
   const projects = await readProjectsFn();
-  const target = args.target.replace(/\/+$/, "");
+  const target = normalizeProjectPath(args.target);
   const matches = findProject(projects, target);
 
   if (matches.length > 1) {
@@ -120,7 +122,7 @@ async function projectDelete(
 
   let project: ProjectInfo | undefined = matches[0];
   if (!project) {
-    const candidate = resolve(target);
+    const candidate = resolvePath(target);
     if (existsSyncFn(candidate) && (await statFn(candidate)).isDirectory()) {
       project = {
         dir: encodeProjectDir(candidate),

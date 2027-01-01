@@ -1,13 +1,13 @@
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
-import { DEFAULT_UPLOADS_DIR, isolateTestHome } from "./state-paths";
+import { DEFAULT_UPLOADS_DIR, isolateTestHome, resolvePath } from "./state-paths";
 
 /** INFO: The image types that the uploads page lists and `see --file` accepts. */
 export const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 export function uploadsDir(): string {
   isolateTestHome();
-  return process.env.USE_CODE_CLI_UPLOADS_DIR || DEFAULT_UPLOADS_DIR;
+  return resolvePath(process.env.USE_CODE_CLI_UPLOADS_DIR || DEFAULT_UPLOADS_DIR);
 }
 
 /**
@@ -35,7 +35,7 @@ function assertPrivateDir(path: string): void {
 export function isUploaded(filePath: string): boolean {
   if (!filePath) return false;
   try {
-    const uploads = resolve(uploadsDir());
+    const uploads = uploadsDir();
     const target = resolve(filePath);
     return target === uploads || target.startsWith(uploads + sep);
   } catch {

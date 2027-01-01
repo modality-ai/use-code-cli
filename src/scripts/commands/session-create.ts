@@ -11,7 +11,7 @@ import type { ProjectInfo } from "../../lib/projects";
 import { resolveProject } from "../../lib/project-run";
 import { findExistingSession } from "../../lib/session-create-verify";
 import { agentHelpFailure, runAgentHelp, spawnSession, type SpawnSessionInput, type SpawnSessionResult } from "../../lib/session-create-spawn";
-import { resolveAgentBin } from "../../lib/agent-bin";
+import { NO_AGENT_MESSAGE, resolveAgentBin } from "../../lib/agent-bin";
 import {
   waitForSpawnedSession,
   type WaitForSpawnedSessionInput,
@@ -40,7 +40,7 @@ const SessionCreateArgsSchema = z.object({
   agentBin: z
     .string()
     .optional()
-    .describe("Agent binary for this session only (no extra arguments); default: project config → GLOBAL_AGENT_BIN → use-code-cli config → which claude"),
+    .describe("Agent binary for this session only (no extra arguments); default: project config → use-code-cli config → which claude"),
   args: z
     .string()
     .optional()
@@ -82,14 +82,13 @@ export interface SessionCreateData {
   online?: boolean;
   status?: string;
   logPath?: string;
-  /** PTY job id exactly as the spawner returned it (`use-code-cli ps` lists it). */
+  /** INFO: PTY job id exactly as the spawner returned it; `use-code-cli ps` lists the same id. */
   jobId?: string;
 }
 
 /**
- * The `- pty job <id> (pid <pid>)` suffix for a human message. Empty when the
- * spawner reported no job id: it is per-process state, so it is never derived
- * from a pid and a guessed sequence.
+ * REASON: The suffix is empty when the spawner reported no job id. Job ids are per-process state,
+ * so one is never derived from a pid and a guessed sequence.
  */
 function jobSegment(spawnRes: { jobId?: string; pid?: number }): string {
   if (!spawnRes.jobId) return "";
@@ -123,13 +122,13 @@ async function sessionCreate(
   if (args.agentHelp) {
     let bin = agentBin;
     if (!bin) {
-      // Same project lookup as a create, so a name or path suffix finds its configured bin;
-      // an unknown project still falls back to GLOBAL_AGENT_BIN / use-code-cli config / PATH.
+      // REASON: This is the same project lookup as a create, so a name or path suffix finds its configured bin;
+      // an unknown project still falls back to use-code-cli config, then PATH.
       const target = args.project ?? args.target;
       const known = await (deps.resolveProject ?? resolveProject)(target, deps.readProjects ? { readProjects: deps.readProjects } : undefined);
       bin = resolveAgentBin(known.ok ? known.proj.dir : encodeProjectDir(target || process.cwd())).bin;
     }
-    if (!bin) return errorResult("No agent found: pass --agent-bin, set GLOBAL_AGENT_BIN, or run `use-code-cli config set agentBin <path>`");
+    if (!bin) return errorResult(NO_AGENT_MESSAGE);
     const help = await (deps.runAgentHelp ?? runAgentHelp)({ bin });
     if (help.timedOut) {
       return { success: false, message: `\`${bin} --help\` did not finish in time.`, data: { statusCode: 504 } };
@@ -165,7 +164,7 @@ async function sessionCreate(
     };
   }
   const proj = resolved.proj;
-  // Blank names share one per-project lock and are derived inside it, so two
+  // REASON: Blank names share one per-project lock and are derived inside it, so two
   // blank creates in the same minute cannot pick the same default name.
   let name = requestedName;
   const lockName = requestedName || "\0default-name";

@@ -255,7 +255,7 @@ use-code-cli project config unset agentBin --project use-stock
 
 Keys: `config` takes `agentBin`; `project config` takes `po` and `agentBin`. An unknown key or verb is an error and writes nothing. `--project` takes a path, directory name or unique suffix and defaults to the current folder. `project <target> --po <name>` still works.
 
-The agent binary is chosen in this order: project config → `GLOBAL_AGENT_BIN` → `config.json` → `which claude`. The environment variable beats the file because it is an explicit override for one process.
+The agent binary is chosen in this order: project config → `config.json` → `which claude`. `session-create --agent-bin <path>` overrides all of them for one session.
 
 ---
 

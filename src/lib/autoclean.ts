@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { rm, stat } from "node:fs/promises";
 import {
   describeProjects,
   findProject,
+  normalizeProjectPath,
   readProjects,
   type ProjectInfo,
 } from "./projects";
@@ -17,6 +18,7 @@ import {
   transcriptPath,
   type SessionInfo,
 } from "./sessions";
+import { resolvePath } from "./state-paths";
 
 function label(s: SessionInfo): string {
   return s.name ?? s.sessionId;
@@ -49,7 +51,7 @@ export async function autoclean(args: {
   }
 
   const projects = await readProjects();
-  const target = (args.project ?? process.cwd()).replace(/\/+$/, "");
+  const target = normalizeProjectPath(args.project ?? process.cwd());
   const matches = findProject(projects, target);
 
   if (matches.length > 1) {
@@ -61,7 +63,7 @@ export async function autoclean(args: {
 
   let project: ProjectInfo | undefined = matches[0];
   if (!project) {
-    const candidate = resolve(target);
+    const candidate = resolvePath(target);
     if (existsSync(candidate)) {
       try {
         if ((await stat(candidate)).isDirectory()) {

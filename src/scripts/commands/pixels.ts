@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isJsonMode, type CLICommand } from "modality-cli-kit";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname } from "node:path";
 import {
   asciiArt,
   boundsArray,
@@ -25,6 +25,7 @@ import { buildLayout, renderLayout, renderPicture, type LayoutText } from "../..
 import { findShapes, type Shape } from "../../lib/image-shapes";
 import { inkColor, readText, type OcrResult } from "../../lib/image-text";
 import { explainImage, FOLLOW_UP_HINT, type ExplainResult } from "../../lib/pixels-explain";
+import { resolvePath } from "../../lib/state-paths";
 
 const PixelsArgsSchema = z.object({
   target: z
@@ -85,23 +86,20 @@ const PixelsArgsSchema = z.object({
 type PixelsArgs = z.input<typeof PixelsArgsSchema>;
 
 export interface PixelsDeps {
-  /** A path as a raster; undefined uses sips (macOS). */
+  /** INFO: Turns an image path into a raster; undefined uses sips, the macOS image tool. */
   decode?: (path: string) => Promise<DecodeResult>;
-  /** The self-check behind --calibrate; undefined runs the real one. */
   calibrate?: () => ReadReport;
   isJsonMode?: () => boolean;
-  /** OCR of the image file; undefined runs the real macOS Vision helper. */
+  /** INFO: OCR of the image file; undefined runs the macOS Vision helper. */
   readText?: (path: string) => Promise<OcrResult>;
-  /** True when stdout can show ANSI colour; undefined checks it for real. */
   supportsColor?: () => boolean;
-  /** --explain; undefined asks the real `explain-image` session. */
+  /** INFO: Answers --explain; undefined asks the live `explain-image` session. */
   explain?: (path: string) => Promise<ExplainResult>;
 }
 
 /**
- * Colour needs a terminal that is not dumb, not piped, and not opted out of
- * colour. NO_COLOR is honoured because the colour picture is escape
- * sequences, which a redirected log or an agent must not receive.
+ * REASON: The colour picture is made of escape sequences, which a redirected log or an agent must not receive,
+ * so a pipe, a dumb terminal and the NO_COLOR and CLICOLOR opt-outs all turn colour off.
  */
 function terminalSupportsColor(): boolean {
   if (!process.stdout?.isTTY) return false;
@@ -111,34 +109,30 @@ function terminalSupportsColor(): boolean {
   return env.CLICOLOR !== "0" && env.CLICOLOR_FORCE !== "0";
 }
 
-/** One picture character per this many image pixels across, by default. */
+/** INFO: Image pixels across that one picture character covers when --width is not given. */
 const PICTURE_PX_PER_COL = 4;
 const PICTURE_MAX_COLS = 120;
 
-/** The layout lists at most this many shapes (largest first) so the report stays short. */
+/** REASON: The layout is capped, largest shapes first, so that the report stays short. */
 const MAX_LAYOUT_SHAPES = 40;
 
-/**
- * The exact block on disk next to the image. `different` is the count of
- * pixels that differ after reading the saved file back and decoding it in
- * this run, so 0 is a measured fact; null means it was not verified.
- */
 interface ExactFile {
   path: string;
   bytes: number;
   colors: number;
+  /**
+   * INFO: Count of pixels that differ once the saved file is read back and decoded, so 0 is measured.
+   * Null means that the file was not compared or that its image size differs.
+   */
   different: number | null;
-  /** Why the file could not be written or verified. */
+  /** INFO: Why the file could not be written or read back; null when it was compared. */
   error: string | null;
 }
 
-/** `shot.png` -> `shot.pixt`, beside the image. */
+/** INFO: `/a/shot.png` becomes `/a/shot.pixt`. */
 const exactFilePath = (imagePath: string): string => imagePath.slice(0, imagePath.length - extname(imagePath).length) + ".pixt";
 
-/**
- * Save the exact block beside the image, then read the saved file back and
- * compare it pixel for pixel, so the report never claims more than this run proved.
- */
+/** REASON: The saved file is read back and compared, so that the report never claims more than this run proved. */
 function saveExact(imagePath: string, exact: string, raster: Raster): ExactFile {
   const path = exactFilePath(imagePath);
   const colors = Number(/colors=(\d+)/.exec(exact)?.[1] ?? 0);
@@ -187,28 +181,27 @@ interface PixelsData {
   palette: PaletteEntry[];
   luminance: string;
   /**
-   * The image drawn as text: OCR lines written where they sit, measured boxes
-   * and lines in box-drawing characters, the rest shaded by brightness. Null
-   * in --color mode.
+   * INFO: The image drawn as text: OCR lines where they sit, measured boxes and lines in box-drawing characters,
+   * and the rest shaded by brightness. Null in --color mode.
    */
   picture: string | null;
   /**
-   * Every pixel as lossless text (see encodeExact), for --json readers; null in
-   * --color mode. Verified on every run: decoding it gives back the identical raster.
+   * INFO: Every pixel as lossless text in the encodeExact format, for --json readers. Every run checks that it
+   * decodes to the identical raster. Null in --color mode.
    */
   exact: string | null;
-  /** Where the exact block was saved and whether that file was read back and matched; null in --color mode. */
+  /** INFO: Null without --exact and in --color mode. */
   exactFile: ExactFile | null;
   /**
-   * OCR, as read (never corrected): the lines in reading order with their
-   * colour, or why there is no text. Null unless --ocr was given (and in --color mode).
+   * INFO: OCR lines as read, never corrected, in reading order with their colour; or why there is no text.
+   * Null without --ocr and in --color mode.
    */
   text: { lines: LayoutText[] } | { error: string } | null;
-  /** Shapes measured from the pixels, largest first; null in --color mode. */
+  /** INFO: Shapes measured from the pixels, largest first; null in --color mode. */
   shapes: Shape[] | null;
-  /** Shapes and text as an indented containment tree, one item per line; null in --color mode. */
+  /** INFO: Shapes and text as an indented containment tree, one item per line; null in --color mode. */
   layout: string[] | null;
-  /** Shapes left out of `layout` to keep it short. */
+  /** INFO: Count of shapes left out of `layout` by MAX_LAYOUT_SHAPES. */
   layoutOmitted: number;
   calibration: ReadReport | null;
   control: ReadReport | null;
@@ -220,9 +213,8 @@ function fail(message: string) {
   return { success: false as const, message };
 }
 
-/** One readable file, or null with the reason. */
 function checkFile(raw: string): { path: string } | { error: string } {
-  const path = resolve(raw);
+  const path = resolvePath(raw);
   try {
     const st = statSync(path);
     if (!st.isFile()) return { error: `"${raw}" is not a file.` };
@@ -238,7 +230,6 @@ function reportLine(label: string, report: ReadReport): string {
   return `${label.padEnd(12)}${report.ok ? "passed" : "FAILED"}: ${report.detail} (expected ${expected}, found ${read})`;
 }
 
-/** The human report; JSON mode gets `data` instead. */
 function renderReport(data: PixelsData, colorPicture: string | null): string {
   const lines: string[] = [];
   if (data.color) {
@@ -255,13 +246,10 @@ function renderReport(data: PixelsData, colorPicture: string | null): string {
       for (const line of data.art.split("\n")) lines.push(`            ${line}`);
     }
   } else {
-    // The default report is the picture: one header line, the picture itself
-    // (unindented, so its columns line up), and with --exact where every pixel is kept.
-    // The measured details are in --json.
-    // With OCR, the header says so on the first line, so no reader takes a
-    // misread for the image's real text.
+    // REASON: The first line warns about OCR, so that no reader takes a misread for the image's real text.
     const ocrNote = data.text && !("error" in data.text) ? "; the words were read by text recognition and may be wrong where letters or icons look alike" : "";
     lines.push(`${data.path} (${data.size[0]}x${data.size[1]} px${ocrNote})`);
+    // REASON: The picture is not indented, so that its columns line up.
     lines.push(colorPicture ?? data.picture ?? "");
     if (data.text && "error" in data.text) lines.push(`words not read: ${data.text.error}`);
   }
@@ -284,7 +272,7 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
   }
   const grid = parseGrid(args.grid);
   if (grid === null) return fail(`Invalid --grid "${args.grid}": use width x height in whole pixels, for example 6x12.`);
-  // z.input leaves a coerce field as unknown; the CLI has already validated it.
+  // REASON: The cast is needed because z.input types a coerce field as unknown; the CLI has already validated it.
   const tolerance = (args.tolerance as number | undefined) ?? DEFAULT_TOLERANCE;
 
   const file = checkFile(raw);
@@ -312,8 +300,8 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
     return fail(`Color check FAILED: ${control.detail}. A search that finds nothing in this run would mean nothing.`);
   }
 
-  // Lossless output is a claim, so prove it before printing: a text that does
-  // not decode back to the same pixels must never be trusted as "exact".
+  // REASON: The exact text is decoded and compared before anything is printed, because a text that does not
+  // give back the same pixels must never be trusted as "exact".
   const exact = color ? null : encodeExact(raster);
   if (exact !== null) {
     const back = decodeExact(exact);
@@ -323,11 +311,10 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
     }
   }
 
-  // The exact text is already verified above; saving it is opt-in because the
-  // file is large on image-heavy pages and nothing reads it back later.
+  // REASON: Saving the exact text is opt-in because the file is large on image-heavy pages and no later command
+  // reads it.
   const exactFile = exact === null || !args.exact ? null : saveExact(file.path, exact, raster);
 
-  // The text and the layout are what a reader who cannot see the image needs.
   let text: PixelsData["text"] = null;
   let shapes: Shape[] | null = null;
   let layout: string[] | null = null;
@@ -336,7 +323,7 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
   let colorPicture: string | null = null;
   const width = args.width as number | undefined;
   if (!color) {
-    // OCR only on request: its misreads look exactly like real text.
+    // REASON: OCR runs only on request because its misreads look exactly like real text.
     let lines: LayoutText[] = [];
     if (args.ocr) {
       let ocr: OcrResult;
@@ -380,7 +367,7 @@ async function pixels(args: PixelsArgs, deps?: PixelsDeps) {
   };
 
   const json = (deps?.isJsonMode ?? isJsonMode)();
-  // The report prints before --explain starts: the session can take up to a minute.
+  // REASON: The report prints before --explain starts because the session can take up to a minute to answer.
   if (!json) console.log(renderReport(data, colorPicture));
   if (!args.explain) return { success: true, message: undefined, data };
 

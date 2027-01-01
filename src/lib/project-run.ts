@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import {
   backgroundLogPath,
@@ -10,8 +10,9 @@ import {
   registerJob,
   spawnPty,
 } from "./pty";
-import { describeProjects, findProject, readProjects, type ProjectInfo } from "./projects";
+import { describeProjects, findProject, normalizeProjectPath, readProjects, type ProjectInfo } from "./projects";
 import { encodeProjectDir } from "./sessions";
+import { resolvePath } from "./state-paths";
 
 export const ProjectRunArgsSchema = z.object({
   target: z
@@ -302,7 +303,7 @@ export async function resolveProject(
   | { ok: false; message: string }
 > {
   const projects = await (deps?.readProjects ?? readProjects)();
-  const target = (targetRaw ?? process.cwd()).replace(/\/+$/, "");
+  const target = normalizeProjectPath(targetRaw ?? process.cwd());
   const matches = findProject(projects, target);
 
   if (matches.length > 1) {
@@ -314,7 +315,7 @@ export async function resolveProject(
 
   let proj: ProjectInfo | undefined = matches[0];
   if (!proj) {
-    const candidate = resolve(target);
+    const candidate = resolvePath(target);
     if (existsSync(candidate)) {
       try {
         if (statSync(candidate).isDirectory()) {

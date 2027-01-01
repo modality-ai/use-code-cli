@@ -28,6 +28,7 @@ import { deliver, liveSessions } from "../../lib/peer";
 import { countShells, followShell, listShells, showShell, stopOne } from "../../lib/session-shells";
 import { getProjectRunStreamMode } from "../../lib/project-run-stream-mode";
 import { findPtyLaunch, type PtyLaunchMatch } from "../../lib/session-pty-id";
+import { resolvePath } from "../../lib/state-paths";
 
 type ForkResult = Awaited<ReturnType<typeof duplicateSession>>;
 
@@ -529,7 +530,7 @@ async function session(args: SessionArgs, deps?: SessionDeps) {
   }
 
   if (args.rename !== undefined || args.cwd !== undefined) {
-    return performSessionUpdate(s, args.rename, args.cwd, readSessionsFn);
+    return performSessionUpdate(s, args.rename, args.cwd === undefined ? undefined : resolvePath(args.cwd), readSessionsFn);
   }
   const rawFile = await transcriptPath(s);
   // Fast path for offline sessions: skip transcript metadata/cron/monitor reads

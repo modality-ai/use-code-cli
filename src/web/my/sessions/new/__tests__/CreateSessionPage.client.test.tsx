@@ -69,7 +69,7 @@ async function typeInto(input: HTMLInputElement, value: string) {
   });
 }
 
-/** Between two cases of one test; a case that creates installs its own fetch. */
+/** INFO: Runs between two cases of one test. It keeps the current fetch stub, so a case that creates installs its own. */
 const fresh = () => {
   cleanIt({ withoutJsdom: true });
   navigated = null;
@@ -94,8 +94,8 @@ describe("CreateSessionPage", () => {
     });
     fresh();
     await named("uses the global and PATH captions", async () => {
-      const global = await mount({ agentBinSource: "env", agentBin: "/tmp/global-agent" });
-      expect(global.container.textContent).toContain("from GLOBAL_AGENT_BIN");
+      const global = await mount({ agentBinSource: "user-config", agentBin: "/tmp/global-agent" });
+      expect(global.container.textContent).toContain("from use-code-cli config");
       cleanIt({ withoutJsdom: true });
       const path = await mount({ agentBinSource: "path", agentBin: "/usr/bin/claude" });
       expect(path.container.textContent).toContain("found on PATH");
@@ -236,7 +236,6 @@ describe("CreateSessionPage", () => {
       expect(field(container, "agent-bin").getAttribute("aria-describedby")).toBe("agent-bin-warning");
       expect(createButton(container).disabled).toBe(true);
 
-      // Fixing the bin clears the warning and re-enables Create.
       await typeInto(field(container, "agent-bin"), "/opt/homebrew/bin/claude");
       expect(container.querySelector("#agent-bin-warning")).toBeNull();
       expect(createButton(container).disabled).toBe(false);
@@ -267,6 +266,8 @@ describe("CreateSessionPage", () => {
       expect(pre.textContent).toContain("Usage: claude [options] [prompt]");
       expect(pre.textContent).toContain("James");
       expect(container.querySelector("h2")?.textContent).toBe("claude --help");
+      await typeInto(field(container, "agent-bin"), "/usr/bin/other");
+      expect(container.querySelector("h2")?.textContent).toBe("claude --help");
     });
     fresh();
     await named("shows the help error and disables help while the bin is invalid", async () => {
@@ -289,11 +290,9 @@ describe("CreateSessionPage", () => {
       expect(button.textContent).toBe("PO");
       expect(button.getAttribute("aria-label")).toBe("Use the PO session name (po-use-code-cli)");
       expect(button.disabled).toBe(false);
-      // Nothing happens without the click.
       expect(name.value).toBe("");
       await act(() => { button.click(); });
       expect(name.value).toBe("po-use-code-cli");
-      // It is only a fill: the user can still edit it afterwards.
       await typeInto(name, "po-use-code-cli edited");
       expect(name.value).toBe("po-use-code-cli edited");
     });
@@ -328,7 +327,7 @@ describe("CreateSessionPage", () => {
 describe("agent terminal preview while creating", () => {
   const NEW_JOB = "pty-1-777";
 
-  // Jobs: the snapshot sees only the old job; every later look also sees NEW_JOB.
+  // INFO: The first jobs request, the snapshot, returns only the old job; every later one also returns NEW_JOB.
   function installPreviewFetch(
     reopen: () => Response | Promise<Response>,
     inputs: unknown[],
@@ -368,7 +367,7 @@ describe("agent terminal preview while creating", () => {
     expect(requestedUrls).toContain("/my/api/session/jobs?project=" + encodeURIComponent(PROJECT));
     expect(requestedUrls).toContain("/my/api/pty/screen?jobId=" + NEW_JOB);
     expect(container.querySelector('[data-testid="pty-screen-status"]')?.textContent).toBe("Live screen");
-    // The keystroke bar stays usable while the form is disabled.
+    // REASON: The agent may wait at a trust prompt, so the keystroke bar must work while the form is disabled.
     expect(field(container, "agent-bin").disabled).toBe(true);
     await act(() => { (container.querySelector("#pty-enter") as HTMLButtonElement).click(); });
     await waitFor(() => expect(inputs).toEqual([{ jobId: NEW_JOB, data: "\r" }]));
@@ -395,6 +394,38 @@ describe("agent terminal preview while creating", () => {
       expect(preview(container)).toBeNull();
       expect(requestedUrls.filter((u) => u.startsWith("/my/api/session/jobs"))).toHaveLength(1);
     });
+  });
+
+  it("a late job answer from a failed create is not shown for the next create", async () => {
+    const oldJobs = [{ jobId: "pty-1-1" }];
+    const withFailedJob = [{ jobId: NEW_JOB }, ...oldJobs];
+    let answerLastLook!: (response: Response) => void;
+    let jobLooks = 0;
+    let creates = 0;
+    installFetch((url) => {
+      if (url.startsWith("/my/api/session/jobs")) {
+        jobLooks += 1;
+        // INFO: Look 1 is the snapshot, look 2 is the first poll, and look 3 is the last look after the failed create.
+        if (jobLooks === 3) return new Promise<Response>((resolve) => { answerLastLook = resolve; });
+        return jsonResponse({ success: true, jobs: jobLooks < 3 ? oldJobs : withFailedJob });
+      }
+      if (url.includes("/my/api/session/reopen")) {
+        creates += 1;
+        return creates === 1 ? jsonResponse({ success: false, error: "boom" }, 500) : new Promise<Response>(() => {});
+      }
+      return jsonResponse({ screen: "failed agent", live: true });
+    });
+    const { container } = await mount();
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(container.textContent).toContain("boom"));
+    await waitFor(() => expect(jobLooks).toBe(3));
+    await act(() => { createButton(container).click(); });
+    await waitFor(() => expect(creates).toBe(2));
+    await act(async () => {
+      answerLastLook(jsonResponse({ success: true, jobs: withFailedJob }));
+      await Bun.sleep(20);
+    });
+    expect(preview(container)).toBeNull();
   });
 
   it("drops the keystroke bar when the job is gone or on its final screen", async () => {

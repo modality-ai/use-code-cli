@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { bunMockModule } from "modality-bun-kit";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,10 +9,8 @@ import { scopedEnv } from "../../../lib/testing/scoped-env";
 
 const testEnv = scopedEnv();
 
-// Unique per run: the sibling projects.test.ts uses this same home name, so a
-// fixed path races when Bun runs test files in parallel workers.
+// REASON: The home dir is unique per run so that two test runs at the same time never share or delete each other's files.
 const home = mkdtempSync(join(tmpdir(), "use-code-cli-perf-project-"));
-mkdirSync(home, { recursive: true });
 
 const actualOs = await import("node:os");
 const resetOs = await bunMockModule("node:os", () => ({ ...actualOs, homedir: () => home }), import.meta.dir);
@@ -27,7 +25,8 @@ const { createCliRunner } = await import("modality-cli-kit");
 const { cliConfig } = await import("../../../config/cliConfig");
 const { normalizeCliArgv } = await import("../../../lib/cli-argv");
 
-const runner = createCliRunner({ ...cliConfig });
+// REASON: With envFile on, the runner would load the repo .env into the test process on every run.
+const runner = createCliRunner({ ...cliConfig, envFile: false });
 const stringify = (value: unknown): string => typeof value === "string" ? value : inspect(value);
 
 async function invoke(...args: string[]) {
@@ -53,7 +52,6 @@ async function invoke(...args: string[]) {
 }
 
 const originalHome = process.env.HOME;
-const originalGlobalAgentBin = process.env.GLOBAL_AGENT_BIN;
 const originalCwd = process.cwd();
 
 beforeAll(() => {
@@ -69,11 +67,6 @@ afterAll(() => {
   resetProjects();
   resetSessions();
   resetOs();
-});
-
-afterEach(() => {
-  if (originalGlobalAgentBin === undefined) testEnv.unset("GLOBAL_AGENT_BIN");
-  else testEnv.set("GLOBAL_AGENT_BIN", originalGlobalAgentBin);
 });
 
 function setup() {
@@ -108,6 +101,11 @@ function writeAgentBinConfig(dir: string, agentBin: string) {
   );
 }
 
+function writeUserConfig(config: { agentBin?: string }) {
+  mkdirSync(join(home, ".use-code-cli"), { recursive: true });
+  writeFileSync(join(home, ".use-code-cli", "config.json"), JSON.stringify(config));
+}
+
 describe("project", () => {
   it("shows details for a known project", async () => {
     const h = setup();
@@ -133,7 +131,7 @@ describe("project", () => {
     const data = async () => JSON.parse((await h.run("project", "/tmp", "--json")).out).data;
     await named("nothing stored", async () => {
       store({});
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      writeUserConfig({ agentBin: "/tmp/global-agent" });
       expect(await data()).toMatchObject({
         po: "po-tmp", rawPo: "", agentBin: "/tmp/global-agent", rawAgentBin: "", sddDir: "", effectiveSddDir: "/tmp/.sdd",
       });
@@ -149,13 +147,14 @@ describe("project", () => {
       expect(labels).toEqual(["dirName", "sessions", "active", "updated", "po", "agentBin", "path"]);
     });
     store({});
+    writeUserConfig({});
   });
 
-  it("agentBin comes from the project, then GLOBAL_AGENT_BIN, then PATH", async () => {
-    await named("prefers stored agentBin over GLOBAL_AGENT_BIN", async () => {
+  it("agentBin comes from the project, then config.json, then PATH", async () => {
+    await named("prefers the project agentBin over config.json", async () => {
       const h = setup();
       const { dir } = h.addProject("/tmp", ["a"]);
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      writeUserConfig({ agentBin: "/tmp/global-agent" });
       writeAgentBinConfig(dir, "/custom/claude");
 
       const res = await h.run("project", "/tmp", "--json");
@@ -163,10 +162,10 @@ describe("project", () => {
       expect(res.code).toBe(0);
       expect(JSON.parse(res.out).data.agentBin).toBe("/custom/claude");
     });
-    await named("uses GLOBAL_AGENT_BIN when stored agentBin is blank", async () => {
+    await named("uses config.json when the project agentBin is blank", async () => {
       const h = setup();
       const { dir } = h.addProject("/tmp", ["a"]);
-      testEnv.set("GLOBAL_AGENT_BIN", "/tmp/global-agent");
+      writeUserConfig({ agentBin: "/tmp/global-agent" });
       writeAgentBinConfig(dir, "   ");
 
       const res = await h.run("project", "/tmp", "--json");
@@ -174,10 +173,10 @@ describe("project", () => {
       expect(res.code).toBe(0);
       expect(JSON.parse(res.out).data.agentBin).toBe("/tmp/global-agent");
     });
-    await named("falls back to Bun.which when neither stored nor global agentBin is usable", async () => {
+    await named("falls back to Bun.which when neither file has a usable agentBin", async () => {
       const h = setup();
       const { dir } = h.addProject("/tmp", ["a"]);
-      testEnv.set("GLOBAL_AGENT_BIN", "");
+      writeUserConfig({});
       writeAgentBinConfig(dir, "   ");
 
       const res = await h.run("project", "/tmp", "--json");
