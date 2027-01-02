@@ -273,6 +273,7 @@ describe("TunnelPage", () => {
           tunnelId: null,
           hasCert: false,
           isHostSaved: true,
+          savedHostname: "app.example.com",
           configPath: "/tmp/tunnel-3000.yml",
           url: null,
         }),
@@ -286,6 +287,9 @@ describe("TunnelPage", () => {
         expect(container.querySelector("#named-tunnel-hostname")?.textContent).toBe("app.example.com");
         expect(container.querySelector("#named-tunnel-name")?.textContent).toBe("ucc-app-example-com");
         expect(container.querySelector("#named-tunnel-cert-hint")?.textContent).toMatch(/cloudflared tunnel login/);
+        const saved = container.querySelector("#named-tunnel-hint p");
+        expect(saved?.textContent).toContain("Saved hostname: app.example.com");
+        expect(saved?.className).toContain("text-accent-collaboration");
         // INFO: cloudflared is installed and the hostname is saved, so signing in is still to do.
         const marks = [...container.querySelectorAll("#named-tunnel-setup > ol > li")].map((li: any) => li.textContent.match(/✓ Done|Next/)?.[0] ?? "");
         expect(marks).toEqual(["✓ Done", "Next", "", "✓ Done", ""]);

@@ -52,6 +52,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
   const [namedTunnelName, setNamedTunnelName] = useState<string | null>(null);
   const [hasCert, setHasCert] = useState<boolean>(false);
   const [isHostSaved, setIsHostSaved] = useState<boolean>(false);
+  const [savedHostname, setSavedHostname] = useState<string | null>(null);
   const [hasCloudflared, setHasCloudflared] = useState<boolean>(false);
   const [namedError, setNamedError] = useState<NamedError>(null);
   const [namedBusy, setNamedBusy] = useState<boolean>(false);
@@ -87,6 +88,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
     setNamedTunnelName(readText(d?.tunnelName));
     setHasCert(readBool(d?.hasCert));
     setIsHostSaved(readBool(d?.isHostSaved));
+    setSavedHostname(readText(d?.savedHostname));
     setTunnelAlive(readBool(d?.tunnelAlive));
     if (typeof d?.lastAliveAt === "string") setLastAliveAt(d.lastAliveAt);
     else setLastAliveAt(null);
@@ -348,7 +350,7 @@ export default function TunnelApp({ url, pollMs = 2000 }: TunnelPageProps = {}) 
         ) : null}
         {!(namedConfigured && hasUrl) && (
           <div className={namedConfigured ? "mt-4 border-t border-border pt-4" : ""}>
-            <NamedTunnelSetup hasCloudflared={hasCloudflared} hasCert={hasCert} isHostSaved={isHostSaved} />
+            <NamedTunnelSetup hasCloudflared={hasCloudflared} hasCert={hasCert} isHostSaved={isHostSaved} savedHostname={savedHostname} />
           </div>
         )}
       </section>

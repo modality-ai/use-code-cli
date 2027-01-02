@@ -177,12 +177,12 @@ describe("GET /my/api/tunnel", () => {
 
   it("tells that the hostname is saved before the server uses it", async () => {
     const status = async () => {
-      const { isHostSaved, mode } = await (await GET(new Request("http://localhost/my/api/tunnel"))).json();
-      return [isHostSaved, mode];
+      const { isHostSaved, savedHostname, mode } = await (await GET(new Request("http://localhost/my/api/tunnel"))).json();
+      return [isHostSaved, savedHostname, mode];
     };
-    expect(await status()).toEqual([false, "quick"]);
+    expect(await status()).toEqual([false, null, "quick"]);
     await setUserConfigAsync("namedTunnelHost", "app.example.com");
-    expect(await status()).toEqual([true, "quick"]);
+    expect(await status()).toEqual([true, "app.example.com", "quick"]);
   });
 
   it("redacts tokens from the GET stream body while keeping the hostname", async () => {

@@ -7,6 +7,8 @@ interface Props {
   hasCert: boolean;
   /** INFO: config.json has a valid namedTunnelHost; the server uses it after a restart. */
   isHostSaved: boolean;
+  /** INFO: The stored namedTunnelHost, even when the running server has not adopted it yet. */
+  savedHostname?: string | null;
 }
 
 const LINK = "text-accent-collaboration hover:underline";
@@ -16,7 +18,7 @@ function Command({ children }: { children: string }) {
 }
 
 /** INFO: The whole setup of a named tunnel, in order, with a mark on the steps that are done and on the next one. */
-export default function NamedTunnelSetup({ hasCloudflared, hasCert, isHostSaved }: Props) {
+export default function NamedTunnelSetup({ hasCloudflared, hasCert, isHostSaved, savedHostname }: Props) {
   const steps: { title: string; done: boolean; id?: string; body: React.ReactNode }[] = [
     {
       title: "Install cloudflared",
@@ -58,7 +60,11 @@ export default function NamedTunnelSetup({ hasCloudflared, hasCert, isHostSaved 
       id: NAMED_TUNNEL_HINT,
       body: (
         <>
-          <p>Choose a name under your domain that nothing else uses, and put it in place of <code>app.example.com</code>:</p>
+          {isHostSaved && savedHostname ? (
+            <p className="font-semibold">Saved hostname: <code className="text-accent-collaboration">{savedHostname}</code>. To use another one, run:</p>
+          ) : (
+            <p>Choose a name under your domain that nothing else uses, and put it in place of <code>app.example.com</code>:</p>
+          )}
           <Command>use-code-cli config set namedTunnelHost app.example.com</Command>
           <p>
             You do not need to add a DNS record. If Cloudflare already has one for this name, delete it there first; otherwise the name keeps pointing to the old place.

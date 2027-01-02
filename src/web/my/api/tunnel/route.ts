@@ -65,6 +65,7 @@ function namedStatusFields() {
     hasCert: resolveCredentialsDir().certReadable,
     // INFO: True from `config set` on, while `mode` changes only when the server restarts.
     isHostSaved: validateTunnelHostname(userNamedTunnelHost() ?? "").ok,
+    savedHostname: userNamedTunnelHost() ?? null,
     configPath: namedMode && port !== null ? tunnelConfigPath(port) : null,
     tunnelAlive: getTunnelStatus().isTunnelAlive,
   };
